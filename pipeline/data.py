@@ -3,8 +3,10 @@ Data collection: S&P 500 constituents, prices, returns, macro from FRED.
 """
 import io
 import time
+import warnings
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import requests
 import yfinance as yf
@@ -71,11 +73,193 @@ def get_clean_universe(prices, weekly_ret, min_weeks, max_missing):
     return valid_history.intersection(clean_missing).sort_values()
 
 
+# ---------------------------------------------------------------------------
+# Historical S&P 500 constituents (point-in-time membership)
+# ---------------------------------------------------------------------------
+
+def _normalize_ticker(t):
+    """Normalize ticker symbols: BRK.B -> BRK-B (yfinance convention)."""
+    return t.replace(".", "-").strip()
+
+
+def download_historical_constituents(data_dir: Path, verbose=True):
+    """Download historical S&P 500 constituent snapshots from riazarbi/sp500-scraper.
+
+    Uses iShares IVV holdings parquets (monthly snapshots from ~2006, daily from ~2022).
+    Downloads one snapshot per month via the Git Trees API (no 1000-item limit).
+    Returns a DataFrame with columns [date, ticker] — one row per ticker-date pair.
+    Caches to data_dir/sp500_historical_constituents.parquet.
+    """
+    cache_path = data_dir / "sp500_historical_constituents.parquet"
+    if cache_path.exists():
+        if verbose:
+            print(f"  Loading cached historical constituents from {cache_path.name}")
+        return pd.read_parquet(cache_path)
+
+    if verbose:
+        print("  Downloading historical S&P 500 constituents from riazarbi/sp500-scraper...")
+
+    headers = {"User-Agent": "Mozilla/5.0", "Accept": "application/vnd.github.v3+json"}
+
+    # Use Git Trees API to get full file listing (contents API caps at 1000)
+    try:
+        resp = requests.get(
+            "https://api.github.com/repos/riazarbi/sp500-scraper/git/trees/main",
+            headers=headers, timeout=15)
+        if resp.status_code != 200:
+            raise RuntimeError(f"HTTP {resp.status_code}")
+        ishares_sha = None
+        for item in resp.json().get("tree", []):
+            if item["path"] == "ishares":
+                ishares_sha = item["sha"]
+                break
+        if ishares_sha is None:
+            raise RuntimeError("ishares/ not found in repo tree")
+
+        resp2 = requests.get(
+            f"https://api.github.com/repos/riazarbi/sp500-scraper/git/trees/{ishares_sha}?recursive=1",
+            headers=headers, timeout=15)
+        if resp2.status_code != 200:
+            raise RuntimeError(f"HTTP {resp2.status_code}")
+        all_files = [t["path"].split("/")[-1] for t in resp2.json().get("tree", [])
+                     if t["path"].startswith("sp500/parquet/") and t["path"].endswith(".parquet")]
+    except Exception as e:
+        warnings.warn(f"Failed to list iShares parquets ({e}). "
+                       "Falling back to current constituents only.")
+        return None
+
+    if not all_files:
+        warnings.warn("No parquet files found in riazarbi/sp500-scraper.")
+        return None
+
+    # Keep only one snapshot per month (last file of each month)
+    monthly = {}
+    for fname in sorted(all_files):
+        ym = fname[:6]  # YYYYMM
+        monthly[ym] = fname  # last file wins
+    files = sorted(monthly.values())
+
+    if verbose:
+        print(f"  Found {len(all_files)} snapshots, using {len(files)} (monthly)")
+
+    records = []
+    base_url = "https://raw.githubusercontent.com/riazarbi/sp500-scraper/main/ishares/sp500/parquet"
+    for fname in tqdm(files, desc="Fetching snapshots", disable=not verbose):
+        date_str = fname.replace(".parquet", "")
+        try:
+            snap_date = pd.Timestamp(f"{date_str[:4]}-{date_str[4:6]}-{date_str[6:]}")
+        except Exception:
+            continue
+
+        url = f"{base_url}/{fname}"
+        try:
+            resp = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=15)
+            if resp.status_code != 200:
+                continue
+            df = pd.read_parquet(io.BytesIO(resp.content))
+            ticker_col = None
+            for candidate in ["symbol", "Symbol", "Ticker", "ticker"]:
+                if candidate in df.columns:
+                    ticker_col = candidate
+                    break
+            if ticker_col is None:
+                continue
+            tickers = df[ticker_col].dropna().astype(str).apply(_normalize_ticker).tolist()
+            for t in tickers:
+                # Filter out SEDOL/ISIN codes (numeric prefixes, asterisks, too long)
+                if (t and t != "-" and len(t) <= 5
+                        and t[0].isalpha() and "*" not in t):
+                    records.append({"date": snap_date, "ticker": t})
+        except Exception:
+            continue
+        time.sleep(0.05)  # be nice to GitHub
+
+    if not records:
+        warnings.warn("No constituent data parsed. Falling back to current constituents only.")
+        return None
+
+    hist_df = pd.DataFrame(records)
+    hist_df["date"] = pd.to_datetime(hist_df["date"])
+    hist_df = hist_df.drop_duplicates().sort_values(["date", "ticker"]).reset_index(drop=True)
+    hist_df.to_parquet(cache_path)
+    if verbose:
+        n_dates = hist_df["date"].nunique()
+        n_tickers = hist_df["ticker"].nunique()
+        print(f"  Saved {len(hist_df)} records ({n_dates} snapshots, {n_tickers} unique tickers)")
+    return hist_df
+
+
+def get_constituent_mask(date, universe, hist_constituents,
+                         max_snapshot_age_days=90, stale_action="warn"):
+    """Return boolean mask: True for tickers in S&P 500 at `date`.
+
+    Finds the most recent snapshot date <= `date` and checks membership.
+
+    Parameters
+    ----------
+    date : Timestamp — the date to check membership for
+    universe : Index — ticker universe to mask against
+    hist_constituents : DataFrame or None — historical constituent table (date, ticker)
+    max_snapshot_age_days : int — if the nearest snapshot is older than this, the
+        snapshot is considered stale and `stale_action` applies (default 90 days)
+    stale_action : str — what to do when the snapshot is stale:
+        "warn" (default): log a warning and use the stale snapshot anyway
+        "fallback": return all-True mask (treat all tickers as members)
+
+    Returns
+    -------
+    np.ndarray of bool, shape (len(universe),)
+    """
+    if hist_constituents is None:
+        return np.ones(len(universe), dtype=bool)
+
+    snap_dates = hist_constituents["date"].unique()
+    valid = snap_dates[snap_dates <= date]
+    if len(valid) == 0:
+        return np.ones(len(universe), dtype=bool)
+
+    nearest = valid.max()
+    age_days = (pd.Timestamp(date) - pd.Timestamp(nearest)).days
+
+    if age_days > max_snapshot_age_days:
+        if stale_action == "fallback":
+            warnings.warn(
+                f"Nearest constituent snapshot for {date} is {age_days}d old "
+                f"({nearest}), exceeds {max_snapshot_age_days}d. "
+                f"Falling back to all-True mask.")
+            return np.ones(len(universe), dtype=bool)
+        else:
+            warnings.warn(
+                f"Nearest constituent snapshot for {date} is {age_days}d old "
+                f"({nearest}), exceeds {max_snapshot_age_days}d. "
+                f"Using stale snapshot — consider updating historical data.")
+
+    members = set(hist_constituents.loc[hist_constituents["date"] == nearest, "ticker"])
+    return np.array([t in members for t in universe], dtype=bool)
+
+
+def _build_superset_tickers(current_tickers, hist_constituents, verbose=True):
+    """Build union of current + all historical tickers."""
+    current_set = set(current_tickers)
+    hist_set = set(hist_constituents["ticker"].unique()) if hist_constituents is not None else set()
+    superset = sorted(current_set | hist_set)
+    if verbose:
+        n_extra = len(superset) - len(current_set)
+        print(f"  Superset universe: {len(superset)} tickers "
+              f"({len(current_set)} current + {n_extra} historical-only)")
+    return superset
+
+
+# ---------------------------------------------------------------------------
+# Data collection and loading
+# ---------------------------------------------------------------------------
+
 def collect_data(cfg: DataConfig, output_dir: Path, verbose=True):
     """
     Run full data collection pipeline.
 
-    Returns dict with keys: constituents, prices, daily_ret, weekly_ret, macro, universe
+    Returns dict with keys: constituents, prices, daily_ret, weekly_ret,
+                            macro, universe, hist_constituents
     """
     data_dir = output_dir / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
@@ -88,8 +272,15 @@ def collect_data(cfg: DataConfig, output_dir: Path, verbose=True):
     if verbose:
         print(f"  {len(constituents)} tickers saved")
 
-    # 2. Prices
+    # 1b. Historical constituents (optional)
+    hist_constituents = None
+    if cfg.use_historical_constituents:
+        hist_constituents = download_historical_constituents(data_dir, verbose=verbose)
+
+    # 2. Prices — superset if historical constituents available
     tickers = constituents["ticker"].tolist()
+    if hist_constituents is not None:
+        tickers = _build_superset_tickers(tickers, hist_constituents, verbose=verbose)
     if verbose:
         print(f"Downloading prices for {len(tickers)} tickers...")
     prices = download_prices(tickers, start=cfg.start_date)
@@ -125,6 +316,7 @@ def collect_data(cfg: DataConfig, output_dir: Path, verbose=True):
         "weekly_ret": weekly_ret,
         "macro": macro,
         "universe": universe,
+        "hist_constituents": hist_constituents,
     }
 
 
@@ -137,6 +329,11 @@ def load_data(output_dir: Path, cfg: DataConfig):
     weekly_ret = pd.read_parquet(data_dir / "returns_weekly.parquet")
     macro = pd.read_parquet(data_dir / "macro.parquet")
     universe = get_clean_universe(prices, weekly_ret, cfg.min_weeks, cfg.max_missing)
+
+    # Load historical constituents if available
+    hist_path = data_dir / "sp500_historical_constituents.parquet"
+    hist_constituents = pd.read_parquet(hist_path) if hist_path.exists() else None
+
     return {
         "constituents": constituents,
         "prices": prices,
@@ -144,4 +341,5 @@ def load_data(output_dir: Path, cfg: DataConfig):
         "weekly_ret": weekly_ret,
         "macro": macro,
         "universe": universe,
+        "hist_constituents": hist_constituents,
     }

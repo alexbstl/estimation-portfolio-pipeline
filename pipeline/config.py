@@ -23,6 +23,7 @@ class DataConfig:
     start_date: str = "2010-01-01"
     min_weeks: int = 156          # 3 * 52
     max_missing: float = 0.20
+    use_historical_constituents: bool = False  # point-in-time S&P 500 membership
 
 
 @dataclass
