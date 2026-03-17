@@ -12,7 +12,7 @@ import numpy as np
 import pandas as pd
 from arch import arch_model
 from joblib import Parallel, delayed
-from numba import njit
+from numba import njit, prange
 from sklearn.linear_model import LinearRegression
 from tqdm import tqdm
 
@@ -21,14 +21,14 @@ from .config import PipelineConfig
 
 # --- Numba-accelerated Kalman core ---
 
-@njit(cache=True)
+@njit(cache=True, parallel=True)
 def _kalman_core(Y, C, obs_noise, A, Q, n_factors, save_variances):
     """
-    JIT-compiled Kalman filter over all assets.
+    JIT-compiled Kalman filter over all assets (parallelized over assets).
 
     Y:         (T, N) observation matrix
     C:         (T, K) factor returns
-    obs_noise: (T, N) GARCH variances (or None-equivalent: zeros with flag)
+    obs_noise: (T, N) GARCH variances
     A:         (K, K) state transition
     Q:         (K, K) process noise
     """
@@ -41,7 +41,8 @@ def _kalman_core(Y, C, obs_noise, A, Q, n_factors, save_variances):
 
     I_K = np.eye(n_factors)
 
-    for i in range(n_assets):
+    # prange: each asset is independent — safe to parallelize
+    for i in prange(n_assets):
         x_hat = np.zeros(n_factors)
         P = np.eye(n_factors)
 
