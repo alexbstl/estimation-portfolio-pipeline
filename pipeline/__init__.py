@@ -26,7 +26,7 @@ from .config import (
 from .data import collect_data, load_data
 from .factors import construct_factors
 from .filtering import run_filtering
-from .covariance import CovarianceEstimator, CovEstimate, build_estimator
+from .covariance import CovarianceEstimator, CovEstimate, register_estimator, build_estimator
 from .portfolio import run_portfolio, performance_metrics
 from .backtest import run_walk_forward
 
@@ -35,7 +35,7 @@ __all__ = [
     "GarchConfig", "KalmanConfig", "FilterConfig", "ConstraintsConfig",
     "MacroFactorVarConfig", "ReturnKalmanConfig", "RobustKalmanConfig", "LuenbergerT3Config",
     "DualKalmanConfig", "PortfolioConfig", "BacktestConfig",
-    "CovarianceEstimator", "CovEstimate", "build_estimator",
+    "CovarianceEstimator", "CovEstimate", "register_estimator", "build_estimator",
     "run_pipeline", "run_backtest",
 ]
 
