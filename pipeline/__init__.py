@@ -21,7 +21,7 @@ from .config import (
     PipelineConfig, DataConfig, ShrinkageConfig, FactorConfig,
     GarchConfig, KalmanConfig, FilterConfig, ConstraintsConfig,
     MacroFactorVarConfig, ReturnKalmanConfig, RobustKalmanConfig, LuenbergerT3Config,
-    DualKalmanConfig, PortfolioConfig, BacktestConfig,
+    DualKalmanConfig, RobustDualKalmanConfig, PortfolioConfig, BacktestConfig,
 )
 from .data import collect_data, load_data
 from .factors import construct_factors
@@ -34,7 +34,7 @@ __all__ = [
     "PipelineConfig", "DataConfig", "ShrinkageConfig", "FactorConfig",
     "GarchConfig", "KalmanConfig", "FilterConfig", "ConstraintsConfig",
     "MacroFactorVarConfig", "ReturnKalmanConfig", "RobustKalmanConfig", "LuenbergerT3Config",
-    "DualKalmanConfig", "PortfolioConfig", "BacktestConfig",
+    "DualKalmanConfig", "RobustDualKalmanConfig", "PortfolioConfig", "BacktestConfig",
     "CovarianceEstimator", "CovEstimate", "register_estimator", "build_estimator",
     "run_pipeline", "run_backtest",
 ]

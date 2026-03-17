@@ -205,6 +205,84 @@ def run_dual_kalman(factor_returns_arr, F_diag, cfg):
     return _dual_kalman_core(arr, a, Q, R)
 
 
+@njit(cache=True)
+def _robust_dual_kalman_core(factor_returns, a, Q, R, df):
+    """JIT-compiled dual EKF with Student-t robust measurement updates.
+
+    Identical to _dual_kalman_core but applies the VB outlier-robust gain
+    scaling from _robust_kalman_core to the EKF innovation at each step:
+
+        z_t²   = yᵀ S_t⁻¹ y          (Mahalanobis² using EKF innovation cov)
+        ν_t    = (df + K) / (df + z_t²)   ∈ (0, 1]
+        S_rob  = H P_pred Hᵀ + R / ν_t   (inflated obs noise for outliers)
+        K_t    = P_pred Hᵀ S_rob⁻¹        (smaller gain for large innovations)
+
+    This combines the adaptive uncertainty tracking of the dual EKF with the
+    outlier protection of robust Kalman — doubly adaptive gain.
+    """
+    T, K = factor_returns.shape
+    state_dim = K + K * K
+
+    A = np.eye(state_dim)
+    for i in range(K):
+        A[i, i] = a
+
+    z = np.zeros(state_dim)
+    for i in range(K):
+        z[K + i * K + i] = 1.0
+
+    P = np.eye(state_dim) * 1e-4
+    I_state = np.eye(state_dim)
+
+    mu_filtered = np.zeros((T, K))
+    C_filtered = np.zeros((T, K, K))
+
+    for t in range(T):
+        z_pred = A @ z
+        P_pred = A @ P @ A.T + Q
+
+        mu_t = z_pred[:K]
+        C_t = z_pred[K:].reshape(K, K)
+        f_pred = C_t @ mu_t
+
+        H = np.zeros((K, state_dim))
+        H[:, :K] = C_t
+        for i in range(K):
+            for j in range(K):
+                H[i, K + i * K + j] = mu_t[j]
+
+        y = factor_returns[t] - f_pred
+        S = H @ P_pred @ H.T + R
+
+        z_sq = y @ np.linalg.inv(S) @ y
+        nu_t = (df + K) / (df + z_sq)
+
+        S_rob = H @ P_pred @ H.T + R / nu_t
+        K_gain = P_pred @ H.T @ np.linalg.inv(S_rob)
+
+        z = z_pred + K_gain @ y
+        P = (I_state - K_gain @ H) @ P_pred
+
+        mu_filtered[t] = z[:K]
+        C_filtered[t] = z[K:].reshape(K, K)
+
+    return mu_filtered, C_filtered
+
+
+def run_robust_dual_kalman(factor_returns_arr, F_diag, cfg):
+    """Robust dual EKF: augmented [μ_t; vec(C_t)] state with Student-t VB gain scaling."""
+    K = factor_returns_arr.shape[1]
+    state_dim = K + K * K
+    a = cfg.a_diag
+    R = np.ascontiguousarray(cfg.r_scale * np.diag(F_diag), dtype=np.float64)
+    Q = np.zeros((state_dim, state_dim))
+    Q[:K, :K] = cfg.q_mu * np.eye(K)
+    Q[K:, K:] = cfg.q_C * np.eye(K * K)
+    Q = np.ascontiguousarray(Q, dtype=np.float64)
+    arr = np.ascontiguousarray(factor_returns_arr, dtype=np.float64)
+    return _robust_dual_kalman_core(arr, a, Q, R, float(cfg.df))
+
+
 def run_luenberger_t3(returns_arr, B_arr, cfg):
     """Luenberger observer for expected factor returns, projecting to asset space.
 
@@ -348,6 +426,11 @@ class FactorModelEstimator(CovarianceEstimator):
         self._dk_mu_all = dk_mu
         self._dk_C_all = dk_C
 
+        rdkc = cfg.portfolio.robust_dual_kalman
+        rdk_mu, rdk_C = run_robust_dual_kalman(factor_arr, F_diag, rdkc)
+        self._rdk_mu_all = rdk_mu
+        self._rdk_C_all = rdk_C
+
     def estimate(self, date) -> CovEstimate:
         t = self._date_to_idx.get(date)
         N = len(self._universe)
@@ -386,9 +469,15 @@ class FactorModelEstimator(CovarianceEstimator):
         else:
             mu_asset_dk = None
 
+        if t is not None and t < self._rdk_mu_all.shape[0]:
+            mu_asset_robust_dk = B_t @ self._rdk_C_all[t] @ self._rdk_mu_all[t]
+        else:
+            mu_asset_robust_dk = None
+
         return CovEstimate(B=B_t, F=F_t, D_diag=D_diag, mu_factor=mu_factor,
                            mu_factor_robust=mu_factor_robust,
-                           mu_asset=mu_asset, mu_asset_dk=mu_asset_dk)
+                           mu_asset=mu_asset, mu_asset_dk=mu_asset_dk,
+                           mu_asset_robust_dk=mu_asset_robust_dk)
 
     # --- Walk-forward interface ---
 
@@ -464,6 +553,7 @@ class FactorModelEstimator(CovarianceEstimator):
             mu_factor_robust = np.zeros(K)
             mu_asset = np.zeros(N)
             mu_asset_dk = np.zeros(N)
+            mu_asset_robust_dk = np.zeros(N)
 
         elif mu_source == "robust_kalman":
             rkc_robust = cfg.portfolio.robust_kalman
@@ -472,6 +562,7 @@ class FactorModelEstimator(CovarianceEstimator):
             mu_factor_robust = mu_filtered[-1] if len(mu_filtered) > 0 else np.zeros(K)
             mu_asset = np.zeros(N)
             mu_asset_dk = np.zeros(N)
+            mu_asset_robust_dk = np.zeros(N)
 
         elif mu_source == "luenberger_t3":
             lt3_cfg = cfg.portfolio.luenberger_t3
@@ -481,6 +572,7 @@ class FactorModelEstimator(CovarianceEstimator):
             mu_factor_robust = np.zeros(K)
             mu_asset = mu_asset_all[-1] if len(mu_asset_all) > 0 else np.zeros(N)
             mu_asset_dk = np.zeros(N)
+            mu_asset_robust_dk = np.zeros(N)
 
         elif mu_source == "dual_kalman":
             dkc = cfg.portfolio.dual_kalman
@@ -489,16 +581,28 @@ class FactorModelEstimator(CovarianceEstimator):
             mu_factor_robust = np.zeros(K)
             mu_asset = np.zeros(N)
             mu_asset_dk = B_t @ dk_C[-1] @ dk_mu[-1] if len(dk_mu) > 0 else np.zeros(N)
+            mu_asset_robust_dk = np.zeros(N)
+
+        elif mu_source == "robust_dual_kalman":
+            rdkc = cfg.portfolio.robust_dual_kalman
+            rdk_mu, rdk_C = run_robust_dual_kalman(factor_arr, F_diag, rdkc)
+            mu_factor = np.zeros(K)
+            mu_factor_robust = np.zeros(K)
+            mu_asset = np.zeros(N)
+            mu_asset_dk = np.zeros(N)
+            mu_asset_robust_dk = B_t @ rdk_C[-1] @ rdk_mu[-1] if len(rdk_mu) > 0 else np.zeros(N)
 
         else:
             mu_factor = np.zeros(K)
             mu_factor_robust = np.zeros(K)
             mu_asset = np.zeros(N)
             mu_asset_dk = np.zeros(N)
+            mu_asset_robust_dk = np.zeros(N)
 
         return CovEstimate(B=B_t, F=F_use, D_diag=D_diag, mu_factor=mu_factor,
                            mu_factor_robust=mu_factor_robust,
-                           mu_asset=mu_asset, mu_asset_dk=mu_asset_dk)
+                           mu_asset=mu_asset, mu_asset_dk=mu_asset_dk,
+                           mu_asset_robust_dk=mu_asset_robust_dk)
 
     def prepare_walk_forward(self, data: dict, cfg: PipelineConfig):
         mfv = cfg.filtering.macro_factor_var
