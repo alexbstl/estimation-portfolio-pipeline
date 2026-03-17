@@ -1,0 +1,167 @@
+"""
+Pipeline configuration dataclasses.
+
+All parameters for every stage are defined here.
+Defaults match the original pipeline scripts.
+"""
+from dataclasses import dataclass, field
+from typing import Optional, Literal
+
+
+@dataclass
+class DataConfig:
+    fred_api_key: str = "d4f8174990452ad52ca6dc0d928e67c3"
+    fred_series: dict = field(default_factory=lambda: {
+        "DGS10":      "treasury_10y",
+        "DGS2":       "treasury_2y",
+        "T10YIE":     "inflation_breakeven",
+        "CPIAUCSL":   "cpi",
+        "VIXCLS":     "vix",
+        "DCOILWTICO": "wti_oil",
+        "OVXCLS":     "ovx",
+    })
+    start_date: str = "2010-01-01"
+    min_weeks: int = 156          # 3 * 52
+    max_missing: float = 0.20
+
+
+@dataclass
+class ShrinkageConfig:
+    jse_pc1: bool = True
+    shrink_all_pcs: bool = False
+    ledoit_wolf: bool = False
+    lw_alpha: Optional[float] = None
+
+    def to_dict(self) -> dict:
+        return {
+            "jse_pc1": self.jse_pc1,
+            "shrink_all_pcs": self.shrink_all_pcs,
+            "ledoit_wolf": self.ledoit_wolf,
+            "lw_alpha": self.lw_alpha,
+        }
+
+
+@dataclass
+class FactorConfig:
+    n_factors: int = 10
+    var_threshold: float = 0.80
+    selection: Literal["fixed", "variance", "both"] = "both"
+
+
+@dataclass
+class GarchConfig:
+    p: int = 1
+    q: int = 1
+    n_jobs: int = -1
+
+
+@dataclass
+class KalmanConfig:
+    q_scale: float = 1e-4
+    a_diag: float = 1.0
+    burn_in: int = 104
+
+
+@dataclass
+class MacroFactorVarConfig:
+    enabled: bool = False          # use time-varying F_t via macro regression
+    n_factors: Optional[int] = None  # how many PCs to make time-varying (None=all)
+    ridge_alpha: float = 0.0      # ridge regularization (0=OLS)
+
+
+@dataclass
+class FilterConfig:
+    garch: GarchConfig = field(default_factory=GarchConfig)
+    kalman: KalmanConfig = field(default_factory=KalmanConfig)
+    macro_factor_var_window: int = 63
+    macro_factor_var: MacroFactorVarConfig = field(default_factory=MacroFactorVarConfig)
+    covariance_method: str = "pca_kalman"  # extensible: "fama_french", "hoff_niu_em", etc.
+
+
+@dataclass
+class ReturnKalmanConfig:
+    q_scale: float = 1e-6         # process noise — how fast expected returns can change
+    a_diag: float = 0.99          # mean reversion (1.0=random walk, <1=mean-reverting)
+    burn_in: int = 52             # weeks to discard before using estimates
+
+
+@dataclass
+class LuenbergerT3Config:
+    observer_gain: float = 0.3    # Luenberger gain L (0=ignore obs, 1=full correction)
+    df: int = 3                   # degrees of freedom for Student-t draws
+    n_draws: int = 100            # Monte Carlo draws to average over
+    seed: int = 42                # reproducibility
+
+
+@dataclass
+class DualKalmanConfig:
+    """EKF with augmented state [μ_t; vec(C_t)] in factor space.
+
+    μ_t: (K,) expected factor returns, AR(1) dynamics
+    C_t: (K,K) observation matrix, random walk dynamics
+    Observation: f_t = C_t @ μ_t + ε_t
+
+    Effective asset loadings: B_effective = B_pca @ C_t
+    """
+    a_diag: float = 0.99          # mean reversion for μ
+    q_mu: float = 1e-6            # process noise for expected returns
+    q_C: float = 1e-8             # process noise for observation matrix (keep small)
+    r_scale: float = 1.0          # observation noise scaling (multiplied by F_diag)
+    burn_in: int = 52
+
+
+@dataclass
+class ConstraintsConfig:
+    long_only: bool = True
+    dollar_neutral: bool = False
+    max_position: float = 0.05
+    factor_exp_limit: float = 0.20
+    turnover_limit: float = 0.30
+
+    def to_dict(self) -> dict:
+        return {
+            "long_only": self.long_only,
+            "dollar_neutral": self.dollar_neutral,
+            "max_position": self.max_position,
+            "factor_exp_limit": self.factor_exp_limit,
+            "turnover_limit": self.turnover_limit,
+        }
+
+
+@dataclass
+class PortfolioConfig:
+    mu_source: Literal["bl", "risk_only", "kalman", "luenberger_t3", "dual_kalman"] = "bl"
+    return_kalman: ReturnKalmanConfig = field(default_factory=ReturnKalmanConfig)
+    luenberger_t3: LuenbergerT3Config = field(default_factory=LuenbergerT3Config)
+    dual_kalman: DualKalmanConfig = field(default_factory=DualKalmanConfig)
+    tau: float = 0.05
+    lambda_ra: float = 3.0        # BL implied return scaling
+    risk_aversion: Optional[float] = None  # optimizer risk aversion (defaults to lambda_ra)
+    tc_penalty: float = 0.0       # transaction cost penalty in objective (L1, 0=off)
+    benchmark: str = "equal"      # benchmark for tracking strategy: "mktcap", "equal"
+    q_track: float = 1.0
+    r_trade: float = 10.0
+    lqr_lambda: float = 0.0       # risk aversion in LQR cost (legacy)
+    strategies: list = field(default_factory=lambda: ["mktcap", "equal", "minvar"])
+    constraints: ConstraintsConfig = field(default_factory=ConstraintsConfig)
+
+
+@dataclass
+class BacktestConfig:
+    strategy: Literal["mktcap", "equal", "minvar", "tracking"] = "mktcap"
+    window_type: Literal["rolling", "expanding"] = "rolling"
+    window_weeks: int = 260
+    rebalance_freq: int = 1
+    garch_refit_freq: int = 13
+
+
+@dataclass
+class PipelineConfig:
+    data: DataConfig = field(default_factory=DataConfig)
+    shrinkage: ShrinkageConfig = field(default_factory=ShrinkageConfig)
+    factors: FactorConfig = field(default_factory=FactorConfig)
+    filtering: FilterConfig = field(default_factory=FilterConfig)
+    portfolio: PortfolioConfig = field(default_factory=PortfolioConfig)
+    backtest: BacktestConfig = field(default_factory=BacktestConfig)
+    save_plots: bool = True
+    verbose: bool = True
