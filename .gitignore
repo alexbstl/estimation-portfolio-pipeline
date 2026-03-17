@@ -34,7 +34,6 @@ experiments/
 
 # Jupyter
 .ipynb_checkpoints/
-*.ipynb
 
 # Claude Code (per-user memory/config)
 .claude/
