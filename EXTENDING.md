@@ -12,14 +12,15 @@ There are three independent extension points, each with a clear interface:
 
 ## Data flow
 
-```
+```text
 Data (prices, macro)
   └─► Factors (PCA)
-        └─► Filtering (GARCH + Kalman exposures)
+        └─► Filtering (GARCH/GJR-GARCH + Kalman exposures)
               └─► CovarianceEstimator.fit_window()
                     └─► CovEstimate(B, F, D_diag, mu_*)
                           └─► solve_optimization()  →  weights
-                                └─► backtest returns + metrics
+                                └─► [optional] LQR smoothing (smooth_oos=True)
+                                      └─► backtest returns + metrics
 ```
 
 At each rebalance step, `fit_window()` receives a training window of returns and
@@ -33,6 +34,12 @@ parametric cvxpy solver.
 
 A return estimator produces `μ ∈ ℝ^N` (expected asset returns) at each rebalance.
 Everything else — covariance, constraints, optimization — stays the same.
+
+> **Important:** Only create a new `mu_source` for a genuinely new mathematical
+> formulation (different state-space, different noise model, etc.). To test
+> hyperparameter variants of an existing estimator, use the kwargs override
+> pattern in `compare_strategies.ipynb` instead — see
+> [Comparing parameter variants](#comparing-parameter-variants) below.
 
 ### Step 1 — Add a config dataclass
 
@@ -66,14 +73,17 @@ class CovEstimate:
     F: np.ndarray
     D_diag: np.ndarray
     mu_factor: np.ndarray = None
+    mu_factor_robust: np.ndarray = None
+    mu_asset: np.ndarray = None
+    mu_asset_dk: np.ndarray = None
+    mu_asset_robust_dk: np.ndarray = None
     mu_my_estimator: np.ndarray = None   # ← add this
-    ...
 ```
 
 ### Step 3 — Implement the estimator function
 
 ```python
-# pipeline/covariance.py
+# pipeline/covariance_estimation_methods.py
 
 def run_my_estimator(factor_returns_arr, cfg) -> np.ndarray:
     """Returns (T, K) array of estimated expected factor returns.
@@ -92,7 +102,7 @@ def run_my_estimator(factor_returns_arr, cfg) -> np.ndarray:
 The output is in **factor space** `(T, K)`. It gets projected to asset space
 via `μ_asset = B_t @ μ_factor` in the backtest loop. If your estimator works
 directly in asset space `(T, N)`, store it in a separate `mu_asset_*` field
-(see how `luenberger_t3` does it) and project to asset space directly.
+(see how `luenberger` and `dual_kalman` do it) and set it directly.
 
 ### Step 4 — Wire into `FactorModelEstimator`
 
@@ -122,13 +132,15 @@ elif mu_source == "my_estimator":
     # zero out all other mu fields
     mu_factor = np.zeros(K); mu_factor_robust = np.zeros(K)
     mu_asset = np.zeros(N); mu_asset_dk = np.zeros(N)
+    mu_asset_robust_dk = np.zeros(N)
 
 return CovEstimate(..., mu_my_estimator=mu_my, ...)
 ```
 
-> **Important:** Every branch in `fit_window()` must set all `mu_*` fields
+> **Important:** Every branch in `fit_window()` must set **all** `mu_*` fields
 > (zero them out for the ones not used). If you add a new field to `CovEstimate`,
-> add it to every existing branch too.
+> add it to every existing branch too. Current fields to zero:
+> `mu_factor`, `mu_factor_robust`, `mu_asset`, `mu_asset_dk`, `mu_asset_robust_dk`.
 
 ### Step 5 — Handle it in the backtest and portfolio loops
 
@@ -299,26 +311,90 @@ if bc.strategy == "my_strategy":
 
 ---
 
+## 4. Comparing parameter variants
+
+To compare hyperparameter variants of an existing estimator (e.g., different
+`q_mu` for dual Kalman), do **not** create a new `mu_source`. Instead, use the
+kwargs override pattern in `compare_strategies.ipynb`:
+
+```python
+# compare_strategies.ipynb — STRATEGIES dict
+
+STRATEGIES = {
+    "Dual Kalman EKF":        ("dual_kalman",  0),
+    "Dual Kalman (fast q_mu)": ("dual_kalman", 0, {
+        "dual_kalman_cfg": DualKalmanConfig(a_diag=0.99, q_mu=0.01, q_C=0.01,
+                                             r_scale=1.0, burn_in=52),
+    }),
+}
+```
+
+The 3-tuple format is `(mu_source, garch_o, {kwargs})`. The kwargs dict is
+passed to `base_config()`, which accepts override parameters like
+`dual_kalman_cfg`, `garch_p`, `garch_q`.
+
+This avoids the boilerplate of a new `mu_source` (config class, CovEstimate
+field, fit/estimate/fit_window branches, dispatch in backtest+portfolio) for
+what is mathematically the same estimator with different parameters.
+
+---
+
+## 5. LQR smoothing
+
+LQR post-processing is off by default (`BacktestConfig.smooth_oos=False`).
+When enabled, it applies a discrete-time LQR controller to smooth the raw OOS
+weight sequence, penalizing trade size relative to tracking the optimizer output.
+
+To enable:
+
+```python
+backtest=BacktestConfig(
+    smooth_oos=True,           # enable LQR smoothing
+    ...
+),
+portfolio=PortfolioConfig(
+    q_track=1.0,               # tracking cost (higher = track optimizer more closely)
+    r_trade=10.0,              # trade cost (higher = smoother, more lag)
+    lqr_lambda=0.0,            # risk aversion in LQR cost (>0 adds Σ penalty)
+    ...
+),
+```
+
+When `lqr_lambda > 0`, the LQR cost includes a portfolio-variance term
+`x'(q_track·I + lqr_lambda·Σ)x`, which tilts weights away from high-variance
+positions. This is intended for regime-switching experiments where the LQR risk
+aversion is modulated by a volatility regime indicator.
+
+---
+
 ## Checklist
 
 ### New `mu_source`
+
 - [ ] Config dataclass + add to `PortfolioConfig` and `mu_source` Literal
 - [ ] New field in `CovEstimate`
-- [ ] Estimator function
+- [ ] Estimator function (in `covariance_estimation_methods.py`)
 - [ ] `FactorModelEstimator.fit()` — pre-compute in-sample
 - [ ] `FactorModelEstimator.estimate()` — return field
 - [ ] `FactorModelEstimator.fit_window()` — add branch, zero other fields in all branches
 - [ ] `backtest.py` dispatch
 - [ ] `portfolio.py` dispatch
 - [ ] Export from `pipeline/__init__.py`
-- [ ] Run script
+- [ ] Run script or entry in `compare_strategies.ipynb` STRATEGIES dict
 
 ### New `CovarianceEstimator`
+
 - [ ] Implement `CovarianceEstimator` ABC (all four methods)
-- [ ] Register in `build_estimator`
+- [ ] Register with `@register_estimator("my_method")`
 - [ ] Use via `FilterConfig(covariance_method="my_method")`
 
 ### New `strategy`
+
 - [ ] Add to `BacktestConfig.strategy` Literal
 - [ ] Add to `get_equilibrium_weights` in `portfolio.py`
 - [ ] If needed: handle in backtest loop directly
+
+### Parameter variant (no new `mu_source`)
+
+- [ ] Add 3-tuple entry to `STRATEGIES` in `compare_strategies.ipynb`
+- [ ] Add `base_config` kwarg if needed (e.g., `dual_kalman_cfg`)

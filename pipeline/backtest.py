@@ -99,7 +99,7 @@ def run_walk_forward(cfg: PipelineConfig, data: dict, output_dir: Path):
 
         # Expected returns
         Sigma_t = factor_model_cov(est.B, est.F, est.D_diag)
-        if pc.lqr_lambda > 0:
+        if bc.smooth_oos and pc.lqr_lambda > 0:
             sigma_accum.append(Sigma_t)
         prices_to_date = prices[universe].loc[:date]
         if pc.mu_source == "risk_only":
@@ -108,7 +108,7 @@ def run_walk_forward(cfg: PipelineConfig, data: dict, output_dir: Path):
             mu = est.B @ est.mu_factor
         elif pc.mu_source == "robust_kalman" and est.mu_factor_robust is not None:
             mu = est.B @ est.mu_factor_robust
-        elif pc.mu_source == "luenberger_t3" and est.mu_asset is not None:
+        elif pc.mu_source == "luenberger" and est.mu_asset is not None:
             mu = est.mu_asset
         elif pc.mu_source == "dual_kalman" and est.mu_asset_dk is not None:
             mu = est.mu_asset_dk
@@ -128,21 +128,6 @@ def run_walk_forward(cfg: PipelineConfig, data: dict, output_dir: Path):
 
     oos_weights.to_parquet(bt_dir / "oos_weights.parquet")
 
-    # LQR smoothing (post-processing — smooths the raw weight sequence)
-    Sigma_avg = np.mean(sigma_accum, axis=0) if sigma_accum else None
-    if verbose:
-        print("Applying LQR smoothing to OOS weights...")
-        if pc.lqr_lambda > 0 and Sigma_avg is not None:
-            print(f"  LQR risk aversion: λ={pc.lqr_lambda}, "
-                  f"Σ_avg trace={np.trace(Sigma_avg):.6f}")
-    smoothed_weights_arr, _ = run_lqr(
-        oos_weights.values.astype(float), N,
-        q_track=pc.q_track, r_trade=pc.r_trade,
-        lqr_lambda=pc.lqr_lambda, Sigma=Sigma_avg,
-    )
-    oos_weights_smoothed = pd.DataFrame(smoothed_weights_arr, index=rebalance_dates, columns=universe)
-    oos_weights_smoothed.to_parquet(bt_dir / "oos_weights_smoothed.parquet")
-
     # OOS returns
     def _backtest_returns(weights_df, returns_df):
         common_dates = weights_df.index.intersection(returns_df.index)
@@ -152,14 +137,29 @@ def run_walk_forward(cfg: PipelineConfig, data: dict, output_dir: Path):
 
     strategy_col = f"{pc.mu_source}_{bc.strategy.title()}_OOS"
     ret_raw = _backtest_returns(oos_weights, weekly_ret)
-    ret_smoothed = _backtest_returns(oos_weights_smoothed, weekly_ret)
     ew_bench = weekly_ret.loc[ret_raw.index].mean(axis=1)
 
-    results = pd.DataFrame({
-        strategy_col:   ret_raw,
-        "Smoothed_OOS": ret_smoothed,
-        "EW_Bench":     ew_bench,
-    }).dropna()
+    results_dict = {strategy_col: ret_raw, "EW_Bench": ew_bench}
+
+    # LQR smoothing (optional post-processing — smooths the raw weight sequence)
+    oos_weights_smoothed = None
+    if bc.smooth_oos:
+        Sigma_avg = np.mean(sigma_accum, axis=0) if sigma_accum else None
+        if verbose:
+            print("Applying LQR smoothing to OOS weights...")
+            if pc.lqr_lambda > 0 and Sigma_avg is not None:
+                print(f"  LQR risk aversion: λ={pc.lqr_lambda}, "
+                      f"Σ_avg trace={np.trace(Sigma_avg):.6f}")
+        smoothed_weights_arr, _ = run_lqr(
+            oos_weights.values.astype(float), N,
+            q_track=pc.q_track, r_trade=pc.r_trade,
+            lqr_lambda=pc.lqr_lambda, Sigma=Sigma_avg,
+        )
+        oos_weights_smoothed = pd.DataFrame(smoothed_weights_arr, index=rebalance_dates, columns=universe)
+        oos_weights_smoothed.to_parquet(bt_dir / "oos_weights_smoothed.parquet")
+        results_dict["Smoothed_OOS"] = _backtest_returns(oos_weights_smoothed, weekly_ret)
+
+    results = pd.DataFrame(results_dict).dropna()
     results.to_parquet(bt_dir / "oos_returns.parquet")
 
     metrics = results.apply(performance_metrics)
@@ -229,7 +229,10 @@ def _plot_backtest(results, oos_weights, oos_weights_smoothed, strategy_col, bt_
 
     # Turnover
     fig, ax = plt.subplots(figsize=(14, 4))
-    for label, w_df in [(strategy_col, oos_weights), ("Smoothed_OOS", oos_weights_smoothed)]:
+    turnover_pairs = [(strategy_col, oos_weights)]
+    if oos_weights_smoothed is not None:
+        turnover_pairs.append(("Smoothed_OOS", oos_weights_smoothed))
+    for label, w_df in turnover_pairs:
         turnover = w_df.diff().abs().sum(axis=1)
         ax.plot(turnover.index, turnover.values, label=label, linewidth=0.8, alpha=0.8)
     ax.set_title("Weekly Turnover (OOS)")

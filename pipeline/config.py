@@ -95,7 +95,7 @@ class RobustKalmanConfig:
 
 
 @dataclass
-class LuenbergerT3Config:
+class LuenbergerConfig:
     observer_gain: float = 0.3    # Luenberger gain L_scalar (0=ignore obs, 1=full correction)
     a_diag: float = 1.0           # state dynamics: 1.0=random walk, <1=mean-reverting
 
@@ -154,10 +154,10 @@ class ConstraintsConfig:
 
 @dataclass
 class PortfolioConfig:
-    mu_source: Literal["bl", "risk_only", "factor_kalman", "robust_kalman", "luenberger_t3", "dual_kalman", "robust_dual_kalman"] = "bl"
+    mu_source: Literal["bl", "risk_only", "factor_kalman", "robust_kalman", "luenberger", "dual_kalman", "robust_dual_kalman"] = "bl"
     return_kalman: ReturnKalmanConfig = field(default_factory=ReturnKalmanConfig)
     robust_kalman: RobustKalmanConfig = field(default_factory=RobustKalmanConfig)
-    luenberger_t3: LuenbergerT3Config = field(default_factory=LuenbergerT3Config)
+    luenberger: LuenbergerConfig = field(default_factory=LuenbergerConfig)
     dual_kalman: DualKalmanConfig = field(default_factory=DualKalmanConfig)
     robust_dual_kalman: RobustDualKalmanConfig = field(default_factory=RobustDualKalmanConfig)
     tau: float = 0.05
@@ -167,7 +167,7 @@ class PortfolioConfig:
     benchmark: str = "equal"      # benchmark for tracking strategy: "mktcap", "equal"
     q_track: float = 1.0
     r_trade: float = 10.0
-    lqr_lambda: float = 0.0       # risk aversion in LQR cost (legacy)
+    lqr_lambda: float = 0.0       # risk aversion in LQR cost
     strategies: list = field(default_factory=lambda: ["mktcap", "equal", "minvar"])
     constraints: ConstraintsConfig = field(default_factory=ConstraintsConfig)
 
@@ -181,6 +181,7 @@ class BacktestConfig:
     window_weeks: int = 260
     rebalance_freq: int = 1
     garch_refit_freq: int = 13
+    smooth_oos: bool = False       # apply LQR smoothing to OOS weights
 
 
 @dataclass
