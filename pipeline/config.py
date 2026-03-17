@@ -148,7 +148,9 @@ class PortfolioConfig:
 
 @dataclass
 class BacktestConfig:
-    strategy: Literal["mktcap", "equal", "minvar", "tracking"] = "mktcap"
+    strategy: Literal["mktcap", "equal", "minvar", "meanvar", "tracking"] = "mktcap"
+    # "minvar"  — true minimum variance: use with mu_source="risk_only" (mu=0, pure variance min)
+    # "meanvar" — mean-variance (RA>0): uses minvar weights as BL equilibrium reference
     window_type: Literal["rolling", "expanding"] = "rolling"
     window_weeks: int = 260
     rebalance_freq: int = 1
