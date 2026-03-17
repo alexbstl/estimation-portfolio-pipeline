@@ -21,8 +21,7 @@ def run_walk_forward(cfg: PipelineConfig, data: dict, output_dir: Path):
     """
     Run walk-forward OOS backtest.
 
-    Returns dict with keys: oos_weights, oos_weights_lqr, oos_returns,
-                            results, metrics
+    Returns dict with keys: oos_weights, oos_weights_smoothed, oos_returns, metrics
     """
     bt_dir = output_dir / "backtest"
     bt_dir.mkdir(parents=True, exist_ok=True)
@@ -49,7 +48,7 @@ def run_walk_forward(cfg: PipelineConfig, data: dict, output_dir: Path):
 
     if verbose:
         print(f"Walk-forward backtest:")
-        print(f"  Strategy:       {bc.strategy}")
+        print(f"  Strategy:       {bc.strategy}  (mu_source={pc.mu_source})")
         print(f"  Window:         {bc.window_type}, {bc.window_weeks}w")
         print(f"  Rebalance freq: every {bc.rebalance_freq} week(s)")
         print(f"  Rebalance dates: {len(rebalance_dates)} "
@@ -98,7 +97,7 @@ def run_walk_forward(cfg: PipelineConfig, data: dict, output_dir: Path):
         # Estimate covariance components
         est = estimator.fit_window(train_weekly, train_daily, date, step)
 
-        # Covariance and BL
+        # Expected returns
         Sigma_t = factor_model_cov(est.B, est.F, est.D_diag)
         if pc.lqr_lambda > 0:
             sigma_accum.append(Sigma_t)
@@ -125,20 +124,20 @@ def run_walk_forward(cfg: PipelineConfig, data: dict, output_dir: Path):
 
     oos_weights.to_parquet(bt_dir / "oos_weights.parquet")
 
-    # LQR
+    # LQR smoothing (post-processing — smooths the raw weight sequence)
     Sigma_avg = np.mean(sigma_accum, axis=0) if sigma_accum else None
     if verbose:
-        print("Running LQR on OOS targets...")
+        print("Applying LQR smoothing to OOS weights...")
         if pc.lqr_lambda > 0 and Sigma_avg is not None:
             print(f"  LQR risk aversion: λ={pc.lqr_lambda}, "
                   f"Σ_avg trace={np.trace(Sigma_avg):.6f}")
-    lqr_weights, K_lqr = run_lqr(
+    smoothed_weights_arr, _ = run_lqr(
         oos_weights.values.astype(float), N,
         q_track=pc.q_track, r_trade=pc.r_trade,
         lqr_lambda=pc.lqr_lambda, Sigma=Sigma_avg,
     )
-    oos_weights_lqr = pd.DataFrame(lqr_weights, index=rebalance_dates, columns=universe)
-    oos_weights_lqr.to_parquet(bt_dir / "oos_weights_lqr.parquet")
+    oos_weights_smoothed = pd.DataFrame(smoothed_weights_arr, index=rebalance_dates, columns=universe)
+    oos_weights_smoothed.to_parquet(bt_dir / "oos_weights_smoothed.parquet")
 
     # OOS returns
     def _backtest_returns(weights_df, returns_df):
@@ -147,14 +146,15 @@ def run_walk_forward(cfg: PipelineConfig, data: dict, output_dir: Path):
         r = returns_df.loc[common_dates]
         return (w.shift(1) * r).sum(axis=1).dropna()
 
-    ret_static = _backtest_returns(oos_weights, weekly_ret)
-    ret_lqr = _backtest_returns(oos_weights_lqr, weekly_ret)
-    ew_bench = weekly_ret.loc[ret_static.index].mean(axis=1)
+    strategy_col = f"{pc.mu_source}_{bc.strategy.title()}_OOS"
+    ret_raw = _backtest_returns(oos_weights, weekly_ret)
+    ret_smoothed = _backtest_returns(oos_weights_smoothed, weekly_ret)
+    ew_bench = weekly_ret.loc[ret_raw.index].mean(axis=1)
 
     results = pd.DataFrame({
-        f"BL_{bc.strategy.title()}_OOS": ret_static,
-        "LQR_OOS": ret_lqr,
-        "EW_Bench": ew_bench,
+        strategy_col:   ret_raw,
+        "Smoothed_OOS": ret_smoothed,
+        "EW_Bench":     ew_bench,
     }).dropna()
     results.to_parquet(bt_dir / "oos_returns.parquet")
 
@@ -167,17 +167,18 @@ def run_walk_forward(cfg: PipelineConfig, data: dict, output_dir: Path):
 
     # Plots
     if cfg.save_plots:
-        _plot_backtest(results, oos_weights, oos_weights_lqr, bc, bt_dir)
+        _plot_backtest(results, oos_weights, oos_weights_smoothed, strategy_col, bt_dir)
 
     return {
-        "oos_weights": oos_weights,
-        "oos_weights_lqr": oos_weights_lqr,
-        "oos_returns": results,
-        "metrics": metrics,
+        "oos_weights":          oos_weights,
+        "oos_weights_smoothed": oos_weights_smoothed,
+        "oos_returns":          results,
+        "metrics":              metrics,
     }
 
 
-def _plot_backtest(results, oos_weights, oos_weights_lqr, bc, bt_dir):
+def _plot_backtest(results, oos_weights, oos_weights_smoothed, strategy_col, bt_dir):
+    bc_window = results.index  # used only for title context
     # Cumulative returns
     fig, ax = plt.subplots(figsize=(14, 6))
     cum = (1 + results).cumprod()
@@ -185,7 +186,7 @@ def _plot_backtest(results, oos_weights, oos_weights_lqr, bc, bt_dir):
         lw = 2.5 if col == "EW_Bench" else 1.5
         ls = "--" if col == "EW_Bench" else "-"
         ax.plot(cum.index, cum[col], label=col, linewidth=lw, linestyle=ls)
-    ax.set_title(f"OOS Cumulative Returns ({bc.window_type}, {bc.window_weeks}w)")
+    ax.set_title("OOS Cumulative Returns")
     ax.set_ylabel("Cumulative Return")
     ax.legend()
     ax.grid(True, alpha=0.3)
@@ -224,8 +225,7 @@ def _plot_backtest(results, oos_weights, oos_weights_lqr, bc, bt_dir):
 
     # Turnover
     fig, ax = plt.subplots(figsize=(14, 4))
-    strategy_label = f"BL_{bc.strategy.title()}_OOS"
-    for label, w_df in [(strategy_label, oos_weights), ("LQR_OOS", oos_weights_lqr)]:
+    for label, w_df in [(strategy_col, oos_weights), ("Smoothed_OOS", oos_weights_smoothed)]:
         turnover = w_df.diff().abs().sum(axis=1)
         ax.plot(turnover.index, turnover.values, label=label, linewidth=0.8, alpha=0.8)
     ax.set_title("Weekly Turnover (OOS)")
