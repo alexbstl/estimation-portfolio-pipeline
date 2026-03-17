@@ -283,7 +283,7 @@ def run_robust_dual_kalman(factor_returns_arr, F_diag, cfg):
     return _robust_dual_kalman_core(arr, a, Q, R, float(cfg.df))
 
 
-def run_luenberger_t3(returns_arr, B_arr, cfg):
+def run_luenberger(returns_arr, B_arr, cfg):
     """Luenberger observer for expected factor returns, projecting to asset space.
 
     The factor model gives us the output equation:
@@ -418,8 +418,8 @@ class FactorModelEstimator(CovarianceEstimator):
         rkc_robust = cfg.portfolio.robust_kalman
         self._mu_factor_robust_all = run_robust_kalman(factor_arr, F_diag, rkc_robust)
 
-        lt3_cfg = cfg.portfolio.luenberger_t3
-        self._mu_asset_all = run_luenberger_t3(weekly_arr, self._exposures, lt3_cfg)
+        lt3_cfg = cfg.portfolio.luenberger
+        self._mu_asset_all = run_luenberger(weekly_arr, self._exposures, lt3_cfg)
 
         dkc = cfg.portfolio.dual_kalman
         dk_mu, dk_C = run_dual_kalman(factor_arr, F_diag, dkc)
@@ -564,10 +564,10 @@ class FactorModelEstimator(CovarianceEstimator):
             mu_asset_dk = np.zeros(N)
             mu_asset_robust_dk = np.zeros(N)
 
-        elif mu_source == "luenberger_t3":
-            lt3_cfg = cfg.portfolio.luenberger_t3
+        elif mu_source == "luenberger":
+            lt3_cfg = cfg.portfolio.luenberger
             returns_arr = train_weekly.values
-            mu_asset_all = run_luenberger_t3(returns_arr, exposures, lt3_cfg)
+            mu_asset_all = run_luenberger(returns_arr, exposures, lt3_cfg)
             mu_factor = np.zeros(K)
             mu_factor_robust = np.zeros(K)
             mu_asset = mu_asset_all[-1] if len(mu_asset_all) > 0 else np.zeros(N)

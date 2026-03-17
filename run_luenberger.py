@@ -1,9 +1,9 @@
 """
-Long-only minimum variance v7 — Luenberger observer + Student-t(3) returns.
+Long-only minimum variance v7 — Luenberger observer returns.
 
 Changes from v6:
-  - mu_source="luenberger_t3": deterministic Luenberger observer on per-asset
-    returns, with Monte Carlo t(3) draws scaled to GARCH variance.
+  - mu_source="luenberger": deterministic Luenberger observer on per-asset
+    returns via fixed-gain state-space update in factor space.
   - Intentionally "dumb" return estimator for comparison.
 """
 import sys
@@ -15,7 +15,7 @@ from pipeline import (
     PipelineConfig, DataConfig, FactorConfig, FilterConfig,
     GarchConfig, KalmanConfig, PortfolioConfig, ConstraintsConfig,
     ShrinkageConfig, BacktestConfig, MacroFactorVarConfig,
-    LuenbergerT3Config,
+    LuenbergerConfig,
     run_pipeline,
 )
 
@@ -45,8 +45,8 @@ config = PipelineConfig(
         ),
     ),
     portfolio=PortfolioConfig(
-        mu_source="luenberger_t3",
-        luenberger_t3=LuenbergerT3Config(
+        mu_source="luenberger",
+        luenberger=LuenbergerConfig(
             observer_gain=0.3,    # L_scalar: 30% correction toward observed innovation
             a_diag=1.0,           # random walk dynamics in factor space
         ),
@@ -79,9 +79,9 @@ result = run_pipeline(
 )
 
 if "portfolio" in result:
-    print("\n── In-Sample Metrics (mu_source=luenberger_t3) ──")
+    print("\n── In-Sample Metrics (mu_source=luenberger) ──")
     print(result["portfolio"]["metrics"].T.to_string())
 
 if "backtest" in result:
-    print("\n── Out-of-Sample Metrics (mu_source=luenberger_t3) ──")
+    print("\n── Out-of-Sample Metrics (mu_source=luenberger) ──")
     print(result["backtest"]["metrics"].T.to_string())

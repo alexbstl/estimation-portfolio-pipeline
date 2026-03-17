@@ -20,7 +20,7 @@ def _print(msg):
 from .config import (
     PipelineConfig, DataConfig, ShrinkageConfig, FactorConfig,
     GarchConfig, KalmanConfig, FilterConfig, ConstraintsConfig,
-    MacroFactorVarConfig, ReturnKalmanConfig, RobustKalmanConfig, LuenbergerT3Config,
+    MacroFactorVarConfig, ReturnKalmanConfig, RobustKalmanConfig, LuenbergerConfig,
     DualKalmanConfig, RobustDualKalmanConfig, PortfolioConfig, BacktestConfig,
 )
 from .data import collect_data, load_data
@@ -33,7 +33,7 @@ from .backtest import run_walk_forward
 __all__ = [
     "PipelineConfig", "DataConfig", "ShrinkageConfig", "FactorConfig",
     "GarchConfig", "KalmanConfig", "FilterConfig", "ConstraintsConfig",
-    "MacroFactorVarConfig", "ReturnKalmanConfig", "RobustKalmanConfig", "LuenbergerT3Config",
+    "MacroFactorVarConfig", "ReturnKalmanConfig", "RobustKalmanConfig", "LuenbergerConfig",
     "DualKalmanConfig", "RobustDualKalmanConfig", "PortfolioConfig", "BacktestConfig",
     "CovarianceEstimator", "CovEstimate", "register_estimator", "build_estimator",
     "run_pipeline", "run_backtest",
@@ -46,8 +46,22 @@ def _save_config(cfg: PipelineConfig, output_dir: Path):
         json.dump(asdict(cfg), f, indent=2)
 
 
+def _data_is_stale(output_dir: Path, max_age_days: int = 7) -> bool:
+    """Check if cached data files are older than max_age_days."""
+    import time
+    data_dir = output_dir / "data"
+    required = ["prices.parquet", "returns_weekly.parquet",
+                "returns_daily.parquet", "macro.parquet"]
+    paths = [data_dir / f for f in required]
+    if not all(p.exists() for p in paths):
+        return True
+    oldest = min(p.stat().st_mtime for p in paths)
+    return (time.time() - oldest) / 86400 > max_age_days
+
+
 def run_pipeline(cfg: PipelineConfig, output_dir: str = "./pipeline_output",
-                 steps: list = None, skip_data_collection: bool = False):
+                 steps: list = None, skip_data_collection: bool = False,
+                 max_data_age_days: int = 7):
     """
     Run full or partial pipeline.
 
@@ -60,6 +74,8 @@ def run_pipeline(cfg: PipelineConfig, output_dir: str = "./pipeline_output",
     skip_data_collection : bool — if True, load existing data from output_dir/data/
                            instead of downloading fresh. Useful for re-running
                            downstream stages without re-downloading.
+    max_data_age_days : int — if skip_data_collection and cached data is older than
+                        this many days, re-download anyway. Set to 0 to disable.
 
     Returns
     -------
@@ -77,7 +93,11 @@ def run_pipeline(cfg: PipelineConfig, output_dir: str = "./pipeline_output",
 
     # --- Data ---
     if "data" in steps:
-        if skip_data_collection:
+        if skip_data_collection and max_data_age_days > 0 and _data_is_stale(output_dir, max_data_age_days):
+            if cfg.verbose:
+                _print(f"[1/5] Cached data is stale (>{max_data_age_days}d) — re-downloading...")
+            data = collect_data(cfg.data, output_dir, verbose=cfg.verbose)
+        elif skip_data_collection:
             if cfg.verbose:
                 _print("[1/5] Loading existing data...")
             data = load_data(output_dir, cfg.data)

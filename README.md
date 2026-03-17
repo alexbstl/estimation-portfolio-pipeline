@@ -1,6 +1,6 @@
 # Factor Model Portfolio Pipeline
 
-A quantitative portfolio construction pipeline for S&P 500 equities. Implements PCA-based factor models with Kalman-filtered time-varying exposures, GARCH volatility, pluggable return estimation (Black-Litterman, Kalman, dual EKF), constrained mean-variance optimization with transaction cost penalties, and a walk-forward out-of-sample backtest engine.
+A quantitative portfolio construction pipeline for S&P 500 equities. Implements PCA-based factor models with Kalman-filtered time-varying exposures, GARCH/GJR-GARCH volatility, pluggable return estimation (Black-Litterman, Kalman, dual EKF, Luenberger, robust dual EKF), constrained mean-variance optimization with transaction cost penalties, and a walk-forward out-of-sample backtest engine.
 
 ---
 
@@ -9,14 +9,17 @@ A quantitative portfolio construction pipeline for S&P 500 equities. Implements 
 ```bash
 conda activate factor_model_geometry
 
-# First run — downloads data
+# First run — downloads data (~5-10 min)
 python run_bl_minvar.py
 
-# Subsequent runs — reuse cached data
+# Subsequent runs — reuse cached data (auto re-downloads if >7 days old)
 python run_dual_kalman.py
+
+# Compare all strategies in one notebook
+jupyter notebook compare_strategies.ipynb
 ```
 
-All outputs (data, factors, filtered states, weights, plots) are saved to `./output/`. See [Run Scripts](#run-scripts) for experiment configurations.
+All outputs (data, factors, filtered states, weights, plots) are saved to `./output/`. See [Run Scripts](#run-scripts) for experiment configurations and `compare_strategies.ipynb` for side-by-side OOS comparison.
 
 ---
 
@@ -44,9 +47,9 @@ conda activate factor_model_geometry
 ```
 Data Collection --> Factor Construction --> Filtering --> Portfolio --> Backtest
      |                     |                    |             |            |
-  yfinance            PCA + Sector         GARCH(1,1)    mu_source     Walk-Forward
+  yfinance            PCA + Sector       GARCH/GJR-GARCH  mu_source     Walk-Forward
   FRED macro          JSE shrinkage       Kalman filter   cvxpy opt    Re-estimation
-                                          Macro F_t var   LQR (opt)    OOS metrics
+                                          Macro F_t var   tc_penalty   OOS metrics
 ```
 
 ### Pipeline API
@@ -61,6 +64,8 @@ result = run_pipeline(config, output_dir="./output", skip_data_collection=True)
 result["portfolio"]["metrics"]   # in-sample performance
 result["backtest"]["metrics"]    # OOS walk-forward performance
 ```
+
+Data staleness check: when `skip_data_collection=True`, cached data older than `max_data_age_days` (default 7) is automatically re-downloaded.
 
 ---
 
@@ -83,7 +88,7 @@ result["backtest"]["metrics"]    # OOS walk-forward performance
 
 ### 3. Filtering (`pipeline/filtering.py`)
 
-- **GARCH(1,1)**: per-asset conditional variance via `arch` library, parallel fitting with joblib
+- **GARCH / GJR-GARCH**: per-asset conditional variance via `arch` library, parallel fitting with joblib. `GarchConfig(o=0)` = standard GARCH(1,1); `o=1` = GJR-GARCH(1,1,1) with leverage term `gamma * eps^2 * I[eps<0]`; `o=2` = GJR with two asymmetric lags.
 - **Kalman filter**: time-varying factor exposures per asset, numba JIT-compiled (`@njit`) for ~100x speedup
 - **Macro-conditioned factor variance**: linear regression of rolling PC variances on macro diffs, producing time-varying F_t (not Hoff-Niu EM — see notes)
 
@@ -99,15 +104,17 @@ Sigma_t = B_t F_t B_t' + diag(D_diag)
 
 The estimator also produces optional return estimates for each `mu_source`:
 - `mu_factor`: Kalman-filtered expected factor returns
-- `mu_asset`: Luenberger observer + t_3 draws
+- `mu_factor_robust`: Robust Student-t Kalman expected factor returns
+- `mu_asset`: Luenberger observer (fixed-gain state-space update)
 - `mu_asset_dk`: Dual Kalman EKF (augmented state)
+- `mu_asset_robust_dk`: Robust dual Kalman EKF (Student-t VB gain scaling)
 
 ### 5. Portfolio Construction (`pipeline/portfolio.py`)
 
 - **Return estimation** (`mu_source`): pluggable expected return signal (see [Return Estimation](#return-estimation))
 - **Optimization**: constrained mean-variance via parametric cvxpy (CLARABEL solver)
 - **Transaction cost penalty**: optional L1 penalty `tc_penalty * ||w - w_prev||_1` in the objective
-- **LQR rebalancing**: legacy dynamic trade smoothing via discrete algebraic Riccati equation (DARE)
+- **LQR smoothing** (optional): dynamic trade smoothing via discrete algebraic Riccati equation (DARE). Off by default (`smooth_oos=False`); enable for regime-switching experiments where `lqr_lambda > 0` adds a risk-aversion term.
 - **Risk metrics**: Sharpe, max drawdown, historical VaR/ES, Cornish-Fisher VaR/ES
 
 ### 6. Walk-Forward Backtest (`pipeline/backtest.py`)
@@ -117,9 +124,9 @@ At each rebalance date, the backtest re-estimates everything from scratch on the
 2. GARCH refit (periodic, every `garch_refit_freq` steps)
 3. Kalman filter on training window
 4. Factor model covariance reconstruction
-5. Return estimation (BL / Kalman / dual Kalman / Luenberger)
+5. Return estimation (BL / Kalman / dual Kalman / Luenberger / robust variants)
 6. Constrained optimization with optional transaction cost penalty
-7. LQR smoothing on the full OOS weight sequence (optional)
+7. LQR smoothing on the full OOS weight sequence (optional, off by default)
 
 ---
 
@@ -132,8 +139,10 @@ The `mu_source` parameter controls how expected returns are computed:
 | `"bl"` | Black-Litterman | Implied equilibrium returns: `mu = lambda_ra * Sigma @ w_eq`. For minvar equilibrium, this is degenerate (constant across assets). |
 | `"risk_only"` | Zero returns | `mu = 0`. Pure risk minimization — the optimizer only minimizes portfolio variance. |
 | `"factor_kalman"` | Factor return Kalman | State-space model: latent expected factor returns evolve as AR(1), observed factor returns are noisy. `mu = B_t @ mu_factor_t`. |
-| `"luenberger_t3"` | Luenberger observer | Deterministic observer (EMA) on per-asset returns + Student-t(3) Monte Carlo draws with GARCH variance. Effectively a momentum signal. |
+| `"robust_kalman"` | Robust Student-t Kalman | Same state-space model as factor_kalman, but the Kalman gain is scaled by `nu_t = (df+K)/(df+z^2)` to downweight outlier observations. |
+| `"luenberger"` | Luenberger observer | Fixed-gain state-space observer on factor returns projected to asset space. Effectively a momentum signal (L=0.3, a=1.0 random walk). |
 | `"dual_kalman"` | Dual EKF | Augmented state `[mu_t; vec(C_t)]` jointly estimates expected factor returns AND the observation matrix via Extended Kalman Filter. `mu = B_t @ C_t @ mu_t`. |
+| `"robust_dual_kalman"` | Robust Dual EKF | Dual EKF with Student-t VB gain scaling. Combines Riccati uncertainty tracking with outlier-robust measurement updates. |
 
 ### Dual Kalman (EKF) Details
 
@@ -153,6 +162,17 @@ Key parameters:
 - `r_scale`: observation noise scaling (multiplied by factor variance)
 
 The observation matrix C starts at identity and evolves to capture rotation/scaling in how latent expected returns map to realized factor returns. Asset-level expected returns are `B_pca @ C_t @ mu_t`.
+
+### Robust Dual Kalman
+
+Same augmented state as dual EKF, but the innovation covariance is inflated by `1/nu_t` before computing the gain:
+
+```
+nu_t = (df + K) / (df + z_t^2)     z_t^2 = y' S^{-1} y  (Mahalanobis^2)
+S_robust = H P_pred H' + R / nu_t
+```
+
+When the innovation is large (outlier week), `nu_t -> 0` and the gain shrinks — the state estimate ignores observations that look like outliers. "Doubly adaptive": Riccati uncertainty + outlier robustness.
 
 ---
 
@@ -199,7 +219,10 @@ PipelineConfig(
         ledoit_wolf=False,
     ),
     filtering=FilterConfig(
-        garch=GarchConfig(p=1, q=1, n_jobs=-1),
+        garch=GarchConfig(
+            p=1, o=0, q=1,        # o=0: GARCH(1,1); o=1: GJR-GARCH(1,1,1)
+            n_jobs=-1,
+        ),
         kalman=KalmanConfig(q_scale=1e-4, a_diag=1.0, burn_in=104),
         macro_factor_var=MacroFactorVarConfig(
             enabled=False,         # time-varying F_t via macro regression
@@ -209,11 +232,18 @@ PipelineConfig(
         covariance_method="pca_kalman",
     ),
     portfolio=PortfolioConfig(
-        mu_source="bl",            # "bl", "risk_only", "factor_kalman", "luenberger_t3", "dual_kalman"
+        mu_source="bl",            # "bl", "risk_only", "factor_kalman", "robust_kalman",
+                                   # "luenberger", "dual_kalman", "robust_dual_kalman"
         return_kalman=ReturnKalmanConfig(
             q_scale=1e-6,          # process noise
             a_diag=0.99,           # mean reversion
             burn_in=52,
+        ),
+        robust_kalman=RobustKalmanConfig(
+            q_scale=1e-6,
+            a_diag=0.99,
+            burn_in=52,
+            df=3,                  # Student-t degrees of freedom
         ),
         dual_kalman=DualKalmanConfig(
             a_diag=0.99,
@@ -222,11 +252,17 @@ PipelineConfig(
             r_scale=1.0,
             burn_in=52,
         ),
-        luenberger_t3=LuenbergerT3Config(
+        robust_dual_kalman=RobustDualKalmanConfig(
+            a_diag=0.99,
+            q_mu=1e-6,
+            q_C=1e-8,
+            r_scale=1.0,
+            burn_in=52,
+            df=3.0,                # Student-t degrees of freedom
+        ),
+        luenberger=LuenbergerConfig(
             observer_gain=0.3,
-            df=3,
-            n_draws=100,
-            seed=42,
+            a_diag=1.0,
         ),
         tau=0.05,                  # BL prior uncertainty
         lambda_ra=3.0,             # BL implied return scaling
@@ -235,7 +271,7 @@ PipelineConfig(
         benchmark="equal",         # tracking benchmark: "mktcap", "equal"
         q_track=1.0,               # LQR tracking penalty
         r_trade=10.0,              # LQR trade cost
-        lqr_lambda=0.0,            # LQR risk penalty (legacy)
+        lqr_lambda=0.0,            # LQR risk aversion (used when smooth_oos=True)
         strategies=["mktcap", "equal", "minvar"],
         constraints=ConstraintsConfig(
             long_only=True,
@@ -246,11 +282,12 @@ PipelineConfig(
         ),
     ),
     backtest=BacktestConfig(
-        strategy="mktcap",         # "mktcap", "equal", "minvar", "tracking"
+        strategy="mktcap",         # "mktcap", "equal", "minvar", "meanvar", "tracking"
         window_type="rolling",     # "rolling" or "expanding"
         window_weeks=260,
         rebalance_freq=1,
         garch_refit_freq=13,
+        smooth_oos=False,          # LQR smoothing on OOS weights (off by default)
     ),
     save_plots=True,
     verbose=True,
@@ -261,17 +298,21 @@ PipelineConfig(
 
 ## OOS Performance Comparison
 
-Walk-forward backtest, 2017-01-06 to 2026-03-13, minvar long-only, weekly rebalance, rolling 260-week window.
+Walk-forward backtest, mean-variance (RA=3.0), long-only, weekly rebalance, rolling 260-week window.
 
-| mu_source | Sharpe | Ann. Return | Ann. Vol | Max DD | CF VaR (5%) | CF ES (5%) |
-|-----------|--------|-------------|----------|--------|-------------|------------|
-| `bl` / `risk_only` (minvar) | 0.959 | ~15% | ~16% | -30% | — | — |
-| `factor_kalman` | 0.928 | 15.10% | 16.28% | -30.58% | -3.91% | -6.92% |
-| `dual_kalman` (q_C=0.01) | **1.024** | **17.16%** | 16.75% | **-24.68%** | -3.82% | **-6.25%** |
-| `luenberger_t3` | 0.887 | 18.10% | 20.42% | -31.48% | — | — |
-| EW Benchmark | 0.894 | 16.62% | 18.59% | -36.01% | -3.63% | -8.95% |
+| Strategy | Sharpe | Ann. Return | Ann. Vol | Max DD |
+|----------|--------|-------------|----------|--------|
+| BL (baseline) | 0.96 | 14.39% | 15.00% | ~-30% |
+| BL GJR-GARCH | 0.96 | 14.43% | ~15% | ~-30% |
+| Min-Var (mu=0) | 0.96 | ~15% | ~16% | ~-30% |
+| Luenberger | 1.01 | **18.74%** | 18.50% | -32.04% |
+| Dual Kalman EKF | **1.03** | 17.11% | 16.62% | **-25.36%** |
+| Factor Kalman | 0.94 | ~15% | ~16% | ~-30% |
+| EW Benchmark | 0.89 | ~16% | ~19% | -36% |
 
-The dual Kalman with `q_C=0.01` achieves the best risk-adjusted performance by jointly tracking expected factor returns and factor rotation dynamics.
+Best risk-adjusted: Dual Kalman EKF (Sharpe 1.03, lowest max DD). Best raw return: Luenberger (18.74%, effectively a momentum signal).
+
+Use `compare_strategies.ipynb` to run all strategies head-to-head with GJR-GARCH variants.
 
 ### Caveats
 
@@ -304,6 +345,14 @@ Following Goldberg-Kercheval (2023), the leading eigenvector is shrunk toward un
 h_shrunk = m(h) * 1  +  c * (h - m(h) * 1)
 c = max(0, 1 - nu^2 / s^2(h))
 ```
+
+### GJR-GARCH
+
+```
+sigma^2_t = omega + alpha * eps^2_{t-1} + gamma * eps^2_{t-1} * I[eps_{t-1} < 0] + beta * sigma^2_{t-1}
+```
+
+`gamma > 0` means negative shocks increase variance more than positive shocks of equal size. Set `GarchConfig(o=1)` to enable; `o=0` is standard GARCH (gamma=0).
 
 ### cvxpy Optimization
 
@@ -339,13 +388,19 @@ State dimension: K + K^2 = 110 for K=10 factors. Full asset-level (N x K observa
 | Script | mu_source | Key Features |
 |--------|-----------|-------------|
 | `run_bl_minvar.py` | bl | Baseline, downloads data |
-| `run_bl_minvar_lqr.py` | bl | Tuned LQR (q_track=5, r_trade=3) |
+| `run_bl_minvar_lqr.py` | bl | Tuned LQR (q_track=5, r_trade=3, smooth_oos=True) |
 | `run_bl_meanvar_lqr.py` | bl | Decoupled risk_aversion=5.0, lqr_lambda=2.0 |
 | `run_bl_minvar_macrovar.py` | bl | Macro factor variance enabled |
 | `run_bl_minvar_tc.py` | bl | Tracking strategy + tc_penalty |
-| `run_factor_kalman.py` | factor_kalman | Factor-return Kalman filter for μ |
-| `run_luenberger.py` | luenberger_t3 | Luenberger observer (EMA on per-asset returns) |
+| `run_factor_kalman.py` | factor_kalman | Factor-return Kalman filter for mu |
+| `run_robust_kalman.py` | robust_kalman | Student-t robust Kalman (df=3) |
+| `run_luenberger.py` | luenberger | Luenberger observer (EMA on per-asset returns) |
 | `run_dual_kalman.py` | dual_kalman | Dual EKF (q_C=0.01) |
+| `run_gjr_garch.py` | bl | GJR-GARCH(1,1,1) volatility model |
+
+### Strategy Comparison Notebook
+
+`compare_strategies.ipynb` runs multiple `mu_source` / GARCH configurations through the walk-forward backtest and produces side-by-side OOS performance tables and cumulative return plots. To add a parameter variant (e.g., different `q_mu` for dual Kalman), add a 3-tuple entry to the `STRATEGIES` dict with a kwargs override — do not create a new `mu_source`.
 
 ### Usage
 
@@ -384,12 +439,11 @@ output/
 │   └── *.png
 ├── portfolio/
 │   ├── weights_<strategy>.parquet
-│   ├── weights_lqr.parquet
 │   ├── backtest_returns.parquet
 │   └── *.png
 └── backtest/
     ├── oos_weights.parquet
-    ├── oos_weights_lqr.parquet
+    ├── oos_weights_smoothed.parquet  # only when smooth_oos=True
     ├── oos_returns.parquet
     └── *.png
 ```
@@ -402,7 +456,9 @@ output/
 - **Parametric cvxpy**: one problem structure per strategy, update parameters weekly via `cp.Parameter`
 - **Numba JIT Kalman**: `@njit(cache=True)` on the Kalman inner loop (~100x speedup)
 - **Periodic GARCH refit**: every 13 steps (quarterly) instead of weekly (>3x speedup)
-- **Transaction cost penalty**: L1 penalty in the objective replaces LQR for trade smoothing
+- **Transaction cost penalty**: L1 penalty in the objective for trade smoothing
+- **LQR smoothing optional**: off by default (`smooth_oos=False`); available for regime-switching experiments
+- **Data staleness check**: cached data older than 7 days is automatically re-downloaded
 - **Cornish-Fisher risk metrics**: non-Gaussian VaR/ES without Monte Carlo
 
 ---
@@ -416,3 +472,4 @@ output/
 - [ ] Filtered Historical Simulation for conditional VaR/ES
 - [ ] Full N-asset dual Kalman (currently factor-space K x K only)
 - [ ] Robust/stochastic optimization (CVaR objective)
+- [ ] Regime-switching LQR (high lqr_lambda in vol regimes)
