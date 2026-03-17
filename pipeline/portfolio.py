@@ -41,7 +41,10 @@ def get_equilibrium_weights(strategy, tickers, prices, Sigma):
         return w.values
     elif strategy == "equal":
         return np.ones(N) / N
-    elif strategy == "minvar":
+    elif strategy in ("minvar", "meanvar"):
+        # Both use minimum-variance weights as the BL equilibrium reference.
+        # "minvar"  → pair with mu_source="risk_only" for pure variance minimization.
+        # "meanvar" → pair with any return-estimating mu_source; RA>0 drives the tradeoff.
         ones = np.ones(N)
         Sigma_reg = Sigma + 1e-8 * np.eye(N)
         x = solve(Sigma_reg, ones, assume_a='pos', check_finite=False)

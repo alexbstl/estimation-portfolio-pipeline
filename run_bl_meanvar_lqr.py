@@ -57,7 +57,7 @@ config = PipelineConfig(
         ),
     ),
     backtest=BacktestConfig(
-        strategy="minvar",
+        strategy="meanvar",
         window_type="rolling",
         window_weeks=260,
         rebalance_freq=1,
