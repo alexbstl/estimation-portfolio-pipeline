@@ -101,6 +101,23 @@ class LuenbergerT3Config:
 
 
 @dataclass
+class RobustDualKalmanConfig:
+    """Dual EKF with Student-t robust measurement updates.
+
+    Same augmented state as DualKalmanConfig ([μ_t; vec(C_t)]) but the
+    innovation covariance is inflated by 1/ν_t before computing the gain,
+    where ν_t = (df + K) / (df + z_t²) shrinks toward zero for large
+    Mahalanobis distances (outlier weeks).
+    """
+    a_diag: float = 0.99
+    q_mu: float = 1e-6
+    q_C: float = 1e-8
+    r_scale: float = 1.0
+    burn_in: int = 52
+    df: float = 3.0           # Student-t degrees of freedom
+
+
+@dataclass
 class DualKalmanConfig:
     """EKF with augmented state [μ_t; vec(C_t)] in factor space.
 
@@ -137,11 +154,12 @@ class ConstraintsConfig:
 
 @dataclass
 class PortfolioConfig:
-    mu_source: Literal["bl", "risk_only", "factor_kalman", "robust_kalman", "luenberger_t3", "dual_kalman"] = "bl"
+    mu_source: Literal["bl", "risk_only", "factor_kalman", "robust_kalman", "luenberger_t3", "dual_kalman", "robust_dual_kalman"] = "bl"
     return_kalman: ReturnKalmanConfig = field(default_factory=ReturnKalmanConfig)
     robust_kalman: RobustKalmanConfig = field(default_factory=RobustKalmanConfig)
     luenberger_t3: LuenbergerT3Config = field(default_factory=LuenbergerT3Config)
     dual_kalman: DualKalmanConfig = field(default_factory=DualKalmanConfig)
+    robust_dual_kalman: RobustDualKalmanConfig = field(default_factory=RobustDualKalmanConfig)
     tau: float = 0.05
     lambda_ra: float = 3.0        # BL implied return scaling
     risk_aversion: Optional[float] = None  # optimizer risk aversion (defaults to lambda_ra)

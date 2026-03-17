@@ -325,6 +325,8 @@ def run_portfolio(cfg: PipelineConfig, data: dict, factors: dict,
                 mu = est.mu_asset
             elif pc.mu_source == "dual_kalman" and est.mu_asset_dk is not None:
                 mu = est.mu_asset_dk
+            elif pc.mu_source == "robust_dual_kalman" and est.mu_asset_robust_dk is not None:
+                mu = est.mu_asset_robust_dk
             else:
                 mu, _ = black_litterman_prior(Sigma_t, eq_weights[prior],
                                               lambda_ra=pc.lambda_ra, tau=pc.tau)

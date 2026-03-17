@@ -39,6 +39,7 @@ class CovEstimate:
     mu_factor_robust: np.ndarray = None  # (K,) robust Student-t Kalman expected factor returns
     mu_asset: np.ndarray = None          # (N,) per-asset expected returns (Luenberger)
     mu_asset_dk: np.ndarray = None       # (N,) dual Kalman: B @ C_t @ μ_t
+    mu_asset_robust_dk: np.ndarray = None  # (N,) robust dual Kalman: B @ C_t @ μ_t (Student-t VB)
 
 
 # ---------------------------------------------------------------------------

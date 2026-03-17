@@ -112,6 +112,8 @@ def run_walk_forward(cfg: PipelineConfig, data: dict, output_dir: Path):
             mu = est.mu_asset
         elif pc.mu_source == "dual_kalman" and est.mu_asset_dk is not None:
             mu = est.mu_asset_dk
+        elif pc.mu_source == "robust_dual_kalman" and est.mu_asset_robust_dk is not None:
+            mu = est.mu_asset_robust_dk
         else:
             if bc.strategy == "tracking":
                 w_eq = get_benchmark_weights(pc.benchmark, universe, prices, date)
