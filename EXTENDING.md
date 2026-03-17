@@ -220,20 +220,19 @@ class MyCovarEstimator(CovarianceEstimator):
         )
 ```
 
-### Register in the factory
+### Register with the decorator
 
 ```python
-# pipeline/covariance.py
+from pipeline.covariance import register_estimator, CovarianceEstimator, CovEstimate
 
-def build_estimator(cfg: PipelineConfig) -> CovarianceEstimator:
-    method = cfg.filtering.covariance_method
-    if method == "pca_kalman":
-        return FactorModelEstimator(cfg)
-    elif method == "my_method":           # ← add this
-        return MyCovarEstimator(cfg)
-    else:
-        raise ValueError(f"Unknown covariance method: {method!r}")
+@register_estimator("my_method")
+class MyCovarEstimator(CovarianceEstimator):
+    ...
 ```
+
+That's it. No changes to `build_estimator` or any other source file. The decorator
+adds the class to `_ESTIMATOR_REGISTRY` immediately when the class is defined —
+whether that's in the package source, a script, or a notebook cell.
 
 ### Use it
 
