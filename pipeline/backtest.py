@@ -1,0 +1,237 @@
+"""
+Walk-forward backtest: proper OOS evaluation with re-estimation at each rebalance.
+"""
+from pathlib import Path
+
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+from tqdm import tqdm
+
+from .config import PipelineConfig
+from .covariance import build_estimator
+from .portfolio import (factor_model_cov, get_equilibrium_weights, get_benchmark_weights,
+                        black_litterman_prior, make_parametric_problem,
+                        solve_optimization, run_lqr, performance_metrics)
+
+
+def run_walk_forward(cfg: PipelineConfig, data: dict, output_dir: Path):
+    """
+    Run walk-forward OOS backtest.
+
+    Returns dict with keys: oos_weights, oos_weights_lqr, oos_returns,
+                            results, metrics
+    """
+    bt_dir = output_dir / "backtest"
+    bt_dir.mkdir(parents=True, exist_ok=True)
+    verbose = cfg.verbose
+    bc = cfg.backtest
+    pc = cfg.portfolio
+    kc = cfg.filtering.kalman
+    constraints_dict = pc.constraints.to_dict()
+
+    # Load and prepare data
+    universe = data["universe"]
+    daily_ret = data["daily_ret"][universe].fillna(0)
+    weekly_ret = data["weekly_ret"][universe].fillna(0)
+    weekly_ret = weekly_ret.dropna(thresh=int(0.95 * len(universe)))
+    prices = data["prices"]
+
+    N = len(universe)
+    K = cfg.factors.n_factors
+
+    # Determine rebalance dates
+    min_start_idx = bc.window_weeks + kc.burn_in
+    all_dates = weekly_ret.index
+    rebalance_dates = all_dates[min_start_idx::bc.rebalance_freq]
+
+    if verbose:
+        print(f"Walk-forward backtest:")
+        print(f"  Strategy:       {bc.strategy}")
+        print(f"  Window:         {bc.window_type}, {bc.window_weeks}w")
+        print(f"  Rebalance freq: every {bc.rebalance_freq} week(s)")
+        print(f"  Rebalance dates: {len(rebalance_dates)} "
+              f"({rebalance_dates[0].date()} -> {rebalance_dates[-1].date()})")
+        mfv = cfg.filtering.macro_factor_var
+        if mfv.enabled:
+            print(f"  Macro factor variance F_t: {mfv.n_factors or K}/{K} PCs"
+                  + (f", ridge={mfv.ridge_alpha}" if mfv.ridge_alpha > 0 else ""))
+
+    # Build parametric problem
+    opt_ra = pc.risk_aversion if pc.risk_aversion is not None else pc.lambda_ra
+    prob, params = make_parametric_problem(N, K, constraints_dict, opt_ra, pc.tc_penalty)
+
+    # Build covariance estimator
+    estimator = build_estimator(cfg)
+    estimator.prepare_walk_forward(data, cfg)
+
+    # Storage
+    oos_weights = pd.DataFrame(index=rebalance_dates, columns=universe, dtype=float)
+    w_prev = None
+    sigma_accum = []
+
+    # Walk-forward loop
+    for step, date in enumerate(tqdm(rebalance_dates, desc="Walk-forward",
+                                     disable=not verbose)):
+        date_loc = all_dates.get_loc(date)
+
+        # Training window
+        if bc.window_type == "rolling":
+            win_start = max(0, date_loc - bc.window_weeks + 1)
+        else:
+            win_start = 0
+        win_end = date_loc + 1
+
+        train_dates = all_dates[win_start:win_end]
+        train_weekly = weekly_ret.loc[train_dates]
+
+        # Daily returns for GARCH
+        daily_mask = daily_ret.index <= date
+        if bc.window_type == "rolling":
+            daily_start = daily_ret.index[daily_ret.index <= train_dates[0]]
+            if len(daily_start) > 0:
+                daily_mask = (daily_ret.index >= daily_start[-1]) & (daily_ret.index <= date)
+        train_daily = daily_ret.loc[daily_mask]
+
+        # Estimate covariance components
+        est = estimator.fit_window(train_weekly, train_daily, date, step)
+
+        # Covariance and BL
+        Sigma_t = factor_model_cov(est.B, est.F, est.D_diag)
+        if pc.lqr_lambda > 0:
+            sigma_accum.append(Sigma_t)
+        prices_to_date = prices[universe].loc[:date]
+        if pc.mu_source == "risk_only":
+            mu = np.zeros(N)
+        elif pc.mu_source == "kalman" and est.mu_factor is not None:
+            mu = est.B @ est.mu_factor
+        elif pc.mu_source == "luenberger_t3" and est.mu_asset is not None:
+            mu = est.mu_asset
+        elif pc.mu_source == "dual_kalman" and est.mu_asset_dk is not None:
+            mu = est.mu_asset_dk
+        else:
+            if bc.strategy == "tracking":
+                w_eq = get_benchmark_weights(pc.benchmark, universe, prices, date)
+            else:
+                w_eq = get_equilibrium_weights(bc.strategy, universe, prices_to_date, Sigma_t)
+            mu = pc.lambda_ra * Sigma_t @ w_eq
+
+        # Optimize
+        w_opt = solve_optimization(prob, params, mu, est.B, est.F, est.D_diag, w_prev, N, K)
+        oos_weights.loc[date] = w_opt
+        w_prev = w_opt
+
+    oos_weights.to_parquet(bt_dir / "oos_weights.parquet")
+
+    # LQR
+    Sigma_avg = np.mean(sigma_accum, axis=0) if sigma_accum else None
+    if verbose:
+        print("Running LQR on OOS targets...")
+        if pc.lqr_lambda > 0 and Sigma_avg is not None:
+            print(f"  LQR risk aversion: λ={pc.lqr_lambda}, "
+                  f"Σ_avg trace={np.trace(Sigma_avg):.6f}")
+    lqr_weights, K_lqr = run_lqr(
+        oos_weights.values.astype(float), N,
+        q_track=pc.q_track, r_trade=pc.r_trade,
+        lqr_lambda=pc.lqr_lambda, Sigma=Sigma_avg,
+    )
+    oos_weights_lqr = pd.DataFrame(lqr_weights, index=rebalance_dates, columns=universe)
+    oos_weights_lqr.to_parquet(bt_dir / "oos_weights_lqr.parquet")
+
+    # OOS returns
+    def _backtest_returns(weights_df, returns_df):
+        common_dates = weights_df.index.intersection(returns_df.index)
+        w = weights_df.loc[common_dates]
+        r = returns_df.loc[common_dates]
+        return (w.shift(1) * r).sum(axis=1).dropna()
+
+    ret_static = _backtest_returns(oos_weights, weekly_ret)
+    ret_lqr = _backtest_returns(oos_weights_lqr, weekly_ret)
+    ew_bench = weekly_ret.loc[ret_static.index].mean(axis=1)
+
+    results = pd.DataFrame({
+        f"BL_{bc.strategy.title()}_OOS": ret_static,
+        "LQR_OOS": ret_lqr,
+        "EW_Bench": ew_bench,
+    }).dropna()
+    results.to_parquet(bt_dir / "oos_returns.parquet")
+
+    metrics = results.apply(performance_metrics)
+    if verbose:
+        print("\n" + "=" * 60)
+        print("OOS PERFORMANCE METRICS (Walk-Forward)")
+        print("=" * 60)
+        print(metrics.T.to_string())
+
+    # Plots
+    if cfg.save_plots:
+        _plot_backtest(results, oos_weights, oos_weights_lqr, bc, bt_dir)
+
+    return {
+        "oos_weights": oos_weights,
+        "oos_weights_lqr": oos_weights_lqr,
+        "oos_returns": results,
+        "metrics": metrics,
+    }
+
+
+def _plot_backtest(results, oos_weights, oos_weights_lqr, bc, bt_dir):
+    # Cumulative returns
+    fig, ax = plt.subplots(figsize=(14, 6))
+    cum = (1 + results).cumprod()
+    for col in cum.columns:
+        lw = 2.5 if col == "EW_Bench" else 1.5
+        ls = "--" if col == "EW_Bench" else "-"
+        ax.plot(cum.index, cum[col], label=col, linewidth=lw, linestyle=ls)
+    ax.set_title(f"OOS Cumulative Returns ({bc.window_type}, {bc.window_weeks}w)")
+    ax.set_ylabel("Cumulative Return")
+    ax.legend()
+    ax.grid(True, alpha=0.3)
+    plt.tight_layout()
+    plt.savefig(bt_dir / "oos_cumulative_returns.png", dpi=150)
+    plt.close()
+
+    # Drawdowns
+    fig, ax = plt.subplots(figsize=(14, 4))
+    for col in cum.columns:
+        dd = (cum[col] / cum[col].cummax() - 1) * 100
+        ax.plot(dd.index, dd.values, label=col, linewidth=0.8, alpha=0.8)
+    ax.set_title("OOS Drawdowns")
+    ax.set_ylabel("Drawdown (%)")
+    ax.legend()
+    ax.grid(True, alpha=0.3)
+    plt.tight_layout()
+    plt.savefig(bt_dir / "oos_drawdowns.png", dpi=150)
+    plt.close()
+
+    # Rolling Sharpe
+    fig, ax = plt.subplots(figsize=(14, 4))
+    for col in results.columns:
+        rolling_sharpe = (
+            results[col].rolling(52).mean() / results[col].rolling(52).std()
+        ) * np.sqrt(52)
+        ax.plot(rolling_sharpe.index, rolling_sharpe.values, label=col, linewidth=0.8)
+    ax.set_title("Rolling 52-Week Sharpe Ratio")
+    ax.set_ylabel("Sharpe Ratio")
+    ax.axhline(0, color="black", linewidth=0.5, linestyle="--")
+    ax.legend()
+    ax.grid(True, alpha=0.3)
+    plt.tight_layout()
+    plt.savefig(bt_dir / "oos_rolling_sharpe.png", dpi=150)
+    plt.close()
+
+    # Turnover
+    fig, ax = plt.subplots(figsize=(14, 4))
+    strategy_label = f"BL_{bc.strategy.title()}_OOS"
+    for label, w_df in [(strategy_label, oos_weights), ("LQR_OOS", oos_weights_lqr)]:
+        turnover = w_df.diff().abs().sum(axis=1)
+        ax.plot(turnover.index, turnover.values, label=label, linewidth=0.8, alpha=0.8)
+    ax.set_title("Weekly Turnover (OOS)")
+    ax.set_ylabel("Turnover (L1 norm)")
+    ax.legend()
+    ax.grid(True, alpha=0.3)
+    plt.tight_layout()
+    plt.savefig(bt_dir / "oos_turnover.png", dpi=150)
+    plt.close()
