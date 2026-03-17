@@ -47,10 +47,8 @@ config = PipelineConfig(
     portfolio=PortfolioConfig(
         mu_source="luenberger_t3",
         luenberger_t3=LuenbergerT3Config(
-            observer_gain=0.3,    # tracks recent returns with 30% correction
-            df=3,                 # heavy tails
-            n_draws=100,          # MC average
-            seed=42,
+            observer_gain=0.3,    # L_scalar: 30% correction toward observed innovation
+            a_diag=1.0,           # random walk dynamics in factor space
         ),
         tau=0.05,
         lambda_ra=3.0,

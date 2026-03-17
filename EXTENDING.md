@@ -1,0 +1,325 @@
+# How to Extend the Pipeline
+
+There are three independent extension points, each with a clear interface:
+
+| What you want to add | Interface to implement | Files to touch |
+|---|---|---|
+| New return estimator | `mu_source` + `CovEstimate` field | `config.py`, `covariance.py`, `backtest.py`, `portfolio.py` |
+| New covariance estimator | `CovarianceEstimator` ABC | `covariance.py` (`build_estimator`) |
+| New portfolio strategy | `strategy` Literal | `config.py`, `portfolio.py`, `backtest.py` |
+
+---
+
+## Data flow
+
+```
+Data (prices, macro)
+  └─► Factors (PCA)
+        └─► Filtering (GARCH + Kalman exposures)
+              └─► CovarianceEstimator.fit_window()
+                    └─► CovEstimate(B, F, D_diag, mu_*)
+                          └─► solve_optimization()  →  weights
+                                └─► backtest returns + metrics
+```
+
+At each rebalance step, `fit_window()` receives a training window of returns and
+produces a `CovEstimate`. The backtest loop reads the `mu_source` config field to
+pick which `mu_*` field to use as the expected-return vector `μ`, then calls the
+parametric cvxpy solver.
+
+---
+
+## 1. Adding a new return estimator (`mu_source`)
+
+A return estimator produces `μ ∈ ℝ^N` (expected asset returns) at each rebalance.
+Everything else — covariance, constraints, optimization — stays the same.
+
+### Step 1 — Add a config dataclass
+
+```python
+# pipeline/config.py
+
+@dataclass
+class MyEstimatorConfig:
+    my_param: float = 0.5
+    burn_in: int = 52
+```
+
+Add it to `PortfolioConfig`:
+
+```python
+@dataclass
+class PortfolioConfig:
+    mu_source: Literal[..., "my_estimator"] = "bl"   # add to Literal
+    my_estimator: MyEstimatorConfig = field(default_factory=MyEstimatorConfig)
+    ...
+```
+
+### Step 2 — Add a field to `CovEstimate`
+
+```python
+# pipeline/covariance.py
+
+@dataclass
+class CovEstimate:
+    B: np.ndarray
+    F: np.ndarray
+    D_diag: np.ndarray
+    mu_factor: np.ndarray = None
+    mu_my_estimator: np.ndarray = None   # ← add this
+    ...
+```
+
+### Step 3 — Implement the estimator function
+
+```python
+# pipeline/covariance.py
+
+def run_my_estimator(factor_returns_arr, cfg) -> np.ndarray:
+    """Returns (T, K) array of estimated expected factor returns.
+
+    T is the number of timesteps in the input window — the full filtered
+    sequence is always returned, but callers use it differently:
+      - fit()        stores the full array; estimate(date) indexes row t
+      - fit_window() only uses the last row [-1] (estimate at window end)
+    """
+    T, K = factor_returns_arr.shape
+    result = np.zeros((T, K))
+    # ... your logic here ...
+    return result
+```
+
+The output is in **factor space** `(T, K)`. It gets projected to asset space
+via `μ_asset = B_t @ μ_factor` in the backtest loop. If your estimator works
+directly in asset space `(T, N)`, store it in a separate `mu_asset_*` field
+(see how `luenberger_t3` does it) and project to asset space directly.
+
+### Step 4 — Wire into `FactorModelEstimator`
+
+In `fit()` (pre-compute for in-sample):
+
+```python
+mec = cfg.portfolio.my_estimator
+self._mu_my_all = run_my_estimator(factor_arr, mec)
+```
+
+In `estimate()` (return for a specific date):
+
+```python
+mu_my = None
+if t is not None and t < self._mu_my_all.shape[0]:
+    mu_my = self._mu_my_all[t]
+return CovEstimate(..., mu_my_estimator=mu_my)
+```
+
+In `fit_window()` (walk-forward, only compute what's needed):
+
+```python
+elif mu_source == "my_estimator":
+    mec = cfg.portfolio.my_estimator
+    mu_filtered = run_my_estimator(factor_arr, mec)
+    mu_my = mu_filtered[-1] if len(mu_filtered) > 0 else np.zeros(K)
+    # zero out all other mu fields
+    mu_factor = np.zeros(K); mu_factor_robust = np.zeros(K)
+    mu_asset = np.zeros(N); mu_asset_dk = np.zeros(N)
+
+return CovEstimate(..., mu_my_estimator=mu_my, ...)
+```
+
+> **Important:** Every branch in `fit_window()` must set all `mu_*` fields
+> (zero them out for the ones not used). If you add a new field to `CovEstimate`,
+> add it to every existing branch too.
+
+### Step 5 — Handle it in the backtest and portfolio loops
+
+Both `pipeline/backtest.py` and `pipeline/portfolio.py` have the same `mu_source`
+dispatch block. Add your case to both:
+
+```python
+# pipeline/backtest.py  AND  pipeline/portfolio.py
+
+elif pc.mu_source == "my_estimator" and est.mu_my_estimator is not None:
+    mu = est.B @ est.mu_my_estimator   # factor-space → asset-space
+```
+
+### Step 6 — Export and add a run script
+
+```python
+# pipeline/__init__.py
+from .config import ..., MyEstimatorConfig
+__all__ = [..., "MyEstimatorConfig"]
+```
+
+```python
+# run_my_estimator.py
+from pipeline import PipelineConfig, MyEstimatorConfig, ...
+
+config = PipelineConfig(
+    portfolio=PortfolioConfig(
+        mu_source="my_estimator",
+        my_estimator=MyEstimatorConfig(my_param=0.5),
+        ...
+    ),
+    ...
+)
+result = run_pipeline(config, output_dir="./output", skip_data_collection=True)
+```
+
+---
+
+## 2. Adding a new covariance estimator
+
+The covariance estimator controls `(B, F, D_diag)` — the factor loading matrix,
+factor covariance, and idiosyncratic variances. It does not care about `mu_source`;
+that is handled separately on top of whatever `(B, F, D_diag)` it produces.
+
+### Implement the ABC
+
+```python
+# pipeline/covariance.py
+
+class MyCovarEstimator(CovarianceEstimator):
+    """Example: diagonal sample covariance (no factor structure)."""
+
+    def __init__(self, cfg: PipelineConfig):
+        self._cfg = cfg
+        self._K = cfg.factors.n_factors
+
+    @property
+    def n_factors(self) -> int:
+        return self._K
+
+    def fit(self, cfg, data, factors, filtered) -> None:
+        """Called once on the full dataset before in-sample estimation."""
+        self._universe = filtered["common_tickers"]
+        # store whatever you need for estimate()
+
+    def estimate(self, date) -> CovEstimate:
+        """In-sample point estimate for a given date."""
+        N = len(self._universe)
+        K = self._K
+        return CovEstimate(
+            B=np.eye(N, K),
+            F=np.eye(K),
+            D_diag=np.ones(N) * 1e-4,
+        )
+
+    def prepare_walk_forward(self, data: dict, cfg: PipelineConfig):
+        """Optional setup called once before the walk-forward loop."""
+        pass
+
+    def fit_window(self, train_weekly, train_daily, date, step) -> CovEstimate:
+        """Walk-forward: re-estimate on a training window, return estimate at window end."""
+        N, K = train_weekly.shape[1], self._K
+        cov = np.cov(train_weekly.T)
+        D_diag = np.diag(cov)
+        return CovEstimate(
+            B=np.eye(N, K),
+            F=np.eye(K),
+            D_diag=D_diag,
+        )
+```
+
+### Register in the factory
+
+```python
+# pipeline/covariance.py
+
+def build_estimator(cfg: PipelineConfig) -> CovarianceEstimator:
+    method = cfg.filtering.covariance_method
+    if method == "pca_kalman":
+        return FactorModelEstimator(cfg)
+    elif method == "my_method":           # ← add this
+        return MyCovarEstimator(cfg)
+    else:
+        raise ValueError(f"Unknown covariance method: {method!r}")
+```
+
+### Use it
+
+```python
+config = PipelineConfig(
+    filtering=FilterConfig(
+        covariance_method="my_method",   # selects your estimator
+        ...
+    ),
+    ...
+)
+```
+
+The `covariance_method` string is the only config change needed. Everything
+downstream (backtest loop, optimizer) consumes `(B, F, D_diag)` generically.
+
+---
+
+## 3. Adding a new portfolio strategy
+
+A strategy controls how equilibrium weights `w_eq` are computed. These feed
+into the BL implied return `μ_BL = λ · Σ · w_eq`, which anchors the optimizer
+when `mu_source="bl"`. For non-BL sources the strategy only affects the
+optimization constraints, not `μ` itself.
+
+### Step 1 — Add to the `strategy` Literal
+
+```python
+# pipeline/config.py
+
+@dataclass
+class BacktestConfig:
+    strategy: Literal["mktcap", "equal", "minvar", "meanvar", "tracking", "my_strategy"] = "mktcap"
+```
+
+### Step 2 — Add equilibrium weight computation
+
+```python
+# pipeline/portfolio.py
+
+def get_equilibrium_weights(strategy, tickers, prices, Sigma):
+    ...
+    elif strategy == "my_strategy":
+        # compute w_eq ∈ ℝ^N, sums to 1
+        w = my_weight_function(tickers, prices, Sigma)
+        return w
+```
+
+That's it for most strategies. The optimizer objective, constraints, and
+`mu_source` handling are all unchanged — they just see a different `w_eq`.
+
+### Special case: strategy needs per-step data
+
+If your strategy needs information that isn't available in `get_equilibrium_weights`
+(e.g., a time-varying signal), handle it directly in the backtest loop:
+
+```python
+# pipeline/backtest.py  (inside the walk-forward loop)
+
+if bc.strategy == "my_strategy":
+    w_eq = my_signal_function(date, data, ...)
+    mu = pc.lambda_ra * Sigma_t @ w_eq
+```
+
+---
+
+## Checklist
+
+### New `mu_source`
+- [ ] Config dataclass + add to `PortfolioConfig` and `mu_source` Literal
+- [ ] New field in `CovEstimate`
+- [ ] Estimator function
+- [ ] `FactorModelEstimator.fit()` — pre-compute in-sample
+- [ ] `FactorModelEstimator.estimate()` — return field
+- [ ] `FactorModelEstimator.fit_window()` — add branch, zero other fields in all branches
+- [ ] `backtest.py` dispatch
+- [ ] `portfolio.py` dispatch
+- [ ] Export from `pipeline/__init__.py`
+- [ ] Run script
+
+### New `CovarianceEstimator`
+- [ ] Implement `CovarianceEstimator` ABC (all four methods)
+- [ ] Register in `build_estimator`
+- [ ] Use via `FilterConfig(covariance_method="my_method")`
+
+### New `strategy`
+- [ ] Add to `BacktestConfig.strategy` Literal
+- [ ] Add to `get_equilibrium_weights` in `portfolio.py`
+- [ ] If needed: handle in backtest loop directly

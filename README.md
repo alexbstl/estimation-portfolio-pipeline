@@ -95,7 +95,7 @@ Pluggable covariance estimation via `CovarianceEstimator` ABC. All estimators pr
 Sigma_t = B_t F_t B_t' + diag(D_diag)
 ```
 
-**Current implementation**: `PCAKalmanEstimator` — PCA factors + Kalman-filtered loadings + GARCH idiosyncratic variance + optional macro-conditioned F_t.
+**Current implementation**: `FactorModelEstimator` (`covariance_method="pca_kalman"`) — PCA factors + Kalman-filtered loadings + GARCH idiosyncratic variance + optional macro-conditioned F_t. Alternative estimators implement the `CovarianceEstimator` ABC and register under a different `covariance_method` string (see `EXTENDING.md`).
 
 The estimator also produces optional return estimates for each `mu_source`:
 - `mu_factor`: Kalman-filtered expected factor returns
