@@ -203,7 +203,7 @@ def main():
     if args.refresh:
         print("Refreshing pipeline (walk-forward backtest)...")
         sys.path.insert(0, str(ROOT))
-        from run_minvar_longonly_v8 import config
+        from run_dual_kalman import config
         from pipeline import run_pipeline
         run_pipeline(config, output_dir=str(OUTPUT), skip_data_collection=True,
                      steps=["backtest"])

@@ -130,7 +130,7 @@ class ConstraintsConfig:
 
 @dataclass
 class PortfolioConfig:
-    mu_source: Literal["bl", "risk_only", "kalman", "luenberger_t3", "dual_kalman"] = "bl"
+    mu_source: Literal["bl", "risk_only", "factor_kalman", "luenberger_t3", "dual_kalman"] = "bl"
     return_kalman: ReturnKalmanConfig = field(default_factory=ReturnKalmanConfig)
     luenberger_t3: LuenbergerT3Config = field(default_factory=LuenbergerT3Config)
     dual_kalman: DualKalmanConfig = field(default_factory=DualKalmanConfig)

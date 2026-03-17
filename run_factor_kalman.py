@@ -1,10 +1,11 @@
 """
-Long-only minimum variance v6 — Kalman return estimation.
+Long-only minimum variance — factor-return Kalman filter for μ.
 
-Changes from v5:
-  - mu_source="kalman": uses Kalman-filtered expected factor returns
-    instead of Black-Litterman implied returns
-  - Compares minvar with BL (baseline) vs Kalman returns OOS
+State-space model on latent expected factor returns:
+  x_t = A·x_{t-1} + η_t     (AR(1) dynamics)
+  f_t = x_t + ε_t            (observed factor returns)
+
+Asset μ = B_pca @ x_t (projected from factor space).
 """
 import sys
 from pathlib import Path
@@ -45,7 +46,7 @@ config = PipelineConfig(
         ),
     ),
     portfolio=PortfolioConfig(
-        mu_source="kalman",
+        mu_source="factor_kalman",
         return_kalman=ReturnKalmanConfig(
             q_scale=1e-6,    # small process noise — expected returns change slowly
             a_diag=0.99,     # slight mean reversion
@@ -80,9 +81,9 @@ result = run_pipeline(
 )
 
 if "portfolio" in result:
-    print("\n── In-Sample Metrics (mu_source=kalman) ──")
+    print("\n── In-Sample Metrics (mu_source=factor_kalman) ──")
     print(result["portfolio"]["metrics"].T.to_string())
 
 if "backtest" in result:
-    print("\n── Out-of-Sample Metrics (mu_source=kalman) ──")
+    print("\n── Out-of-Sample Metrics (mu_source=factor_kalman) ──")
     print(result["backtest"]["metrics"].T.to_string())
