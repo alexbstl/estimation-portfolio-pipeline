@@ -144,22 +144,41 @@ The `mu_source` parameter controls how expected returns are computed:
 | `"dual_kalman"` | Dual EKF | Augmented state `[mu_t; vec(C_t)]` jointly estimates expected factor returns AND the observation matrix via Extended Kalman Filter. `mu = B_t @ C_t @ mu_t`. |
 | `"robust_dual_kalman"` | Robust Dual EKF | Dual EKF with Student-t VB gain scaling. Combines Riccati uncertainty tracking with outlier-robust measurement updates. |
 
+### Factor Return Kalman Filter
+
+State-space model for expected factor returns (`mu_source="factor_kalman"`):
+
+```
+State:    mu_{t+1} = a * mu_t + eta_t,   eta_t ~ N(0, Q),  Q = q_scale * I_K
+Observed: f_t      = mu_t + eps_t,        eps_t ~ N(0, R),  R = diag(sigma^2_{f,1}, ..., sigma^2_{f,K})
+```
+
+- `mu_t` (K x 1) — latent expected factor return (state)
+- `a` — scalar persistence (`a_diag`; 1.0 = random walk, <1 = mean-reverting)
+- `eta_t` — process noise; `Q = q_scale * I_K` controls how fast expected returns drift
+- `eps_t` — observation noise; `R` is the factor variance diagonal from GARCH
+- Gain `K_t = P_pred @ inv(P_pred + R)` — optimal Gaussian gain, adapts to signal-to-noise ratio
+
+The robust variant (`robust_kalman`) uses the same model but scales the gain by `nu_t = (df + K) / (df + z_t^2)` where `z_t^2 = y' S^{-1} y` (Mahalanobis distance). When `z_t^2` is large (outlier week), `nu_t -> 0` and the state estimate ignores the observation.
+
 ### Dual Kalman (EKF) Details
 
 The dual Kalman filter operates in factor space (K + K^2 dimensional state):
 
 ```
 State:       z = [mu_t; vec(C_t)]
-Dynamics:    mu_{t+1} = a * mu_t + eta      (AR(1), mean-reverting)
-             C_{t+1} = C_t + xi             (random walk)
-Observation: f_t = C_t @ mu_t + eps          (nonlinear -> EKF)
+Dynamics:    mu_{t+1} = a * mu_t + eta_t,   eta_t ~ N(0, q_mu * I_K)
+             C_{t+1} = C_t + xi_t,          xi_t  ~ N(0, q_C * I_{K^2})
+Observation: f_t = C_t @ mu_t + eps_t,      eps_t ~ N(0, r_scale * R)     (nonlinear -> EKF)
 ```
 
+where `R = diag(sigma^2_{f,1}, ..., sigma^2_{f,K})` from GARCH.
+
 Key parameters:
-- `q_mu`: process noise for expected returns (how fast they change)
-- `q_C`: process noise for observation matrix (how fast factor structure rotates)
+- `q_mu`: process noise variance for expected returns (how fast they drift)
+- `q_C`: process noise variance for observation matrix (how fast factor structure rotates)
 - `a_diag`: mean reversion strength (<1 = mean-reverting, 1 = random walk)
-- `r_scale`: observation noise scaling (multiplied by factor variance)
+- `r_scale`: observation noise scaling (multiplied by GARCH factor variances)
 
 The observation matrix C starts at identity and evolves to capture rotation/scaling in how latent expected returns map to realized factor returns. Asset-level expected returns are `B_pca @ C_t @ mu_t`.
 
@@ -207,6 +226,7 @@ PipelineConfig(
         start_date="2010-01-01",
         min_weeks=156,
         max_missing=0.20,
+        use_historical_constituents=False,  # point-in-time S&P 500 membership
     ),
     factors=FactorConfig(
         n_factors=10,
@@ -316,7 +336,7 @@ Use `compare_strategies.ipynb` to run all strategies head-to-head with GJR-GARCH
 
 ### Caveats
 
-- **Survivorship bias**: uses current S&P 500 constituents (no point-in-time data)
+- **Survivorship bias**: uses current S&P 500 constituents (no point-in-time data). Our synthetic EW benchmark overstates annualized returns by ~4.4% vs RSP (the point-in-time equal-weight ETF), implying reported Sharpes are inflated by ~0.1–0.2. See `survivorship_bias.ipynb` for the full analysis.
 - **No transaction costs**: turnover constraint (30% L1) limits trading but costs are not deducted from returns
 - **Market cap proxy**: latest price used instead of shares outstanding x price
 - **Gross of fees and slippage**
@@ -402,6 +422,8 @@ State dimension: K + K^2 = 110 for K=10 factors. Full asset-level (N x K observa
 
 `compare_strategies.ipynb` runs multiple `mu_source` / GARCH configurations through the walk-forward backtest and produces side-by-side OOS performance tables and cumulative return plots. To add a parameter variant (e.g., different `q_mu` for dual Kalman), add a 3-tuple entry to the `STRATEGIES` dict with a kwargs override — do not create a new `mu_source`.
 
+`survivorship_bias.ipynb` compares our synthetic EW benchmark against the RSP ETF (point-in-time equal-weight S&P 500) to quantify the survivorship bias in our backtest, and produces bias-adjusted Sharpe ratios for all strategies.
+
 ### Usage
 
 ```bash
@@ -465,11 +487,31 @@ output/
 
 ## Known Limitations / Future Work
 
-- [ ] Point-in-time constituent data (eliminate survivorship bias)
-- [ ] Shares outstanding for true market cap weights
+### Data
+
+- [ ] **Point-in-time constituent data** — current pipeline uses today's S&P 500 membership, introducing survivorship bias (we only hold stocks that survived to the present; delisted/removed companies are excluded). Addressing this requires historical constituent snapshots, which are not freely available. See discussion below.
+- [ ] Shares outstanding for true market cap weights (currently proxied by latest price)
+
+### Covariance / Factor Model
+
+- [ ] **PCA frequency as configurable parameter** — currently PCA runs on weekly returns (`_fit_pca_window`); daily data is only used for GARCH. Running PCA on daily returns would allow much shorter lookback windows (~63 days vs 260 weeks), making the estimator more adaptive to regime changes. Tradeoff: daily PCA extracts noisier factors and would need stronger shrinkage or fewer factors. Expose as `pca_frequency: Literal["weekly", "daily"] = "weekly"` in `FilterConfig`.
 - [ ] Proper Hoff-Niu EM for matrix-variate covariance regression
 - [ ] Fama-French factor model with lagged terms as alternative estimator
-- [ ] Filtered Historical Simulation for conditional VaR/ES
 - [ ] Full N-asset dual Kalman (currently factor-space K x K only)
+
+### Optimization / Risk
+
 - [ ] Robust/stochastic optimization (CVaR objective)
-- [ ] Regime-switching LQR (high lqr_lambda in vol regimes)
+- [ ] Filtered Historical Simulation for conditional VaR/ES
+- [ ] Regime-switching LQR — modulate `lqr_lambda` by volatility regime so LQR adds risk aversion in high-vol periods (`smooth_oos=True`, `lqr_lambda > 0`). Currently LQR with `lqr_lambda=0` is just a turnover smoother that adds lag.
+
+### Survivorship Bias
+
+This is the most significant known limitation. The pipeline downloads the **current** S&P 500 constituent list and backtests as if these ~500 stocks were always in the index. In reality, the S&P 500 rebalances quarterly — companies are added after strong performance and removed after decline, bankruptcy, or M&A.
+
+The effect is an upward bias in backtest returns: we never hold a stock that went to zero or was removed for underperformance. Comparison against the RSP ETF (point-in-time equal-weight S&P 500) shows our synthetic EW overstates annualized returns by ~4.4%, with 0.996 weekly correlation and only 1.65% tracking error — the bias is a persistent drift, not noise. See `survivorship_bias.ipynb` for the full analysis and bias-adjusted Sharpe ratios.
+
+**Mitigation options (not yet implemented):**
+
+- Historical constituent data from commercial providers (e.g., Compustat, Sharadar via Nasdaq Data Link)
+- Synthetic delistings: randomly remove N stocks per year and replace with survivors, run Monte Carlo

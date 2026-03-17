@@ -23,7 +23,7 @@ from .config import (
     MacroFactorVarConfig, ReturnKalmanConfig, RobustKalmanConfig, LuenbergerConfig,
     DualKalmanConfig, RobustDualKalmanConfig, PortfolioConfig, BacktestConfig,
 )
-from .data import collect_data, load_data
+from .data import collect_data, load_data, get_constituent_mask
 from .factors import construct_factors
 from .filtering import run_filtering
 from .covariance import CovarianceEstimator, CovEstimate, register_estimator, build_estimator

@@ -90,6 +90,7 @@ def make_parametric_problem(N, K, constraints_dict, lambda_ra=3.0, tc_penalty=0.
     d_p = cp.Parameter(N)
     w_prev_p = cp.Parameter(N)
     B_p = cp.Parameter((N, K))
+    ub_p = cp.Parameter(N)           # per-asset upper bound (for constituent masking)
 
     obj_expr = mu_p @ w - (lambda_ra / 2) * (
         cp.sum_squares(FB_p @ w) +
@@ -107,10 +108,10 @@ def make_parametric_problem(N, K, constraints_dict, lambda_ra=3.0, tc_penalty=0.
     if constraints_dict.get("dollar_neutral"):
         cons.append(cp.sum(w) == 0)
 
-    if constraints_dict.get("max_position"):
-        cons.append(w <= constraints_dict["max_position"])
-        if not constraints_dict.get("long_only"):
-            cons.append(w >= -constraints_dict["max_position"])
+    # Per-asset upper bound (replaces scalar max_position)
+    cons.append(w <= ub_p)
+    if not constraints_dict.get("long_only"):
+        cons.append(w >= -ub_p)
 
     if constraints_dict.get("factor_exp_limit"):
         cons.append(cp.norm(B_p.T @ w, "inf") <= constraints_dict["factor_exp_limit"])
@@ -119,11 +120,12 @@ def make_parametric_problem(N, K, constraints_dict, lambda_ra=3.0, tc_penalty=0.
         cons.append(cp.norm1(w - w_prev_p) <= constraints_dict["turnover_limit"])
 
     prob = cp.Problem(objective, cons)
-    params = dict(mu=mu_p, FB=FB_p, d=d_p, w_prev=w_prev_p, B=B_p, w=w)
+    params = dict(mu=mu_p, FB=FB_p, d=d_p, w_prev=w_prev_p, B=B_p, w=w, ub=ub_p)
     return prob, params
 
 
-def solve_optimization(prob, params, mu, B_t, F, D_diag, w_prev, N, K):
+def solve_optimization(prob, params, mu, B_t, F, D_diag, w_prev, N, K,
+                       max_position=0.05, constituent_mask=None):
     """Update parameters and solve. Returns weight vector."""
     fallback = w_prev if w_prev is not None else np.ones(N) / N
     F_chol = cholesky(F + 1e-8 * np.eye(K), check_finite=False)
@@ -132,6 +134,13 @@ def solve_optimization(prob, params, mu, B_t, F, D_diag, w_prev, N, K):
     params["d"].value = np.sqrt(np.maximum(D_diag, 1e-8))
     params["w_prev"].value = fallback
     params["B"].value = B_t
+
+    # Per-asset upper bound: max_position for members, 0 for non-members
+    ub = np.full(N, max_position)
+    if constituent_mask is not None:
+        ub[~constituent_mask] = 0.0
+    params["ub"].value = ub
+
     try:
         prob.solve(solver=cp.CLARABEL, warm_start=True, ignore_dpp=True)
         if params["w"].value is None:
@@ -332,7 +341,8 @@ def run_portfolio(cfg: PipelineConfig, data: dict, factors: dict,
                                               lambda_ra=pc.lambda_ra, tau=pc.tau)
             prob, params = problems[prior]
             w_opt = solve_optimization(prob, params, mu, est.B, est.F, est.D_diag,
-                                       w_prevs[prior], N, K)
+                                       w_prevs[prior], N, K,
+                                       max_position=pc.constraints.max_position)
             weights[prior].loc[date] = w_opt
             w_prevs[prior] = w_opt
 

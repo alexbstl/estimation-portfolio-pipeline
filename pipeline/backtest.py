@@ -12,6 +12,7 @@ from tqdm import tqdm
 
 from .config import PipelineConfig
 from .covariance import build_estimator
+from .data import get_constituent_mask
 from .portfolio import (factor_model_cov, get_equilibrium_weights, get_benchmark_weights,
                         black_litterman_prior, make_parametric_problem,
                         solve_optimization, run_lqr, performance_metrics)
@@ -37,6 +38,7 @@ def run_walk_forward(cfg: PipelineConfig, data: dict, output_dir: Path):
     weekly_ret = data["weekly_ret"][universe].fillna(0)
     weekly_ret = weekly_ret.dropna(thresh=int(0.95 * len(universe)))
     prices = data["prices"]
+    hist_constituents = data.get("hist_constituents")
 
     N = len(universe)
     K = cfg.factors.n_factors
@@ -121,8 +123,13 @@ def run_walk_forward(cfg: PipelineConfig, data: dict, output_dir: Path):
                 w_eq = get_equilibrium_weights(bc.strategy, universe, prices_to_date, Sigma_t)
             mu = pc.lambda_ra * Sigma_t @ w_eq
 
+        # Constituent mask (point-in-time membership)
+        mask = get_constituent_mask(date, universe, hist_constituents)
+
         # Optimize
-        w_opt = solve_optimization(prob, params, mu, est.B, est.F, est.D_diag, w_prev, N, K)
+        w_opt = solve_optimization(prob, params, mu, est.B, est.F, est.D_diag, w_prev, N, K,
+                                   max_position=pc.constraints.max_position,
+                                   constituent_mask=mask)
         oos_weights.loc[date] = w_opt
         w_prev = w_opt
 
