@@ -30,9 +30,10 @@ class CovEstimate:
     B: np.ndarray       # (N, K) factor loadings
     F: np.ndarray       # (K, K) factor covariance
     D_diag: np.ndarray  # (N,) idiosyncratic variances
-    mu_factor: np.ndarray = None  # (K,) filtered expected factor returns (optional)
-    mu_asset: np.ndarray = None   # (N,) per-asset expected returns (optional, e.g. Luenberger)
-    mu_asset_dk: np.ndarray = None  # (N,) dual Kalman: B @ C_t @ μ_t
+    mu_factor: np.ndarray = None         # (K,) Kalman filtered expected factor returns
+    mu_factor_robust: np.ndarray = None  # (K,) robust Student-t Kalman expected factor returns
+    mu_asset: np.ndarray = None          # (N,) per-asset expected returns (Luenberger)
+    mu_asset_dk: np.ndarray = None       # (N,) dual Kalman: B @ C_t @ μ_t
 
 
 # --- Numba-accelerated return estimator cores ---
@@ -56,6 +57,61 @@ def _return_kalman_core(factor_returns, a, Q, R):
         y = factor_returns[t] - x_pred
         S = P_pred + R
         K_gain = P_pred @ np.linalg.inv(S)
+        x = x_pred + K_gain @ y
+        P = (I_K - K_gain) @ P_pred
+        mu_filtered[t] = x
+
+    return mu_filtered
+
+
+@njit(cache=True)
+def _robust_kalman_core(factor_returns, a, Q, R, df):
+    """JIT-compiled Student-t robust Kalman filter on expected factor returns.
+
+    Identical to _return_kalman_core but scales the Kalman gain down for outliers
+    using the score function of the Student-t distribution (single VB iteration):
+
+        ν_t = (df + K) / (df + z_t²)    where z_t² = yᵀ S⁻¹ y  (Mahalanobis²)
+
+    When the innovation y is consistent with the model (z_t² small), ν_t ≈ 1 and
+    the update reduces to standard Kalman.  When z_t² is large (outlier), ν_t → 0
+    and the gain shrinks toward zero — the outlier is mostly ignored.
+
+    Mechanically: we inflate the effective observation noise by 1/ν_t before
+    computing the gain, which is equivalent to treating the outlier as coming from
+    a distribution with higher variance:
+
+        S_robust = P_pred + R / ν_t       (larger → smaller gain)
+        K_t      = P_pred @ inv(S_robust)
+
+    This is the single fixed-point iteration of the variational Bayes (VB) update
+    for a linear Gaussian state-space model with Student-t measurement noise.
+    It is NOT the exact optimal filter — the true posterior is non-Gaussian and
+    cannot be propagated in closed form (see Roth, Özkan & Gustafsson, ICASSP 2013).
+    The approximation is cheap (one extra matrix inverse per step) and well-behaved.
+    """
+    T, K = factor_returns.shape
+    x = np.zeros(K)
+    P = np.eye(K) * 1e-4
+    I_K = np.eye(K)
+    mu_filtered = np.zeros((T, K))
+
+    for t in range(T):
+        # Predict
+        x_pred = a * x
+        P_pred = a * a * P + Q
+
+        # Innovation (H = I_K: we observe factor returns directly)
+        y = factor_returns[t] - x_pred
+        S = P_pred + R
+
+        # Student-t score: Mahalanobis distance of innovation
+        z_sq = y @ np.linalg.inv(S) @ y        # scalar
+        nu_t = (df + K) / (df + z_sq)          # ∈ (0, 1] — shrinks for outliers
+
+        # Robust gain: inflate obs noise by 1/ν_t
+        K_gain = P_pred @ np.linalg.inv(P_pred + R / nu_t)
+
         x = x_pred + K_gain @ y
         P = (I_K - K_gain) @ P_pred
         mu_filtered[t] = x
@@ -139,6 +195,15 @@ def run_return_kalman(factor_returns_arr, F_diag, cfg):
     return _return_kalman_core(arr, a, Q, R)
 
 
+def run_robust_kalman(factor_returns_arr, F_diag, cfg):
+    """Robust Student-t Kalman filter for expected factor returns."""
+    a = cfg.a_diag
+    Q = np.ascontiguousarray(cfg.q_scale * np.eye(factor_returns_arr.shape[1]), dtype=np.float64)
+    R = np.ascontiguousarray(np.diag(F_diag), dtype=np.float64)
+    arr = np.ascontiguousarray(factor_returns_arr, dtype=np.float64)
+    return _robust_kalman_core(arr, a, Q, R, float(cfg.df))
+
+
 def run_dual_kalman(factor_returns_arr, F_diag, cfg):
     """EKF with augmented state [μ_t; vec(C_t)] in factor space."""
     K = factor_returns_arr.shape[1]
@@ -156,24 +221,52 @@ def run_dual_kalman(factor_returns_arr, F_diag, cfg):
     return _dual_kalman_core(arr, a, Q, R)
 
 
-def run_luenberger_t3(returns_arr, garch_var_arr, cfg):
-    """Luenberger observer on per-asset returns.
+def run_luenberger_t3(returns_arr, B_arr, cfg):
+    """Luenberger observer for expected factor returns, projecting to asset space.
 
-    State update: x̂_{t+1} = x̂_t + L * (r_t - x̂_t)
+    The factor model gives us the output equation:
+        r_t = B_t @ μ_f,t + ε_t          (N-dim, observed)
 
-    The expected value of the observer state is the expected return directly.
-    Student-t draws would have E[draw] = x̂_t (since E[t(df)] = 0), so the
-    mean estimate is just the observer state — no Monte Carlo needed.
+    where μ_f,t ∈ ℝ^K is the latent expected factor return vector and B_t ∈ ℝ^{N×K}
+    are the Kalman-filtered PCA loadings. This defines a proper state-space observer:
+
+        State dynamics:  μ_f,t = a · μ_f,{t-1} + η_t       (factor space, K-dim)
+        Output equation: r_t   = B_t @ μ_f,t + ε_t          (asset space, N-dim)
+        Observer update: x̂_t  = a·x̂_{t-1} + L·(r_t - B_t @ a·x̂_{t-1})
+
+    The gain L: ℝ^N → ℝ^K maps asset-space innovations back to factor space.
+    We use L = L_scalar * B_t.T / N, a scaled pseudo-inverse of B_t — this is
+    a fixed-gain approximation to the optimal Kalman gain:
+
+        K_t = P_pred @ B_t.T @ inv(B_t @ P_pred @ B_t.T + R)
+
+    A Kalman filter computes K_t optimally at each step via the Riccati equation
+    using the noise covariances (Q, R). The Luenberger observer uses a constant
+    L_scalar instead — cheaper, no covariance tracking, but loses optimality.
+
+    Note on PCA dependence: this observer still requires B_t from the Kalman-filtered
+    PCA exposures. Skipping PCA entirely would require jointly estimating the factor
+    structure and expected returns from raw asset returns (e.g., via EM or a full
+    Bayesian factor model) — a natural extension but a different pipeline architecture.
+
+    Output: μ_asset,t = B_t @ x̂_t   (project latent state back to asset space)
     """
     T, N = returns_arr.shape
-    L = cfg.observer_gain
+    T_B, _, K = B_arr.shape
+    T_eff = min(T, T_B)
 
-    x_hat = np.zeros(N)
+    L_scalar = cfg.observer_gain
+    a = cfg.a_diag
+
+    x_hat = np.zeros(K)
     mu_estimates = np.zeros((T, N))
 
-    for t in range(T):
-        x_hat = x_hat + L * (returns_arr[t] - x_hat)
-        mu_estimates[t] = x_hat
+    for t in range(T_eff):
+        B_t = B_arr[t]                              # (N, K)
+        x_pred = a * x_hat                          # propagate in factor space
+        innov = returns_arr[t] - B_t @ x_pred       # innovation in asset space (N,)
+        x_hat = x_pred + L_scalar * (B_t.T @ innov) / N  # correct in factor space
+        mu_estimates[t] = B_t @ x_hat              # project to asset space
 
     return mu_estimates
 
@@ -208,11 +301,18 @@ class CovarianceEstimator(ABC):
         ...
 
 
-class PCAKalmanEstimator(CovarianceEstimator):
-    """PCA factors + Kalman-filtered loadings + GARCH idiosyncratic variance.
+class FactorModelEstimator(CovarianceEstimator):
+    """Default factor model estimator (covariance_method="pca_kalman").
 
-    Optionally applies macro-conditioned factor variance regression to make
-    the factor covariance diagonal time-varying.
+    Produces (B_t, F_t, D_diag) via:
+      - PCA for factor extraction
+      - Kalman filter for time-varying factor loadings B_t
+      - GARCH for per-asset idiosyncratic variance D_diag
+      - Optional macro-conditioned F_t via rolling regression
+
+    The class name is intentionally generic — future estimators (e.g. a direct
+    Luenberger factor estimator that skips PCA entirely) implement the same
+    CovarianceEstimator ABC and register under a different covariance_method string.
     """
 
     def __init__(self, cfg: PipelineConfig):
@@ -284,11 +384,11 @@ class PCAKalmanEstimator(CovarianceEstimator):
         self._mu_factor_all = run_return_kalman(factor_arr, F_diag, rkc)
         self._mu_factor_burn_in = rkc.burn_in
 
+        rkc_robust = cfg.portfolio.robust_kalman
+        self._mu_factor_robust_all = run_robust_kalman(factor_arr, F_diag, rkc_robust)
+
         lt3_cfg = cfg.portfolio.luenberger_t3
-        garch_aligned = self._garch_weekly.reindex(
-            index=weekly_ret.index, columns=self._universe
-        ).fillna(1e-4).values
-        self._mu_asset_all = run_luenberger_t3(weekly_arr, garch_aligned, lt3_cfg)
+        self._mu_asset_all = run_luenberger_t3(weekly_arr, self._exposures, lt3_cfg)
 
         dkc = cfg.portfolio.dual_kalman
         dk_mu, dk_C = run_dual_kalman(factor_arr, F_diag, dkc)
@@ -318,6 +418,10 @@ class PCAKalmanEstimator(CovarianceEstimator):
         if t is not None and t < self._mu_factor_all.shape[0]:
             mu_factor = self._mu_factor_all[t]
 
+        mu_factor_robust = None
+        if t is not None and t < self._mu_factor_robust_all.shape[0]:
+            mu_factor_robust = self._mu_factor_robust_all[t]
+
         mu_asset = None
         if t is not None and t < self._mu_asset_all.shape[0]:
             mu_asset = self._mu_asset_all[t]
@@ -330,6 +434,7 @@ class PCAKalmanEstimator(CovarianceEstimator):
             mu_asset_dk = None
 
         return CovEstimate(B=B_t, F=F_t, D_diag=D_diag, mu_factor=mu_factor,
+                           mu_factor_robust=mu_factor_robust,
                            mu_asset=mu_asset, mu_asset_dk=mu_asset_dk)
 
     # --- Walk-forward interface ---
@@ -365,7 +470,7 @@ class PCAKalmanEstimator(CovarianceEstimator):
         # 2. GARCH (periodic refit with warm starting)
         if step - self._last_garch_refit >= bc.garch_refit_freq:
             garch_daily, self._cached_garch_params = fit_garch_parallel(
-                universe, train_daily, p=gc.p, q=gc.q, n_jobs=gc.n_jobs,
+                universe, train_daily, p=gc.p, o=gc.o, q=gc.q, n_jobs=gc.n_jobs,
                 prev_params=self._cached_garch_params,
             )
             self._cached_garch_weekly = aggregate_garch_weekly(
@@ -411,18 +516,24 @@ class PCAKalmanEstimator(CovarianceEstimator):
             rkc = cfg.portfolio.return_kalman
             mu_filtered = run_return_kalman(factor_arr, F_diag, rkc)
             mu_factor = mu_filtered[-1] if len(mu_filtered) > 0 else np.zeros(K)
+            mu_factor_robust = np.zeros(K)
+            mu_asset = np.zeros(N)
+            mu_asset_dk = np.zeros(N)
+
+        elif mu_source == "robust_kalman":
+            rkc_robust = cfg.portfolio.robust_kalman
+            mu_filtered = run_robust_kalman(factor_arr, F_diag, rkc_robust)
+            mu_factor = np.zeros(K)
+            mu_factor_robust = mu_filtered[-1] if len(mu_filtered) > 0 else np.zeros(K)
             mu_asset = np.zeros(N)
             mu_asset_dk = np.zeros(N)
 
         elif mu_source == "luenberger_t3":
             lt3_cfg = cfg.portfolio.luenberger_t3
             returns_arr = train_weekly.values
-            garch_aligned = (self._cached_garch_weekly.reindex(
-                index=train_weekly.index, columns=universe
-            ).fillna(1e-4).values if self._cached_garch_weekly is not None
-                else np.ones_like(returns_arr) * 1e-4)
-            mu_asset_all = run_luenberger_t3(returns_arr, garch_aligned, lt3_cfg)
+            mu_asset_all = run_luenberger_t3(returns_arr, exposures, lt3_cfg)
             mu_factor = np.zeros(K)
+            mu_factor_robust = np.zeros(K)
             mu_asset = mu_asset_all[-1] if len(mu_asset_all) > 0 else np.zeros(N)
             mu_asset_dk = np.zeros(N)
 
@@ -430,16 +541,19 @@ class PCAKalmanEstimator(CovarianceEstimator):
             dkc = cfg.portfolio.dual_kalman
             dk_mu, dk_C = run_dual_kalman(factor_arr, F_diag, dkc)
             mu_factor = np.zeros(K)
+            mu_factor_robust = np.zeros(K)
             mu_asset = np.zeros(N)
             mu_asset_dk = B_t @ dk_C[-1] @ dk_mu[-1] if len(dk_mu) > 0 else np.zeros(N)
 
         else:
             # "bl", "risk_only" — no return estimator needed
             mu_factor = np.zeros(K)
+            mu_factor_robust = np.zeros(K)
             mu_asset = np.zeros(N)
             mu_asset_dk = np.zeros(N)
 
         return CovEstimate(B=B_t, F=F_use, D_diag=D_diag, mu_factor=mu_factor,
+                           mu_factor_robust=mu_factor_robust,
                            mu_asset=mu_asset, mu_asset_dk=mu_asset_dk)
 
     def prepare_walk_forward(self, data: dict, cfg: PipelineConfig):
@@ -478,6 +592,6 @@ def build_estimator(cfg: PipelineConfig) -> CovarianceEstimator:
     """Factory: build a CovarianceEstimator from config."""
     method = cfg.filtering.covariance_method
     if method == "pca_kalman":
-        return PCAKalmanEstimator(cfg)
+        return FactorModelEstimator(cfg)
     else:
         raise ValueError(f"Unknown covariance method: {method!r}")

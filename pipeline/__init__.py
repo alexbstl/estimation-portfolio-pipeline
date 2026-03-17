@@ -20,7 +20,7 @@ def _print(msg):
 from .config import (
     PipelineConfig, DataConfig, ShrinkageConfig, FactorConfig,
     GarchConfig, KalmanConfig, FilterConfig, ConstraintsConfig,
-    MacroFactorVarConfig, ReturnKalmanConfig, LuenbergerT3Config,
+    MacroFactorVarConfig, ReturnKalmanConfig, RobustKalmanConfig, LuenbergerT3Config,
     DualKalmanConfig, PortfolioConfig, BacktestConfig,
 )
 from .data import collect_data, load_data
@@ -33,7 +33,7 @@ from .backtest import run_walk_forward
 __all__ = [
     "PipelineConfig", "DataConfig", "ShrinkageConfig", "FactorConfig",
     "GarchConfig", "KalmanConfig", "FilterConfig", "ConstraintsConfig",
-    "MacroFactorVarConfig", "ReturnKalmanConfig", "LuenbergerT3Config",
+    "MacroFactorVarConfig", "ReturnKalmanConfig", "RobustKalmanConfig", "LuenbergerT3Config",
     "DualKalmanConfig", "PortfolioConfig", "BacktestConfig",
     "CovarianceEstimator", "CovEstimate", "build_estimator",
     "run_pipeline", "run_backtest",

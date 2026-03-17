@@ -319,6 +319,8 @@ def run_portfolio(cfg: PipelineConfig, data: dict, factors: dict,
                 mu = np.zeros(N)
             elif pc.mu_source == "factor_kalman" and est.mu_factor is not None:
                 mu = est.B @ est.mu_factor
+            elif pc.mu_source == "robust_kalman" and est.mu_factor_robust is not None:
+                mu = est.B @ est.mu_factor_robust
             elif pc.mu_source == "luenberger_t3" and est.mu_asset is not None:
                 mu = est.mu_asset
             elif pc.mu_source == "dual_kalman" and est.mu_asset_dk is not None:

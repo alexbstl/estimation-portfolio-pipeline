@@ -51,6 +51,7 @@ class FactorConfig:
 @dataclass
 class GarchConfig:
     p: int = 1
+    o: int = 0          # GJR-GARCH leverage order: 0 = standard GARCH, 1 = GJR-GARCH(1,1,1)
     q: int = 1
     n_jobs: int = -1
 
@@ -86,11 +87,17 @@ class ReturnKalmanConfig:
 
 
 @dataclass
+class RobustKalmanConfig:
+    q_scale: float = 1e-6         # process noise — how fast expected returns can change
+    a_diag: float = 0.99          # mean reversion (1.0=random walk, <1=mean-reverting)
+    burn_in: int = 52             # weeks to discard before using estimates
+    df: int = 3                   # Student-t degrees of freedom (lower = heavier tails)
+
+
+@dataclass
 class LuenbergerT3Config:
-    observer_gain: float = 0.3    # Luenberger gain L (0=ignore obs, 1=full correction)
-    df: int = 3                   # degrees of freedom for Student-t draws
-    n_draws: int = 100            # Monte Carlo draws to average over
-    seed: int = 42                # reproducibility
+    observer_gain: float = 0.3    # Luenberger gain L_scalar (0=ignore obs, 1=full correction)
+    a_diag: float = 1.0           # state dynamics: 1.0=random walk, <1=mean-reverting
 
 
 @dataclass
@@ -130,8 +137,9 @@ class ConstraintsConfig:
 
 @dataclass
 class PortfolioConfig:
-    mu_source: Literal["bl", "risk_only", "factor_kalman", "luenberger_t3", "dual_kalman"] = "bl"
+    mu_source: Literal["bl", "risk_only", "factor_kalman", "robust_kalman", "luenberger_t3", "dual_kalman"] = "bl"
     return_kalman: ReturnKalmanConfig = field(default_factory=ReturnKalmanConfig)
+    robust_kalman: RobustKalmanConfig = field(default_factory=RobustKalmanConfig)
     luenberger_t3: LuenbergerT3Config = field(default_factory=LuenbergerT3Config)
     dual_kalman: DualKalmanConfig = field(default_factory=DualKalmanConfig)
     tau: float = 0.05
