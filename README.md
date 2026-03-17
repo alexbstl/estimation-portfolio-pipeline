@@ -10,27 +10,30 @@ A quantitative portfolio construction pipeline for S&P 500 equities. Implements 
 conda activate factor_model_geometry
 
 # First run — downloads data
-python run_minvar_longonly.py
+python run_bl_minvar.py
 
 # Subsequent runs — reuse cached data
-python run_minvar_longonly_v8.py
+python run_dual_kalman.py
 ```
 
 All outputs (data, factors, filtered states, weights, plots) are saved to `./output/`. See [Run Scripts](#run-scripts) for experiment configurations.
 
 ---
 
-## Environment
-
-- **Python**: 3.11
-- **Conda env**: `factor_model_geometry`
-- **Key packages**: `cvxpy`, `clarabel`, `arch`, `scipy`, `joblib`, `yfinance`, `numba`, `pandas_datareader`
-- **Solver**: CLARABEL (primary), SCS (fallback)
+## Setup
 
 ```bash
+# Option 1: pip + pyenv (recommended for new machines)
+./setup.sh                    # creates .venv, installs from requirements.txt
+source .venv/bin/activate
+
+# Option 2: existing conda env
 conda activate factor_model_geometry
-pip install arch clarabel numba
 ```
+
+- **Python**: 3.13 (3.11+ should work)
+- **Key packages**: `cvxpy`, `clarabel`, `arch`, `scipy`, `joblib`, `yfinance`, `numba`
+- **Solver**: CLARABEL (primary), SCS (fallback)
 
 **Note**: PiHole blocks `fc.yahoo.com` — whitelist required for yfinance data downloads.
 
@@ -128,7 +131,7 @@ The `mu_source` parameter controls how expected returns are computed:
 |-------------|--------|-------------|
 | `"bl"` | Black-Litterman | Implied equilibrium returns: `mu = lambda_ra * Sigma @ w_eq`. For minvar equilibrium, this is degenerate (constant across assets). |
 | `"risk_only"` | Zero returns | `mu = 0`. Pure risk minimization — the optimizer only minimizes portfolio variance. |
-| `"kalman"` | Factor return Kalman | State-space model: latent expected factor returns evolve as AR(1), observed factor returns are noisy. `mu = B_t @ mu_factor_t`. |
+| `"factor_kalman"` | Factor return Kalman | State-space model: latent expected factor returns evolve as AR(1), observed factor returns are noisy. `mu = B_t @ mu_factor_t`. |
 | `"luenberger_t3"` | Luenberger observer | Deterministic observer (EMA) on per-asset returns + Student-t(3) Monte Carlo draws with GARCH variance. Effectively a momentum signal. |
 | `"dual_kalman"` | Dual EKF | Augmented state `[mu_t; vec(C_t)]` jointly estimates expected factor returns AND the observation matrix via Extended Kalman Filter. `mu = B_t @ C_t @ mu_t`. |
 
@@ -206,7 +209,7 @@ PipelineConfig(
         covariance_method="pca_kalman",
     ),
     portfolio=PortfolioConfig(
-        mu_source="bl",            # "bl", "risk_only", "kalman", "luenberger_t3", "dual_kalman"
+        mu_source="bl",            # "bl", "risk_only", "factor_kalman", "luenberger_t3", "dual_kalman"
         return_kalman=ReturnKalmanConfig(
             q_scale=1e-6,          # process noise
             a_diag=0.99,           # mean reversion
@@ -263,7 +266,7 @@ Walk-forward backtest, 2017-01-06 to 2026-03-13, minvar long-only, weekly rebala
 | mu_source | Sharpe | Ann. Return | Ann. Vol | Max DD | CF VaR (5%) | CF ES (5%) |
 |-----------|--------|-------------|----------|--------|-------------|------------|
 | `bl` / `risk_only` (minvar) | 0.959 | ~15% | ~16% | -30% | — | — |
-| `kalman` | 0.928 | 15.10% | 16.28% | -30.58% | -3.91% | -6.92% |
+| `factor_kalman` | 0.928 | 15.10% | 16.28% | -30.58% | -3.91% | -6.92% |
 | `dual_kalman` (q_C=0.01) | **1.024** | **17.16%** | 16.75% | **-24.68%** | -3.82% | **-6.25%** |
 | `luenberger_t3` | 0.887 | 18.10% | 20.42% | -31.48% | — | — |
 | EW Benchmark | 0.894 | 16.62% | 18.59% | -36.01% | -3.63% | -8.95% |
@@ -335,24 +338,25 @@ State dimension: K + K^2 = 110 for K=10 factors. Full asset-level (N x K observa
 
 | Script | mu_source | Key Features |
 |--------|-----------|-------------|
-| `run_minvar_longonly.py` | bl | Baseline, downloads data |
-| `run_minvar_longonly_v2.py` | bl | Tuned LQR (q_track=5, r_trade=3) |
-| `run_minvar_longonly_v3.py` | bl | Decoupled risk_aversion=5.0, lqr_lambda=2.0 |
-| `run_minvar_longonly_v4.py` | bl | Macro factor variance enabled |
-| `run_minvar_longonly_v5.py` | bl | Tracking strategy + tc_penalty |
-| `run_minvar_longonly_v6.py` | kalman | Kalman factor return estimation |
-| `run_minvar_longonly_v7.py` | luenberger_t3 | Luenberger observer + t_3 draws |
-| `run_minvar_longonly_v8.py` | dual_kalman | Dual EKF (q_C=0.01) |
+| `run_bl_minvar.py` | bl | Baseline, downloads data |
+| `run_bl_minvar_lqr.py` | bl | Tuned LQR (q_track=5, r_trade=3) |
+| `run_bl_meanvar_lqr.py` | bl | Decoupled risk_aversion=5.0, lqr_lambda=2.0 |
+| `run_bl_minvar_macrovar.py` | bl | Macro factor variance enabled |
+| `run_bl_minvar_tc.py` | bl | Tracking strategy + tc_penalty |
+| `run_factor_kalman.py` | factor_kalman | Factor-return Kalman filter for μ |
+| `run_luenberger.py` | luenberger_t3 | Luenberger observer (EMA on per-asset returns) |
+| `run_dual_kalman.py` | dual_kalman | Dual EKF (q_C=0.01) |
 
 ### Usage
 
 ```bash
 # Run with live progress (use -u for unbuffered output with conda)
-conda run -n factor_model_geometry python -u run_minvar_longonly_v8.py
+# With conda
+conda run -n factor_model_geometry python -u run_dual_kalman.py
 
-# Or activate env first
-conda activate factor_model_geometry
-python run_minvar_longonly_v8.py
+# With venv (after running setup.sh)
+source .venv/bin/activate
+python run_dual_kalman.py
 ```
 
 ---

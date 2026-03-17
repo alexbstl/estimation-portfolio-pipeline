@@ -304,7 +304,7 @@ class PCAKalmanEstimator(CovarianceEstimator):
                 self._mfv_betas = betas
                 self._macro_diffs = macro_weekly_diffs(data["macro"])
 
-        # Factor return Kalman filter (for mu_source="kalman")
+        # Factor return Kalman filter (for mu_source="factor_kalman")
         rkc = cfg.portfolio.return_kalman
         factor_arr = pca_factors.values[:, :K]
         F_diag = np.diag(self._F_static)
