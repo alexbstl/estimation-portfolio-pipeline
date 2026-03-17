@@ -232,6 +232,7 @@ class PCAKalmanEstimator(CovarianceEstimator):
 
         # Walk-forward state
         self._cached_garch_weekly = None
+        self._cached_garch_params = None   # warm-start dict {ticker: param_array}
         self._last_garch_refit = -cfg.backtest.garch_refit_freq
 
     @property
@@ -336,6 +337,7 @@ class PCAKalmanEstimator(CovarianceEstimator):
     def reset_walk_forward(self):
         """Reset cached state for a new walk-forward run."""
         self._cached_garch_weekly = None
+        self._cached_garch_params = None
         self._last_garch_refit = -self._cfg.backtest.garch_refit_freq
 
     def fit_window(self, train_weekly: pd.DataFrame, train_daily: pd.DataFrame,
@@ -360,10 +362,11 @@ class PCAKalmanEstimator(CovarianceEstimator):
             F_raw, factor_returns.values, cfg=self._shrinkage_cfg, verbose=False,
         )
 
-        # 2. GARCH (periodic refit)
+        # 2. GARCH (periodic refit with warm starting)
         if step - self._last_garch_refit >= bc.garch_refit_freq:
-            garch_daily = fit_garch_parallel(
+            garch_daily, self._cached_garch_params = fit_garch_parallel(
                 universe, train_daily, p=gc.p, q=gc.q, n_jobs=gc.n_jobs,
+                prev_params=self._cached_garch_params,
             )
             self._cached_garch_weekly = aggregate_garch_weekly(
                 garch_daily, train_weekly.index,

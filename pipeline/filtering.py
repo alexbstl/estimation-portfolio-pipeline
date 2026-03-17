@@ -73,28 +73,36 @@ def _kalman_core(Y, C, obs_noise, A, Q, n_factors, save_variances):
 
 # --- GARCH ---
 
-def fit_garch_single(ticker, daily_returns, p=1, q=1):
+def fit_garch_single(ticker, daily_returns, p=1, q=1, starting_values=None):
+    import warnings
     try:
         r = daily_returns[ticker].dropna() * 100
         if len(r) < 100:
-            return ticker, None
+            return ticker, None, None
         model = arch_model(r, vol="Garch", p=p, q=q, rescale=False)
-        res = model.fit(disp="off", show_warning=False)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            res = model.fit(disp="off", show_warning=False, starting_values=starting_values)
         cond_var = res.conditional_volatility ** 2 / 100**2
-        return ticker, cond_var
+        return ticker, cond_var, res.params.values.copy()
     except Exception:
-        return ticker, None
+        return ticker, None, None
 
 
-def fit_garch_parallel(tickers, daily_returns, p=1, q=1, n_jobs=-1):
+def fit_garch_parallel(tickers, daily_returns, p=1, q=1, n_jobs=-1, prev_params=None):
+    """Fit GARCH models in parallel. prev_params: dict {ticker: param_array} for warm starting."""
+    prev = prev_params or {}
     results = Parallel(n_jobs=n_jobs, verbose=0)(
-        delayed(fit_garch_single)(t, daily_returns, p, q) for t in tickers
+        delayed(fit_garch_single)(t, daily_returns, p, q, prev.get(t))
+        for t in tickers
     )
     garch_vars = {}
-    for ticker, cond_var in results:
+    new_params = {}
+    for ticker, cond_var, params in results:
         if cond_var is not None:
             garch_vars[ticker] = cond_var
-    return pd.DataFrame(garch_vars)
+            new_params[ticker] = params
+    return pd.DataFrame(garch_vars), new_params
 
 
 def aggregate_garch_weekly(garch_daily, weekly_index):
@@ -306,7 +314,7 @@ def run_filtering(cfg: PipelineConfig, data: dict, factors: dict, output_dir: Pa
     # --- GARCH ---
     if verbose:
         print(f"Fitting GARCH({gc.p},{gc.q}) on {len(universe)} assets...")
-    garch_daily = fit_garch_parallel(universe, daily_ret, p=gc.p, q=gc.q, n_jobs=gc.n_jobs)
+    garch_daily, _ = fit_garch_parallel(universe, daily_ret, p=gc.p, q=gc.q, n_jobs=gc.n_jobs)
     garch_daily.to_parquet(filter_dir / "garch_variance_daily.parquet")
     if verbose:
         print(f"  Successful fits: {garch_daily.shape[1]}/{len(universe)}")
