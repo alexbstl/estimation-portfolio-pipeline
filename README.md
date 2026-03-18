@@ -7,8 +7,6 @@ A quantitative portfolio construction pipeline for S&P 500 equities. Implements 
 ## Quick Start
 
 ```bash
-conda activate factor_model_geometry
-
 # Run all strategies (downloads data on first run, ~5-10 min)
 python run_comparison.py
 
@@ -29,12 +27,8 @@ All outputs (data, factors, filtered states, weights, plots) are saved to `./out
 ## Setup
 
 ```bash
-# Option 1: pip + pyenv (recommended for new machines)
 ./setup.sh                    # creates .venv, installs from requirements.txt
 source .venv/bin/activate
-
-# Option 2: existing conda env
-conda activate factor_model_geometry
 ```
 
 - **Python**: 3.13 (3.11+ should work)
@@ -536,8 +530,8 @@ Individual run scripts are available for running a single strategy configuration
 # Config-driven comparison (recommended)
 python run_comparison.py --force-backtest
 
-# Single strategy with live progress (use -u for unbuffered output with conda)
-conda run -n factor_model_geometry python -u run_dual_kalman.py
+# Single strategy with live progress
+python -u run_dual_kalman.py
 ```
 
 ---
