@@ -66,11 +66,17 @@ def download_macro(series_dict, start, api_key):
     return pd.DataFrame(frames).sort_index()
 
 
-def get_clean_universe(prices, weekly_ret, min_weeks, max_missing):
+def get_clean_universe(prices, weekly_ret, min_weeks, max_missing, min_price=1.0):
     missing = prices.isna().mean()
     valid_history = weekly_ret.count()[weekly_ret.count() >= min_weeks].index
     clean_missing = missing[missing <= max_missing].index
-    return valid_history.intersection(clean_missing).sort_values()
+    universe = valid_history.intersection(clean_missing)
+    # Penny stock filter: exclude tickers with median price below threshold
+    if min_price > 0:
+        median_prices = prices.median()
+        above_min = median_prices[median_prices >= min_price].index
+        universe = universe.intersection(above_min)
+    return universe.sort_values()
 
 
 # ---------------------------------------------------------------------------
@@ -334,7 +340,7 @@ def collect_data(cfg: DataConfig, output_dir: Path, verbose=True):
         print(f"  Macro data shape: {macro.shape}")
 
     # 5. Universe
-    universe = get_clean_universe(prices, weekly_ret, cfg.min_weeks, cfg.max_missing)
+    universe = get_clean_universe(prices, weekly_ret, cfg.min_weeks, cfg.max_missing, cfg.min_price)
     if verbose:
         print(f"  Clean universe: {len(universe)} tickers")
 
@@ -357,7 +363,7 @@ def load_data(output_dir: Path, cfg: DataConfig):
     daily_ret = pd.read_parquet(data_dir / "returns_daily.parquet")
     weekly_ret = pd.read_parquet(data_dir / "returns_weekly.parquet")
     macro = pd.read_parquet(data_dir / "macro.parquet")
-    universe = get_clean_universe(prices, weekly_ret, cfg.min_weeks, cfg.max_missing)
+    universe = get_clean_universe(prices, weekly_ret, cfg.min_weeks, cfg.max_missing, cfg.min_price)
 
     # Load historical constituents if available
     hist_path = data_dir / "sp500_historical_constituents.parquet"

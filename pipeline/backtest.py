@@ -38,6 +38,12 @@ def run_walk_forward(cfg: PipelineConfig, data: dict, output_dir: Path,
     daily_ret = data["daily_ret"][universe].fillna(0)
     weekly_ret = data["weekly_ret"][universe].fillna(0)
     weekly_ret = weekly_ret.dropna(thresh=int(0.95 * len(universe)))
+
+    # Clip extreme returns (penny stock artifacts, data errors)
+    max_ret = cfg.data.max_weekly_return
+    if max_ret > 0:
+        weekly_ret = weekly_ret.clip(-max_ret, max_ret)
+        daily_ret = daily_ret.clip(-max_ret, max_ret)
     prices = data["prices"]
     hist_constituents = data.get("hist_constituents")
 
