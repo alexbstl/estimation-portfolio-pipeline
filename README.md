@@ -453,7 +453,46 @@ strategies:
     dual_kalman: { q_mu: 1.0e-6, burn_in: 26 }
 ```
 
-Each strategy fully specifies estimation method, fitting parameters, window geometry, and constraints. See `configs/default_comparison.yaml` for the full 19-strategy config.
+Strategy names are arbitrary strings — they become column names in the output parquets and labels in the notebook. Each strategy inherits all `defaults` and can override any parameter. Deep merge is recursive (nested dicts merge field-by-field).
+
+### Available Parameters
+
+| Parameter | Type | Default | Description |
+| --------- | ---- | ------- | ----------- |
+| **Return estimation** | | | |
+| `mu_source` | string | `bl` | `bl`, `risk_only`, `factor_kalman`, `robust_kalman`, `luenberger`, `dual_kalman`, `robust_dual_kalman` |
+| `strategy` | string | `meanvar` | `meanvar`, `minvar`, `tracking` |
+| **Covariance** | | | |
+| `covariance_method` | string | `pca_kalman` | Covariance estimator (extensible via ABC) |
+| `n_factors` | int | `10` | Number of PCA factors |
+| `var_threshold` | float | `0.80` | Cumulative variance threshold for factor selection |
+| `factor_selection` | string | `both` | `fixed`, `variance`, `both` |
+| `shrinkage` | dict | | `{jse_pc1, shrink_all_pcs, ledoit_wolf, lw_alpha}` |
+| **GARCH** | | | |
+| `garch` | dict | | `{p, o, q}` — `o=0`: GARCH, `o=1`: GJR-GARCH |
+| **Kalman (exposure filter)** | | | |
+| `kalman` | dict | | `{q_scale, a_diag, burn_in}` |
+| **Window geometry** | | | |
+| `window_type` | string | `rolling` | `rolling`, `expanding` |
+| `window_weeks` | int | `260` | Training window size (5yr=260, 3yr=156, 2yr=104) |
+| `rebalance_freq` | int | `1` | Weeks between rebalances (1=weekly, 2=biweekly) |
+| `garch_refit_freq` | int | `13` | Steps between GARCH refits |
+| **Optimization** | | | |
+| `risk_aversion` | float | `3.0` | Mean-variance risk penalty |
+| `tc_penalty` | float | `0.0` | L1 transaction cost in objective |
+| `tau` | float | `0.05` | BL prior uncertainty |
+| `benchmark` | string | `equal` | Tracking benchmark: `mktcap`, `equal` |
+| **Constraints** | | | |
+| `constraints` | dict | | `{long_only, dollar_neutral, max_position, factor_exp_limit, turnover_limit}` |
+| **Estimator-specific** | | | |
+| `return_kalman` | dict | | `{q_scale, a_diag, burn_in}` |
+| `robust_kalman` | dict | | `{q_scale, a_diag, burn_in, df}` |
+| `luenberger` | dict | | `{observer_gain, a_diag}` |
+| `dual_kalman` | dict | | `{a_diag, q_mu, q_C, r_scale, burn_in}` |
+| `robust_dual_kalman` | dict | | `{a_diag, q_mu, q_C, r_scale, burn_in, df}` |
+| `macro_factor_var` | dict | | `{enabled, n_factors, ridge_alpha}` |
+
+See `configs/default_comparison.yaml` for a full example with 19 strategies.
 
 ### Outputs
 
