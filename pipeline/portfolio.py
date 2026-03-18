@@ -216,7 +216,8 @@ def _cornish_fisher_z(alpha, skew, excess_kurt):
     return z_cf
 
 
-def performance_metrics(returns, freq=52, var_level=0.05, garch_p=1, garch_o=0, garch_q=1):
+def performance_metrics(returns, freq=52, var_level=0.05, garch_p=1, garch_o=0, garch_q=1,
+                        weights=None):
     ann_ret = returns.mean() * freq
     ann_vol = returns.std() * np.sqrt(freq)
     sharpe = ann_ret / ann_vol if ann_vol > 0 else 0.0
@@ -262,8 +263,17 @@ def performance_metrics(returns, freq=52, var_level=0.05, garch_p=1, garch_o=0, 
     fhs_var = np.percentile(simulated, var_level * 100)
     fhs_es = simulated[simulated <= fhs_var].mean()
 
+    # Turnover (if weights provided)
+    avg_turnover = np.nan
+    med_turnover = np.nan
+    if weights is not None:
+        turnover = weights.diff().abs().sum(axis=1).iloc[1:]
+        if len(turnover) > 0:
+            avg_turnover = turnover.mean()
+            med_turnover = turnover.median()
+
     pct = int(var_level * 100)
-    return pd.Series({
+    result = {
         "Ann. Return": round(ann_ret * 100, 2),
         "Ann. Vol": round(ann_vol * 100, 2),
         "Sharpe": round(sharpe, 3),
@@ -276,7 +286,10 @@ def performance_metrics(returns, freq=52, var_level=0.05, garch_p=1, garch_o=0, 
         f"t ES ({pct}%)": round(t_es * 100, 2),
         f"FHS VaR ({pct}%)": round(fhs_var * 100, 2),
         f"FHS ES ({pct}%)": round(fhs_es * 100, 2),
-    })
+        "Avg Turnover": round(avg_turnover * 100, 2),
+        "Med Turnover": round(med_turnover * 100, 2),
+    }
+    return pd.Series(result)
 
 
 def backtest_returns(weights_df, returns_df):
