@@ -1,3 +1,4 @@
+output_subdir: curated_comparison
 # Curated strategy comparison
 #
 # Keeps the best performers from default_comparison.yaml, drops underperformers

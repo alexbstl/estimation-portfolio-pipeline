@@ -69,7 +69,12 @@ def run_walk_forward(cfg: PipelineConfig, data: dict, output_dir: Path,
 
     # Build parametric problem
     opt_ra = pc.risk_aversion if pc.risk_aversion is not None else pc.lambda_ra
-    prob, params = make_parametric_problem(N, K, constraints_dict, opt_ra, pc.tc_penalty)
+    tax_aware = pc.tax_multiplier > 1.0 and pc.tc_penalty > 0
+    prob, params = make_parametric_problem(N, K, constraints_dict, opt_ra, pc.tc_penalty,
+                                           tax_aware=tax_aware)
+    if tax_aware and verbose:
+        print(f"  Tax-aware sell penalty: multiplier={pc.tax_multiplier}, "
+              f"threshold={pc.holding_threshold_weeks}w")
 
     # Build covariance estimator
     estimator = build_estimator(cfg)
@@ -79,6 +84,7 @@ def run_walk_forward(cfg: PipelineConfig, data: dict, output_dir: Path,
     oos_weights = pd.DataFrame(index=rebalance_dates, columns=universe, dtype=float)
     w_prev = None
     sigma_accum = []
+    holding_age = np.zeros(N, dtype=int)  # weeks each position has been continuously held
 
     # Walk-forward loop
     for step, date in enumerate(tqdm(rebalance_dates, desc="Walk-forward",
@@ -133,12 +139,29 @@ def run_walk_forward(cfg: PipelineConfig, data: dict, output_dir: Path,
         # Constituent mask (point-in-time membership)
         mask = get_constituent_mask(date, universe, hist_constituents)
 
+        # Compute tax-aware sell penalty vector
+        sell_penalty_vec = None
+        if tax_aware:
+            age_frac = np.clip(holding_age / pc.holding_threshold_weeks, 0.0, 1.0)
+            # Young positions: tc * tax_mult; old positions: tc (base)
+            sell_penalty_vec = pc.tc_penalty * (1.0 + (pc.tax_multiplier - 1.0) * (1.0 - age_frac))
+
         # Optimize
         w_opt = solve_optimization(prob, params, mu, est.B, est.F, est.D_diag, w_prev, N, K,
                                    max_position=pc.constraints.max_position,
                                    constituent_mask=mask,
-                                   suppress_dpp_warning=suppress_dpp_warning)
+                                   suppress_dpp_warning=suppress_dpp_warning,
+                                   sell_penalty_vec=sell_penalty_vec)
         oos_weights.loc[date] = w_opt
+
+        # Update holding ages
+        if tax_aware and w_prev is not None:
+            still_held = (np.abs(w_prev) > 1e-10) & (np.abs(w_opt) > 1e-10)
+            exited = np.abs(w_opt) <= 1e-10
+            holding_age[still_held] += bc.rebalance_freq
+            holding_age[exited] = 0
+            holding_age[~still_held & ~exited] = 0  # newly entered
+
         w_prev = w_opt
 
     oos_weights.to_parquet(bt_dir / "oos_weights.parquet")

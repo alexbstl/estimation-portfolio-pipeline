@@ -83,7 +83,8 @@ def black_litterman_prior(Sigma, w_eq, lambda_ra=3.0, tau=0.05):
 
 
 
-def make_parametric_problem(N, K, constraints_dict, lambda_ra=3.0, tc_penalty=0.0):
+def make_parametric_problem(N, K, constraints_dict, lambda_ra=3.0, tc_penalty=0.0,
+                            tax_aware=False):
     """Build a parametric cvxpy problem. Returns (problem, params dict)."""
     w = cp.Variable(N)
     mu_p = cp.Parameter(N)
@@ -98,7 +99,13 @@ def make_parametric_problem(N, K, constraints_dict, lambda_ra=3.0, tc_penalty=0.
         cp.sum_squares(cp.multiply(d_p, w))
     )
     if tc_penalty > 0:
-        obj_expr -= tc_penalty * cp.norm1(w - w_prev_p)
+        if tax_aware:
+            # Asymmetric: age-dependent sell penalty, flat buy penalty
+            sell_pen_p = cp.Parameter(N, nonneg=True)
+            delta = w - w_prev_p
+            obj_expr -= sell_pen_p @ cp.neg(delta) + tc_penalty * cp.sum(cp.pos(delta))
+        else:
+            obj_expr -= tc_penalty * cp.norm1(w - w_prev_p)
     objective = cp.Maximize(obj_expr)
 
     cons = [cp.sum(w) == 1]
@@ -122,12 +129,14 @@ def make_parametric_problem(N, K, constraints_dict, lambda_ra=3.0, tc_penalty=0.
 
     prob = cp.Problem(objective, cons)
     params = dict(mu=mu_p, FB=FB_p, d=d_p, w_prev=w_prev_p, B=B_p, w=w, ub=ub_p)
+    if tax_aware and tc_penalty > 0:
+        params["sell_pen"] = sell_pen_p
     return prob, params
 
 
 def solve_optimization(prob, params, mu, B_t, F, D_diag, w_prev, N, K,
                        max_position=0.05, constituent_mask=None,
-                       suppress_dpp_warning=False):
+                       suppress_dpp_warning=False, sell_penalty_vec=None):
     """Update parameters and solve. Returns weight vector."""
     # Per-asset upper bound: max_position for members, 0 for non-members
     ub = np.full(N, max_position)
@@ -152,6 +161,13 @@ def solve_optimization(prob, params, mu, B_t, F, D_diag, w_prev, N, K,
     params["w_prev"].value = fallback
     params["B"].value = B_t
     params["ub"].value = ub
+
+    # Tax-aware sell penalty (per-asset)
+    if "sell_pen" in params:
+        if sell_penalty_vec is not None:
+            params["sell_pen"].value = sell_penalty_vec
+        else:
+            params["sell_pen"].value = np.zeros(N)
 
     try:
         if suppress_dpp_warning:
@@ -357,9 +373,14 @@ def run_portfolio(cfg: PipelineConfig, data: dict, factors: dict,
         print(f"  risk_aversion: {opt_ra} (decoupled from lambda_ra={pc.lambda_ra})")
     if verbose and pc.tc_penalty > 0:
         print(f"  tc_penalty: {pc.tc_penalty}")
+    tax_aware = pc.tax_multiplier > 1.0 and pc.tc_penalty > 0
+    if tax_aware and verbose:
+        print(f"  Tax-aware sell penalty: multiplier={pc.tax_multiplier}, "
+              f"threshold={pc.holding_threshold_weeks}w")
     if verbose and "tracking" in priors:
         print(f"  tracking benchmark: {pc.benchmark}")
-    problems = {p: make_parametric_problem(N, K, constraints_dict, opt_ra, pc.tc_penalty) for p in priors}
+    problems = {p: make_parametric_problem(N, K, constraints_dict, opt_ra, pc.tc_penalty,
+                                            tax_aware=tax_aware) for p in priors}
 
     # Precompute static equilibrium weights
     w_mc_base = get_equilibrium_weights("mktcap", universe, prices, np.eye(N)) if "mktcap" in priors else None
@@ -368,6 +389,7 @@ def run_portfolio(cfg: PipelineConfig, data: dict, factors: dict,
     # Storage
     weights = {p: pd.DataFrame(index=dates, columns=universe, dtype=float) for p in priors}
     w_prevs = {p: None for p in priors}
+    holding_ages = {p: np.zeros(N, dtype=int) for p in priors}
     sigma_accum = []
 
     # Optimization loop
@@ -402,12 +424,28 @@ def run_portfolio(cfg: PipelineConfig, data: dict, factors: dict,
             else:
                 mu, _ = black_litterman_prior(Sigma_t, eq_weights[prior],
                                               lambda_ra=pc.lambda_ra, tau=pc.tau)
+            # Compute tax-aware sell penalty vector
+            sell_penalty_vec = None
+            if tax_aware:
+                age_frac = np.clip(holding_ages[prior] / pc.holding_threshold_weeks, 0.0, 1.0)
+                sell_penalty_vec = pc.tc_penalty * (1.0 + (pc.tax_multiplier - 1.0) * (1.0 - age_frac))
+
             prob, params = problems[prior]
             w_opt = solve_optimization(prob, params, mu, est.B, est.F, est.D_diag,
                                        w_prevs[prior], N, K,
                                        max_position=pc.constraints.max_position,
-                                       suppress_dpp_warning=suppress_dpp_warning)
+                                       suppress_dpp_warning=suppress_dpp_warning,
+                                       sell_penalty_vec=sell_penalty_vec)
             weights[prior].loc[date] = w_opt
+
+            # Update holding ages
+            if tax_aware and w_prevs[prior] is not None:
+                still_held = (np.abs(w_prevs[prior]) > 1e-10) & (np.abs(w_opt) > 1e-10)
+                exited = np.abs(w_opt) <= 1e-10
+                holding_ages[prior][still_held] += 1  # run_portfolio uses weekly steps
+                holding_ages[prior][exited] = 0
+                holding_ages[prior][~still_held & ~exited] = 0
+
             w_prevs[prior] = w_opt
 
     # Save weights

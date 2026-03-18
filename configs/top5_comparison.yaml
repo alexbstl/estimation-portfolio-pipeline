@@ -1,3 +1,5 @@
+output_subdir: top5_comparison
+
 # Top 5 strategies + investable variants
 #
 # Top 5 by Sharpe from curated_comparison:

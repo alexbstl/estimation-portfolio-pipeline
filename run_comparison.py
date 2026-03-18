@@ -168,6 +168,8 @@ def _build_pipeline_config(strategy_spec: dict, data_cfg: DataConfig) -> Pipelin
             lambda_ra=ra,
             risk_aversion=ra,
             tc_penalty=s.get("tc_penalty", 0.0),
+            tax_multiplier=s.get("tax_multiplier", 1.0),
+            holding_threshold_weeks=s.get("holding_threshold_weeks", 52),
             benchmark=s.get("benchmark", "equal"),
             strategies=[s.get("strategy", "meanvar")],
             constraints=constraints_cfg,
