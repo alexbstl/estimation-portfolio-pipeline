@@ -10,6 +10,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+import warnings
 import cvxpy as cp
 from scipy.linalg import solve_discrete_are, cholesky, solve
 from tqdm import tqdm
@@ -125,7 +126,8 @@ def make_parametric_problem(N, K, constraints_dict, lambda_ra=3.0, tc_penalty=0.
 
 
 def solve_optimization(prob, params, mu, B_t, F, D_diag, w_prev, N, K,
-                       max_position=0.05, constituent_mask=None):
+                       max_position=0.05, constituent_mask=None,
+                       suppress_dpp_warning=False):
     """Update parameters and solve. Returns weight vector."""
     fallback = w_prev if w_prev is not None else np.ones(N) / N
     F_chol = cholesky(F + 1e-8 * np.eye(K), check_finite=False)
@@ -142,9 +144,16 @@ def solve_optimization(prob, params, mu, B_t, F, D_diag, w_prev, N, K,
     params["ub"].value = ub
 
     try:
-        prob.solve(solver=cp.CLARABEL, warm_start=True, ignore_dpp=True)
-        if params["w"].value is None:
-            prob.solve(solver=cp.SCS, warm_start=True)
+        if suppress_dpp_warning:
+            with warnings.catch_warnings():
+                warnings.filterwarnings("ignore", message=".*too many parameters for efficient DPP.*")
+                prob.solve(solver=cp.CLARABEL, warm_start=True, ignore_dpp=True)
+                if params["w"].value is None:
+                    prob.solve(solver=cp.SCS, warm_start=True)
+        else:
+            prob.solve(solver=cp.CLARABEL, warm_start=True, ignore_dpp=True)
+            if params["w"].value is None:
+                prob.solve(solver=cp.SCS, warm_start=True)
         return params["w"].value if params["w"].value is not None else fallback
     except Exception:
         return fallback
@@ -246,7 +255,8 @@ def backtest_returns(weights_df, returns_df):
 # --- Full portfolio pipeline ---
 
 def run_portfolio(cfg: PipelineConfig, data: dict, factors: dict,
-                  filtered: dict, output_dir: Path):
+                  filtered: dict, output_dir: Path,
+                  suppress_dpp_warning: bool = False):
     """
     Run full portfolio construction: BL priors, optimization, LQR, backtest.
 
@@ -342,7 +352,8 @@ def run_portfolio(cfg: PipelineConfig, data: dict, factors: dict,
             prob, params = problems[prior]
             w_opt = solve_optimization(prob, params, mu, est.B, est.F, est.D_diag,
                                        w_prevs[prior], N, K,
-                                       max_position=pc.constraints.max_position)
+                                       max_position=pc.constraints.max_position,
+                                       suppress_dpp_warning=suppress_dpp_warning)
             weights[prior].loc[date] = w_opt
             w_prevs[prior] = w_opt
 

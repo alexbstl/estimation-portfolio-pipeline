@@ -18,7 +18,8 @@ from .portfolio import (factor_model_cov, get_equilibrium_weights, get_benchmark
                         solve_optimization, run_lqr, performance_metrics)
 
 
-def run_walk_forward(cfg: PipelineConfig, data: dict, output_dir: Path):
+def run_walk_forward(cfg: PipelineConfig, data: dict, output_dir: Path,
+                     suppress_dpp_warning: bool = False):
     """
     Run walk-forward OOS backtest.
 
@@ -129,7 +130,8 @@ def run_walk_forward(cfg: PipelineConfig, data: dict, output_dir: Path):
         # Optimize
         w_opt = solve_optimization(prob, params, mu, est.B, est.F, est.D_diag, w_prev, N, K,
                                    max_position=pc.constraints.max_position,
-                                   constituent_mask=mask)
+                                   constituent_mask=mask,
+                                   suppress_dpp_warning=suppress_dpp_warning)
         oos_weights.loc[date] = w_opt
         w_prev = w_opt
 

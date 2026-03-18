@@ -28,7 +28,7 @@ def get_sp500_tickers():
 
 
 def download_prices(tickers, start):
-    raw = yf.download(tickers, start=start, auto_adjust=True, progress=True)
+    raw = yf.download(tickers, start=start, auto_adjust=True, progress=True, ignore_tz=True)
     if isinstance(raw.columns, pd.MultiIndex):
         prices = raw["Close"]
     else:
@@ -82,19 +82,24 @@ def _normalize_ticker(t):
     return t.replace(".", "-").strip()
 
 
-def download_historical_constituents(data_dir: Path, verbose=True):
+def download_historical_constituents(data_dir: Path, verbose=True, max_age_days=30):
     """Download historical S&P 500 constituent snapshots from riazarbi/sp500-scraper.
 
     Uses iShares IVV holdings parquets (monthly snapshots from ~2006, daily from ~2022).
     Downloads one snapshot per month via the Git Trees API (no 1000-item limit).
     Returns a DataFrame with columns [date, ticker] — one row per ticker-date pair.
     Caches to data_dir/sp500_historical_constituents.parquet.
+    Re-downloads if cache is older than max_age_days (default 30).
     """
     cache_path = data_dir / "sp500_historical_constituents.parquet"
     if cache_path.exists():
+        age_days = (time.time() - cache_path.stat().st_mtime) / 86400
+        if age_days <= max_age_days:
+            if verbose:
+                print(f"  Loading cached historical constituents from {cache_path.name} ({age_days:.0f}d old)")
+            return pd.read_parquet(cache_path)
         if verbose:
-            print(f"  Loading cached historical constituents from {cache_path.name}")
-        return pd.read_parquet(cache_path)
+            print(f"  Historical constituents stale ({age_days:.0f}d old, max {max_age_days}d) — re-downloading")
 
     if verbose:
         print("  Downloading historical S&P 500 constituents from riazarbi/sp500-scraper...")
@@ -166,10 +171,20 @@ def download_historical_constituents(data_dir: Path, verbose=True):
                 continue
             tickers = df[ticker_col].dropna().astype(str).apply(_normalize_ticker).tolist()
             for t in tickers:
-                # Filter out SEDOL/ISIN codes (numeric prefixes, asterisks, too long)
-                if (t and t != "-" and len(t) <= 5
-                        and t[0].isalpha() and "*" not in t):
-                    records.append({"date": snap_date, "ticker": t})
+                # Filter out non-equity symbols from iShares holdings:
+                #   - Numeric prefixes (SEDOL/ISIN codes like 0R01)
+                #   - Too long (>5 chars: ISINs, SEDOLs like OSHSQ → 5 is ok)
+                #   - Special chars: asterisks, spaces, slashes
+                #   - Futures contracts (2-3 alpha + 1 digit, e.g. ESH3)
+                #   - Trailing hyphens (APCC-, AT-)
+                if not (t and 1 <= len(t) <= 5 and t[0].isalpha()):
+                    continue
+                if "*" in t or " " in t or "/" in t or t.endswith("-"):
+                    continue
+                # Futures: 2-3 uppercase letters followed by exactly 1 digit
+                if len(t) in (3, 4) and t[:-1].isalpha() and t[-1].isdigit():
+                    continue
+                records.append({"date": snap_date, "ticker": t})
         except Exception:
             continue
         time.sleep(0.05)  # be nice to GitHub
@@ -187,6 +202,9 @@ def download_historical_constituents(data_dir: Path, verbose=True):
         n_tickers = hist_df["ticker"].nunique()
         print(f"  Saved {len(hist_df)} records ({n_dates} snapshots, {n_tickers} unique tickers)")
     return hist_df
+
+
+_stale_snapshot_warned: set = set()
 
 
 def get_constituent_mask(date, universe, hist_constituents,
@@ -223,16 +241,20 @@ def get_constituent_mask(date, universe, hist_constituents,
 
     if age_days > max_snapshot_age_days:
         if stale_action == "fallback":
-            warnings.warn(
-                f"Nearest constituent snapshot for {date} is {age_days}d old "
-                f"({nearest}), exceeds {max_snapshot_age_days}d. "
-                f"Falling back to all-True mask.")
+            if nearest not in _stale_snapshot_warned:
+                _stale_snapshot_warned.add(nearest)
+                warnings.warn(
+                    f"Nearest constituent snapshot for {date} is {age_days}d old "
+                    f"({nearest}), exceeds {max_snapshot_age_days}d. "
+                    f"Falling back to all-True mask.")
             return np.ones(len(universe), dtype=bool)
         else:
-            warnings.warn(
-                f"Nearest constituent snapshot for {date} is {age_days}d old "
-                f"({nearest}), exceeds {max_snapshot_age_days}d. "
-                f"Using stale snapshot — consider updating historical data.")
+            if nearest not in _stale_snapshot_warned:
+                _stale_snapshot_warned.add(nearest)
+                warnings.warn(
+                    f"Nearest constituent snapshot for {date} is {age_days}d old "
+                    f"({nearest}), exceeds {max_snapshot_age_days}d. "
+                    f"Using stale snapshot — consider updating historical data.")
 
     members = set(hist_constituents.loc[hist_constituents["date"] == nearest, "ticker"])
     return np.array([t in members for t in universe], dtype=bool)
@@ -284,6 +306,13 @@ def collect_data(cfg: DataConfig, output_dir: Path, verbose=True):
     if verbose:
         print(f"Downloading prices for {len(tickers)} tickers...")
     prices = download_prices(tickers, start=cfg.start_date)
+    if prices.empty:
+        existing = data_dir / "prices.parquet"
+        if existing.exists():
+            warnings.warn("Download returned empty prices (rate limited?). Keeping existing cached data.")
+            prices = pd.read_parquet(existing)
+        else:
+            raise RuntimeError("Download returned empty prices and no cached data exists.")
     prices.to_parquet(data_dir / "prices.parquet")
     if verbose:
         print(f"  Price data shape: {prices.shape}")
