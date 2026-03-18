@@ -308,11 +308,12 @@ def run_backtests(data: dict, strategies: dict, data_cfg: DataConfig,
 
     t_total = time.perf_counter() - t_total_start
 
-    # Save combined results
-    all_series = pd.concat(list(oos_returns.values()) + [ew_bench], axis=1).dropna()
+    # Save combined results (outer join — strategies may have different rebalance freqs)
+    all_series = pd.concat(list(oos_returns.values()) + [ew_bench], axis=1)
     all_series.to_parquet(compare_dir / "all_oos_returns.parquet")
 
-    metrics = all_series.apply(performance_metrics).T
+    # Compute metrics per-strategy on each strategy's own observations (no dropna alignment)
+    metrics = all_series.apply(lambda s: performance_metrics(s.dropna())).T
     metrics.index.name = "Strategy"
     metrics.to_parquet(compare_dir / "metrics.parquet")
 
