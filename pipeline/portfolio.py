@@ -129,18 +129,28 @@ def solve_optimization(prob, params, mu, B_t, F, D_diag, w_prev, N, K,
                        max_position=0.05, constituent_mask=None,
                        suppress_dpp_warning=False):
     """Update parameters and solve. Returns weight vector."""
-    fallback = w_prev if w_prev is not None else np.ones(N) / N
+    # Per-asset upper bound: max_position for members, 0 for non-members
+    ub = np.full(N, max_position)
+    if constituent_mask is not None:
+        ub[~constituent_mask] = 0.0
+
+    # First step: use mask-consistent equal weight as starting point
+    # (1/N over all assets violates ub=0 constraint for non-members,
+    # making the turnover constraint infeasible)
+    if w_prev is not None:
+        fallback = w_prev
+    elif constituent_mask is not None:
+        n_members = constituent_mask.sum()
+        fallback = np.where(constituent_mask, 1.0 / n_members, 0.0)
+    else:
+        fallback = np.ones(N) / N
+
     F_chol = cholesky(F + 1e-8 * np.eye(K), check_finite=False)
     params["mu"].value = mu
     params["FB"].value = F_chol @ B_t.T
     params["d"].value = np.sqrt(np.maximum(D_diag, 1e-8))
     params["w_prev"].value = fallback
     params["B"].value = B_t
-
-    # Per-asset upper bound: max_position for members, 0 for non-members
-    ub = np.full(N, max_position)
-    if constituent_mask is not None:
-        ub[~constituent_mask] = 0.0
     params["ub"].value = ub
 
     try:
