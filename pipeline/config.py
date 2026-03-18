@@ -23,6 +23,8 @@ class DataConfig:
     start_date: str = "2010-01-01"
     min_weeks: int = 156          # 3 * 52
     max_missing: float = 0.20
+    min_price: float = 1.0        # exclude tickers with median price below this (penny stock filter)
+    max_weekly_return: float = 1.0  # clip weekly returns to [-x, +x] (1.0 = ±100%)
     use_historical_constituents: bool = False  # point-in-time S&P 500 membership
 
 
