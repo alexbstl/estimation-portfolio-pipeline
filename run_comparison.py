@@ -104,14 +104,16 @@ def _build_pipeline_config(strategy_spec: dict, data_cfg: DataConfig) -> Pipelin
     return_kalman_cfg = ReturnKalmanConfig(
         q_scale=rk.get("q_scale", 1e-6),
         a_diag=rk.get("a_diag", 0.99),
-        burn_in=rk.get("burn_in", 52))
+        burn_in=rk.get("burn_in", 52),
+        mu_freq=rk.get("mu_freq", "weekly"))
 
     robk = s.get("robust_kalman", {})
     robust_kalman_cfg = RobustKalmanConfig(
         q_scale=robk.get("q_scale", 1e-6),
         a_diag=robk.get("a_diag", 0.99),
         burn_in=robk.get("burn_in", 52),
-        df=robk.get("df", 3))
+        df=robk.get("df", 3),
+        mu_freq=robk.get("mu_freq", "weekly"))
 
     lu = s.get("luenberger", {})
     luenberger_cfg = LuenbergerConfig(
@@ -124,7 +126,8 @@ def _build_pipeline_config(strategy_spec: dict, data_cfg: DataConfig) -> Pipelin
         q_mu=dk.get("q_mu", 1e-6),
         q_C=dk.get("q_C", 1e-8),
         r_scale=dk.get("r_scale", 1.0),
-        burn_in=dk.get("burn_in", 52))
+        burn_in=dk.get("burn_in", 52),
+        mu_freq=dk.get("mu_freq", "weekly"))
 
     rdk = s.get("robust_dual_kalman", {})
     robust_dk_cfg = RobustDualKalmanConfig(
@@ -133,7 +136,8 @@ def _build_pipeline_config(strategy_spec: dict, data_cfg: DataConfig) -> Pipelin
         q_C=rdk.get("q_C", 1e-8),
         r_scale=rdk.get("r_scale", 1.0),
         burn_in=rdk.get("burn_in", 52),
-        df=rdk.get("df", 3.0))
+        df=rdk.get("df", 3.0),
+        mu_freq=rdk.get("mu_freq", "weekly"))
 
     # Constraints
     c = s.get("constraints", {})

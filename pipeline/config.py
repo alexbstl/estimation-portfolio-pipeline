@@ -87,6 +87,7 @@ class ReturnKalmanConfig:
     q_scale: float = 1e-6         # process noise — how fast expected returns can change
     a_diag: float = 0.99          # mean reversion (1.0=random walk, <1=mean-reverting)
     burn_in: int = 52             # weeks to discard before using estimates
+    mu_freq: Literal["weekly", "daily"] = "weekly"  # frequency for mu estimation
 
 
 @dataclass
@@ -95,6 +96,7 @@ class RobustKalmanConfig:
     a_diag: float = 0.99          # mean reversion (1.0=random walk, <1=mean-reverting)
     burn_in: int = 52             # weeks to discard before using estimates
     df: int = 3                   # Student-t degrees of freedom (lower = heavier tails)
+    mu_freq: Literal["weekly", "daily"] = "weekly"  # frequency for mu estimation
 
 
 @dataclass
@@ -118,6 +120,7 @@ class RobustDualKalmanConfig:
     r_scale: float = 1.0
     burn_in: int = 52
     df: float = 3.0           # Student-t degrees of freedom
+    mu_freq: Literal["weekly", "daily"] = "weekly"  # frequency for mu estimation
 
 
 @dataclass
@@ -135,6 +138,7 @@ class DualKalmanConfig:
     q_C: float = 1e-8             # process noise for observation matrix (keep small)
     r_scale: float = 1.0          # observation noise scaling (multiplied by F_diag)
     burn_in: int = 52
+    mu_freq: Literal["weekly", "daily"] = "weekly"  # frequency for mu estimation
 
 
 @dataclass

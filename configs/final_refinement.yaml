@@ -115,6 +115,72 @@ strategies:
       burn_in: 26
 
   # =====================================================================
+  # DAILY MU VARIANTS — Kalman on daily factor returns (weekly PCA)
+  # =====================================================================
+
+  Robust Kalman inv 5yr daily RA10:
+    mu_source: robust_kalman
+    rebalance_freq: 1
+    risk_aversion: 10.0
+    robust_kalman:
+      mu_freq: daily
+
+  Robust Kalman inv 3yr daily RA10:
+    mu_source: robust_kalman
+    window_weeks: 156
+    rebalance_freq: 1
+    risk_aversion: 10.0
+    garch_refit_freq: 8
+    kalman:
+      burn_in: 78
+    robust_kalman:
+      burn_in: 39
+      mu_freq: daily
+
+  Robust Kalman inv 2yr daily RA10:
+    mu_source: robust_kalman
+    window_weeks: 104
+    rebalance_freq: 1
+    risk_aversion: 10.0
+    garch_refit_freq: 4
+    kalman:
+      burn_in: 52
+    robust_kalman:
+      burn_in: 26
+      mu_freq: daily
+
+  Robust Kalman inv 5yr daily RA15:
+    mu_source: robust_kalman
+    rebalance_freq: 1
+    risk_aversion: 15.0
+    robust_kalman:
+      mu_freq: daily
+
+  Robust Kalman inv 3yr daily RA15:
+    mu_source: robust_kalman
+    window_weeks: 156
+    rebalance_freq: 1
+    risk_aversion: 15.0
+    garch_refit_freq: 8
+    kalman:
+      burn_in: 78
+    robust_kalman:
+      burn_in: 39
+      mu_freq: daily
+
+  Robust Kalman inv 2yr daily RA15:
+    mu_source: robust_kalman
+    window_weeks: 104
+    rebalance_freq: 1
+    risk_aversion: 15.0
+    garch_refit_freq: 4
+    kalman:
+      burn_in: 52
+    robust_kalman:
+      burn_in: 26
+      mu_freq: daily
+
+  # =====================================================================
   # TAX-AWARE VARIANTS (4x sell penalty on young positions)
   # =====================================================================
 
@@ -136,6 +202,7 @@ strategies:
     mu_source: robust_kalman
     window_weeks: 104
     garch_refit_freq: 4
+    tc_penalty: 0.0001
     tax_multiplier: 4.0
     kalman:
       burn_in: 52

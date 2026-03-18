@@ -1,6 +1,7 @@
 """
 Portfolio construction: Black-Litterman, cvxpy optimization, LQR rebalancing.
 """
+import contextlib
 import sys
 import datetime
 from pathlib import Path
@@ -147,7 +148,21 @@ def solve_optimization(prob, params, mu, B_t, F, D_diag, w_prev, N, K,
     # (1/N over all assets violates ub=0 constraint for non-members,
     # making the turnover constraint infeasible)
     if w_prev is not None:
-        fallback = w_prev
+        fallback = w_prev.copy()
+        # Force-liquidate positions in stocks no longer in the constituent mask.
+        # Without this, the turnover constraint can become infeasible when the
+        # required liquidation exceeds the turnover budget.
+        if constituent_mask is not None:
+            removed_weight = fallback[~constituent_mask].sum()
+            if abs(removed_weight) > 1e-10:
+                fallback[~constituent_mask] = 0.0
+                # Redistribute removed weight pro-rata to current member holdings
+                member_weight = fallback[constituent_mask].sum()
+                if abs(member_weight) > 1e-10:
+                    fallback[constituent_mask] *= (member_weight + removed_weight) / member_weight
+                else:
+                    n_members = constituent_mask.sum()
+                    fallback[constituent_mask] = (1.0 / n_members) if n_members > 0 else 0.0
     elif constituent_mask is not None:
         n_members = constituent_mask.sum()
         fallback = np.where(constituent_mask, 1.0 / n_members, 0.0)
@@ -169,20 +184,36 @@ def solve_optimization(prob, params, mu, B_t, F, D_diag, w_prev, N, K,
         else:
             params["sell_pen"].value = np.zeros(N)
 
-    try:
-        if suppress_dpp_warning:
-            with warnings.catch_warnings():
+    def _solve_with_fallbacks(suppress_warn):
+        ctx = warnings.catch_warnings() if suppress_warn else contextlib.nullcontext()
+        with ctx:
+            if suppress_warn:
                 warnings.filterwarnings("ignore", message=".*too many parameters for efficient DPP.*")
+            # 1) CLARABEL with warm_start
+            try:
                 prob.solve(solver=cp.CLARABEL, warm_start=True, ignore_dpp=True)
-                if params["w"].value is None:
-                    prob.solve(solver=cp.SCS, warm_start=True)
-        else:
-            prob.solve(solver=cp.CLARABEL, warm_start=True, ignore_dpp=True)
-            if params["w"].value is None:
-                prob.solve(solver=cp.SCS, warm_start=True)
-        return params["w"].value if params["w"].value is not None else fallback
-    except Exception:
-        return fallback
+                if params["w"].value is not None:
+                    return params["w"].value, "clarabel_ws"
+            except Exception:
+                pass
+            # 2) CLARABEL without warm_start
+            try:
+                prob.solve(solver=cp.CLARABEL, warm_start=False, ignore_dpp=True)
+                if params["w"].value is not None:
+                    return params["w"].value, "clarabel"
+            except Exception:
+                pass
+            # 3) SCS fallback
+            try:
+                prob.solve(solver=cp.SCS, warm_start=False, max_iters=10_000)
+                if params["w"].value is not None:
+                    return params["w"].value, "scs"
+            except Exception:
+                pass
+            return None, "failed"
+
+    result, _solver_used = _solve_with_fallbacks(suppress_dpp_warning)
+    return result if result is not None else fallback
 
 
 def run_lqr(target_weights, N, q_track=1.0, r_trade=10.0,

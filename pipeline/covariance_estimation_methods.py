@@ -170,25 +170,31 @@ def _dual_kalman_core(factor_returns, a, Q, R):
 # Runner functions (prepare arrays, call JIT cores)
 # ---------------------------------------------------------------------------
 
-def run_return_kalman(factor_returns_arr, F_diag, cfg):
-    """Kalman filter for expected factor returns."""
+def run_return_kalman(factor_returns_arr, F_diag, cfg, freq_scale=1.0):
+    """Kalman filter for expected factor returns.
+
+    freq_scale: divides Q by this value (e.g. 5.0 for daily data with weekly-calibrated q_scale).
+    """
     a = cfg.a_diag
-    Q = np.ascontiguousarray(cfg.q_scale * np.eye(factor_returns_arr.shape[1]), dtype=np.float64)
+    Q = np.ascontiguousarray((cfg.q_scale / freq_scale) * np.eye(factor_returns_arr.shape[1]), dtype=np.float64)
     R = np.ascontiguousarray(np.diag(F_diag), dtype=np.float64)
     arr = np.ascontiguousarray(factor_returns_arr, dtype=np.float64)
     return _return_kalman_core(arr, a, Q, R)
 
 
-def run_robust_kalman(factor_returns_arr, F_diag, cfg):
-    """Robust Student-t Kalman filter for expected factor returns."""
+def run_robust_kalman(factor_returns_arr, F_diag, cfg, freq_scale=1.0):
+    """Robust Student-t Kalman filter for expected factor returns.
+
+    freq_scale: divides Q by this value (e.g. 5.0 for daily data with weekly-calibrated q_scale).
+    """
     a = cfg.a_diag
-    Q = np.ascontiguousarray(cfg.q_scale * np.eye(factor_returns_arr.shape[1]), dtype=np.float64)
+    Q = np.ascontiguousarray((cfg.q_scale / freq_scale) * np.eye(factor_returns_arr.shape[1]), dtype=np.float64)
     R = np.ascontiguousarray(np.diag(F_diag), dtype=np.float64)
     arr = np.ascontiguousarray(factor_returns_arr, dtype=np.float64)
     return _robust_kalman_core(arr, a, Q, R, float(cfg.df))
 
 
-def run_dual_kalman(factor_returns_arr, F_diag, cfg):
+def run_dual_kalman(factor_returns_arr, F_diag, cfg, freq_scale=1.0):
     """EKF with augmented state [μ_t; vec(C_t)] in factor space."""
     K = factor_returns_arr.shape[1]
     state_dim = K + K * K
@@ -197,8 +203,8 @@ def run_dual_kalman(factor_returns_arr, F_diag, cfg):
     R = np.ascontiguousarray(cfg.r_scale * np.diag(F_diag), dtype=np.float64)
 
     Q = np.zeros((state_dim, state_dim))
-    Q[:K, :K] = cfg.q_mu * np.eye(K)
-    Q[K:, K:] = cfg.q_C * np.eye(K * K)
+    Q[:K, :K] = (cfg.q_mu / freq_scale) * np.eye(K)
+    Q[K:, K:] = (cfg.q_C / freq_scale) * np.eye(K * K)
     Q = np.ascontiguousarray(Q, dtype=np.float64)
 
     arr = np.ascontiguousarray(factor_returns_arr, dtype=np.float64)
@@ -269,15 +275,15 @@ def _robust_dual_kalman_core(factor_returns, a, Q, R, df):
     return mu_filtered, C_filtered
 
 
-def run_robust_dual_kalman(factor_returns_arr, F_diag, cfg):
+def run_robust_dual_kalman(factor_returns_arr, F_diag, cfg, freq_scale=1.0):
     """Robust dual EKF: augmented [μ_t; vec(C_t)] state with Student-t VB gain scaling."""
     K = factor_returns_arr.shape[1]
     state_dim = K + K * K
     a = cfg.a_diag
     R = np.ascontiguousarray(cfg.r_scale * np.diag(F_diag), dtype=np.float64)
     Q = np.zeros((state_dim, state_dim))
-    Q[:K, :K] = cfg.q_mu * np.eye(K)
-    Q[K:, K:] = cfg.q_C * np.eye(K * K)
+    Q[:K, :K] = (cfg.q_mu / freq_scale) * np.eye(K)
+    Q[K:, K:] = (cfg.q_C / freq_scale) * np.eye(K * K)
     Q = np.ascontiguousarray(Q, dtype=np.float64)
     arr = np.ascontiguousarray(factor_returns_arr, dtype=np.float64)
     return _robust_dual_kalman_core(arr, a, Q, R, float(cfg.df))
@@ -563,12 +569,33 @@ class FactorModelEstimator(CovarianceEstimator):
                 F_use = predict_factor_cov(F_static, mfv_betas, self._macro_diffs.loc[date])
 
         F_diag = np.diag(F_static)
-        factor_arr = factor_returns.values
+        factor_arr = factor_returns.values  # weekly factor returns (T_w, K)
+
+        # Daily factor returns for mu_freq="daily" estimators:
+        # project daily asset returns through PCA loadings (fitted on weekly data).
+        # loadings is (N, K) from _fit_pca_window.
+        daily_factor_arr = None   # computed lazily below
+
+        def _get_daily_factor_arr():
+            nonlocal daily_factor_arr
+            if daily_factor_arr is None:
+                daily_vals = train_daily[universe].fillna(0).values  # (T_d, N)
+                daily_factor_arr = daily_vals @ loadings  # (T_d, K)
+            return daily_factor_arr
+
+        # Scale factor: daily expected return -> weekly (multiply by trading days/week)
+        DAILY_TO_WEEKLY = 5.0
 
         if mu_source == "factor_kalman":
             rkc = cfg.portfolio.return_kalman
-            mu_filtered = run_return_kalman(factor_arr, F_diag, rkc)
-            mu_factor = mu_filtered[-1] if len(mu_filtered) > 0 else np.zeros(K)
+            if rkc.mu_freq == "daily":
+                darr = _get_daily_factor_arr()
+                # Scale R and Q by 1/5 for daily frequency, output × 5 for weekly.
+                mu_filtered = run_return_kalman(darr, F_diag / DAILY_TO_WEEKLY, rkc, freq_scale=DAILY_TO_WEEKLY)
+                mu_factor = mu_filtered[-1] * DAILY_TO_WEEKLY if len(mu_filtered) > 0 else np.zeros(K)
+            else:
+                mu_filtered = run_return_kalman(factor_arr, F_diag, rkc)
+                mu_factor = mu_filtered[-1] if len(mu_filtered) > 0 else np.zeros(K)
             mu_factor_robust = np.zeros(K)
             mu_asset = np.zeros(N)
             mu_asset_dk = np.zeros(N)
@@ -576,9 +603,14 @@ class FactorModelEstimator(CovarianceEstimator):
 
         elif mu_source == "robust_kalman":
             rkc_robust = cfg.portfolio.robust_kalman
-            mu_filtered = run_robust_kalman(factor_arr, F_diag, rkc_robust)
+            if rkc_robust.mu_freq == "daily":
+                darr = _get_daily_factor_arr()
+                mu_filtered = run_robust_kalman(darr, F_diag / DAILY_TO_WEEKLY, rkc_robust, freq_scale=DAILY_TO_WEEKLY)
+                mu_factor_robust = mu_filtered[-1] * DAILY_TO_WEEKLY if len(mu_filtered) > 0 else np.zeros(K)
+            else:
+                mu_filtered = run_robust_kalman(factor_arr, F_diag, rkc_robust)
+                mu_factor_robust = mu_filtered[-1] if len(mu_filtered) > 0 else np.zeros(K)
             mu_factor = np.zeros(K)
-            mu_factor_robust = mu_filtered[-1] if len(mu_filtered) > 0 else np.zeros(K)
             mu_asset = np.zeros(N)
             mu_asset_dk = np.zeros(N)
             mu_asset_robust_dk = np.zeros(N)
@@ -595,21 +627,31 @@ class FactorModelEstimator(CovarianceEstimator):
 
         elif mu_source == "dual_kalman":
             dkc = cfg.portfolio.dual_kalman
-            dk_mu, dk_C = run_dual_kalman(factor_arr, F_diag, dkc)
+            if dkc.mu_freq == "daily":
+                darr = _get_daily_factor_arr()
+                dk_mu, dk_C = run_dual_kalman(darr, F_diag / DAILY_TO_WEEKLY, dkc, freq_scale=DAILY_TO_WEEKLY)
+                mu_asset_dk = B_t @ dk_C[-1] @ (dk_mu[-1] * DAILY_TO_WEEKLY) if len(dk_mu) > 0 else np.zeros(N)
+            else:
+                dk_mu, dk_C = run_dual_kalman(factor_arr, F_diag, dkc)
+                mu_asset_dk = B_t @ dk_C[-1] @ dk_mu[-1] if len(dk_mu) > 0 else np.zeros(N)
             mu_factor = np.zeros(K)
             mu_factor_robust = np.zeros(K)
             mu_asset = np.zeros(N)
-            mu_asset_dk = B_t @ dk_C[-1] @ dk_mu[-1] if len(dk_mu) > 0 else np.zeros(N)
             mu_asset_robust_dk = np.zeros(N)
 
         elif mu_source == "robust_dual_kalman":
             rdkc = cfg.portfolio.robust_dual_kalman
-            rdk_mu, rdk_C = run_robust_dual_kalman(factor_arr, F_diag, rdkc)
+            if rdkc.mu_freq == "daily":
+                darr = _get_daily_factor_arr()
+                rdk_mu, rdk_C = run_robust_dual_kalman(darr, F_diag / DAILY_TO_WEEKLY, rdkc, freq_scale=DAILY_TO_WEEKLY)
+                mu_asset_robust_dk = B_t @ rdk_C[-1] @ (rdk_mu[-1] * DAILY_TO_WEEKLY) if len(rdk_mu) > 0 else np.zeros(N)
+            else:
+                rdk_mu, rdk_C = run_robust_dual_kalman(factor_arr, F_diag, rdkc)
+                mu_asset_robust_dk = B_t @ rdk_C[-1] @ rdk_mu[-1] if len(rdk_mu) > 0 else np.zeros(N)
             mu_factor = np.zeros(K)
             mu_factor_robust = np.zeros(K)
             mu_asset = np.zeros(N)
             mu_asset_dk = np.zeros(N)
-            mu_asset_robust_dk = B_t @ rdk_C[-1] @ rdk_mu[-1] if len(rdk_mu) > 0 else np.zeros(N)
 
         else:
             mu_factor = np.zeros(K)
