@@ -1,0 +1,294 @@
+# Curated strategy comparison
+#
+# Keeps the best performers from default_comparison.yaml, drops underperformers
+# (BL/MinVar/Luenberger), and extends along new dimensions:
+#   - Risk aversion (RA=5)
+#   - Transaction cost penalty
+#   - Expanding vs rolling windows
+#   - Shorter windows (3yr)
+#   - Tighter constraints
+#   - Macro-conditioned factor variance
+#   - Robust DK tail thickness sweep
+#   - Higher q_mu on robust DK
+
+data:
+  start_date: "2010-01-01"
+  use_historical_constituents: true
+  min_price: 1.0
+  max_weekly_return: 1.0
+
+defaults:
+  # Return estimation
+  mu_source: bl
+  strategy: meanvar
+
+  # Covariance estimation
+  covariance_method: pca_kalman
+  n_factors: 10
+  var_threshold: 0.80
+  factor_selection: both
+  shrinkage:
+    jse_pc1: true
+    shrink_all_pcs: false
+    ledoit_wolf: false
+
+  # GARCH — GJR as default (uniformly better or equal across all mu_sources)
+  garch:
+    p: 1
+    o: 1
+    q: 1
+
+  # Kalman filter (exposure dynamics)
+  kalman:
+    q_scale: 1.0e-4
+    a_diag: 1.0
+    burn_in: 104
+
+  # Window geometry
+  window_type: rolling
+  window_weeks: 260
+  rebalance_freq: 1
+  garch_refit_freq: 13
+
+  # Optimization
+  risk_aversion: 3.0
+  tc_penalty: 0.0
+
+  # Constraints
+  constraints:
+    long_only: true
+    dollar_neutral: false
+    max_position: 0.05
+    factor_exp_limit: 0.20
+    turnover_limit: 0.30
+
+  # Estimator-specific defaults
+  return_kalman:
+    q_scale: 1.0e-6
+    a_diag: 0.99
+    burn_in: 52
+
+  robust_kalman:
+    q_scale: 1.0e-6
+    a_diag: 0.99
+    burn_in: 52
+    df: 3
+
+  dual_kalman:
+    a_diag: 0.99
+    q_mu: 1.0e-6
+    q_C: 0.01
+    r_scale: 1.0
+    burn_in: 52
+
+  robust_dual_kalman:
+    a_diag: 0.99
+    q_mu: 1.0e-6
+    q_C: 0.01
+    r_scale: 1.0
+    burn_in: 52
+    df: 3.0
+
+  macro_factor_var:
+    enabled: false
+
+strategies:
+
+  # =====================================================================
+  # BENCHMARKS (minimal — just need reference points)
+  # =====================================================================
+
+  BL GJR:
+    mu_source: bl
+
+  Min-Var GJR:
+    mu_source: risk_only
+
+  # =====================================================================
+  # PROVEN PERFORMERS (from default_comparison)
+  # =====================================================================
+
+  # --- Factor Kalman (Sharpe ~0.76) ---
+  Factor Kalman GJR:
+    mu_source: factor_kalman
+
+  # --- Robust Kalman (Sharpe ~0.77) ---
+  Robust Kalman GJR:
+    mu_source: robust_kalman
+
+  # --- Dual Kalman (Sharpe ~0.82) ---
+  DK GJR 5yr:
+    mu_source: dual_kalman
+
+  # --- Robust Dual Kalman (Sharpe ~0.91, best risk-adjusted) ---
+  Robust DK GJR:
+    mu_source: robust_dual_kalman
+
+  # =====================================================================
+  # RISK AVERSION SWEEP (RA=5 tightens vol on best performers)
+  # =====================================================================
+
+  DK GJR RA=5:
+    mu_source: dual_kalman
+    risk_aversion: 5.0
+
+  Robust DK GJR RA=5:
+    mu_source: robust_dual_kalman
+    risk_aversion: 5.0
+
+  # =====================================================================
+  # TRANSACTION COST PENALTY (smooth trading in objective)
+  # =====================================================================
+
+  Robust DK GJR tc=0.001:
+    mu_source: robust_dual_kalman
+    tc_penalty: 0.001
+
+  Robust DK GJR tc=0.005:
+    mu_source: robust_dual_kalman
+    tc_penalty: 0.005
+
+  # =====================================================================
+  # WINDOW GEOMETRY — shorter windows were consistently competitive
+  # =====================================================================
+
+  # --- DK short windows ---
+  DK GJR 3yr:
+    mu_source: dual_kalman
+    window_weeks: 156
+    garch_refit_freq: 8
+    kalman:
+      burn_in: 78
+    dual_kalman:
+      burn_in: 39
+
+  DK GJR 2yr:
+    mu_source: dual_kalman
+    window_weeks: 104
+    garch_refit_freq: 4
+    kalman:
+      burn_in: 52
+    dual_kalman:
+      burn_in: 26
+
+  # --- Robust DK short windows ---
+  Robust DK GJR 3yr:
+    mu_source: robust_dual_kalman
+    window_weeks: 156
+    garch_refit_freq: 8
+    kalman:
+      burn_in: 78
+    robust_dual_kalman:
+      burn_in: 39
+
+  Robust DK GJR 2yr:
+    mu_source: robust_dual_kalman
+    window_weeks: 104
+    garch_refit_freq: 4
+    kalman:
+      burn_in: 52
+    robust_dual_kalman:
+      burn_in: 26
+
+  # --- Robust Kalman short windows ---
+  Robust Kalman GJR 3yr:
+    mu_source: robust_kalman
+    window_weeks: 156
+    garch_refit_freq: 8
+    kalman:
+      burn_in: 78
+    robust_kalman:
+      burn_in: 39
+
+  Robust Kalman GJR 2yr:
+    mu_source: robust_kalman
+    window_weeks: 104
+    garch_refit_freq: 4
+    kalman:
+      burn_in: 52
+    robust_kalman:
+      burn_in: 26
+
+  # --- Factor Kalman short windows ---
+  Factor Kalman GJR 3yr:
+    mu_source: factor_kalman
+    window_weeks: 156
+    garch_refit_freq: 8
+    kalman:
+      burn_in: 78
+    return_kalman:
+      burn_in: 39
+
+  Factor Kalman GJR 2yr:
+    mu_source: factor_kalman
+    window_weeks: 104
+    garch_refit_freq: 4
+    kalman:
+      burn_in: 52
+    return_kalman:
+      burn_in: 26
+
+  # --- Expanding (opposite direction, for reference) ---
+  Robust DK GJR expanding:
+    mu_source: robust_dual_kalman
+    window_type: expanding
+
+  # =====================================================================
+  # TIGHTER CONSTRAINTS (less concentrated, lower turnover)
+  # =====================================================================
+
+  Robust DK GJR tight:
+    mu_source: robust_dual_kalman
+    constraints:
+      long_only: true
+      dollar_neutral: false
+      max_position: 0.03
+      factor_exp_limit: 0.15
+      turnover_limit: 0.20
+
+  # =====================================================================
+  # MACRO-CONDITIONED FACTOR VARIANCE (time-varying F_t)
+  # =====================================================================
+
+  Robust DK GJR macro:
+    mu_source: robust_dual_kalman
+    macro_factor_var:
+      enabled: true
+
+  DK GJR macro:
+    mu_source: dual_kalman
+    macro_factor_var:
+      enabled: true
+
+  # =====================================================================
+  # ROBUST DK TAIL THICKNESS (df sweep)
+  # =====================================================================
+
+  Robust DK GJR df=5:
+    mu_source: robust_dual_kalman
+    robust_dual_kalman:
+      df: 5.0
+
+  Robust DK GJR df=8:
+    mu_source: robust_dual_kalman
+    robust_dual_kalman:
+      df: 8.0
+
+  # =====================================================================
+  # ROBUST DK q_mu SWEEP (faster/slower return drift)
+  # =====================================================================
+
+  Robust DK GJR qmu=1e-5:
+    mu_source: robust_dual_kalman
+    robust_dual_kalman:
+      q_mu: 1.0e-5
+
+  Robust DK GJR qmu=1e-4:
+    mu_source: robust_dual_kalman
+    robust_dual_kalman:
+      q_mu: 1.0e-4
+
+  Robust DK GJR qmu=1e-3:
+    mu_source: robust_dual_kalman
+    robust_dual_kalman:
+      q_mu: 1.0e-3
