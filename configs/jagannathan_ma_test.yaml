@@ -1,0 +1,133 @@
+output_subdir: jagannathan_ma_test
+
+# Jagannathan-Ma test: long-only constraint as implicit regularizer
+#
+# Compares the top 2 investable strategies (long-only) against
+# identical specs with shorts allowed. If JM holds, long-only
+# should have higher Sharpe because the constraint implicitly
+# shrinks the covariance matrix.
+
+data:
+  start_date: "2010-01-01"
+  use_historical_constituents: true
+  min_price: 1.0
+  max_weekly_return: 1.0
+
+defaults:
+  mu_source: bl
+  strategy: meanvar
+  covariance_method: pca_kalman
+  n_factors: 10
+  var_threshold: 0.80
+  factor_selection: both
+  shrinkage:
+    jse_pc1: true
+    shrink_all_pcs: false
+    ledoit_wolf: false
+
+  garch:
+    p: 1
+    o: 1
+    q: 1
+
+  kalman:
+    q_scale: 1.0e-4
+    a_diag: 1.0
+    burn_in: 104
+
+  window_type: rolling
+  window_weeks: 260
+  rebalance_freq: 2
+  garch_refit_freq: 13
+
+  risk_aversion: 3.0
+  tc_penalty: 0.0002
+
+  constraints:
+    long_only: true
+    dollar_neutral: false
+    max_position: 0.03
+    factor_exp_limit: 0.20
+    turnover_limit: 0.30
+
+  return_kalman:
+    q_scale: 1.0e-6
+    a_diag: 0.99
+    burn_in: 52
+
+  robust_kalman:
+    q_scale: 1.0e-6
+    a_diag: 0.99
+    burn_in: 52
+    df: 3
+
+  dual_kalman:
+    a_diag: 0.99
+    q_mu: 1.0e-6
+    q_C: 0.01
+    r_scale: 1.0
+    burn_in: 52
+
+  robust_dual_kalman:
+    a_diag: 0.99
+    q_mu: 1.0e-6
+    q_C: 0.01
+    r_scale: 1.0
+    burn_in: 52
+    df: 3.0
+
+  macro_factor_var:
+    enabled: false
+
+strategies:
+
+  # =====================================================================
+  # LONG-ONLY (investable — the winners)
+  # =====================================================================
+
+  Robust Kalman inv (L/O):
+    mu_source: robust_kalman
+
+  DK 3yr inv (L/O):
+    mu_source: dual_kalman
+    window_weeks: 156
+    garch_refit_freq: 8
+    kalman:
+      burn_in: 78
+    dual_kalman:
+      burn_in: 39
+
+  # =====================================================================
+  # LONG/SHORT — identical but long_only: false
+  # =====================================================================
+
+  Robust Kalman inv (L/S):
+    mu_source: robust_kalman
+    constraints:
+      long_only: false
+      dollar_neutral: false
+      max_position: 0.03
+      factor_exp_limit: 0.20
+      turnover_limit: 0.30
+
+  DK 3yr inv (L/S):
+    mu_source: dual_kalman
+    window_weeks: 156
+    garch_refit_freq: 8
+    kalman:
+      burn_in: 78
+    dual_kalman:
+      burn_in: 39
+    constraints:
+      long_only: false
+      dollar_neutral: false
+      max_position: 0.03
+      factor_exp_limit: 0.20
+      turnover_limit: 0.30
+
+  # =====================================================================
+  # BENCHMARKS
+  # =====================================================================
+
+  EW Benchmark:
+    mu_source: bl

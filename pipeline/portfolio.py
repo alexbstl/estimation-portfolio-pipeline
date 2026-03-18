@@ -216,7 +216,7 @@ def _cornish_fisher_z(alpha, skew, excess_kurt):
     return z_cf
 
 
-def performance_metrics(returns, freq=52, var_level=0.05):
+def performance_metrics(returns, freq=52, var_level=0.05, garch_p=1, garch_o=0, garch_q=1):
     ann_ret = returns.mean() * freq
     ann_vol = returns.std() * np.sqrt(freq)
     sharpe = ann_ret / ann_vol if ann_vol > 0 else 0.0
@@ -242,6 +242,26 @@ def performance_metrics(returns, freq=52, var_level=0.05):
     cf_es = np.mean([mu + _cornish_fisher_z(a, skew, excess_kurt) * sigma
                      for a in tail_levels])
 
+    # Parametric Student-t VaR and ES (MLE fit)
+    from scipy import stats as sp_stats
+    from arch import arch_model
+    df_t, loc_t, scale_t = sp_stats.t.fit(returns.values)
+    t_var = sp_stats.t.ppf(var_level, df_t, loc=loc_t, scale=scale_t)
+    z_t = sp_stats.t.ppf(var_level, df_t)
+    t_es = loc_t + scale_t * (-sp_stats.t.pdf(z_t, df_t) / var_level) * (df_t + z_t**2) / (df_t - 1)
+
+    # Filtered Historical Simulation VaR and ES
+    # Fit GARCH(1,1) on portfolio returns, extract standardized residuals,
+    # rescale by current vol to get conditional tail estimates
+    am = arch_model(returns * 100, vol="Garch", p=garch_p, o=garch_o, q=garch_q, mean="Zero", rescale=False)
+    res = am.fit(disp="off")
+    cond_vol = res.conditional_volatility
+    std_resid = (returns.values * 100) / cond_vol.values
+    sigma_now = cond_vol.iloc[-1]
+    simulated = sigma_now * std_resid / 100  # back to decimal returns
+    fhs_var = np.percentile(simulated, var_level * 100)
+    fhs_es = simulated[simulated <= fhs_var].mean()
+
     pct = int(var_level * 100)
     return pd.Series({
         "Ann. Return": round(ann_ret * 100, 2),
@@ -252,6 +272,10 @@ def performance_metrics(returns, freq=52, var_level=0.05):
         f"Hist ES ({pct}%)": round(hist_es * 100, 2),
         f"CF VaR ({pct}%)": round(cf_var * 100, 2),
         f"CF ES ({pct}%)": round(cf_es * 100, 2),
+        f"t VaR ({pct}%)": round(t_var * 100, 2),
+        f"t ES ({pct}%)": round(t_es * 100, 2),
+        f"FHS VaR ({pct}%)": round(fhs_var * 100, 2),
+        f"FHS ES ({pct}%)": round(fhs_es * 100, 2),
     })
 
 
