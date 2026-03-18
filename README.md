@@ -9,17 +9,20 @@ A quantitative portfolio construction pipeline for S&P 500 equities. Implements 
 ```bash
 conda activate factor_model_geometry
 
-# First run — downloads data (~5-10 min)
-python run_bl_minvar.py
+# Run all strategies (downloads data on first run, ~5-10 min)
+python run_comparison.py
 
-# Subsequent runs — reuse cached data (auto re-downloads if >7 days old)
-python run_dual_kalman.py
+# Force re-run with different risk aversion
+python run_comparison.py --force-backtest --risk-aversion 5.0
 
-# Compare all strategies in one notebook
+# Use a custom config
+python run_comparison.py --config configs/my_strategies.yaml
+
+# Analyze results
 jupyter notebook compare_strategies.ipynb
 ```
 
-All outputs (data, factors, filtered states, weights, plots) are saved to `./output/`. See [Run Scripts](#run-scripts) for experiment configurations and `compare_strategies.ipynb` for side-by-side OOS comparison.
+All outputs (data, factors, filtered states, weights, plots) are saved to `./output/`. Strategy comparison results go to `output/backtest_compare/`. See [Strategy Comparison](#strategy-comparison) for the config-driven runner and `compare_strategies.ipynb` for analysis/plotting.
 
 ---
 
@@ -318,26 +321,31 @@ PipelineConfig(
 
 ## OOS Performance Comparison
 
-Walk-forward backtest, mean-variance (RA=3.0), long-only, weekly rebalance, rolling 260-week window.
+Walk-forward backtest, mean-variance (RA=3.0), long-only, weekly rebalance, rolling 260-week window, point-in-time constituents.
 
 | Strategy | Sharpe | Ann. Return | Ann. Vol | Max DD |
 |----------|--------|-------------|----------|--------|
-| BL (baseline) | 0.96 | 14.39% | 15.00% | ~-30% |
-| BL GJR-GARCH | 0.96 | 14.43% | ~15% | ~-30% |
-| Min-Var (mu=0) | 0.96 | ~15% | ~16% | ~-30% |
-| Luenberger | 1.01 | **18.74%** | 18.50% | -32.04% |
-| Dual Kalman EKF | **1.03** | 17.11% | 16.62% | **-25.36%** |
-| Factor Kalman | 0.94 | ~15% | ~16% | ~-30% |
-| EW Benchmark | 0.89 | ~16% | ~19% | -36% |
+| BL (baseline) | 0.64 | 10.13% | 15.89% | -30.67% |
+| BL GJR-GARCH | 0.64 | 10.09% | 15.80% | -30.94% |
+| Min-Var (mu=0) | 0.64 | 10.11% | 15.85% | -30.81% |
+| Factor Kalman | 0.76 | 12.89% | 17.00% | -28.52% |
+| Factor Kalman GJR | 0.76 | 12.98% | 17.13% | -28.68% |
+| Robust Kalman t3 | 0.77 | 13.06% | 16.87% | -28.37% |
+| Luenberger | 0.54 | 10.08% | 18.70% | -33.84% |
+| Dual Kalman | 0.82 | 13.68% | 16.70% | -27.81% |
+| DK GJR 5yr | 0.82 | 13.63% | 16.61% | -27.51% |
+| Robust DK GJR | **0.91** | 15.06% | 16.53% | **-25.59%** |
+| DK GJR 2yr qmu=1e-3 | 0.87 | **17.29%** | 19.91% | -29.95% |
+| EW Benchmark | 0.59 | 10.70% | 18.25% | -36.36% |
 
-Best risk-adjusted: Dual Kalman EKF (Sharpe 1.03, lowest max DD). Best raw return: Luenberger (18.74%, effectively a momentum signal).
+Best risk-adjusted: Robust DK GJR (Sharpe 0.91, lowest max DD). Best raw return: DK GJR 2yr qmu=1e-3 (17.29%, higher vol).
 
-Use `compare_strategies.ipynb` to run all strategies head-to-head with GJR-GARCH variants.
+Run `python run_comparison.py --force-backtest` to regenerate, then `compare_strategies.ipynb` for full analysis with RSP benchmark.
 
 ### Caveats
 
-- **Survivorship bias**: uses current S&P 500 constituents (no point-in-time data). Our synthetic EW benchmark overstates annualized returns by ~4.4% vs RSP (the point-in-time equal-weight ETF), implying reported Sharpes are inflated by ~0.1–0.2. See `survivorship_bias.ipynb` for the full analysis.
-- **No transaction costs**: turnover constraint (30% L1) limits trading but costs are not deducted from returns
+- **Survivorship bias**: uses current S&P 500 constituents with point-in-time membership masking (non-members get `w=0` at each rebalance), but the universe itself is still drawn from today's index. Our EW benchmark can be compared against the RSP ETF (actual equal-weight S&P 500) to estimate residual bias — see `compare_strategies.ipynb`.
+- **No transaction costs**: turnover constraint (30% L1) limits trading but costs are not deducted from returns. Optional `tc_penalty` adds an L1 cost in the objective.
 - **Market cap proxy**: latest price used instead of shares outstanding x price
 - **Gross of fees and slippage**
 
@@ -403,10 +411,75 @@ State dimension: K + K^2 = 110 for K=10 factors. Full asset-level (N x K observa
 
 ---
 
-## Run Scripts
+## Strategy Comparison
+
+The primary entry point is `run_comparison.py`, a config-driven runner that executes all strategies defined in a YAML config file and saves results to parquet.
+
+```bash
+python run_comparison.py                                    # default config
+python run_comparison.py --config configs/my_strategies.yaml
+python run_comparison.py --force-backtest                   # re-run all backtests
+python run_comparison.py --force-redownload                 # re-download market data
+python run_comparison.py --risk-aversion 5.0                # override RA for all strategies
+```
+
+### YAML Config Format
+
+Configs live in `configs/`. Each config has `data`, `defaults`, and `strategies` sections. Strategies inherit all defaults and override only what differs:
+
+```yaml
+defaults:
+  mu_source: bl
+  strategy: meanvar
+  covariance_method: pca_kalman
+  garch: { p: 1, o: 0, q: 1 }
+  window_weeks: 260
+  risk_aversion: 3.0
+  constraints: { long_only: true, max_position: 0.05, turnover_limit: 0.30 }
+  # ... full defaults for all estimator configs
+
+strategies:
+  BL (baseline):
+    mu_source: bl
+
+  Robust DK GJR:
+    mu_source: robust_dual_kalman
+    garch: { o: 1 }
+
+  DK GJR 2yr:
+    mu_source: dual_kalman
+    garch: { o: 1 }
+    window_weeks: 104
+    dual_kalman: { q_mu: 1.0e-6, burn_in: 26 }
+```
+
+Each strategy fully specifies estimation method, fitting parameters, window geometry, and constraints. See `configs/default_comparison.yaml` for the full 19-strategy config.
+
+### Outputs
+
+Results are saved to `output/backtest_compare/`:
+
+- `all_oos_returns.parquet` — weekly OOS returns for all strategies
+- `metrics.parquet` — performance metrics table
+- `timings.parquet` — per-strategy wall-clock times
+- Per-strategy subdirectories with individual `oos_weights.parquet` and `oos_returns.parquet`
+
+### GARCH Cache
+
+When running multiple strategies, GARCH fits are cached and shared across strategies with matching GARCH parameters and window geometry. This typically gives ~3-4x speedup (e.g., 19 strategies with 3 distinct GARCH configs only fit GARCH 3 times).
+
+### Analysis Notebook
+
+`compare_strategies.ipynb` loads pre-computed parquets and displays performance metrics, cumulative returns, and drawdowns. It also downloads the RSP ETF (point-in-time equal-weight S&P 500) to estimate survivorship bias. The notebook contains no backtest logic — it is a pure analysis/plotting layer.
+
+`survivorship_bias.ipynb` compares our synthetic EW benchmark against the RSP ETF to quantify the survivorship bias in our backtest.
+
+### Single-Strategy Run Scripts
+
+Individual run scripts are available for running a single strategy configuration:
 
 | Script | mu_source | Key Features |
-|--------|-----------|-------------|
+| ------ | --------- | ------------ |
 | `run_bl_minvar.py` | bl | Baseline, downloads data |
 | `run_bl_minvar_lqr.py` | bl | Tuned LQR (q_track=5, r_trade=3, smooth_oos=True) |
 | `run_bl_meanvar_lqr.py` | bl | Decoupled risk_aversion=5.0, lqr_lambda=2.0 |
@@ -418,22 +491,14 @@ State dimension: K + K^2 = 110 for K=10 factors. Full asset-level (N x K observa
 | `run_dual_kalman.py` | dual_kalman | Dual EKF (q_C=0.01) |
 | `run_gjr_garch.py` | bl | GJR-GARCH(1,1,1) volatility model |
 
-### Strategy Comparison Notebook
-
-`compare_strategies.ipynb` runs multiple `mu_source` / GARCH configurations through the walk-forward backtest and produces side-by-side OOS performance tables and cumulative return plots. To add a parameter variant (e.g., different `q_mu` for dual Kalman), add a 3-tuple entry to the `STRATEGIES` dict with a kwargs override — do not create a new `mu_source`.
-
-`survivorship_bias.ipynb` compares our synthetic EW benchmark against the RSP ETF (point-in-time equal-weight S&P 500) to quantify the survivorship bias in our backtest, and produces bias-adjusted Sharpe ratios for all strategies.
-
 ### Usage
 
 ```bash
-# Run with live progress (use -u for unbuffered output with conda)
-# With conda
-conda run -n factor_model_geometry python -u run_dual_kalman.py
+# Config-driven comparison (recommended)
+python run_comparison.py --force-backtest
 
-# With venv (after running setup.sh)
-source .venv/bin/activate
-python run_dual_kalman.py
+# Single strategy with live progress (use -u for unbuffered output with conda)
+conda run -n factor_model_geometry python -u run_dual_kalman.py
 ```
 
 ---
@@ -442,7 +507,7 @@ python run_dual_kalman.py
 
 ```
 output/
-├── config.json                    # full PipelineConfig
+├── config.json                    # full PipelineConfig (single-strategy runs)
 ├── data/
 │   ├── constituents.parquet
 │   ├── prices.parquet
@@ -463,11 +528,19 @@ output/
 │   ├── weights_<strategy>.parquet
 │   ├── backtest_returns.parquet
 │   └── *.png
-└── backtest/
-    ├── oos_weights.parquet
-    ├── oos_weights_smoothed.parquet  # only when smooth_oos=True
-    ├── oos_returns.parquet
-    └── *.png
+├── backtest/                      # single-strategy run output
+│   ├── oos_weights.parquet
+│   ├── oos_weights_smoothed.parquet  # only when smooth_oos=True
+│   ├── oos_returns.parquet
+│   └── *.png
+└── backtest_compare/              # run_comparison.py output
+    ├── all_oos_returns.parquet     # weekly OOS returns, all strategies
+    ├── metrics.parquet            # performance metrics table
+    ├── timings.parquet            # per-strategy wall-clock times
+    └── <Strategy_Name>/
+        └── backtest/
+            ├── oos_weights.parquet
+            └── oos_returns.parquet
 ```
 
 ---
