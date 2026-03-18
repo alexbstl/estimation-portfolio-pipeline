@@ -1,9 +1,15 @@
 """
-Portfolio rebalancer — compute trades needed to match dual Kalman target weights.
+Portfolio rebalancer — compute trades needed to match target weights.
 
 Usage:
-    # First time (no existing holdings):
+    # First time (no existing holdings), default strategy:
     python rebalance.py --cash 500
+
+    # Pick a strategy from run_comparison.py output:
+    python rebalance.py --cash 500 --strategy "Robust DK GJR RA=5"
+
+    # List available strategies:
+    python rebalance.py --list
 
     # Subsequent rebalances (reads holdings from holdings.json):
     python rebalance.py --cash 0
@@ -11,8 +17,8 @@ Usage:
     # After adding more cash:
     python rebalance.py --cash 200
 
-    # Re-run pipeline first, then rebalance:
-    python rebalance.py --cash 0 --refresh
+    # Re-run comparison first, then rebalance:
+    python rebalance.py --cash 0 --refresh --config configs/top5_comparison.yaml
 
     # Show only positions > $5:
     python rebalance.py --cash 500 --min-trade 5
@@ -27,12 +33,63 @@ import pandas as pd
 
 ROOT = Path(__file__).resolve().parent
 OUTPUT = ROOT / "output"
+COMPARE_DIR = OUTPUT / "backtest_compare"
 HOLDINGS_FILE = ROOT / "holdings.json"
 
 
-def load_target_weights():
-    """Load latest OOS weights from the backtest."""
-    w = pd.read_parquet(OUTPUT / "backtest" / "oos_weights.parquet")
+def _label_to_dirname(label: str) -> str:
+    """Match run_comparison.py naming convention."""
+    return (label.replace(" ", "_").replace("(", "").replace(")", "")
+                 .replace("=", "").replace("\u2083", "3").replace("\u03bc", "mu"))
+
+
+def list_strategies():
+    """List available strategies from backtest_compare output."""
+    if not COMPARE_DIR.exists():
+        print(f"No results found at {COMPARE_DIR}/")
+        print("Run: python run_comparison.py --force-backtest")
+        return []
+    strategies = []
+    for d in sorted(COMPARE_DIR.iterdir()):
+        pq = d / "backtest" / "oos_weights.parquet"
+        if d.is_dir() and pq.exists():
+            strategies.append(d.name)
+    return strategies
+
+
+def load_target_weights(strategy: str = None):
+    """Load latest OOS weights from the backtest.
+
+    If strategy is given, loads from backtest_compare/<strategy>/backtest/.
+    Otherwise falls back to output/backtest/ (single-strategy run scripts).
+    """
+    if strategy:
+        dirname = _label_to_dirname(strategy)
+        weights_path = COMPARE_DIR / dirname / "backtest" / "oos_weights.parquet"
+        if not weights_path.exists():
+            # Try exact dirname in case user passed the directory name
+            weights_path = COMPARE_DIR / strategy / "backtest" / "oos_weights.parquet"
+        if not weights_path.exists():
+            available = list_strategies()
+            print(f"Strategy '{strategy}' not found.")
+            if available:
+                print(f"Available strategies:")
+                for s in available:
+                    print(f"  {s}")
+            sys.exit(1)
+    else:
+        weights_path = OUTPUT / "backtest" / "oos_weights.parquet"
+        if not weights_path.exists():
+            # Try first strategy in comparison output
+            available = list_strategies()
+            if available:
+                weights_path = COMPARE_DIR / available[0] / "backtest" / "oos_weights.parquet"
+                print(f"No single-run backtest found, using: {available[0]}")
+            else:
+                print("No backtest weights found. Run a backtest first.")
+                sys.exit(1)
+
+    w = pd.read_parquet(weights_path)
     latest = w.iloc[-1]
     date = w.index[-1]
     return latest[latest.abs() > 1e-8], date
@@ -184,11 +241,17 @@ def compute_trades(target_weights, prices, current_shares, total_cash,
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Rebalance portfolio to dual Kalman targets")
+    parser = argparse.ArgumentParser(description="Rebalance portfolio to target weights")
     parser.add_argument("--cash", type=float, default=0.0,
                         help="New cash to add ($)")
+    parser.add_argument("--strategy", type=str, default=None,
+                        help="Strategy name from run_comparison.py output (e.g. 'Robust DK GJR RA=5')")
+    parser.add_argument("--list", action="store_true",
+                        help="List available strategies and exit")
     parser.add_argument("--refresh", action="store_true",
-                        help="Re-run pipeline before rebalancing")
+                        help="Re-run run_comparison.py before rebalancing")
+    parser.add_argument("--config", type=str, default="configs/top5_comparison.yaml",
+                        help="Config file for --refresh (default: configs/top5_comparison.yaml)")
     parser.add_argument("--min-trade", type=float, default=0.0,
                         help="Skip trades below this $ amount")
     parser.add_argument("--whole-shares", action="store_true",
@@ -199,24 +262,32 @@ def main():
                         help="Show top N trades (default 30, 0=all)")
     args = parser.parse_args()
 
-    # Optionally refresh pipeline
+    if args.list:
+        available = list_strategies()
+        if available:
+            print(f"Available strategies ({len(available)}):")
+            for s in available:
+                print(f"  {s}")
+        return
+
+    # Optionally refresh via run_comparison.py
     if args.refresh:
-        print("Refreshing pipeline (walk-forward backtest)...")
-        sys.path.insert(0, str(ROOT))
-        from run_dual_kalman import config
-        from pipeline import run_pipeline
-        run_pipeline(config, output_dir=str(OUTPUT), skip_data_collection=True,
-                     steps=["backtest"])
+        import subprocess
+        cmd = [sys.executable, "run_comparison.py",
+               "--config", args.config, "--force-backtest"]
+        print(f"Refreshing: {' '.join(cmd)}")
+        subprocess.run(cmd, check=True)
         print()
 
     # Load data
-    target_weights, weight_date = load_target_weights()
+    target_weights, weight_date = load_target_weights(args.strategy)
     prices, price_date = load_prices()
     current_shares, existing_cash = load_holdings()
 
     total_new_cash = args.cash + existing_cash
 
     print(f"═══ Portfolio Rebalancer ═══")
+    print(f"  Strategy:            {args.strategy or '(default)'}")
     print(f"  Target weights date: {weight_date.date()}")
     print(f"  Price date:          {price_date.date()}")
     print(f"  Target positions:    {len(target_weights)}")
