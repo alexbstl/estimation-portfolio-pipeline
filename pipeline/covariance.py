@@ -66,7 +66,7 @@ class CovarianceEstimator(ABC):
         """Re-estimate on a training window (walk-forward). Returns estimate at window end."""
         ...
 
-    def prepare_walk_forward(self, data: dict, cfg: PipelineConfig):
+    def prepare_walk_forward(self, data: dict, cfg: PipelineConfig, garch_cache: dict = None):
         """Optional setup before walk-forward loop. Default is no-op."""
         pass
 

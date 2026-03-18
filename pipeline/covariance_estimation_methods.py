@@ -352,6 +352,12 @@ class FactorModelEstimator(CovarianceEstimator):
     CovarianceEstimator ABC and register under a different covariance_method string.
     """
 
+    @staticmethod
+    def _make_garch_cache_key(cfg: PipelineConfig) -> tuple:
+        gc = cfg.filtering.garch
+        bc = cfg.backtest
+        return (gc.p, gc.o, gc.q, bc.window_type, bc.window_weeks, bc.garch_refit_freq)
+
     def __init__(self, cfg: PipelineConfig):
         self._cfg = cfg
         self._K = cfg.factors.n_factors
@@ -507,13 +513,26 @@ class FactorModelEstimator(CovarianceEstimator):
         )
 
         if step - self._last_garch_refit >= bc.garch_refit_freq:
-            garch_daily, self._cached_garch_params = fit_garch_parallel(
-                universe, train_daily, p=gc.p, o=gc.o, q=gc.q, n_jobs=gc.n_jobs,
-                prev_params=self._cached_garch_params,
-            )
-            self._cached_garch_weekly = aggregate_garch_weekly(
-                garch_daily, train_weekly.index,
-            )
+            cache_hit = False
+            if self._garch_cache is not None and self._garch_cache_key is not None:
+                group = self._garch_cache.get(self._garch_cache_key)
+                if group is not None and step in group:
+                    self._cached_garch_params, self._cached_garch_weekly = group[step]
+                    cache_hit = True
+
+            if not cache_hit:
+                garch_daily, self._cached_garch_params = fit_garch_parallel(
+                    universe, train_daily, p=gc.p, o=gc.o, q=gc.q, n_jobs=gc.n_jobs,
+                    prev_params=self._cached_garch_params,
+                )
+                self._cached_garch_weekly = aggregate_garch_weekly(
+                    garch_daily, train_weekly.index,
+                )
+                if self._garch_cache is not None and self._garch_cache_key is not None:
+                    self._garch_cache.setdefault(self._garch_cache_key, {})[step] = (
+                        self._cached_garch_params, self._cached_garch_weekly,
+                    )
+
             self._last_garch_refit = step
 
         if self._cached_garch_weekly is not None and date in self._cached_garch_weekly.index:
@@ -604,11 +623,13 @@ class FactorModelEstimator(CovarianceEstimator):
                            mu_asset=mu_asset, mu_asset_dk=mu_asset_dk,
                            mu_asset_robust_dk=mu_asset_robust_dk)
 
-    def prepare_walk_forward(self, data: dict, cfg: PipelineConfig):
+    def prepare_walk_forward(self, data: dict, cfg: PipelineConfig, garch_cache: dict = None):
         mfv = cfg.filtering.macro_factor_var
         if mfv.enabled and "macro" in data:
             self._macro_diffs = macro_weekly_diffs(data["macro"])
             self._macro_data = data["macro"]
+        self._garch_cache = garch_cache
+        self._garch_cache_key = self._make_garch_cache_key(cfg) if garch_cache is not None else None
         self.reset_walk_forward()
 
     @staticmethod

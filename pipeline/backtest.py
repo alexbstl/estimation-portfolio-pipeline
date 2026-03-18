@@ -19,7 +19,7 @@ from .portfolio import (factor_model_cov, get_equilibrium_weights, get_benchmark
 
 
 def run_walk_forward(cfg: PipelineConfig, data: dict, output_dir: Path,
-                     suppress_dpp_warning: bool = False):
+                     suppress_dpp_warning: bool = False, garch_cache: dict = None):
     """
     Run walk-forward OOS backtest.
 
@@ -73,7 +73,7 @@ def run_walk_forward(cfg: PipelineConfig, data: dict, output_dir: Path,
 
     # Build covariance estimator
     estimator = build_estimator(cfg)
-    estimator.prepare_walk_forward(data, cfg)
+    estimator.prepare_walk_forward(data, cfg, garch_cache=garch_cache)
 
     # Storage
     oos_weights = pd.DataFrame(index=rebalance_dates, columns=universe, dtype=float)
