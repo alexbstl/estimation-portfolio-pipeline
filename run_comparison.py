@@ -225,7 +225,8 @@ def load_config(config_path: Path, ra_override: float = None) -> dict:
 
 def _label_to_dirname(label: str) -> str:
     return (label.replace(" ", "_").replace("(", "").replace(")", "")
-                 .replace("=", "").replace("₃", "3").replace("μ", "mu"))
+                 .replace("/", "-").replace("=", "")
+                 .replace("₃", "3").replace("μ", "mu"))
 
 
 def ensure_data(data_cfg: DataConfig, force_redownload: bool) -> dict:
