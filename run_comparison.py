@@ -39,6 +39,18 @@ MAX_BACKTEST_AGE_DAYS = 1
 # Config parsing: YAML -> PipelineConfig
 # ---------------------------------------------------------------------------
 
+def _flatten_dict(d, prefix=""):
+    """Flatten nested dict with dot-separated keys."""
+    out = {}
+    for k, v in d.items():
+        key = f"{prefix}{k}" if not prefix else f"{prefix}.{k}"
+        if isinstance(v, dict):
+            out.update(_flatten_dict(v, key))
+        else:
+            out[key] = v
+    return out
+
+
 def _deep_merge(base: dict, override: dict) -> dict:
     """Recursively merge override into base (override wins)."""
     result = copy.deepcopy(base)
@@ -203,6 +215,7 @@ def load_config(config_path: Path, ra_override: float = None) -> dict:
         "data_cfg": data_cfg,
         "strategies": strategies,
         "config_path": str(config_path),
+        "output_subdir": raw.get("output_subdir", None),
     }
 
 
@@ -260,9 +273,12 @@ def _check_backtest_stale(compare_dir: Path, strategy_labels: list,
 
 
 def run_backtests(data: dict, strategies: dict, data_cfg: DataConfig,
-                  force_backtest: bool) -> Path:
+                  force_backtest: bool, output_subdir: str = None) -> Path:
     """Run all strategy backtests. Returns path to compare dir."""
-    compare_dir = OUTPUT_DIR / "backtest_compare"
+    if output_subdir:
+        compare_dir = OUTPUT_DIR / "backtest_compare" / output_subdir
+    else:
+        compare_dir = OUTPUT_DIR / "backtest_compare"
     labels = list(strategies.keys())
 
     if not force_backtest and not _check_backtest_stale(
@@ -297,11 +313,16 @@ def run_backtests(data: dict, strategies: dict, data_cfg: DataConfig,
         t_elapsed = time.perf_counter() - t_start
         timings[label] = t_elapsed
 
+        # Save resolved strategy params alongside the backtest output
+        flat = _flatten_dict(spec)
+        params_s = pd.DataFrame([flat], index=pd.Index([label], name="Strategy"))
+        params_s.to_parquet(out_dir / "backtest" / "params.parquet")
+
         oos = result["oos_returns"]
         strategy_col = [c for c in oos.columns if c not in ("EW_Bench", "Smoothed_OOS")][0]
         oos_returns[label] = oos[strategy_col].rename(label)
 
-        if ew_bench is None:
+        if ew_bench is None and "EW Benchmark" not in strategies:
             ew_bench = oos["EW_Bench"].rename("EW Benchmark")
 
         print(f"  ⏱ {label}: {t_elapsed:.1f}s")
@@ -309,8 +330,16 @@ def run_backtests(data: dict, strategies: dict, data_cfg: DataConfig,
     t_total = time.perf_counter() - t_total_start
 
     # Save combined results (outer join — strategies may have different rebalance freqs)
-    all_series = pd.concat(list(oos_returns.values()) + [ew_bench], axis=1)
+    to_concat = list(oos_returns.values())
+    if ew_bench is not None:
+        to_concat.append(ew_bench)
+    all_series = pd.concat(to_concat, axis=1, sort=True)
     all_series.to_parquet(compare_dir / "all_oos_returns.parquet")
+
+    params_rows = {label: _flatten_dict(spec) for label, spec in strategies.items()}
+    params_df = pd.DataFrame(params_rows).T
+    params_df.index.name = "Strategy"
+    params_df.to_parquet(compare_dir / "params.parquet")
 
     # Compute metrics per-strategy on each strategy's own observations (no dropna alignment)
     metrics = all_series.apply(lambda s: performance_metrics(s.dropna())).T
@@ -373,7 +402,8 @@ def main():
 
     # Backtests
     force_bt = args.force_backtest or args.force_redownload
-    compare_dir = run_backtests(data, strategies, data_cfg, force_bt)
+    compare_dir = run_backtests(data, strategies, data_cfg, force_bt,
+                                output_subdir=parsed["output_subdir"])
 
     # Print metrics
     metrics = pd.read_parquet(compare_dir / "metrics.parquet")
