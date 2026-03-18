@@ -154,13 +154,32 @@ elif pc.mu_source == "my_estimator" and est.mu_my_estimator is not None:
     mu = est.B @ est.mu_my_estimator   # factor-space → asset-space
 ```
 
-### Step 6 — Export and add a run script
+### Step 6 — Export and add to config
 
 ```python
 # pipeline/__init__.py
 from .config import ..., MyEstimatorConfig
 __all__ = [..., "MyEstimatorConfig"]
 ```
+
+Add the new estimator to your YAML comparison config:
+
+```yaml
+# configs/default_comparison.yaml
+defaults:
+  my_estimator:
+    my_param: 0.5
+    burn_in: 52
+
+strategies:
+  My Estimator:
+    mu_source: my_estimator
+```
+
+Update `_build_pipeline_config()` in `run_comparison.py` to parse the new
+config section, following the pattern of existing estimators.
+
+Alternatively, create a standalone run script:
 
 ```python
 # run_my_estimator.py
@@ -314,24 +333,33 @@ if bc.strategy == "my_strategy":
 ## 4. Comparing parameter variants
 
 To compare hyperparameter variants of an existing estimator (e.g., different
-`q_mu` for dual Kalman), do **not** create a new `mu_source`. Instead, use the
-kwargs override pattern in `compare_strategies.ipynb`:
+`q_mu` for dual Kalman), do **not** create a new `mu_source`. Instead, add
+a new strategy entry in the YAML config that overrides the relevant parameters:
 
-```python
-# compare_strategies.ipynb — STRATEGIES dict
+```yaml
+# configs/default_comparison.yaml
 
-STRATEGIES = {
-    "Dual Kalman EKF":        ("dual_kalman",  0),
-    "Dual Kalman (fast q_mu)": ("dual_kalman", 0, {
-        "dual_kalman_cfg": DualKalmanConfig(a_diag=0.99, q_mu=0.01, q_C=0.01,
-                                             r_scale=1.0, burn_in=52),
-    }),
-}
+strategies:
+  Dual Kalman:
+    mu_source: dual_kalman
+
+  DK GJR 2yr qmu=1e-4:
+    mu_source: dual_kalman
+    garch:
+      o: 1
+    window_weeks: 104
+    garch_refit_freq: 4
+    kalman:
+      burn_in: 52
+    dual_kalman:
+      q_mu: 1.0e-4
+      burn_in: 26
 ```
 
-The 3-tuple format is `(mu_source, garch_o, {kwargs})`. The kwargs dict is
-passed to `base_config()`, which accepts override parameters like
-`dual_kalman_cfg`, `garch_p`, `garch_q`.
+Each strategy inherits all `defaults` from the config and overrides only what
+differs. The deep merge is recursive — nested dicts like `garch` and
+`dual_kalman` merge field-by-field, so you only need to specify the fields
+that change.
 
 This avoids the boilerplate of a new `mu_source` (config class, CovEstimate
 field, fit/estimate/fit_window branches, dispatch in backtest+portfolio) for
@@ -380,7 +408,7 @@ aversion is modulated by a volatility regime indicator.
 - [ ] `backtest.py` dispatch
 - [ ] `portfolio.py` dispatch
 - [ ] Export from `pipeline/__init__.py`
-- [ ] Run script or entry in `compare_strategies.ipynb` STRATEGIES dict
+- [ ] Add to YAML config (`configs/default_comparison.yaml`) + `_build_pipeline_config()` in `run_comparison.py`
 
 ### New `CovarianceEstimator`
 
@@ -396,5 +424,5 @@ aversion is modulated by a volatility regime indicator.
 
 ### Parameter variant (no new `mu_source`)
 
-- [ ] Add 3-tuple entry to `STRATEGIES` in `compare_strategies.ipynb`
-- [ ] Add `base_config` kwarg if needed (e.g., `dual_kalman_cfg`)
+- [ ] Add strategy entry to YAML config (e.g., `configs/default_comparison.yaml`)
+- [ ] Override only the fields that differ from defaults
