@@ -621,3 +621,36 @@ The effect is an upward bias in backtest returns: we never hold a stock that wen
 
 - Historical constituent data from commercial providers (e.g., Compustat, Sharadar via Nasdaq Data Link)
 - Synthetic delistings: randomly remove N stocks per year and replace with survivors, run Monte Carlo
+
+---
+
+## References
+
+### Factor Model & Covariance Estimation
+
+- **Connor, G. & Korajczyk, R.** (1986). "Performance measurement with the arbitrage pricing theory: A new framework for analysis." *Journal of Financial Economics*, 15(3), 373–394. — Asymptotic PCA for factor extraction from asset returns.
+- **Bai, J. & Ng, S.** (2002). "Determining the number of factors in approximate factor models." *Econometrica*, 70(1), 191–221. — Information criteria for selecting the number of PCA factors.
+- **Fan, J., Fan, Y. & Lv, J.** (2008). "High dimensional covariance matrix estimation using a factor model." *Journal of Econometrics*, 147(1), 186–197. — Factor model covariance estimation (Σ = BFBᵀ + D) for high-dimensional portfolios.
+- **Goldberg, L. & Kercheval, A.** (2023). "James-Stein for the leading eigenvector." *PNAS*, 120(2). — JSE shrinkage of the leading PCA eigenvector toward uniform, reducing estimation error in the market factor.
+- **Menchero, J., Orr, D. & Wang, J.** (2011). "The Barra US Equity Model (USE4)." MSCI Barra Research Notes. — Industry-standard factor model risk methodology.
+
+### Robust Kalman Filtering
+
+- **Roth, M., Özkan, E. & Gustafsson, F.** (2013). "A Student's t filter for heavy tailed process and measurement noise." *IEEE ICASSP*, 5770–5774. — Single variational Bayes iteration for Student-t Kalman filtering. Our `_robust_kalman_core` implements this: gain scaling by ν_t = (df + K) / (df + z_t²).
+- **Agamennoni, G., Nieto, J. & Nebot, E.** (2012). "Approximate inference in state-space models with heavy-tailed noise." *IEEE Transactions on Signal Processing*, 60(10), 5024–5037. — Extended treatment of approximate nonlinear filtering with Student-t noise.
+
+### GARCH / GJR-GARCH
+
+- **Bollerslev, T.** (1986). "Generalized autoregressive conditional heteroskedasticity." *Journal of Econometrics*, 31(3), 307–327. — GARCH(p,q) model.
+- **Glosten, L., Jagannathan, R. & Runkle, D.** (1993). "On the relation between the expected value and the volatility of the nominal excess return on stocks." *Journal of Finance*, 48(5), 1779–1801. — GJR-GARCH with asymmetric leverage term γ·ε²·I[ε<0].
+
+### Portfolio Optimization
+
+- **Black, F. & Litterman, R.** (1992). "Global portfolio optimization." *Financial Analysts Journal*, 48(5), 28–43. — Bayesian prior on expected returns from equilibrium.
+- **Jagannathan, R. & Ma, T.** (2003). "Risk reduction in large portfolios: Why imposing the wrong constraints helps." *Journal of Finance*, 58(4), 1651–1683. — Long-only constraint as implicit covariance shrinkage.
+- **DeMiguel, V., Garlappi, L. & Uppal, R.** (2009). "Optimal versus naive diversification: How inefficient is the 1/N portfolio?" *Review of Financial Studies*, 22(5), 1915–1953. — Equal-weight benchmarking and estimation error in mean-variance.
+
+### Risk Measurement
+
+- **Cornish, E. & Fisher, R.** (1938). "Moments and cumulants in the specification of distributions." *Revue de l'Institut International de Statistique*, 5, 307–320. — Cornish-Fisher expansion for non-Gaussian quantiles.
+- **Barone-Adesi, G., Giannopoulos, K. & Vosper, L.** (1999). "VaR without correlations for portfolios of derivative securities." *Journal of Futures Markets*, 19(5), 583–602. — Filtered Historical Simulation: GARCH-standardized residuals rescaled by current conditional volatility for conditional VaR/ES.

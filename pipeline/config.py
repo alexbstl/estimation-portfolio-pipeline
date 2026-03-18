@@ -167,6 +167,8 @@ class PortfolioConfig:
     lambda_ra: float = 3.0        # BL implied return scaling
     risk_aversion: Optional[float] = None  # optimizer risk aversion (defaults to lambda_ra)
     tc_penalty: float = 0.0       # transaction cost penalty in objective (L1, 0=off)
+    tax_multiplier: float = 1.0    # sell penalty multiplier for young positions (1.0=off)
+    holding_threshold_weeks: int = 52  # positions held >= this get base tc_penalty only
     benchmark: str = "equal"      # benchmark for tracking strategy: "mktcap", "equal"
     q_track: float = 1.0
     r_trade: float = 10.0
