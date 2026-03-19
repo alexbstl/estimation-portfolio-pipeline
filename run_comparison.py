@@ -21,7 +21,7 @@ from pipeline import (
     FilterConfig, GarchConfig, KalmanConfig, MacroFactorVarConfig,
     PortfolioConfig, BacktestConfig, ReturnKalmanConfig,
     RobustKalmanConfig, LuenbergerConfig, DualKalmanConfig, RobustDualKalmanConfig,
-    ConstraintsConfig,
+    ConstraintsConfig, DynamicRAConfig,
 )
 from pipeline.backtest import run_walk_forward
 from pipeline.data import load_data, collect_data
@@ -148,6 +148,14 @@ def _build_pipeline_config(strategy_spec: dict, data_cfg: DataConfig) -> Pipelin
         factor_exp_limit=c.get("factor_exp_limit", 0.20),
         turnover_limit=c.get("turnover_limit", 0.30))
 
+    # Dynamic risk aversion
+    dra = s.get("dynamic_ra", {})
+    dynamic_ra_cfg = DynamicRAConfig(
+        enabled=dra.get("enabled", False),
+        gamma=dra.get("gamma", 2.0),
+        cap=dra.get("cap", 20.0),
+        floor=dra.get("floor", 0.0))
+
     ra = s.get("risk_aversion", 3.0)
 
     return PipelineConfig(
@@ -177,6 +185,7 @@ def _build_pipeline_config(strategy_spec: dict, data_cfg: DataConfig) -> Pipelin
             benchmark=s.get("benchmark", "equal"),
             strategies=[s.get("strategy", "meanvar")],
             constraints=constraints_cfg,
+            dynamic_ra=dynamic_ra_cfg,
         ),
         backtest=BacktestConfig(
             strategy=s.get("strategy", "meanvar"),
@@ -348,8 +357,23 @@ def run_backtests(data: dict, strategies: dict, data_cfg: DataConfig,
     params_df.index.name = "Strategy"
     params_df.to_parquet(compare_dir / "params.parquet")
 
-    # Compute metrics per-strategy on each strategy's own observations (no dropna alignment)
-    metrics = all_series.apply(lambda s: performance_metrics(s.dropna())).T
+    # Compute metrics per-strategy with weights and holding stats
+    metrics_rows = {}
+    for label in all_series.columns:
+        ret = all_series[label].dropna()
+        dirname = _label_to_dirname(label)
+        bt_dir = compare_dir / dirname / "backtest"
+        weights = None
+        holding_stats = None
+        weights_path = bt_dir / "oos_weights.parquet"
+        hs_path = bt_dir / "holding_stats.parquet"
+        if weights_path.exists():
+            weights = pd.read_parquet(weights_path)
+        if hs_path.exists():
+            holding_stats = pd.read_parquet(hs_path)
+        metrics_rows[label] = performance_metrics(ret, weights=weights,
+                                                   holding_stats=holding_stats)
+    metrics = pd.DataFrame(metrics_rows).T
     metrics.index.name = "Strategy"
     metrics.to_parquet(compare_dir / "metrics.parquet")
 

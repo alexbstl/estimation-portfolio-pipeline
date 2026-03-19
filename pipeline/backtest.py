@@ -76,6 +76,17 @@ def run_walk_forward(cfg: PipelineConfig, data: dict, output_dir: Path,
         print(f"  Tax-aware sell penalty: multiplier={pc.tax_multiplier}, "
               f"threshold={pc.holding_threshold_weeks}w")
 
+    # Dynamic risk aversion from VIX
+    dra = pc.dynamic_ra
+    vix_weekly = None
+    if dra.enabled:
+        macro = data.get("macro")
+        if macro is not None and "vix" in macro.columns:
+            vix_weekly = macro["vix"].resample("W-FRI").last().ffill()
+            if verbose:
+                print(f"  Dynamic RA: gamma={dra.gamma}, floor={dra.floor}, "
+                      f"cap={dra.cap}, base_ra={opt_ra}")
+
     # Build covariance estimator
     estimator = build_estimator(cfg)
     estimator.prepare_walk_forward(data, cfg, garch_cache=garch_cache)
@@ -85,6 +96,9 @@ def run_walk_forward(cfg: PipelineConfig, data: dict, output_dir: Path,
     w_prev = None
     sigma_accum = []
     holding_age = np.zeros(N, dtype=int)  # weeks each position has been continuously held
+    # Per-step holding stats for tax analysis
+    st_turnover_frac = []   # fraction of turnover from positions held < threshold
+    st_weight_frac = []     # fraction of |portfolio weight| in positions held < threshold
 
     # Walk-forward loop
     for step, date in enumerate(tqdm(rebalance_dates, desc="Walk-forward",
@@ -146,25 +160,60 @@ def run_walk_forward(cfg: PipelineConfig, data: dict, output_dir: Path,
             # Young positions: tc * tax_mult; old positions: tc (base)
             sell_penalty_vec = pc.tc_penalty * (1.0 + (pc.tax_multiplier - 1.0) * (1.0 - age_frac))
 
+        # Dynamic risk aversion: RA_t = base_ra * clamp((VIX_t / VIX_median)^gamma, floor, cap)
+        ra_t = None
+        if dra.enabled and vix_weekly is not None:
+            vix_train = vix_weekly.loc[train_dates[0]:date]
+            if len(vix_train) > 0:
+                vix_t = vix_train.iloc[-1]
+                vix_med = vix_train.median()
+                if vix_med > 0 and not np.isnan(vix_t):
+                    multiplier = (vix_t / vix_med) ** dra.gamma
+                    multiplier = max(dra.floor, min(multiplier, dra.cap))
+                    ra_t = opt_ra * multiplier
+
         # Optimize
         w_opt = solve_optimization(prob, params, mu, est.B, est.F, est.D_diag, w_prev, N, K,
                                    max_position=pc.constraints.max_position,
                                    constituent_mask=mask,
                                    suppress_dpp_warning=suppress_dpp_warning,
-                                   sell_penalty_vec=sell_penalty_vec)
+                                   sell_penalty_vec=sell_penalty_vec,
+                                   ra_t=ra_t)
         oos_weights.loc[date] = w_opt
 
-        # Update holding ages
-        if tax_aware and w_prev is not None:
+        # Update holding ages (always, for tracking stats)
+        if w_prev is not None:
             still_held = (np.abs(w_prev) > 1e-10) & (np.abs(w_opt) > 1e-10)
             exited = np.abs(w_opt) <= 1e-10
             holding_age[still_held] += bc.rebalance_freq
             holding_age[exited] = 0
             holding_age[~still_held & ~exited] = 0  # newly entered
 
+            # Short-term turnover and weight fractions
+            threshold = pc.holding_threshold_weeks
+            dw = np.abs(w_opt - w_prev)
+            total_turnover = dw.sum()
+            is_young = holding_age < threshold
+            if total_turnover > 1e-12:
+                st_turnover_frac.append(dw[is_young].sum() / total_turnover)
+            else:
+                st_turnover_frac.append(0.0)
+            total_weight = np.abs(w_opt).sum()
+            if total_weight > 1e-12:
+                st_weight_frac.append(np.abs(w_opt[is_young]).sum() / total_weight)
+            else:
+                st_weight_frac.append(0.0)
+
         w_prev = w_opt
 
     oos_weights.to_parquet(bt_dir / "oos_weights.parquet")
+
+    # Save holding stats (skip first rebalance — no w_prev)
+    holding_stats = pd.DataFrame({
+        "ST Turnover Frac": st_turnover_frac,
+        "ST Weight Frac": st_weight_frac,
+    }, index=rebalance_dates[1:])
+    holding_stats.to_parquet(bt_dir / "holding_stats.parquet")
 
     # OOS returns
     def _backtest_returns(weights_df, returns_df):
@@ -216,6 +265,7 @@ def run_walk_forward(cfg: PipelineConfig, data: dict, output_dir: Path,
         "oos_weights_smoothed": oos_weights_smoothed,
         "oos_returns":          results,
         "metrics":              metrics,
+        "holding_stats":        holding_stats,
     }
 
 

@@ -142,6 +142,14 @@ class DualKalmanConfig:
 
 
 @dataclass
+class DynamicRAConfig:
+    enabled: bool = False
+    gamma: float = 2.0            # power-law exponent (>1 = convex in VIX)
+    cap: float = 20.0             # max RA multiplier (prevent going to cash in extreme stress)
+    floor: float = 0.0            # min RA multiplier (0.0 = no floor, 1.0 = never below base)
+
+
+@dataclass
 class ConstraintsConfig:
     long_only: bool = True
     dollar_neutral: bool = False
@@ -179,6 +187,7 @@ class PortfolioConfig:
     lqr_lambda: float = 0.0       # risk aversion in LQR cost
     strategies: list = field(default_factory=lambda: ["mktcap", "equal", "minvar"])
     constraints: ConstraintsConfig = field(default_factory=ConstraintsConfig)
+    dynamic_ra: DynamicRAConfig = field(default_factory=DynamicRAConfig)
 
 
 @dataclass
