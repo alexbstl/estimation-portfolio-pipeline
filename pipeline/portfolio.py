@@ -94,8 +94,10 @@ def make_parametric_problem(N, K, constraints_dict, lambda_ra=3.0, tc_penalty=0.
     w_prev_p = cp.Parameter(N)
     B_p = cp.Parameter((N, K))
     ub_p = cp.Parameter(N)           # per-asset upper bound (for constituent masking)
+    ra_p = cp.Parameter(nonneg=True)  # risk aversion (updated per step for dynamic RA)
+    ra_p.value = lambda_ra            # default value
 
-    obj_expr = mu_p @ w - (lambda_ra / 2) * (
+    obj_expr = mu_p @ w - (ra_p / 2) * (
         cp.sum_squares(FB_p @ w) +
         cp.sum_squares(cp.multiply(d_p, w))
     )
@@ -129,7 +131,7 @@ def make_parametric_problem(N, K, constraints_dict, lambda_ra=3.0, tc_penalty=0.
         cons.append(cp.norm1(w - w_prev_p) <= constraints_dict["turnover_limit"])
 
     prob = cp.Problem(objective, cons)
-    params = dict(mu=mu_p, FB=FB_p, d=d_p, w_prev=w_prev_p, B=B_p, w=w, ub=ub_p)
+    params = dict(mu=mu_p, FB=FB_p, d=d_p, w_prev=w_prev_p, B=B_p, w=w, ub=ub_p, ra=ra_p)
     if tax_aware and tc_penalty > 0:
         params["sell_pen"] = sell_pen_p
     return prob, params
@@ -137,7 +139,8 @@ def make_parametric_problem(N, K, constraints_dict, lambda_ra=3.0, tc_penalty=0.
 
 def solve_optimization(prob, params, mu, B_t, F, D_diag, w_prev, N, K,
                        max_position=0.05, constituent_mask=None,
-                       suppress_dpp_warning=False, sell_penalty_vec=None):
+                       suppress_dpp_warning=False, sell_penalty_vec=None,
+                       ra_t=None):
     """Update parameters and solve. Returns weight vector."""
     # Per-asset upper bound: max_position for members, 0 for non-members
     ub = np.full(N, max_position)
@@ -176,6 +179,10 @@ def solve_optimization(prob, params, mu, B_t, F, D_diag, w_prev, N, K,
     params["w_prev"].value = fallback
     params["B"].value = B_t
     params["ub"].value = ub
+
+    # Dynamic risk aversion (per-step)
+    if ra_t is not None:
+        params["ra"].value = ra_t
 
     # Tax-aware sell penalty (per-asset)
     if "sell_pen" in params:
@@ -264,7 +271,7 @@ def _cornish_fisher_z(alpha, skew, excess_kurt):
 
 
 def performance_metrics(returns, freq=52, var_level=0.05, garch_p=1, garch_o=0, garch_q=1,
-                        weights=None):
+                        weights=None, holding_stats=None):
     ann_ret = returns.mean() * freq
     ann_vol = returns.std() * np.sqrt(freq)
     sharpe = ann_ret / ann_vol if ann_vol > 0 else 0.0
@@ -319,6 +326,13 @@ def performance_metrics(returns, freq=52, var_level=0.05, garch_p=1, garch_o=0, 
             avg_turnover = turnover.mean()
             med_turnover = turnover.median()
 
+    # Short-term holding stats
+    avg_st_turnover = np.nan
+    avg_st_weight = np.nan
+    if holding_stats is not None and len(holding_stats) > 0:
+        avg_st_turnover = holding_stats["ST Turnover Frac"].mean()
+        avg_st_weight = holding_stats["ST Weight Frac"].mean()
+
     pct = int(var_level * 100)
     result = {
         "Ann. Return": round(ann_ret * 100, 2),
@@ -335,6 +349,8 @@ def performance_metrics(returns, freq=52, var_level=0.05, garch_p=1, garch_o=0, 
         f"FHS ES ({pct}%)": round(fhs_es * 100, 2),
         "Avg Turnover": round(avg_turnover * 100, 2),
         "Med Turnover": round(med_turnover * 100, 2),
+        "ST Turnover %": round(avg_st_turnover * 100, 1),
+        "ST Weight %": round(avg_st_weight * 100, 1),
     }
     return pd.Series(result)
 

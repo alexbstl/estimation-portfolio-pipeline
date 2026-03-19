@@ -181,6 +181,47 @@ strategies:
       mu_freq: daily
 
   # =====================================================================
+  # DYNAMIC RA — VIX-conditioned risk aversion (3yr only; 5yr doesn't benefit)
+  # No floor: calm-market aggression (RA < base) drives returns
+  # =====================================================================
+
+  Robust Kalman inv 3yr dynRA g1.5:
+    mu_source: robust_kalman
+    window_weeks: 156
+    garch_refit_freq: 8
+    dynamic_ra:
+      enabled: true
+      gamma: 1.5
+    kalman:
+      burn_in: 78
+    robust_kalman:
+      burn_in: 39
+
+  Robust Kalman inv 3yr dynRA g2.0:
+    mu_source: robust_kalman
+    window_weeks: 156
+    garch_refit_freq: 8
+    dynamic_ra:
+      enabled: true
+      gamma: 2.0
+    kalman:
+      burn_in: 78
+    robust_kalman:
+      burn_in: 39
+
+  Robust Kalman inv 3yr dynRA g2.5:
+    mu_source: robust_kalman
+    window_weeks: 156
+    garch_refit_freq: 8
+    dynamic_ra:
+      enabled: true
+      gamma: 2.5
+    kalman:
+      burn_in: 78
+    robust_kalman:
+      burn_in: 39
+
+  # =====================================================================
   # BENCHMARKS
   # =====================================================================
 
