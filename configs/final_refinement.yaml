@@ -45,7 +45,7 @@ defaults:
 
   risk_aversion: 3.0
   tc_penalty: 0.0002
-  tax_multiplier: 1.0
+  tax_multiplier: 2.0
   holding_threshold_weeks: 52
 
   constraints:
@@ -179,35 +179,6 @@ strategies:
     robust_kalman:
       burn_in: 26
       mu_freq: daily
-
-  # =====================================================================
-  # TAX-AWARE VARIANTS (4x sell penalty on young positions)
-  # =====================================================================
-
-  Robust Kalman inv 5yr tax:
-    mu_source: robust_kalman
-    tax_multiplier: 4.0
-
-  Robust Kalman inv 3yr tax:
-    mu_source: robust_kalman
-    window_weeks: 156
-    garch_refit_freq: 8
-    tax_multiplier: 4.0
-    kalman:
-      burn_in: 78
-    robust_kalman:
-      burn_in: 39
-
-  Robust Kalman inv 2yr tax:
-    mu_source: robust_kalman
-    window_weeks: 104
-    garch_refit_freq: 4
-    tc_penalty: 0.0001
-    tax_multiplier: 4.0
-    kalman:
-      burn_in: 52
-    robust_kalman:
-      burn_in: 26
 
   # =====================================================================
   # BENCHMARKS
