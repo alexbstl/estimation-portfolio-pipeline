@@ -16,6 +16,15 @@ Organized by the **estimator vs strategy** separation: estimator quality (is the
 
 ### Covariance ($Σ_t = B_t F_t B_t^\top + D_t$)
 
+#### Exposure estimation (B_t)
+
+Currently running N independent K-state Kalman filters to smooth PCA loadings within each window (`run_kalman_filter` in `filtering.py`). This is N×K states total — same job as the dual Kalman's C_t tracking but with a conditional independence assumption (asset i's loadings don't depend on asset j's).
+
+- [ ] **OLS baseline for B_t** (quick win): skip the exposure Kalman entirely — use raw PCA loadings (= OLS regression of asset returns on factor returns within the window) as B_t. If Sharpe is comparable, the exposure Kalman isn't earning its complexity and can be dropped. This simplifies the pipeline and makes multi-scale ideas cleaner.
+- [ ] **Reduced-rank regression**: if OLS baseline works, compare against partial least squares (PLS) or reduced-rank regression for B_t estimation — these directly optimize for predictive loadings rather than variance-explained loadings.
+
+#### Factor covariance (F_t)
+
 - [ ] **O-GARCH on factors** (quick win): univariate GARCH on each of the K=10 factor returns → F_t = diag(σ²_f1,t, ..., σ²_fK,t). Already have GARCH infrastructure for D_t; reuse it for factors. Assumes PCA factors are orthogonal (true by construction within each window). Captures intra-window factor vol dynamics with zero new dependencies.
 - [ ] **DCC-MGARCH on factors**: time-varying F_t via `arch.multivariate` on K=10 factor returns. Adds two scalar parameters (a, b) on top of O-GARCH to model time-varying factor correlations. More relevant if switching to named/economic factors (market, size, value, momentum) whose correlations genuinely shift. For PCA factors, correlation rotation is second-order since factors are re-extracted each rolling window.
 - [ ] **Multi-scale estimation (sequential Kalman)** (moderate): decompose factor returns into slow + medium components by running the existing robust Kalman twice with different timescales. Step 1: run slow filter (half-life ~1yr, `a_diag ≈ 0.987`, small `q_scale`) to extract x_slow,t. Step 2: run fast filter (half-life ~8w, `a_diag ≈ 0.917`) on the residuals (observed - x_slow) to get x_med,t. Covariance: F_t = F_low,t + F_med,t (additive, bands approximately uncorrelated). Mu: get mu_slow (high IC, low magnitude) and mu_med (noisier, more actionable) — can weight differently in optimizer or use different RA per component. No new code beyond combination logic; literally the existing filter run twice.
@@ -35,15 +44,16 @@ Current `var_threshold: 0.80` selects K by explained variance of returns — but
 - [ ] **Eigenvalue stability across windows**: for each PC k, measure correlation of loadings (B_t column k) between adjacent rolling windows. If loadings scramble window-to-window, that PC is noise. Could track as a diagnostic alongside the backtest.
 - [ ] **Per-factor IC**: compute IC (rank correlation of B @ e_k * mu_k vs realized returns) for each factor individually. Drop factors with IC indistinguishable from zero. This ties factor selection to signal quality rather than variance explained.
 - [ ] **Scree plot diagnostic**: add eigenvalue scree plot to notebooks — visual check for the elbow. Compare against MP null overlay.
-- [ ] **Adaptive K**: let K vary per window based on MP or Tracy-Widom, rather than fixing globally. Fewer factors in calm markets (structure is simpler), more in crisis (additional factors become significant).
+- [ ] **Adaptive K**: let K vary per window based on MP or Tracy-Widom, rather than fixing globally. Fewer factors in calm markets (structure is simpler), more in crisis (additional factors become significant). **Note:** adaptive K is incompatible with the exposure Kalman (state dimension changes break filter continuity). If pursuing adaptive K, either (a) validate that OLS baseline for B_t works (no exposure Kalman needed), or (b) reinitialize the filter each time K changes (loses accumulated state). This is another argument for the OLS baseline experiment.
+- [ ] **Run MP diagnostic first**: before committing to adaptive K, log the MP-implied K per window across the full backtest history and see how much it varies. If K is consistently 3-5, just fix it there and keep the existing infrastructure.
 
-Reducing K has downstream benefits: smaller Kalman state, more tractable DCC/O-GARCH, less overfitting in mu estimation, and the multi-scale decomposition stays lightweight.
+Reducing K has downstream benefits: smaller Kalman state, more tractable DCC/O-GARCH, less overfitting in mu estimation, and the multi-scale decomposition stays lightweight. If K drops to 3-4, a generalized GARCH structure (O-GARCH or DCC) on factors could potentially replace much of the current covariance estimation — the factor covariance F_t and idiosyncratic D_t would both be GARCH-driven, unifying the two estimation paths.
 
 ### Return estimation (μ)
 
 - [ ] **Robust Kalman tuning**: sweep `df` (currently 3), `q_scale`, `a_diag` on IC metric rather than portfolio Sharpe
 - [ ] **Kalman burn-in sensitivity**: 26 vs 52 vs 78 weeks — does longer burn-in improve IC or just delay OOS start?
-- [ ] **Ensemble mu**: weighted average of multiple mu_sources (e.g., 0.5 * robust_kalman + 0.5 * dual_kalman). Diversification of signal.
+- [ ] **Ensemble mu**: weighted average of multiple mu_sources (e.g., 0.5*robust_kalman + 0.5*dual_kalman). Diversification of signal.
 - [ ] **Cross-sectional normalization**: z-score mu across assets before feeding to optimizer (removes level effects, focuses on relative ranking)
 - [ ] **Macro-conditioned mu**: condition return estimates on macro regime (VIX level, yield curve slope, credit spreads)
 
