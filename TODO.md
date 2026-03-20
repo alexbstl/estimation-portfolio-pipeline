@@ -4,19 +4,20 @@ Organized by the **estimator vs strategy** separation: estimator quality (is the
 
 ---
 
-## Next Up: Refactor FactorModelEstimator to decouple B_t estimation
+## Done: Refactor FactorModelEstimator — pluggable B_t estimation
 
-`FactorModelEstimator.fit_window()` currently hardcodes the exposure Kalman filter for B_t estimation. Refactor so that B_t estimation is pluggable — the estimator should accept different methods for computing loadings without requiring a new `CovarianceEstimator` subclass.
+`ExposureConfig.exposure_method` now controls how B_t is estimated: `"kalman"` (default, per-asset Kalman filter), `"ols"` (OLS regression), `"pca_raw"` (raw PCA loadings). Config key renamed from `kalman:` to `exposure:` (YAML accepts both for backwards compat).
 
-Proposed approach:
+- [x] **Add `exposure_method` config parameter**
+- [x] **`"pca_raw"`**: raw PCA loadings, no filtering
+- [x] **`"ols"`**: per-asset OLS regression
+- [x] **Keep `"kalman"` as-is**
+- [x] **Initial 2×2 test result**: all three exposure methods produce **identical OOS results** (Sharpe 0.855, 2yr daily RA15). The exposure Kalman is not adding value — OLS and PCA Raw are 2x faster.
 
-- [ ] **Add `exposure_method` config parameter** (e.g., `"kalman"`, `"ols"`, `"pca_raw"`). Default to `"kalman"` (current behavior) for backwards compatibility.
-- [ ] **`"pca_raw"`**: use PCA component matrix directly as B_t — no Kalman smoothing, no per-asset filtering. This is the simplest baseline: `B = pca.components_.T`.
-- [ ] **`"ols"`**: per-asset OLS regression of asset returns on factor returns within the window. Equivalent to the Kalman steady-state solution with infinite observation noise.
-- [ ] **Keep `"kalman"` as-is**: current N independent K-state Kalman filters.
-- [ ] **Run the 2×2 comparison**: {Kalman mu, OLS mu} × {Kalman B_t, raw PCA B_t} to determine which Kalman filters (if any) are earning their complexity.
+Remaining:
 
-This unblocks the OLS baseline experiment (below) and the adaptive K work (which is incompatible with the exposure Kalman).
+- [ ] **Full 2×2 comparison**: {Kalman mu, OLS mu} × {Kalman B_t, raw PCA B_t} to confirm across estimators
+- [ ] **Consider removing exposure Kalman as default** if full comparison confirms no benefit
 
 ---
 

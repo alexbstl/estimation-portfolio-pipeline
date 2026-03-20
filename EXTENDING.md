@@ -15,7 +15,7 @@ There are three independent extension points, each with a clear interface:
 ```text
 Data (prices, macro)
   └─► Factors (PCA)
-        └─► Filtering (GARCH/GJR-GARCH + Kalman exposures)
+        └─► Filtering (GARCH/GJR-GARCH + exposure estimation)
               └─► CovarianceEstimator.fit_window()
                     └─► CovEstimate(B, F, D_diag, mu_*)
                           └─► solve_optimization()  →  weights
@@ -349,7 +349,7 @@ strategies:
       o: 1
     window_weeks: 104
     garch_refit_freq: 4
-    kalman:
+    exposure:
       burn_in: 52
     dual_kalman:
       q_mu: 1.0e-4

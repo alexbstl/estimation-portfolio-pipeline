@@ -304,7 +304,7 @@ def run_filtering(cfg: PipelineConfig, data: dict, factors: dict, output_dir: Pa
     filter_dir.mkdir(parents=True, exist_ok=True)
     verbose = cfg.verbose
     gc = cfg.filtering.garch
-    kc = cfg.filtering.kalman
+    kc = cfg.filtering.exposure
 
     universe = data["universe"]
     daily_ret = data["daily_ret"][universe].fillna(0)
@@ -350,27 +350,51 @@ def run_filtering(cfg: PipelineConfig, data: dict, factors: dict, output_dir: Pa
     if verbose:
         print(f"  Macro factor variance betas: {betas.shape}")
 
-    # --- Kalman filter ---
+    # --- Exposure estimation ---
     n_factors = cfg.factors.n_factors
-    if verbose:
-        print(f"Running Kalman filter ({len(common)} assets, {n_factors} factors)...")
-
+    exposure_method = kc.exposure_method
     factor_ret_kalman = pca_factors_common.iloc[:, :n_factors]
+    variances = None
+    kalman_dates = None
 
-    exposures, kalman_dates, variances = run_kalman_filter(
-        weekly_ret_common, factor_ret_kalman, common,
-        garch_weekly=garch_weekly, n_factors=n_factors,
-        q_scale=kc.q_scale, a_diag=kc.a_diag,
-        save_variances=True,
-    )
+    if exposure_method == "kalman":
+        if verbose:
+            print(f"Running Kalman filter ({len(common)} assets, {n_factors} factors)...")
+        exposures, kalman_dates, variances = run_kalman_filter(
+            weekly_ret_common, factor_ret_kalman, common,
+            garch_weekly=garch_weekly, n_factors=n_factors,
+            q_scale=kc.q_scale, a_diag=kc.a_diag,
+            save_variances=True,
+        )
+    elif exposure_method == "pca_raw":
+        if verbose:
+            print(f"Using raw PCA loadings ({len(common)} assets, {n_factors} factors)...")
+        pca_loadings = factors["pca_loadings"].iloc[:, :n_factors]
+        B_static = pca_loadings.reindex(common).fillna(0).values  # (N, K)
+        T = len(weekly_ret_common)
+        exposures = np.broadcast_to(B_static[np.newaxis], (T, len(common), n_factors)).copy()
+    elif exposure_method == "ols":
+        if verbose:
+            print(f"Running OLS exposure regression ({len(common)} assets, {n_factors} factors)...")
+        common_idx_ols = weekly_ret_common.index.intersection(factor_ret_kalman.index)
+        Y = weekly_ret_common.loc[common_idx_ols].fillna(0).values  # (T, N)
+        X = factor_ret_kalman.loc[common_idx_ols].values            # (T, K)
+        K = n_factors
+        XtX_inv = np.linalg.inv(X.T @ X + 1e-8 * np.eye(K))
+        B_ols = (XtX_inv @ X.T @ Y).T  # (N, K)
+        T = len(weekly_ret_common)
+        exposures = np.broadcast_to(B_ols[np.newaxis], (T, len(common), K)).copy()
+    else:
+        raise ValueError(f"Unknown exposure_method: {exposure_method!r}")
 
     np.save(filter_dir / "filtered_exposures.npy", exposures)
-    np.save(filter_dir / "filtered_variances.npy", variances)
+    if variances is not None:
+        np.save(filter_dir / "filtered_variances.npy", variances)
     if verbose:
         print(f"  Filtered exposures: {exposures.shape}")
 
     # --- Plots ---
-    if cfg.save_plots:
+    if cfg.save_plots and exposure_method == "kalman":
         _plot_filter_diagnostics(
             exposures, kalman_dates, common, garch_weekly,
             weekly_ret_common, factor_ret_kalman, kc, filter_dir

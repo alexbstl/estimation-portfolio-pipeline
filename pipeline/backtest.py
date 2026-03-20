@@ -30,7 +30,7 @@ def run_walk_forward(cfg: PipelineConfig, data: dict, output_dir: Path,
     verbose = cfg.verbose
     bc = cfg.backtest
     pc = cfg.portfolio
-    kc = cfg.filtering.kalman
+    kc = cfg.filtering.exposure
     constraints_dict = pc.constraints.to_dict()
 
     # Load and prepare data

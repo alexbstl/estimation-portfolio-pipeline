@@ -60,10 +60,22 @@ class GarchConfig:
 
 
 @dataclass
-class KalmanConfig:
+class ExposureConfig:
+    """Factor exposure (B_t) estimation config.
+
+    exposure_method controls how loadings are estimated:
+      - "kalman": per-asset Kalman filter smoothing PCA loadings (default)
+      - "ols": OLS regression of asset returns on factor returns
+      - "pca_raw": raw PCA loadings with no additional filtering
+    q_scale, a_diag, burn_in are only used when exposure_method="kalman".
+    """
+    exposure_method: Literal["kalman", "ols", "pca_raw"] = "kalman"
     q_scale: float = 1e-4
     a_diag: float = 1.0
     burn_in: int = 104
+
+# Backwards compatibility alias
+KalmanConfig = ExposureConfig
 
 
 @dataclass
@@ -76,7 +88,7 @@ class MacroFactorVarConfig:
 @dataclass
 class FilterConfig:
     garch: GarchConfig = field(default_factory=GarchConfig)
-    kalman: KalmanConfig = field(default_factory=KalmanConfig)
+    exposure: ExposureConfig = field(default_factory=ExposureConfig)
     macro_factor_var_window: int = 63
     macro_factor_var: MacroFactorVarConfig = field(default_factory=MacroFactorVarConfig)
     covariance_method: str = "pca_kalman"  # extensible: "fama_french", "hoff_niu_em", etc.

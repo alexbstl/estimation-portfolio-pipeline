@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from pipeline import (
     PipelineConfig, DataConfig, FactorConfig, FilterConfig,
-    GarchConfig, KalmanConfig, PortfolioConfig, ConstraintsConfig,
+    GarchConfig, ExposureConfig, PortfolioConfig, ConstraintsConfig,
     ShrinkageConfig, BacktestConfig,
     run_pipeline,
 )
@@ -38,7 +38,7 @@ config = PipelineConfig(
     ),
     filtering=FilterConfig(
         garch=GarchConfig(p=1, q=1, n_jobs=-1),
-        kalman=KalmanConfig(q_scale=1e-4, a_diag=1.0, burn_in=104),
+        exposure=ExposureConfig(q_scale=1e-4, a_diag=1.0, burn_in=104),
     ),
     portfolio=PortfolioConfig(
         tau=0.05,

@@ -503,7 +503,7 @@ class FactorModelEstimator(CovarianceEstimator):
         cfg = self._cfg
         K = self._K
         gc = cfg.filtering.garch
-        kc = cfg.filtering.kalman
+        kc = cfg.filtering.exposure
         bc = cfg.backtest
         mu_source = cfg.portfolio.mu_source
         universe = train_weekly.columns
@@ -548,12 +548,9 @@ class FactorModelEstimator(CovarianceEstimator):
         else:
             D_diag = np.ones(N) * 1e-4
 
-        exposures, _ = run_kalman_filter(
-            train_weekly, factor_returns, universe,
-            garch_weekly=self._cached_garch_weekly,
-            n_factors=K, q_scale=kc.q_scale, a_diag=kc.a_diag,
+        B_t, exposures = self._estimate_exposures(
+            train_weekly, factor_returns, loadings, universe, kc,
         )
-        B_t = exposures[-1]
 
         mfv = cfg.filtering.macro_factor_var
         F_use = F_static
@@ -695,3 +692,43 @@ class FactorModelEstimator(CovarianceEstimator):
             columns=[f"PC{i+1}" for i in range(n_factors)],
         )
         return factor_returns, loadings
+
+    def _estimate_exposures(self, train_weekly, factor_returns, loadings,
+                            universe, kc):
+        """Estimate factor exposures B_t using the configured method.
+
+        Returns (B_t, exposures) where B_t is the final (N, K) loading matrix
+        and exposures is the full (T, N, K) array (or None for non-Kalman methods).
+        """
+        method = kc.exposure_method
+        K = self._K
+
+        if method == "kalman":
+            exposures, _ = run_kalman_filter(
+                train_weekly, factor_returns, universe,
+                garch_weekly=self._cached_garch_weekly,
+                n_factors=K, q_scale=kc.q_scale, a_diag=kc.a_diag,
+            )
+            B_t = exposures[-1]
+            return B_t, exposures
+
+        elif method == "pca_raw":
+            # Use PCA loadings directly — no per-asset filtering.
+            B_t = loadings.reindex(universe).fillna(0).values  # (N, K)
+            T = len(train_weekly)
+            exposures = np.broadcast_to(B_t[np.newaxis], (T, B_t.shape[0], K)).copy()
+            return B_t, exposures
+
+        elif method == "ols":
+            # Per-asset OLS regression of asset returns on factor returns.
+            Y = train_weekly[universe].fillna(0).values  # (T, N)
+            X = factor_returns.values                     # (T, K)
+            # OLS: B = (X'X)^{-1} X'Y  -> (K, N), transpose to (N, K)
+            XtX_inv = np.linalg.inv(X.T @ X + 1e-8 * np.eye(K))
+            B_t = (XtX_inv @ X.T @ Y).T  # (N, K)
+            T = len(train_weekly)
+            exposures = np.broadcast_to(B_t[np.newaxis], (T, B_t.shape[0], K)).copy()
+            return B_t, exposures
+
+        else:
+            raise ValueError(f"Unknown exposure_method: {method!r}")
