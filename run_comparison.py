@@ -338,7 +338,8 @@ def run_backtests(data: dict, strategies: dict, data_cfg: DataConfig,
         strategy_col = [c for c in oos.columns if c not in ("EW_Bench", "Smoothed_OOS")][0]
         oos_returns[label] = oos[strategy_col].rename(label)
 
-        if ew_bench is None and "EW Benchmark" not in strategies:
+        has_ew = any(k.startswith("EW") for k in strategies)
+        if ew_bench is None and not has_ew:
             ew_bench = oos["EW_Bench"].rename("EW Benchmark")
 
         print(f"  ⏱ {label}: {t_elapsed:.1f}s")

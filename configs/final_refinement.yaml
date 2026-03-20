@@ -232,11 +232,9 @@ strategies:
   # BENCHMARKS
   # =====================================================================
 
-  EW Benchmark:
-    mu_source: bl
-    constraints:
-      long_only: true
-      dollar_neutral: false
-      max_position: 0.05
-      factor_exp_limit: 0.20
-      turnover_limit: 0.30
+  EW Weekly:
+    strategy: equal
+    rebalance_freq: 1
+
+  EW Fortnightly:
+    strategy: equal
