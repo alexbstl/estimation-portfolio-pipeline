@@ -243,7 +243,7 @@ PipelineConfig(
         selection="both",          # "fixed", "variance", "both"
     ),
     shrinkage=ShrinkageConfig(
-        jse_pc1=True,
+        jse_pc1=False,
         shrink_all_pcs=False,
         ledoit_wolf=False,
     ),

@@ -28,7 +28,6 @@ defaults:
   var_threshold: 0.80
   factor_selection: both
   shrinkage:
-    jse_pc1: true
     shrink_all_pcs: false
     ledoit_wolf: false
 

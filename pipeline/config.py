@@ -30,7 +30,7 @@ class DataConfig:
 
 @dataclass
 class ShrinkageConfig:
-    jse_pc1: bool = True
+    jse_pc1: bool = False
     shrink_all_pcs: bool = False
     ledoit_wolf: bool = False
     lw_alpha: Optional[float] = None

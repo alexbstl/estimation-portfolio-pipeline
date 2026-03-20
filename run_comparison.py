@@ -82,7 +82,7 @@ def _build_pipeline_config(strategy_spec: dict, data_cfg: DataConfig) -> Pipelin
     # Shrinkage
     sh = s.get("shrinkage", {})
     shrinkage_cfg = ShrinkageConfig(
-        jse_pc1=sh.get("jse_pc1", True),
+        jse_pc1=sh.get("jse_pc1", False),
         shrink_all_pcs=sh.get("shrink_all_pcs", False),
         ledoit_wolf=sh.get("ledoit_wolf", False),
         lw_alpha=sh.get("lw_alpha", None))

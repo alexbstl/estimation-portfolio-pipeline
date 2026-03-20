@@ -33,7 +33,6 @@ config = PipelineConfig(
         selection="both",
     ),
     shrinkage=ShrinkageConfig(
-        jse_pc1=True,           # JSE shrinkage on PC1 (default)
         shrink_all_pcs=False,   # optional: shrink all PCs
         ledoit_wolf=False,      # optional: Ledoit-Wolf on factor covariance
     ),

@@ -37,8 +37,10 @@ Remaining:
 
 Currently running N independent K-state Kalman filters to smooth PCA loadings within each window (`run_kalman_filter` in `filtering.py`). This is N×K states total — same job as the dual Kalman's C_t tracking but with a conditional independence assumption (asset i's loadings don't depend on asset j's).
 
-- [ ] **OLS baseline for B_t** (quick win): skip the exposure Kalman entirely — use raw PCA loadings (= OLS regression of asset returns on factor returns within the window) as B_t. If Sharpe is comparable, the exposure Kalman isn't earning its complexity and can be dropped. This simplifies the pipeline and makes multi-scale ideas cleaner.
-- [ ] **Reduced-rank regression**: if OLS baseline works, compare against partial least squares (PLS) or reduced-rank regression for B_t estimation — these directly optimize for predictive loadings rather than variance-explained loadings.
+- [x] **OLS baseline for B_t**: implemented as `exposure_method="ols"`. Sharpe 0.828 vs Kalman 0.855 — small gap, 2.3x faster.
+- [x] **PCA raw baseline**: implemented as `exposure_method="pca_raw"`. Sharpe 0.840 — middle ground.
+- [ ] **Reduced-rank regression**: compare against partial least squares (PLS) or reduced-rank regression for B_t estimation — these directly optimize for predictive loadings rather than variance-explained loadings.
+- [ ] **Blume-style beta shrinkage**: shrink individual asset betas (loadings) toward cross-sectional mean (1.0 for market factor). Different target than JSE (which shrinks eigenvector toward uniform direction). Apply as post-processing on B_t after PCA extraction. Vasicek (1973) / Blume (1975).
 
 #### Factor covariance (F_t)
 
@@ -49,7 +51,8 @@ Currently running N independent K-state Kalman filters to smooth PCA loadings wi
 - [ ] **Multi-scale covariance (wavelets)** ⚠️ *complex*: full spectral decomposition via MODWT/Daubechies (`pywt`). Low (>26w), medium (4-26w), high (<4w) bands with scale-appropriate estimators. Most principled but heaviest implementation. Consider only if sequential Kalman approach validates the multi-scale hypothesis.
 - [ ] **Daily PCA**: run PCA on daily returns (shorter lookback, more adaptive to regime changes). Tradeoff: noisier factors, may need fewer PCs or stronger shrinkage. Try shorter weekly windows first.
 - [ ] **Factor count sweep**: n_factors=10 is default; sweep 5-15 and measure impact on both covariance accuracy and downstream portfolio
-- [ ] **Shrinkage variants**: `shrink_all_pcs=true`, `ledoit_wolf=true` — currently off, untested on extended history
+- [ ] **JSE eigenvector shrinkage**: turned off by default (`jse_pc1=False`). Currently applied in `_fit_pca_window()` before exposure estimation — affects `pca_raw` directly, `kalman` indirectly (via initialization), and `ols` not at all (only through factor scores). Should be refactored into the exposure estimation path if re-enabled. Test with `shrink_all_pcs=True` as well.
+- [ ] **Fix Ledoit-Wolf placement**: `shrink_factor_covariance()` currently applies LW to the factor covariance F — but F is diagonal by PCA construction, so LW is meaningless there. LW should be applied to the full sample covariance Σ = BFB' + D, or not at all. Currently off by default (`ledoit_wolf=False`).
 - [ ] **Non-linear shrinkage** (Ledoit-Wolf 2020 analytical): better for high-dimensional settings
 
 ### Factor count / selection (K=10 is likely too many)

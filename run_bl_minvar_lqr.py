@@ -30,7 +30,6 @@ config = PipelineConfig(
         selection="fixed",
     ),
     shrinkage=ShrinkageConfig(
-        jse_pc1=True,
         shrink_all_pcs=False,
         ledoit_wolf=False,
     ),

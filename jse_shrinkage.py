@@ -24,7 +24,7 @@ import numpy as np
 
 SHRINKAGE_CONFIG = {
     # JSE: PC1 only (Goldberg-Kercheval)
-    "jse_pc1":          True,     # shrink PC1 toward uniform
+    "jse_pc1":          False,    # shrink PC1 toward uniform (off by default)
 
     # General eigenvector shrinkage for PC2+
     "shrink_all_pcs":   False,    # apply JSE formula to all PCs (not just PC1)
