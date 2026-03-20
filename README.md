@@ -471,9 +471,18 @@ Strategy names are arbitrary strings — they become column names in the output 
 
 | Parameter | Type | Default | Description |
 | --------- | ---- | ------- | ----------- |
+| **Top-level** | | | |
+| `output_subdir` | string | | Subdirectory name under `output/backtest_compare/` |
+| **Data** | | | |
+| `data.start_date` | string | `2010-01-01` | Earliest date for price download |
+| `data.use_historical_constituents` | bool | `false` | Use point-in-time S&P 500 membership |
+| `data.min_price` | float | `1.0` | Minimum stock price filter |
+| `data.max_weekly_return` | float | `1.0` | Clip weekly returns to ±this value (penny stock filter) |
+| `data.min_weeks` | int | `156` | Minimum weeks of data required per ticker |
+| `data.max_missing` | float | `0.20` | Max fraction of missing data per ticker |
 | **Return estimation** | | | |
 | `mu_source` | string | `bl` | `bl`, `risk_only`, `factor_kalman`, `robust_kalman`, `luenberger`, `dual_kalman`, `robust_dual_kalman` |
-| `strategy` | string | `meanvar` | `meanvar`, `minvar`, `tracking` |
+| `strategy` | string | `meanvar` | `meanvar`, `minvar`, `equal`, `tracking` |
 | **Covariance** | | | |
 | `covariance_method` | string | `pca_kalman` | Covariance estimator (extensible via ABC) |
 | `n_factors` | int | `10` | Number of PCA factors |
@@ -487,40 +496,56 @@ Strategy names are arbitrary strings — they become column names in the output 
 | **Window geometry** | | | |
 | `window_type` | string | `rolling` | `rolling`, `expanding` |
 | `window_weeks` | int | `260` | Training window size (5yr=260, 3yr=156, 2yr=104) |
-| `rebalance_freq` | int | `1` | Weeks between rebalances (1=weekly, 2=biweekly) |
+| `rebalance_freq` | int | `1` | Weeks between rebalances (1=weekly, 2=fortnightly) |
 | `garch_refit_freq` | int | `13` | Steps between GARCH refits |
+| `smooth_oos` | bool | `false` | Apply LQR smoothing to OOS weights |
 | **Optimization** | | | |
 | `risk_aversion` | float | `3.0` | Mean-variance risk penalty |
 | `tc_penalty` | float | `0.0` | L1 transaction cost in objective |
 | `tax_multiplier` | float | `1.0` | Sell penalty multiplier for positions held < `holding_threshold_weeks` (1.0=off, 2.0=2x cost) |
 | `holding_threshold_weeks` | int | `52` | Positions held >= this use base `tc_penalty` only |
+| `lambda_ra` | float | `3.0` | BL implied return scaling |
 | `tau` | float | `0.05` | BL prior uncertainty |
 | `benchmark` | string | `equal` | Tracking benchmark: `mktcap`, `equal` |
+| `lqr_lambda` | float | `0.0` | LQR risk aversion (0=off) |
+| `q_track` | float | `1.0` | LQR tracking penalty |
+| `r_trade` | float | `10.0` | LQR trade cost |
 | **Dynamic Risk Aversion** | | | |
 | `dynamic_ra.enabled` | bool | `false` | Enable VIX-conditioned risk aversion |
 | `dynamic_ra.gamma` | float | `2.0` | Power-law exponent (>1 = convex in VIX) |
 | `dynamic_ra.cap` | float | `20.0` | Max RA multiplier |
 | `dynamic_ra.floor` | float | `0.0` | Min RA multiplier (0.0 = no floor, allows sub-base RA in calm markets) |
 | **Constraints** | | | |
-| `constraints` | dict | | `{long_only, dollar_neutral, max_position, factor_exp_limit, turnover_limit}` |
-| **Estimator-specific** | | | |
-| `return_kalman` | dict | | `{q_scale, a_diag, burn_in}` |
-| `robust_kalman` | dict | | `{q_scale, a_diag, burn_in, df}` |
+| `constraints.long_only` | bool | `true` | Long-only constraint |
+| `constraints.dollar_neutral` | bool | `false` | Dollar-neutral (weights sum to 0) |
+| `constraints.max_position` | float | `0.05` | Maximum absolute weight per asset |
+| `constraints.factor_exp_limit` | float | `0.20` | Maximum factor exposure |
+| `constraints.turnover_limit` | float | `0.30` | Maximum L1 turnover per rebalance |
+| **Return estimator configs** | | | |
+| `return_kalman` | dict | | `{q_scale, a_diag, burn_in, mu_freq}` |
+| `robust_kalman` | dict | | `{q_scale, a_diag, burn_in, df, mu_freq}` |
 | `luenberger` | dict | | `{observer_gain, a_diag}` |
-| `dual_kalman` | dict | | `{a_diag, q_mu, q_C, r_scale, burn_in}` |
-| `robust_dual_kalman` | dict | | `{a_diag, q_mu, q_C, r_scale, burn_in, df}` |
+| `dual_kalman` | dict | | `{a_diag, q_mu, q_C, r_scale, burn_in, mu_freq}` |
+| `robust_dual_kalman` | dict | | `{a_diag, q_mu, q_C, r_scale, burn_in, df, mu_freq}` |
 | `macro_factor_var` | dict | | `{enabled, n_factors, ridge_alpha}` |
+
+`mu_freq` controls whether the Kalman filter estimates on daily or weekly factor returns (`"weekly"` default, `"daily"` for intra-week signal). Daily mu still produces weekly portfolio returns — only the estimation frequency changes.
 
 See `configs/default_comparison.yaml` for a full example with 19 strategies.
 
 ### Outputs
 
-Results are saved to `output/backtest_compare/`:
+Results are saved to `output/backtest_compare/<output_subdir>/`:
 
 - `all_oos_returns.parquet` — weekly OOS returns for all strategies
 - `metrics.parquet` — performance metrics table
 - `timings.parquet` — per-strategy wall-clock times
-- Per-strategy subdirectories with individual `oos_weights.parquet` and `oos_returns.parquet`
+- `params.parquet` — resolved parameters per strategy
+- Per-strategy subdirectories with:
+  - `oos_weights.parquet` — portfolio weights at each rebalance date
+  - `oos_returns.parquet` — weekly portfolio returns
+  - `holding_stats.parquet` — per-step ST Turnover Frac and ST Weight Frac
+  - `params.parquet` — resolved parameters for this strategy
 
 ### GARCH Cache
 
