@@ -14,7 +14,7 @@ Organized by the **estimator vs strategy** separation: estimator quality (is the
 
 ## Estimator Improvements
 
-### Covariance (Σ_t = B_t F_t B_t' + D_t)
+### Covariance ($Σ_t = B_t F_t B_t^\top + D_t$)
 
 - [ ] **O-GARCH on factors** (quick win): univariate GARCH on each of the K=10 factor returns → F_t = diag(σ²_f1,t, ..., σ²_fK,t). Already have GARCH infrastructure for D_t; reuse it for factors. Assumes PCA factors are orthogonal (true by construction within each window). Captures intra-window factor vol dynamics with zero new dependencies.
 - [ ] **DCC-MGARCH on factors**: time-varying F_t via `arch.multivariate` on K=10 factor returns. Adds two scalar parameters (a, b) on top of O-GARCH to model time-varying factor correlations. More relevant if switching to named/economic factors (market, size, value, momentum) whose correlations genuinely shift. For PCA factors, correlation rotation is second-order since factors are re-extracted each rolling window.
@@ -97,7 +97,7 @@ Reducing K has downstream benefits: smaller Kalman state, more tractable DCC/O-G
 - [x] Dynamic risk aversion (VIX-conditioned)
 - [x] Tax-aware sell penalty
 - [x] Transaction cost penalty in optimizer
-- [x] Historical S&P 500 constituents (hanshof + riazarbi)
+- [x] Historical S&P 500 constituents (hanshof + riazarbi repos)
 - [x] Extended history backtest (1999-present)
 - [x] Short-term holding metrics (ST Turnover %, ST Weight %)
 - [x] Student-t and FHS VaR/ES risk metrics
