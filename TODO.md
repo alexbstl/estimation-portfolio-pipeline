@@ -4,6 +4,22 @@ Organized by the **estimator vs strategy** separation: estimator quality (is the
 
 ---
 
+## Next Up: Refactor FactorModelEstimator to decouple B_t estimation
+
+`FactorModelEstimator.fit_window()` currently hardcodes the exposure Kalman filter for B_t estimation. Refactor so that B_t estimation is pluggable — the estimator should accept different methods for computing loadings without requiring a new `CovarianceEstimator` subclass.
+
+Proposed approach:
+
+- [ ] **Add `exposure_method` config parameter** (e.g., `"kalman"`, `"ols"`, `"pca_raw"`). Default to `"kalman"` (current behavior) for backwards compatibility.
+- [ ] **`"pca_raw"`**: use PCA component matrix directly as B_t — no Kalman smoothing, no per-asset filtering. This is the simplest baseline: `B = pca.components_.T`.
+- [ ] **`"ols"`**: per-asset OLS regression of asset returns on factor returns within the window. Equivalent to the Kalman steady-state solution with infinite observation noise.
+- [ ] **Keep `"kalman"` as-is**: current N independent K-state Kalman filters.
+- [ ] **Run the 2×2 comparison**: {Kalman mu, OLS mu} × {Kalman B_t, raw PCA B_t} to determine which Kalman filters (if any) are earning their complexity.
+
+This unblocks the OLS baseline experiment (below) and the adaptive K work (which is incompatible with the exposure Kalman).
+
+---
+
 ## Estimator Evaluation (measure signal quality directly)
 
 - [ ] **Information Coefficient (IC)**: rank correlation of predicted mu vs realized returns each period. Track rolling IC over time to see regime dependence.
