@@ -88,31 +88,68 @@ def _normalize_ticker(t):
     return t.replace(".", "-").strip()
 
 
-def download_historical_constituents(data_dir: Path, verbose=True, max_age_days=30):
-    """Download historical S&P 500 constituent snapshots from riazarbi/sp500-scraper.
+def _download_hanshof_constituents(verbose=True):
+    """Download daily S&P 500 constituent snapshots from hanshof/sp500_constituents.
+
+    Returns DataFrame [date, ticker] or None on failure.
+    Daily snapshots from 1996-01-02 onward; kept as weekly (Fridays) to save memory.
+    """
+    url = ("https://raw.githubusercontent.com/hanshof/sp500_constituents/"
+           "main/sp_500_historical_components.csv")
+    if verbose:
+        print("  Downloading historical S&P 500 constituents from hanshof/sp500_constituents...")
+    try:
+        resp = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=60)
+        if resp.status_code != 200:
+            raise RuntimeError(f"HTTP {resp.status_code}")
+    except Exception as e:
+        warnings.warn(f"Failed to download hanshof constituents ({e}).")
+        return None
+
+    raw = pd.read_csv(io.StringIO(resp.text))
+    if "date" not in raw.columns or "tickers" not in raw.columns:
+        warnings.warn("Unexpected columns in hanshof CSV. Expected 'date' and 'tickers'.")
+        return None
+
+    # Keep one snapshot per week (Friday) to match our rebalance schedule
+    raw["date"] = pd.to_datetime(raw["date"])
+    raw = raw.set_index("date").resample("W-FRI").last().dropna(subset=["tickers"]).reset_index()
+
+    records = []
+    for _, row in raw.iterrows():
+        snap_date = row["date"]
+        tickers_str = str(row["tickers"])
+        for t in tickers_str.split(","):
+            t = _normalize_ticker(t)
+            if t and 1 <= len(t) <= 5 and t[0].isalpha():
+                records.append({"date": snap_date, "ticker": t})
+
+    if not records:
+        warnings.warn("No constituent data parsed from hanshof.")
+        return None
+
+    hist_df = pd.DataFrame(records)
+    hist_df = hist_df.drop_duplicates().sort_values(["date", "ticker"]).reset_index(drop=True)
+    if verbose:
+        n_dates = hist_df["date"].nunique()
+        n_tickers = hist_df["ticker"].nunique()
+        print(f"  hanshof: {len(hist_df)} records ({n_dates} weekly snapshots, "
+              f"{n_tickers} unique tickers, "
+              f"{hist_df['date'].min().date()} -> {hist_df['date'].max().date()})")
+    return hist_df
+
+
+def _download_riazarbi_constituents(verbose=True):
+    """Download monthly S&P 500 constituent snapshots from riazarbi/sp500-scraper.
 
     Uses iShares IVV holdings parquets (monthly snapshots from ~2006, daily from ~2022).
-    Downloads one snapshot per month via the Git Trees API (no 1000-item limit).
-    Returns a DataFrame with columns [date, ticker] — one row per ticker-date pair.
-    Caches to data_dir/sp500_historical_constituents.parquet.
-    Re-downloads if cache is older than max_age_days (default 30).
+    Returns DataFrame [date, ticker] or None on failure.
     """
-    cache_path = data_dir / "sp500_historical_constituents.parquet"
-    if cache_path.exists():
-        age_days = (time.time() - cache_path.stat().st_mtime) / 86400
-        if age_days <= max_age_days:
-            if verbose:
-                print(f"  Loading cached historical constituents from {cache_path.name} ({age_days:.0f}d old)")
-            return pd.read_parquet(cache_path)
-        if verbose:
-            print(f"  Historical constituents stale ({age_days:.0f}d old, max {max_age_days}d) — re-downloading")
-
     if verbose:
         print("  Downloading historical S&P 500 constituents from riazarbi/sp500-scraper...")
 
     headers = {"User-Agent": "Mozilla/5.0", "Accept": "application/vnd.github.v3+json"}
 
-    # Use Git Trees API to get full file listing (contents API caps at 1000)
     try:
         resp = requests.get(
             "https://api.github.com/repos/riazarbi/sp500-scraper/git/trees/main",
@@ -135,8 +172,7 @@ def download_historical_constituents(data_dir: Path, verbose=True, max_age_days=
         all_files = [t["path"].split("/")[-1] for t in resp2.json().get("tree", [])
                      if t["path"].startswith("sp500/parquet/") and t["path"].endswith(".parquet")]
     except Exception as e:
-        warnings.warn(f"Failed to list iShares parquets ({e}). "
-                       "Falling back to current constituents only.")
+        warnings.warn(f"Failed to list iShares parquets ({e}).")
         return None
 
     if not all_files:
@@ -177,17 +213,10 @@ def download_historical_constituents(data_dir: Path, verbose=True, max_age_days=
                 continue
             tickers = df[ticker_col].dropna().astype(str).apply(_normalize_ticker).tolist()
             for t in tickers:
-                # Filter out non-equity symbols from iShares holdings:
-                #   - Numeric prefixes (SEDOL/ISIN codes like 0R01)
-                #   - Too long (>5 chars: ISINs, SEDOLs like OSHSQ → 5 is ok)
-                #   - Special chars: asterisks, spaces, slashes
-                #   - Futures contracts (2-3 alpha + 1 digit, e.g. ESH3)
-                #   - Trailing hyphens (APCC-, AT-)
                 if not (t and 1 <= len(t) <= 5 and t[0].isalpha()):
                     continue
                 if "*" in t or " " in t or "/" in t or t.endswith("-"):
                     continue
-                # Futures: 2-3 uppercase letters followed by exactly 1 digit
                 if len(t) in (3, 4) and t[:-1].isalpha() and t[-1].isdigit():
                     continue
                 records.append({"date": snap_date, "ticker": t})
@@ -196,17 +225,73 @@ def download_historical_constituents(data_dir: Path, verbose=True, max_age_days=
         time.sleep(0.05)  # be nice to GitHub
 
     if not records:
-        warnings.warn("No constituent data parsed. Falling back to current constituents only.")
+        warnings.warn("No constituent data parsed from riazarbi.")
         return None
 
     hist_df = pd.DataFrame(records)
     hist_df["date"] = pd.to_datetime(hist_df["date"])
     hist_df = hist_df.drop_duplicates().sort_values(["date", "ticker"]).reset_index(drop=True)
+    if verbose:
+        n_dates = hist_df["date"].nunique()
+        n_tickers = hist_df["ticker"].nunique()
+        print(f"  riazarbi: {len(hist_df)} records ({n_dates} snapshots, "
+              f"{n_tickers} unique tickers, "
+              f"{hist_df['date'].min().date()} -> {hist_df['date'].max().date()})")
+    return hist_df
+
+
+def download_historical_constituents(data_dir: Path, verbose=True, max_age_days=30):
+    """Download historical S&P 500 constituent snapshots.
+
+    Tries hanshof/sp500_constituents first (daily, 1996-present), then falls back
+    to riazarbi/sp500-scraper (monthly, 2006-present). Merges both if hanshof
+    data ends before riazarbi (covers recent gap).
+
+    Returns a DataFrame with columns [date, ticker] — one row per ticker-date pair.
+    Caches to data_dir/sp500_historical_constituents.parquet.
+    """
+    cache_path = data_dir / "sp500_historical_constituents.parquet"
+    if cache_path.exists():
+        age_days = (time.time() - cache_path.stat().st_mtime) / 86400
+        if age_days <= max_age_days:
+            if verbose:
+                print(f"  Loading cached historical constituents from {cache_path.name} ({age_days:.0f}d old)")
+            return pd.read_parquet(cache_path)
+        if verbose:
+            print(f"  Historical constituents stale ({age_days:.0f}d old, max {max_age_days}d) — re-downloading")
+
+    # Try hanshof first (daily snapshots from 1996)
+    hanshof = _download_hanshof_constituents(verbose=verbose)
+
+    # Try riazarbi as supplement/fallback (monthly from 2006, more recent)
+    riazarbi = _download_riazarbi_constituents(verbose=verbose)
+
+    if hanshof is not None and riazarbi is not None:
+        # Use hanshof as base; append riazarbi rows that extend beyond hanshof's end date
+        hanshof_end = hanshof["date"].max()
+        riazarbi_new = riazarbi[riazarbi["date"] > hanshof_end]
+        if len(riazarbi_new) > 0:
+            hist_df = pd.concat([hanshof, riazarbi_new], ignore_index=True)
+            if verbose:
+                print(f"  Merged: hanshof through {hanshof_end.date()}, "
+                      f"riazarbi adds {riazarbi_new['date'].nunique()} snapshots after")
+        else:
+            hist_df = hanshof
+    elif hanshof is not None:
+        hist_df = hanshof
+    elif riazarbi is not None:
+        hist_df = riazarbi
+    else:
+        warnings.warn("Both constituent sources failed. Falling back to current constituents only.")
+        return None
+
+    hist_df = hist_df.drop_duplicates().sort_values(["date", "ticker"]).reset_index(drop=True)
     hist_df.to_parquet(cache_path)
     if verbose:
         n_dates = hist_df["date"].nunique()
         n_tickers = hist_df["ticker"].nunique()
-        print(f"  Saved {len(hist_df)} records ({n_dates} snapshots, {n_tickers} unique tickers)")
+        print(f"  Saved {len(hist_df)} records ({n_dates} snapshots, {n_tickers} unique tickers, "
+              f"{hist_df['date'].min().date()} -> {hist_df['date'].max().date()})")
     return hist_df
 
 

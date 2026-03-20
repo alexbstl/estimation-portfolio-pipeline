@@ -156,6 +156,13 @@ strategies:
     robust_kalman:
       mu_freq: daily
 
+  Robust Kalman inv 5yr daily RA15 2w:
+    mu_source: robust_kalman
+    rebalance_freq: 2
+    risk_aversion: 15.0
+    robust_kalman:
+      mu_freq: daily
+
   Robust Kalman inv 3yr daily RA15:
     mu_source: robust_kalman
     window_weeks: 156

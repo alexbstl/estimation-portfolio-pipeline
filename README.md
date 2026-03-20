@@ -71,6 +71,9 @@ Data staleness check: when `skip_data_collection=True`, cached data older than `
 ### 1. Data Collection (`pipeline/data.py`)
 
 - Downloads S&P 500 constituents from Wikipedia (503 tickers with GICS sector/industry)
+- **Historical constituents**: point-in-time S&P 500 membership from two sources, merged automatically:
+  - [hanshof/sp500_constituents](https://github.com/hanshof/sp500_constituents) — daily snapshots from 1996, downsampled to weekly
+  - [riazarbi/sp500-scraper](https://github.com/riazarbi/sp500-scraper) — iShares IVV monthly holdings, fills gap to present
 - Daily prices via yfinance (auto_adjust=True), start date configurable (default 2010-01-01)
 - Computes daily and weekly (W-FRI) returns
 - Macro data from FRED: treasury yields (DGS10, DGS2), breakeven inflation (T10YIE), CPI, VIX, WTI oil, OVX
@@ -109,10 +112,12 @@ The estimator also produces optional return estimates for each `mu_source`:
 ### 5. Portfolio Construction (`pipeline/portfolio.py`)
 
 - **Return estimation** (`mu_source`): pluggable expected return signal (see [Return Estimation](#return-estimation))
-- **Optimization**: constrained mean-variance via parametric cvxpy (CLARABEL solver)
+- **Optimization**: constrained mean-variance via parametric cvxpy (CLARABEL solver), risk aversion as `cp.Parameter` for dynamic RA
 - **Transaction cost penalty**: optional L1 penalty `tc_penalty * ||w - w_prev||_1` in the objective
+- **Tax-aware sell penalty**: positions held < `holding_threshold_weeks` (default 52w) incur `tc_penalty * tax_multiplier` on sells; mature positions pay base `tc_penalty` only
+- **Dynamic risk aversion**: VIX-conditioned RA via power law `RA_t = base_ra * clamp((VIX_t / VIX_median)^gamma, floor, cap)` where VIX_median is the rolling in-sample median
 - **LQR smoothing** (optional): dynamic trade smoothing via discrete algebraic Riccati equation (DARE). Off by default (`smooth_oos=False`); enable for regime-switching experiments where `lqr_lambda > 0` adds a risk-aversion term.
-- **Risk metrics**: Sharpe, max drawdown, historical VaR/ES, Cornish-Fisher VaR/ES
+- **Risk metrics**: Sharpe, max drawdown, historical/Cornish-Fisher/Student-t/FHS VaR and ES, turnover, short-term holding stats
 
 ### 6. Walk-Forward Backtest (`pipeline/backtest.py`)
 
@@ -204,6 +209,13 @@ When the innovation is large (outlier week), `nu_t -> 0` and the gain shrinks �
 | Hist ES (5%) | Mean of returns at or below VaR |
 | CF VaR (5%) | Cornish-Fisher adjusted quantile (corrects for skew/kurtosis) |
 | CF ES (5%) | Average CF VaR across the lower tail (numerically integrated) |
+| t VaR (5%) | Parametric Student-t VaR (MLE fit of df, loc, scale) |
+| t ES (5%) | Student-t Expected Shortfall |
+| FHS VaR (5%) | Filtered Historical Simulation: GARCH-standardized residuals rescaled by current conditional volatility |
+| FHS ES (5%) | FHS Expected Shortfall |
+| Avg/Med Turnover | Mean and median weekly L1 turnover (requires weights) |
+| ST Turnover % | Fraction of turnover from positions held < 52 weeks |
+| ST Weight % | Fraction of portfolio weight in positions held < 52 weeks |
 
 The Cornish-Fisher expansion adjusts the normal quantile for non-Gaussian tails:
 
@@ -285,6 +297,8 @@ PipelineConfig(
         lambda_ra=3.0,             # BL implied return scaling
         risk_aversion=None,        # optimizer risk penalty (defaults to lambda_ra)
         tc_penalty=0.0,            # L1 transaction cost in objective
+        tax_multiplier=1.0,        # sell penalty multiplier for young positions (1.0=off)
+        holding_threshold_weeks=52,  # positions held >= this get base tc_penalty only
         benchmark="equal",         # tracking benchmark: "mktcap", "equal"
         q_track=1.0,               # LQR tracking penalty
         r_trade=10.0,              # LQR trade cost
@@ -296,6 +310,12 @@ PipelineConfig(
             max_position=0.05,
             factor_exp_limit=0.20,
             turnover_limit=0.30,
+        ),
+        dynamic_ra=DynamicRAConfig(
+            enabled=False,
+            gamma=2.0,             # power-law exponent (>1 = convex in VIX)
+            cap=20.0,              # max RA multiplier
+            floor=0.0,             # min RA multiplier (0.0 = no floor)
         ),
     ),
     backtest=BacktestConfig(
@@ -315,31 +335,26 @@ PipelineConfig(
 
 ## OOS Performance Comparison
 
-Walk-forward backtest, mean-variance (RA=3.0), long-only, weekly rebalance, rolling 260-week window, point-in-time constituents.
+Walk-forward backtest, mean-variance with tax-aware sell penalty (`tc_penalty=0.0002`, `tax_multiplier=2.0`), long/short (`long_only=false`, `max_position=0.03`), GJR-GARCH(1,1,1), point-in-time constituents, rolling window.
 
-| Strategy | Sharpe | Ann. Return | Ann. Vol | Max DD |
-|----------|--------|-------------|----------|--------|
-| BL (baseline) | 0.64 | 10.13% | 15.89% | -30.67% |
-| BL GJR-GARCH | 0.64 | 10.09% | 15.80% | -30.94% |
-| Min-Var (mu=0) | 0.64 | 10.11% | 15.85% | -30.81% |
-| Factor Kalman | 0.76 | 12.89% | 17.00% | -28.52% |
-| Factor Kalman GJR | 0.76 | 12.98% | 17.13% | -28.68% |
-| Robust Kalman t3 | 0.77 | 13.06% | 16.87% | -28.37% |
-| Luenberger | 0.54 | 10.08% | 18.70% | -33.84% |
-| Dual Kalman | 0.82 | 13.68% | 16.70% | -27.81% |
-| DK GJR 5yr | 0.82 | 13.63% | 16.61% | -27.51% |
-| Robust DK GJR | **0.91** | 15.06% | 16.53% | **-25.59%** |
-| DK GJR 2yr qmu=1e-3 | 0.87 | **17.29%** | 19.91% | -29.95% |
-| EW Benchmark | 0.59 | 10.70% | 18.25% | -36.36% |
+| Strategy | Sharpe | Ann. Return | Ann. Vol | Max DD | ST Wt% |
+|----------|--------|-------------|----------|--------|--------|
+| Robust Kalman inv 5yr daily RA15 | **1.015** | 14.33% | 14.13% | -21.99% | 12.8% |
+| Robust Kalman inv 5yr | 0.931 | 15.13% | 16.26% | **-17.80%** | 11.9% |
+| Robust Kalman inv 3yr daily RA15 | 0.915 | 12.56% | 13.73% | -19.83% | 10.4% |
+| 3yr dynRA γ=2.0 | 0.902 | **15.82%** | 17.54% | -22.81% | **9.9%** |
+| EW Benchmark | 0.898 | 15.45% | 17.21% | -23.06% | 89.7% |
 
-Best risk-adjusted: Robust DK GJR (Sharpe 0.91, lowest max DD). Best raw return: DK GJR 2yr qmu=1e-3 (17.29%, higher vol).
+Best risk-adjusted: 5yr daily RA15 (Sharpe 1.015). Best drawdown: 5yr weekly (−17.80%). Best raw return: 3yr dynRA γ=2.0 (15.82%). Lowest short-term tax exposure: 3yr dynRA (9.9% of portfolio in positions held < 1yr).
 
-Run `python run_comparison.py --force-backtest` to regenerate, then `compare_strategies.ipynb` for full analysis with RSP benchmark.
+The "daily" variants estimate mu on daily factor returns (weekly PCA), rebalance weekly. The "weekly" variants estimate mu on weekly factor returns, rebalance fortnightly.
+
+Run `python run_comparison.py --config configs/final_refinement.yaml --force-backtest` to regenerate, then `final_refinement.ipynb` for full analysis with RSP benchmark.
 
 ### Caveats
 
-- **Survivorship bias**: uses current S&P 500 constituents with point-in-time membership masking (non-members get `w=0` at each rebalance), but the universe itself is still drawn from today's index. Our EW benchmark can be compared against the RSP ETF (actual equal-weight S&P 500) to estimate residual bias — see `compare_strategies.ipynb`.
-- **No transaction costs**: turnover constraint (30% L1) limits trading but costs are not deducted from returns. Optional `tc_penalty` adds an L1 cost in the objective.
+- **Survivorship bias (mitigated)**: historical constituent data from hanshof/riazarbi provides point-in-time S&P 500 membership from 1996. Non-members get `w=0` at each rebalance, and the ticker universe is built as the union of all historical + current constituents. Residual bias from delisted tickers with missing price data — compare EW benchmark against RSP ETF in `final_refinement.ipynb`.
+- **Transaction costs in objective only**: `tc_penalty` penalizes turnover in the optimizer objective but costs are not deducted from OOS returns. Tax-aware sell penalty discourages short-term trades but does not model actual tax payments.
 - **Market cap proxy**: latest price used instead of shares outstanding x price
 - **Gross of fees and slippage**
 
@@ -378,12 +393,15 @@ sigma^2_t = omega + alpha * eps^2_{t-1} + gamma * eps^2_{t-1} * I[eps_{t-1} < 0]
 
 ### cvxpy Optimization
 
-Parametric cvxpy problems (one per strategy) avoid recompilation. Risk term uses Cholesky factorization:
+Parametric cvxpy problems (one per strategy) avoid recompilation. Risk aversion is a `cp.Parameter` updated per-step for dynamic RA. Risk term uses Cholesky factorization:
 
 ```
-max  mu' w  -  (ra / 2) * (||F_chol B' w||^2 + ||sqrt(D) w||^2)  -  tc * ||w - w_prev||_1
+max  mu' w  -  (ra_t / 2) * (||F_chol B' w||^2 + ||sqrt(D) w||^2)  -  tc * ||w - w_prev||_1
+     - sell_penalty' * max(w_prev - w, 0)    [tax-aware: higher penalty for young positions]
 s.t. sum(w) = 1, w >= 0, w <= max_pos, ||B'w||_inf <= factor_limit, ||w - w_prev||_1 <= turnover
 ```
+
+When `dynamic_ra.enabled=true`, `ra_t = base_ra * clamp((VIX_t / VIX_median)^gamma, floor, cap)` at each step. When `tax_multiplier > 1.0`, the sell penalty vector is position-age-dependent: young positions (< `holding_threshold_weeks`) pay up to `tc_penalty * tax_multiplier`, linearly decreasing to `tc_penalty` at maturity.
 
 ### Black-Litterman (No Views)
 
@@ -474,8 +492,15 @@ Strategy names are arbitrary strings — they become column names in the output 
 | **Optimization** | | | |
 | `risk_aversion` | float | `3.0` | Mean-variance risk penalty |
 | `tc_penalty` | float | `0.0` | L1 transaction cost in objective |
+| `tax_multiplier` | float | `1.0` | Sell penalty multiplier for positions held < `holding_threshold_weeks` (1.0=off, 2.0=2x cost) |
+| `holding_threshold_weeks` | int | `52` | Positions held >= this use base `tc_penalty` only |
 | `tau` | float | `0.05` | BL prior uncertainty |
 | `benchmark` | string | `equal` | Tracking benchmark: `mktcap`, `equal` |
+| **Dynamic Risk Aversion** | | | |
+| `dynamic_ra.enabled` | bool | `false` | Enable VIX-conditioned risk aversion |
+| `dynamic_ra.gamma` | float | `2.0` | Power-law exponent (>1 = convex in VIX) |
+| `dynamic_ra.cap` | float | `20.0` | Max RA multiplier |
+| `dynamic_ra.floor` | float | `0.0` | Min RA multiplier (0.0 = no floor, allows sub-base RA in calm markets) |
 | **Constraints** | | | |
 | `constraints` | dict | | `{long_only, dollar_neutral, max_position, factor_exp_limit, turnover_limit}` |
 | **Estimator-specific** | | | |
@@ -573,7 +598,8 @@ output/
     └── <Strategy_Name>/
         └── backtest/
             ├── oos_weights.parquet
-            └── oos_returns.parquet
+            ├── oos_returns.parquet
+            └── holding_stats.parquet  # per-step ST turnover/weight fractions
 ```
 
 ---
@@ -595,7 +621,7 @@ output/
 
 ### Data
 
-- [ ] **Point-in-time constituent data** — current pipeline uses today's S&P 500 membership, introducing survivorship bias (we only hold stocks that survived to the present; delisted/removed companies are excluded). Addressing this requires historical constituent snapshots, which are not freely available. See discussion below.
+- [x] **Point-in-time constituent data** — historical S&P 500 membership from hanshof (1996, daily) + riazarbi (2006, monthly), merged with automatic gap-filling. Non-members masked to `w=0` at each rebalance.
 - [ ] Shares outstanding for true market cap weights (currently proxied by latest price)
 
 ### Covariance / Factor Model
@@ -608,19 +634,20 @@ output/
 ### Optimization / Risk
 
 - [ ] Robust/stochastic optimization (CVaR objective)
-- [ ] Filtered Historical Simulation for conditional VaR/ES
+- [x] Filtered Historical Simulation for conditional VaR/ES — implemented in `performance_metrics()` via GARCH-standardized residuals
+- [x] Dynamic risk aversion — VIX-conditioned RA via power law `RA_t = base_ra * (VIX_t/VIX_med)^gamma`
 - [ ] Regime-switching LQR — modulate `lqr_lambda` by volatility regime so LQR adds risk aversion in high-vol periods (`smooth_oos=True`, `lqr_lambda > 0`). Currently LQR with `lqr_lambda=0` is just a turnover smoother that adds lag.
 
 ### Survivorship Bias
 
-This is the most significant known limitation. The pipeline downloads the **current** S&P 500 constituent list and backtests as if these ~500 stocks were always in the index. In reality, the S&P 500 rebalances quarterly — companies are added after strong performance and removed after decline, bankruptcy, or M&A.
+Largely mitigated via historical constituent data. The pipeline downloads point-in-time S&P 500 membership snapshots from two open-source repositories:
 
-The effect is an upward bias in backtest returns: we never hold a stock that went to zero or was removed for underperformance. Comparison against the RSP ETF (point-in-time equal-weight S&P 500) shows our synthetic EW overstates annualized returns by ~4.4%, with 0.996 weekly correlation and only 1.65% tracking error — the bias is a persistent drift, not noise. See `survivorship_bias.ipynb` for the full analysis and bias-adjusted Sharpe ratios.
+- **hanshof/sp500_constituents**: daily membership from 1996-01-02, downsampled to weekly
+- **riazarbi/sp500-scraper**: iShares IVV monthly holdings from 2006, used to fill recent gaps
 
-**Mitigation options (not yet implemented):**
+At each rebalance, non-members are masked to `w=0` via `get_constituent_mask()`. The ticker universe is the union of all historical + current constituents, so delisted companies are included in the price download (subject to yfinance availability).
 
-- Historical constituent data from commercial providers (e.g., Compustat, Sharadar via Nasdaq Data Link)
-- Synthetic delistings: randomly remove N stocks per year and replace with survivors, run Monte Carlo
+**Residual bias**: some delisted tickers may have incomplete price histories in yfinance, and the hanshof data trails present by several months (filled by riazarbi). Compare the EW benchmark against RSP ETF in the analysis notebooks to estimate remaining bias.
 
 ---
 
