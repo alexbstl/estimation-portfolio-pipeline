@@ -196,6 +196,7 @@ def solve_optimization(prob, params, mu, B_t, F, D_diag, w_prev, N, K,
         with ctx:
             if suppress_warn:
                 warnings.filterwarnings("ignore", message=".*not DPP.*")
+                warnings.filterwarnings("ignore", message=".*too many parameters for efficient DPP.*")
             # 1) CLARABEL with warm_start
             try:
                 prob.solve(solver=cp.CLARABEL, warm_start=True, ignore_dpp=True)
