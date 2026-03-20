@@ -382,7 +382,7 @@ def run_portfolio(cfg: PipelineConfig, data: dict, factors: dict,
     universe = filtered["common_tickers"]
     N = len(universe)
     K = cfg.factors.n_factors
-    burn_in = cfg.filtering.kalman.burn_in
+    burn_in = cfg.filtering.exposure.burn_in
 
     weekly_ret = data["weekly_ret"][universe].fillna(0)
     weekly_ret = weekly_ret.dropna(thresh=int(0.95 * len(universe)))

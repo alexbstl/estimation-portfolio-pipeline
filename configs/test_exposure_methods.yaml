@@ -1,0 +1,30 @@
+output_subdir: test_exposure_methods
+
+defaults:
+  mu_source: robust_kalman
+  garch: { o: 1 }
+  window_weeks: 104
+  rebalance_freq: 2
+  garch_refit_freq: 4
+  risk_aversion: 15.0
+  tc_penalty: 0.0002
+  tax_multiplier: 2.0
+  constraints:
+    long_only: true
+    max_position: 0.03
+    turnover_limit: 0.30
+  robust_kalman:
+    mu_freq: daily
+
+strategies:
+  Kalman B_t:
+    exposure:
+      exposure_method: kalman
+
+  OLS B_t:
+    exposure:
+      exposure_method: ols
+
+  PCA Raw B_t:
+    exposure:
+      exposure_method: pca_raw

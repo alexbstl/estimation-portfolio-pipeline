@@ -1,6 +1,6 @@
 # Factor Model Portfolio Pipeline
 
-A quantitative portfolio construction pipeline for S&P 500 equities. Implements PCA-based factor models with Kalman-filtered time-varying exposures, GARCH/GJR-GARCH volatility, pluggable return estimation (Black-Litterman, Kalman, dual EKF, Luenberger, robust dual EKF), constrained mean-variance optimization with transaction cost penalties, and a walk-forward out-of-sample backtest engine.
+A quantitative portfolio construction pipeline for S&P 500 equities. Implements PCA-based factor models with pluggable exposure estimation (Kalman, OLS, raw PCA), GARCH/GJR-GARCH volatility, pluggable return estimation (Black-Litterman, Kalman, dual EKF, Luenberger, robust dual EKF), constrained mean-variance optimization with transaction cost penalties, and a walk-forward out-of-sample backtest engine.
 
 ---
 
@@ -89,7 +89,7 @@ Data staleness check: when `skip_data_collection=True`, cached data older than `
 ### 3. Filtering (`pipeline/filtering.py`)
 
 - **GARCH / GJR-GARCH**: per-asset conditional variance via `arch` library, parallel fitting with joblib. `GarchConfig(o=0)` = standard GARCH(1,1); `o=1` = GJR-GARCH(1,1,1) with leverage term `gamma * eps^2 * I[eps<0]`; `o=2` = GJR with two asymmetric lags.
-- **Kalman filter**: time-varying factor exposures per asset, numba JIT-compiled (`@njit`) for ~100x speedup
+- **Exposure estimation**: pluggable B_t via `exposure_method` — Kalman filter (default, numba JIT `@njit`), OLS regression, or raw PCA loadings
 - **Macro-conditioned factor variance**: linear regression of rolling PC variances on macro diffs, producing time-varying F_t (not Hoff-Niu EM — see notes)
 
 ### 4. Covariance Estimation (`pipeline/covariance.py`)
@@ -124,7 +124,7 @@ The estimator also produces optional return estimates for each `mu_source`:
 At each rebalance date, the backtest re-estimates everything from scratch on the training window:
 1. PCA (with JSE shrinkage) on rolling/expanding window
 2. GARCH refit (periodic, every `garch_refit_freq` steps)
-3. Kalman filter on training window
+3. Exposure estimation on training window (Kalman / OLS / raw PCA)
 4. Factor model covariance reconstruction
 5. Return estimation (BL / Kalman / dual Kalman / Luenberger / robust variants)
 6. Constrained optimization with optional transaction cost penalty
@@ -252,7 +252,7 @@ PipelineConfig(
             p=1, o=0, q=1,        # o=0: GARCH(1,1); o=1: GJR-GARCH(1,1,1)
             n_jobs=-1,
         ),
-        kalman=KalmanConfig(q_scale=1e-4, a_diag=1.0, burn_in=104),
+        exposure=ExposureConfig(exposure_method="kalman", q_scale=1e-4, a_diag=1.0, burn_in=104),
         macro_factor_var=MacroFactorVarConfig(
             enabled=False,         # time-varying F_t via macro regression
             n_factors=None,        # how many PCs (None=all)
@@ -368,7 +368,7 @@ Run `python run_comparison.py --config configs/final_refinement.yaml --force-bac
 Sigma_t = B_t F_t B_t' + D_t
 ```
 
-- `B_t` (N x K) — Kalman-filtered factor exposures, time-varying per asset
+- `B_t` (N x K) — factor exposures per asset (Kalman-filtered, OLS, or raw PCA depending on `exposure_method`)
 - `F_t` (K x K) — factor return covariance (static with Ledoit-Wolf/JSE, or time-varying via macro regression)
 - `D_t` (N x N diagonal) — GARCH conditional variances (idiosyncratic risk)
 
@@ -491,8 +491,9 @@ Strategy names are arbitrary strings — they become column names in the output 
 | `shrinkage` | dict | | `{jse_pc1, shrink_all_pcs, ledoit_wolf, lw_alpha}` |
 | **GARCH** | | | |
 | `garch` | dict | | `{p, o, q}` — `o=0`: GARCH, `o=1`: GJR-GARCH |
-| **Kalman (exposure filter)** | | | |
-| `kalman` | dict | | `{q_scale, a_diag, burn_in}` |
+| **Exposure estimation (B_t)** | | | |
+| `exposure.exposure_method` | string | `kalman` | `kalman` (per-asset Kalman filter), `ols` (OLS regression), `pca_raw` (raw PCA loadings) |
+| `exposure` | dict | | `{exposure_method, q_scale, a_diag, burn_in}` — q_scale/a_diag/burn_in only used when `exposure_method=kalman` |
 | **Window geometry** | | | |
 | `window_type` | string | `rolling` | `rolling`, `expanding` |
 | `window_weeks` | int | `260` | Training window size (5yr=260, 3yr=156, 2yr=104) |

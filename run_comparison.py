@@ -18,7 +18,7 @@ import yaml
 
 from pipeline import (
     PipelineConfig, DataConfig, FactorConfig, ShrinkageConfig,
-    FilterConfig, GarchConfig, KalmanConfig, MacroFactorVarConfig,
+    FilterConfig, GarchConfig, ExposureConfig, KalmanConfig, MacroFactorVarConfig,
     PortfolioConfig, BacktestConfig, ReturnKalmanConfig,
     RobustKalmanConfig, LuenbergerConfig, DualKalmanConfig, RobustDualKalmanConfig,
     ConstraintsConfig, DynamicRAConfig,
@@ -71,9 +71,10 @@ def _build_pipeline_config(strategy_spec: dict, data_cfg: DataConfig) -> Pipelin
     garch_cfg = GarchConfig(
         p=g.get("p", 1), o=g.get("o", 0), q=g.get("q", 1), n_jobs=-1)
 
-    # Kalman (exposure filter)
-    k = s.get("kalman", {})
-    kalman_cfg = KalmanConfig(
+    # Exposure estimation (B_t) — accepts both "exposure" and legacy "kalman" key
+    k = s.get("exposure", s.get("kalman", {}))
+    exposure_cfg = ExposureConfig(
+        exposure_method=k.get("exposure_method", "kalman"),
         q_scale=k.get("q_scale", 1e-4),
         a_diag=k.get("a_diag", 1.0),
         burn_in=k.get("burn_in", 104))
@@ -164,7 +165,7 @@ def _build_pipeline_config(strategy_spec: dict, data_cfg: DataConfig) -> Pipelin
         shrinkage=shrinkage_cfg,
         filtering=FilterConfig(
             garch=garch_cfg,
-            kalman=kalman_cfg,
+            exposure=exposure_cfg,
             macro_factor_var_window=s.get("macro_factor_var_window", 63),
             macro_factor_var=macro_fv_cfg,
             covariance_method=s.get("covariance_method", "pca_kalman"),
