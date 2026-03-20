@@ -129,5 +129,9 @@ strategies:
   # BENCHMARKS
   # =====================================================================
 
-  EW Benchmark:
-    mu_source: bl
+  EW Weekly:
+    strategy: equal
+    rebalance_freq: 1
+
+  EW Fortnightly:
+    strategy: equal

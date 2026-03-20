@@ -112,73 +112,79 @@ def run_walk_forward(cfg: PipelineConfig, data: dict, output_dir: Path,
             win_start = 0
         win_end = date_loc + 1
 
-        train_dates = all_dates[win_start:win_end]
-        train_weekly = weekly_ret.loc[train_dates]
-
-        # Daily returns for GARCH
-        daily_mask = daily_ret.index <= date
-        if bc.window_type == "rolling":
-            daily_start = daily_ret.index[daily_ret.index <= train_dates[0]]
-            if len(daily_start) > 0:
-                daily_mask = (daily_ret.index >= daily_start[-1]) & (daily_ret.index <= date)
-        train_daily = daily_ret.loc[daily_mask]
-
-        # Estimate covariance components
-        est = estimator.fit_window(train_weekly, train_daily, date, step)
-
-        # Expected returns
-        Sigma_t = factor_model_cov(est.B, est.F, est.D_diag)
-        if bc.smooth_oos and pc.lqr_lambda > 0:
-            sigma_accum.append(Sigma_t)
-        prices_to_date = prices[universe].loc[:date]
-        if pc.mu_source == "risk_only":
-            mu = np.zeros(N)
-        elif pc.mu_source == "factor_kalman" and est.mu_factor is not None:
-            mu = est.B @ est.mu_factor
-        elif pc.mu_source == "robust_kalman" and est.mu_factor_robust is not None:
-            mu = est.B @ est.mu_factor_robust
-        elif pc.mu_source == "luenberger" and est.mu_asset is not None:
-            mu = est.mu_asset
-        elif pc.mu_source == "dual_kalman" and est.mu_asset_dk is not None:
-            mu = est.mu_asset_dk
-        elif pc.mu_source == "robust_dual_kalman" and est.mu_asset_robust_dk is not None:
-            mu = est.mu_asset_robust_dk
-        else:
-            if bc.strategy == "tracking":
-                w_eq = get_benchmark_weights(pc.benchmark, universe, prices, date)
-            else:
-                w_eq = get_equilibrium_weights(bc.strategy, universe, prices_to_date, Sigma_t)
-            mu = pc.lambda_ra * Sigma_t @ w_eq
-
         # Constituent mask (point-in-time membership)
         mask = get_constituent_mask(date, universe, hist_constituents)
 
-        # Compute tax-aware sell penalty vector
-        sell_penalty_vec = None
-        if tax_aware:
-            age_frac = np.clip(holding_age / pc.holding_threshold_weeks, 0.0, 1.0)
-            # Young positions: tc * tax_mult; old positions: tc (base)
-            sell_penalty_vec = pc.tc_penalty * (1.0 + (pc.tax_multiplier - 1.0) * (1.0 - age_frac))
+        # Equal-weight benchmark: skip covariance estimation and optimizer
+        if bc.strategy == "equal":
+            w_opt = np.zeros(N)
+            active = mask if mask is not None else np.ones(N, dtype=bool)
+            n_active = active.sum()
+            if n_active > 0:
+                w_opt[active] = 1.0 / n_active
+        else:
+            train_dates = all_dates[win_start:win_end]
+            train_weekly = weekly_ret.loc[train_dates]
 
-        # Dynamic risk aversion: RA_t = base_ra * clamp((VIX_t / VIX_median)^gamma, floor, cap)
-        ra_t = None
-        if dra.enabled and vix_weekly is not None:
-            vix_train = vix_weekly.loc[train_dates[0]:date]
-            if len(vix_train) > 0:
-                vix_t = vix_train.iloc[-1]
-                vix_med = vix_train.median()
-                if vix_med > 0 and not np.isnan(vix_t):
-                    multiplier = (vix_t / vix_med) ** dra.gamma
-                    multiplier = max(dra.floor, min(multiplier, dra.cap))
-                    ra_t = opt_ra * multiplier
+            # Daily returns for GARCH
+            daily_mask = daily_ret.index <= date
+            if bc.window_type == "rolling":
+                daily_start = daily_ret.index[daily_ret.index <= train_dates[0]]
+                if len(daily_start) > 0:
+                    daily_mask = (daily_ret.index >= daily_start[-1]) & (daily_ret.index <= date)
+            train_daily = daily_ret.loc[daily_mask]
 
-        # Optimize
-        w_opt = solve_optimization(prob, params, mu, est.B, est.F, est.D_diag, w_prev, N, K,
-                                   max_position=pc.constraints.max_position,
-                                   constituent_mask=mask,
-                                   suppress_dpp_warning=suppress_dpp_warning,
-                                   sell_penalty_vec=sell_penalty_vec,
-                                   ra_t=ra_t)
+            # Estimate covariance components
+            est = estimator.fit_window(train_weekly, train_daily, date, step)
+
+            # Expected returns
+            Sigma_t = factor_model_cov(est.B, est.F, est.D_diag)
+            if bc.smooth_oos and pc.lqr_lambda > 0:
+                sigma_accum.append(Sigma_t)
+            prices_to_date = prices[universe].loc[:date]
+            if pc.mu_source == "risk_only":
+                mu = np.zeros(N)
+            elif pc.mu_source == "factor_kalman" and est.mu_factor is not None:
+                mu = est.B @ est.mu_factor
+            elif pc.mu_source == "robust_kalman" and est.mu_factor_robust is not None:
+                mu = est.B @ est.mu_factor_robust
+            elif pc.mu_source == "luenberger" and est.mu_asset is not None:
+                mu = est.mu_asset
+            elif pc.mu_source == "dual_kalman" and est.mu_asset_dk is not None:
+                mu = est.mu_asset_dk
+            elif pc.mu_source == "robust_dual_kalman" and est.mu_asset_robust_dk is not None:
+                mu = est.mu_asset_robust_dk
+            else:
+                if bc.strategy == "tracking":
+                    w_eq = get_benchmark_weights(pc.benchmark, universe, prices, date)
+                else:
+                    w_eq = get_equilibrium_weights(bc.strategy, universe, prices_to_date, Sigma_t)
+                mu = pc.lambda_ra * Sigma_t @ w_eq
+
+            # Compute tax-aware sell penalty vector
+            sell_penalty_vec = None
+            if tax_aware:
+                age_frac = np.clip(holding_age / pc.holding_threshold_weeks, 0.0, 1.0)
+                sell_penalty_vec = pc.tc_penalty * (1.0 + (pc.tax_multiplier - 1.0) * (1.0 - age_frac))
+
+            # Dynamic risk aversion
+            ra_t = None
+            if dra.enabled and vix_weekly is not None:
+                vix_train = vix_weekly.loc[train_dates[0]:date]
+                if len(vix_train) > 0:
+                    vix_t = vix_train.iloc[-1]
+                    vix_med = vix_train.median()
+                    if vix_med > 0 and not np.isnan(vix_t):
+                        multiplier = (vix_t / vix_med) ** dra.gamma
+                        multiplier = max(dra.floor, min(multiplier, dra.cap))
+                        ra_t = opt_ra * multiplier
+
+            w_opt = solve_optimization(prob, params, mu, est.B, est.F, est.D_diag, w_prev, N, K,
+                                       max_position=pc.constraints.max_position,
+                                       constituent_mask=mask,
+                                       suppress_dpp_warning=suppress_dpp_warning,
+                                       sell_penalty_vec=sell_penalty_vec,
+                                       ra_t=ra_t)
         oos_weights.loc[date] = w_opt
 
         # Update holding ages (always, for tracking stats)
@@ -215,11 +221,13 @@ def run_walk_forward(cfg: PipelineConfig, data: dict, output_dir: Path,
     }, index=rebalance_dates[1:])
     holding_stats.to_parquet(bt_dir / "holding_stats.parquet")
 
-    # OOS returns
+    # OOS returns — forward-fill weights to every week (handles rebalance_freq > 1)
     def _backtest_returns(weights_df, returns_df):
-        common_dates = weights_df.index.intersection(returns_df.index)
-        w = weights_df.loc[common_dates]
-        r = returns_df.loc[common_dates]
+        # Reindex weights to all weekly dates and forward-fill between rebalances
+        first_rebal = weights_df.index[0]
+        all_weekly = returns_df.loc[first_rebal:].index
+        w = weights_df.reindex(all_weekly).ffill()
+        r = returns_df.loc[all_weekly]
         return (w.shift(1) * r).sum(axis=1).dropna()
 
     strategy_col = f"{pc.mu_source}_{bc.strategy.title()}_OOS"
