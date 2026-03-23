@@ -1,0 +1,97 @@
+experiment:
+  name: example_experiment
+  output_subdir: example_out
+
+  data:
+    source: sp500
+    start_date: "2010-01-01"
+    use_historical_constituents: true
+    min_price: 1.0
+    max_weekly_return: 1.0
+
+  defaults:
+    covariance:
+      method: data_factor_model
+      factors:
+        n_factors: 10
+        var_threshold: 0.80
+        selection: both
+      exposure:
+        method: kalman
+        q_scale: 1.0e-4
+        a_diag: 1.0
+        burn_in: 104
+      idiosyncratic:
+        method: garch
+        p: 1
+        o: 1
+        q: 1
+        refit_freq: 13
+      shrinkage:
+        jse_pc1: false
+        shrink_all_pcs: false
+        ledoit_wolf: false
+
+    returns:
+      method: robust_kalman
+      frequency: daily
+      params:
+        q_scale: 1.0e-6
+        a_diag: 0.99
+        burn_in: 26
+        df: 3
+
+    backtest:
+      strategy: meanvar
+      window_type: rolling
+      window_weeks: 104
+      rebalance_freq: 2
+      risk_aversion: 15.0
+      tc_penalty: 0.0002
+      tax_multiplier: 2.0
+      holding_threshold_weeks: 52
+      constraints:
+        long_only: false
+        dollar_neutral: false
+        max_position: 0.03
+        factor_exp_limit: 0.20
+        turnover_limit: 0.30
+
+  strategies:
+    # Inherits all defaults
+    "Baseline":
+      {}
+
+    # Override just risk aversion
+    "RA18":
+      backtest:
+        risk_aversion: 18.0
+
+    # Longer window with adjusted burn-ins
+    "3yr window":
+      covariance:
+        exposure:
+          burn_in: 78
+      returns:
+        params:
+          burn_in: 39
+      backtest:
+        window_weeks: 156
+
+    # Different return estimator entirely
+    "BL Minimum Variance":
+      returns:
+        method: bl
+        frequency: weekly
+        params: {}
+      backtest:
+        strategy: meanvar
+        risk_aversion: 3.0
+
+    # Equal-weight benchmark
+    "EW Benchmark":
+      returns:
+        method: risk_only
+      backtest:
+        strategy: equal
+        rebalance_freq: 1
