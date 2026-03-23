@@ -174,6 +174,18 @@ strategies:
       burn_in: 39
       mu_freq: daily
 
+  Robust Kalman inv 2yr daily RA13:
+    mu_source: robust_kalman
+    window_weeks: 104
+    rebalance_freq: 1
+    risk_aversion: 13.0
+    garch_refit_freq: 4
+    kalman:
+      burn_in: 52
+    robust_kalman:
+      burn_in: 26
+      mu_freq: daily
+
   Robust Kalman inv 2yr daily RA15:
     mu_source: robust_kalman
     window_weeks: 104
@@ -184,6 +196,42 @@ strategies:
       burn_in: 52
     robust_kalman:
       burn_in: 26
+      mu_freq: daily
+
+  Robust Kalman inv 2yr daily RA18:
+    mu_source: robust_kalman
+    window_weeks: 104
+    rebalance_freq: 1
+    risk_aversion: 18.0
+    garch_refit_freq: 4
+    kalman:
+      burn_in: 52
+    robust_kalman:
+      burn_in: 26
+      mu_freq: daily
+
+  Robust Kalman inv 3yr daily RA13:
+    mu_source: robust_kalman
+    window_weeks: 156
+    rebalance_freq: 1
+    risk_aversion: 13.0
+    garch_refit_freq: 8
+    kalman:
+      burn_in: 78
+    robust_kalman:
+      burn_in: 39
+      mu_freq: daily
+
+  Robust Kalman inv 3yr daily RA18:
+    mu_source: robust_kalman
+    window_weeks: 156
+    rebalance_freq: 1
+    risk_aversion: 18.0
+    garch_refit_freq: 8
+    kalman:
+      burn_in: 78
+    robust_kalman:
+      burn_in: 39
       mu_freq: daily
 
   # =====================================================================
