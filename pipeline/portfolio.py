@@ -463,15 +463,15 @@ def run_portfolio(cfg: PipelineConfig, data: dict, factors: dict,
                 mu = ret_est.mu
             elif pc.mu_source == "risk_only":
                 mu = np.zeros(N)
-            elif pc.mu_source == "factor_kalman" and est.mu_factor is not None:
+            elif pc.mu_source == "factor_kalman" and getattr(est, 'mu_factor', None) is not None:
                 mu = est.B @ est.mu_factor
-            elif pc.mu_source == "robust_kalman" and est.mu_factor_robust is not None:
+            elif pc.mu_source == "robust_kalman" and getattr(est, 'mu_factor_robust', None) is not None:
                 mu = est.B @ est.mu_factor_robust
-            elif pc.mu_source == "luenberger" and est.mu_asset is not None:
+            elif pc.mu_source == "luenberger" and getattr(est, 'mu_asset', None) is not None:
                 mu = est.mu_asset
-            elif pc.mu_source == "dual_kalman" and est.mu_asset_dk is not None:
+            elif pc.mu_source == "dual_kalman" and getattr(est, 'mu_asset_dk', None) is not None:
                 mu = est.mu_asset_dk
-            elif pc.mu_source == "robust_dual_kalman" and est.mu_asset_robust_dk is not None:
+            elif pc.mu_source == "robust_dual_kalman" and getattr(est, 'mu_asset_robust_dk', None) is not None:
                 mu = est.mu_asset_robust_dk
             else:
                 mu, _ = black_litterman_prior(Sigma_t, eq_weights[prior],
