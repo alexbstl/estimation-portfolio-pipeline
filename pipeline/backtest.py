@@ -19,7 +19,8 @@ from .portfolio import (factor_model_cov, get_equilibrium_weights, get_benchmark
 
 
 def run_walk_forward(cfg: PipelineConfig, data: dict, output_dir: Path,
-                     suppress_dpp_warning: bool = False, garch_cache: dict = None):
+                     suppress_dpp_warning: bool = False, garch_cache: dict = None,
+                     ret_estimator=None):
     """
     Run walk-forward OOS backtest.
 
@@ -142,17 +143,22 @@ def run_walk_forward(cfg: PipelineConfig, data: dict, output_dir: Path,
             if bc.smooth_oos and pc.lqr_lambda > 0:
                 sigma_accum.append(Sigma_t)
             prices_to_date = prices[universe].loc[:date]
-            if pc.mu_source == "risk_only":
+
+            if ret_estimator is not None:
+                # New path: pluggable return estimator
+                ret_est = ret_estimator.estimate(est, train_weekly, train_daily, date, step)
+                mu = ret_est.mu
+            elif pc.mu_source == "risk_only":
                 mu = np.zeros(N)
-            elif pc.mu_source == "factor_kalman" and est.mu_factor is not None:
+            elif pc.mu_source == "factor_kalman" and getattr(est, 'mu_factor', None) is not None:
                 mu = est.B @ est.mu_factor
-            elif pc.mu_source == "robust_kalman" and est.mu_factor_robust is not None:
+            elif pc.mu_source == "robust_kalman" and getattr(est, 'mu_factor_robust', None) is not None:
                 mu = est.B @ est.mu_factor_robust
-            elif pc.mu_source == "luenberger" and est.mu_asset is not None:
+            elif pc.mu_source == "luenberger" and getattr(est, 'mu_asset', None) is not None:
                 mu = est.mu_asset
-            elif pc.mu_source == "dual_kalman" and est.mu_asset_dk is not None:
+            elif pc.mu_source == "dual_kalman" and getattr(est, 'mu_asset_dk', None) is not None:
                 mu = est.mu_asset_dk
-            elif pc.mu_source == "robust_dual_kalman" and est.mu_asset_robust_dk is not None:
+            elif pc.mu_source == "robust_dual_kalman" and getattr(est, 'mu_asset_robust_dk', None) is not None:
                 mu = est.mu_asset_robust_dk
             else:
                 if bc.strategy == "tracking":

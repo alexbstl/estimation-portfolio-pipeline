@@ -367,7 +367,8 @@ def backtest_returns(weights_df, returns_df):
 
 def run_portfolio(cfg: PipelineConfig, data: dict, factors: dict,
                   filtered: dict, output_dir: Path,
-                  suppress_dpp_warning: bool = False):
+                  suppress_dpp_warning: bool = False,
+                  ret_estimator=None):
     """
     Run full portfolio construction: BL priors, optimization, LQR, backtest.
 
@@ -457,17 +458,20 @@ def run_portfolio(cfg: PipelineConfig, data: dict, factors: dict,
         eq_weights = {k: v for k, v in eq_weights.items() if k in priors}
 
         for prior in priors:
-            if pc.mu_source == "risk_only":
+            if ret_estimator is not None:
+                ret_est = ret_estimator.estimate(est, weekly_ret.loc[:date], None, date, 0)
+                mu = ret_est.mu
+            elif pc.mu_source == "risk_only":
                 mu = np.zeros(N)
-            elif pc.mu_source == "factor_kalman" and est.mu_factor is not None:
+            elif pc.mu_source == "factor_kalman" and getattr(est, 'mu_factor', None) is not None:
                 mu = est.B @ est.mu_factor
-            elif pc.mu_source == "robust_kalman" and est.mu_factor_robust is not None:
+            elif pc.mu_source == "robust_kalman" and getattr(est, 'mu_factor_robust', None) is not None:
                 mu = est.B @ est.mu_factor_robust
-            elif pc.mu_source == "luenberger" and est.mu_asset is not None:
+            elif pc.mu_source == "luenberger" and getattr(est, 'mu_asset', None) is not None:
                 mu = est.mu_asset
-            elif pc.mu_source == "dual_kalman" and est.mu_asset_dk is not None:
+            elif pc.mu_source == "dual_kalman" and getattr(est, 'mu_asset_dk', None) is not None:
                 mu = est.mu_asset_dk
-            elif pc.mu_source == "robust_dual_kalman" and est.mu_asset_robust_dk is not None:
+            elif pc.mu_source == "robust_dual_kalman" and getattr(est, 'mu_asset_robust_dk', None) is not None:
                 mu = est.mu_asset_robust_dk
             else:
                 mu, _ = black_litterman_prior(Sigma_t, eq_weights[prior],
