@@ -367,7 +367,8 @@ def backtest_returns(weights_df, returns_df):
 
 def run_portfolio(cfg: PipelineConfig, data: dict, factors: dict,
                   filtered: dict, output_dir: Path,
-                  suppress_dpp_warning: bool = False):
+                  suppress_dpp_warning: bool = False,
+                  ret_estimator=None):
     """
     Run full portfolio construction: BL priors, optimization, LQR, backtest.
 
@@ -457,7 +458,10 @@ def run_portfolio(cfg: PipelineConfig, data: dict, factors: dict,
         eq_weights = {k: v for k, v in eq_weights.items() if k in priors}
 
         for prior in priors:
-            if pc.mu_source == "risk_only":
+            if ret_estimator is not None:
+                ret_est = ret_estimator.estimate(est, weekly_ret.loc[:date], None, date, 0)
+                mu = ret_est.mu
+            elif pc.mu_source == "risk_only":
                 mu = np.zeros(N)
             elif pc.mu_source == "factor_kalman" and est.mu_factor is not None:
                 mu = est.B @ est.mu_factor

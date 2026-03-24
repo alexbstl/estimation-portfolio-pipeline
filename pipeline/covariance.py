@@ -31,15 +31,31 @@ from .config import PipelineConfig
 
 @dataclass
 class CovEstimate:
-    """Components of factor model covariance at time t."""
-    B: np.ndarray       # (N, K) factor loadings
-    F: np.ndarray       # (K, K) factor covariance
+    """Components of factor model covariance at time t.
+
+    Core fields (B, F, D_diag) define the covariance: Σ = BFB' + diag(D_diag).
+    Intermediate fields carry data needed by return estimators so they can
+    operate blindly — without knowing which covariance method produced them.
+    """
+    B: np.ndarray       # (N, K) factor loadings (None for factorless estimators)
+    F: np.ndarray       # (K, K) factor covariance (None for factorless)
     D_diag: np.ndarray  # (N,) idiosyncratic variances
-    mu_factor: np.ndarray = None         # (K,) Kalman filtered expected factor returns
-    mu_factor_robust: np.ndarray = None  # (K,) robust Student-t Kalman expected factor returns
-    mu_asset: np.ndarray = None          # (N,) per-asset expected returns (Luenberger)
-    mu_asset_dk: np.ndarray = None       # (N,) dual Kalman: B @ C_t @ μ_t
-    mu_asset_robust_dk: np.ndarray = None  # (N,) robust dual Kalman: B @ C_t @ μ_t (Student-t VB)
+
+    # Intermediates for return estimators
+    factor_returns: np.ndarray = None   # (T_w, K) weekly factor returns
+    loadings: np.ndarray = None         # (N, K) PCA loadings (for daily projection)
+    exposures: np.ndarray = None        # (T, N, K) time-varying exposures (Kalman/OLS/PCA)
+    universe: list = None               # ticker list (ordered same as B rows)
+
+    def get_daily_factor_returns(self, train_daily: pd.DataFrame) -> np.ndarray:
+        """Project daily asset returns through PCA loadings → (T_d, K) factor returns."""
+        if self.loadings is None:
+            raise ValueError("CovEstimate has no loadings — cannot compute daily factor returns")
+        if self.universe is not None:
+            daily_vals = train_daily[self.universe].fillna(0).values
+        else:
+            daily_vals = train_daily.fillna(0).values
+        return daily_vals @ self.loadings
 
 
 # ---------------------------------------------------------------------------
