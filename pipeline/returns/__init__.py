@@ -102,12 +102,32 @@ def register_return_estimator(name: str):
 
 
 def build_return_estimator(name: str, params: dict = None) -> ReturnEstimator:
-    """Instantiate a registered return estimator by name."""
+    """Instantiate a registered return estimator by name.
+
+    Extra keys in params that are not accepted by the estimator's __init__
+    are silently dropped (allows deep-merge of defaults across estimator types).
+    """
+    import inspect
+
     if name not in _RETURN_ESTIMATOR_REGISTRY:
         available = ", ".join(sorted(_RETURN_ESTIMATOR_REGISTRY.keys()))
         raise ValueError(f"Unknown return estimator '{name}'. Available: {available}")
     cls = _RETURN_ESTIMATOR_REGISTRY[name]
-    return cls(**(params or {}))
+    if not params:
+        return cls()
+    # If the class doesn't define its own __init__, pass no args
+    if "__init__" not in cls.__dict__:
+        return cls()
+    sig = inspect.signature(cls.__init__)
+    valid_keys = {p.name for p in sig.parameters.values() if p.name != "self"}
+    has_var_keyword = any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+    )
+    if has_var_keyword:
+        filtered = params
+    else:
+        filtered = {k: v for k, v in params.items() if k in valid_keys}
+    return cls(**filtered)
 
 
 def list_return_estimators() -> list:
