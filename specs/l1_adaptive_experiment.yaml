@@ -1,0 +1,68 @@
+experiment:
+  name: l1_adaptive_comparison
+  output_subdir: l1_adaptive
+
+  data:
+    source: sp500
+    start_date: "2010-01-01"
+    use_historical_constituents: true
+
+  defaults:
+    covariance:
+      method: data_factor_model
+      factors:
+        n_factors: 10
+
+    returns:
+      method: l1_adaptive
+      params:
+        inner_method: robust_dual_kalman
+        inner_params:
+          a_diag: 0.99
+          q_mu: 1.0e-6
+          q_C: 1.0e-8
+          r_scale: 1.0
+          df: 3.0
+          frequency: daily
+        alpha: 0.8
+        adaptation_gain: 0.1
+        sigma_max: 0.05
+        burn_in: 26
+
+    backtest:
+      strategy: meanvar
+      window_weeks: 104
+      rebalance_freq: 2
+      risk_aversion: 18.0
+      constraints:
+        max_position: 0.03
+
+  strategies:
+    "L1 alpha=0.8":
+      {}
+
+    "L1 alpha=0.6 (faster)":
+      returns:
+        params:
+          alpha: 0.6
+
+    "L1 alpha=0.95 (robust)":
+      returns:
+        params:
+          alpha: 0.95
+
+    "L1 gain=0.05 (conservative)":
+      returns:
+        params:
+          adaptation_gain: 0.05
+
+    "No L1 (baseline)":
+      returns:
+        method: robust_dual_kalman
+        frequency: daily
+        params:
+          a_diag: 0.99
+          q_mu: 1.0e-6
+          q_C: 1.0e-8
+          r_scale: 1.0
+          df: 3.0

@@ -146,6 +146,7 @@ from .robust_dual_kalman import RobustDualKalmanEstimator
 from .luenberger import LuenbergerEstimator
 from .black_litterman import BLEstimator
 from .risk_only import RiskOnlyEstimator
+from .l1_adaptive import L1AdaptiveEstimator
 
 __all__ = [
     "ReturnEstimate",
@@ -160,4 +161,5 @@ __all__ = [
     "LuenbergerEstimator",
     "BLEstimator",
     "RiskOnlyEstimator",
+    "L1AdaptiveEstimator",
 ]
