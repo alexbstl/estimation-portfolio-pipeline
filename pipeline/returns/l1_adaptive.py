@@ -1,25 +1,34 @@
 """L1 adaptive controller wrapper for return estimators.
 
 Implements a White/Lavretsky OBLTR-style feedback loop that corrects
-any inner return estimator's mu signal based on prediction error.
+any inner return estimator's mu signal based on cross-sectional
+prediction error.
 
 Three feedback channels, all driven by the same prediction error signal:
 
 1. Return correction (adaptation law + low-pass filter):
-    mu_base = inner_estimator.estimate(...)        # open-loop signal
-    e_t = mu_factor_{t-1} - f_realized_t           # prediction error
-    sigma_hat_t = clip(sigma_hat_{t-1} - Gamma*e_t, ±sigma_max)  # adaptation
-    correction_t = alpha * correction_{t-1} + (1-alpha) * sigma_hat_t  # low-pass
-    mu_corrected = mu_base + B @ correction_t      # closed-loop output
+    mu_base = inner_estimator.estimate(...)
+    r_pred = demean(mu_base)                       # predicted relative returns
+    r_real = demean(B @ f_realized)                # realized relative returns
+    e_t = r_pred - r_real                          # cross-sectional error (N,)
+    e_factor_t = B+ @ e_t                          # project to factor space (K,)
+    sigma_hat_t = clip(sigma_hat_{t-1} - Gamma*e_factor_t, ±sigma_max)
+    correction_t = alpha * correction_{t-1} + (1-alpha) * sigma_hat_t
+    mu_corrected = mu_base + B @ correction_t
+
+   The error is cross-sectionally demeaned: we don't care about predicting
+   factor return levels (which are arbitrary PCA rotation artifacts), only
+   the relative ranking of assets. This makes the error a measure of
+   cross-sectional signal quality, analogous to IC.
 
 2. Covariance correction (estimation risk, applied by backtest loop):
-    Sigma_e_t = EMA of e_t @ e_t'                  # error covariance
-    F_corrected = F + lambda * Sigma_e_t            # inflate factor cov
+    Sigma_e_t = EMA of e_factor_t @ e_factor_t'   # error covariance
+    F_corrected = F + lambda * Sigma_e_t           # inflate factor cov
     D_corrected = D + diag(B * lambda*Sigma_e * B') # inflate idiosyncratic
     (cf. Garlappi, Uppal, Wang 2007)
 
 3. Adaptive risk aversion (applied by backtest loop):
-    ra_multiplier = clip((||e_t||^2 / baseline_ema)^sensitivity, floor, cap)
+    ra_multiplier = clip((||e_factor_t||^2 / baseline_ema)^sensitivity, floor, cap)
     Spikes RA when current errors exceed historical baseline, making the
     optimizer take smaller positions during high-uncertainty periods.
     Composes multiplicatively with VIX-based dynamic RA if active.
@@ -47,12 +56,21 @@ from . import (
 )
 
 
+def _demean(x: np.ndarray) -> np.ndarray:
+    """Cross-sectionally demean a vector: remove the mean so only relative
+    differences remain. This strips out level effects (mean factor return)
+    and focuses on which dimensions the model got right/wrong relatively."""
+    return x - x.mean()
+
+
 @register_return_estimator("l1_adaptive")
 class L1AdaptiveEstimator(ReturnEstimator):
     """L1 adaptive controller wrapping any inner return estimator.
 
-    Closes the feedback loop from realized factor returns to the mu signal
-    via a low-pass filtered adaptation law operating in factor space.
+    Closes the feedback loop from realized returns to the mu signal
+    via a low-pass filtered adaptation law. The prediction error is
+    cross-sectionally demeaned: we measure whether the model correctly
+    predicted *relative* asset returns, not factor return levels.
 
     Parameters
     ----------
@@ -132,13 +150,11 @@ class L1AdaptiveEstimator(ReturnEstimator):
         self.ra_cap = ra_cap
 
         # Persistent state (initialized on first call)
-        self._prev_mu_factor: Optional[np.ndarray] = None  # (K,)
-        self._sigma_hat: Optional[np.ndarray] = None        # (K,)
-        self._mu_correction: Optional[np.ndarray] = None    # (K,)
-        # EMA estimate of prediction error covariance (K, K)
-        self._error_cov: Optional[np.ndarray] = None
-        # EMA of squared error norm (scalar) — baseline for RA scaling
-        self._error_norm_ema: float = 0.0
+        self._prev_mu_asset: Optional[np.ndarray] = None   # (N,) previous predicted asset returns
+        self._sigma_hat: Optional[np.ndarray] = None        # (K,) adaptive disturbance estimate
+        self._mu_correction: Optional[np.ndarray] = None    # (K,) filtered correction
+        self._error_cov: Optional[np.ndarray] = None        # (K,K) EMA of error outer product
+        self._error_norm_ema: float = 0.0                   # scalar baseline for RA scaling
 
     @property
     def requires_factors(self) -> bool:
@@ -146,6 +162,7 @@ class L1AdaptiveEstimator(ReturnEstimator):
 
     def estimate(self, cov_est, train_weekly, train_daily=None, date=None, step=0):
         K = cov_est.F.shape[0]
+        B = cov_est.B  # (N, K)
 
         # Initialize state on first call
         if self._sigma_hat is None:
@@ -153,18 +170,31 @@ class L1AdaptiveEstimator(ReturnEstimator):
             self._mu_correction = np.zeros(K)
             self._error_cov = np.zeros((K, K))
 
-        # Compute prediction error from previous step
-        e_t = None
-        if self._prev_mu_factor is not None and step > 0:
-            # Realized factor returns: average over the rebalance interval
+        # --- Cross-sectional prediction error ---
+        # Compare previous predicted asset returns against realized asset
+        # returns, both demeaned. This measures whether the model got the
+        # *relative ranking* right, not whether it predicted factor return
+        # levels (which are arbitrary PCA rotation artifacts).
+        e_factor = None
+        if self._prev_mu_asset is not None and step > 0:
+            # Realized asset returns from factor model: B @ mean(recent factor returns)
             fr = cov_est.factor_returns  # (T_w, K)
             n = min(self.rebalance_freq, fr.shape[0])
-            f_realized = fr[-n:].mean(axis=0)  # (K,)
+            f_realized = fr[-n:].mean(axis=0)         # (K,)
+            r_realized = B @ f_realized                # (N,) realized in asset space
 
-            e_t = self._prev_mu_factor - f_realized
+            # Cross-sectional demeaning: strip out the level, keep the
+            # relative structure. After demeaning, the error measures
+            # "which assets did the model rank incorrectly?"
+            r_pred_dm = _demean(self._prev_mu_asset)   # (N,) predicted, demeaned
+            r_real_dm = _demean(r_realized)            # (N,) realized, demeaned
+            e_asset = r_pred_dm - r_real_dm            # (N,) cross-sectional error
+
+            # Project asset-space error to factor space for compact state
+            e_factor = np.linalg.lstsq(B, e_asset, rcond=None)[0]  # (K,)
 
             # --- Return correction (adaptation law + low-pass filter) ---
-            self._sigma_hat = self._sigma_hat - self.adaptation_gain * e_t
+            self._sigma_hat = self._sigma_hat - self.adaptation_gain * e_factor
             self._sigma_hat = np.clip(
                 self._sigma_hat, -self.sigma_max, self.sigma_max
             )
@@ -174,19 +204,18 @@ class L1AdaptiveEstimator(ReturnEstimator):
             )
 
             # --- Covariance correction: EMA of prediction error outer product ---
-            # Tracks how much the inner estimator's predictions miss by,
-            # including cross-factor error structure. This is an empirical
-            # estimate of the "estimation risk" covariance.
+            # Tracks cross-sectional model mismatch in factor space.
+            # When the model consistently misjudges relative asset returns,
+            # this inflates the factor covariance to reflect estimation risk.
             self._error_cov = (
                 self.cov_error_alpha * self._error_cov
-                + (1.0 - self.cov_error_alpha) * np.outer(e_t, e_t)
+                + (1.0 - self.cov_error_alpha) * np.outer(e_factor, e_factor)
             )
 
             # --- Adaptive RA: EMA of squared error norm ---
-            # Tracks the baseline level of prediction error. The RA multiplier
-            # compares the current error to this baseline: when errors spike
-            # above normal, RA increases to make the optimizer more cautious.
-            e_norm_sq = float(np.dot(e_t, e_t))
+            # Tracks the baseline level of cross-sectional prediction error.
+            # When errors spike above normal, RA increases.
+            e_norm_sq = float(np.dot(e_factor, e_factor))
             self._error_norm_ema = (
                 self.cov_error_alpha * self._error_norm_ema
                 + (1.0 - self.cov_error_alpha) * e_norm_sq
@@ -197,9 +226,8 @@ class L1AdaptiveEstimator(ReturnEstimator):
             cov_est, train_weekly, train_daily, date, step
         )
 
-        # Project base mu to factor space for next step's error computation
-        B = cov_est.B  # (N, K)
-        self._prev_mu_factor = np.linalg.lstsq(B, base_est.mu, rcond=None)[0]
+        # Store asset-space prediction for next step's cross-sectional error
+        self._prev_mu_asset = base_est.mu.copy()
 
         # Apply return correction only after burn-in
         if step >= self.burn_in:
@@ -212,7 +240,7 @@ class L1AdaptiveEstimator(ReturnEstimator):
             **base_est.meta,
             "l1_sigma_hat": self._sigma_hat.copy(),
             "l1_correction": self._mu_correction.copy(),
-            "l1_prediction_error_norm": float(np.linalg.norm(e_t)) if e_t is not None else 0.0,
+            "l1_prediction_error_norm": float(np.linalg.norm(e_factor)) if e_factor is not None else 0.0,
             "l1_base_mu": base_est.mu.copy(),
         }
 
@@ -222,29 +250,22 @@ class L1AdaptiveEstimator(ReturnEstimator):
         #   D_used = est.D_diag + ret_est.meta["D_correction"]
         # Only emitted after burn-in when we have a reliable error estimate.
         if self.cov_correction and step >= self.burn_in:
-            # F_correction: scaled prediction error covariance in factor space.
-            # When the inner estimator's predictions are inaccurate, this
-            # inflates the factor covariance to reflect estimation uncertainty.
             F_correction = self.cov_correction_scale * self._error_cov
 
-            # D_correction: inflate idiosyncratic variance by the average
-            # factor prediction error variance projected to asset space.
-            # This captures the asset-level impact of factor estimation error.
+            # Project factor estimation risk to asset-level idiosyncratic variance
             asset_var_correction = np.sum(
                 (B @ F_correction) * B, axis=1
             )  # diag(B @ F_correction @ B')
-            D_correction = asset_var_correction
 
             meta["F_correction"] = F_correction
-            meta["D_correction"] = D_correction
+            meta["D_correction"] = asset_var_correction
 
         # Adaptive risk aversion: multiplier based on current vs baseline
-        # prediction error magnitude. When errors spike above the running
-        # average, the multiplier exceeds 1.0, making the optimizer take
-        # smaller positions. Composes with VIX-based dynamic RA if active.
-        #   ra_multiplier = clip((||e_t||² / baseline)^sensitivity, floor, cap)
-        if self.adaptive_ra and step >= self.burn_in and e_t is not None:
-            e_norm_sq = float(np.dot(e_t, e_t))
+        # cross-sectional error magnitude. When the model's ranking accuracy
+        # deteriorates, the optimizer takes smaller positions.
+        #   ra_multiplier = clip((||e_factor||² / baseline)^sensitivity, floor, cap)
+        if self.adaptive_ra and step >= self.burn_in and e_factor is not None:
+            e_norm_sq = float(np.dot(e_factor, e_factor))
             baseline = max(self._error_norm_ema, 1e-12)
             ratio = e_norm_sq / baseline
             ra_mult = min(self.ra_cap, max(self.ra_floor, ratio ** self.ra_sensitivity))

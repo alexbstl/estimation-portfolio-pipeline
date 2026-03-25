@@ -2,34 +2,51 @@
 
 ## Setup
 
-We work in **factor space** (dimension K). At each rebalance step t, the pipeline produces:
+We work in **asset space** (dimension N) for the prediction error, then project to **factor space** (dimension K) for compact state representation. At each rebalance step t, the pipeline produces:
+
 - `f_t ∈ ℝ^K` — realized factor returns (observed from data)
 - `B_t ∈ ℝ^{N×K}` — factor loadings (from covariance estimator)
 - `F_t ∈ ℝ^{K×K}` — factor covariance (from covariance estimator)
 - `D_t ∈ ℝ^N` — idiosyncratic variances (from GJR-GARCH via covariance estimator)
 - `μ_base,t ∈ ℝ^N` — asset return forecast (from inner estimator, e.g. robust dual Kalman)
 
-The inner estimator's factor-space prediction is recovered via:
-
-$$\hat{\mu}_{f,t} = (B_t^\top B_t)^{-1} B_t^\top \mu_{\text{base},t}$$
-
-(least-squares projection from asset space back to factor space)
-
 ---
 
-## Prediction Error
+## Cross-Sectional Prediction Error
 
-All three feedback channels are driven by the same signal:
+The error signal drives all three feedback channels. It is computed in **asset space** and **cross-sectionally demeaned**: we measure whether the model correctly predicted *relative* asset returns, not factor return levels.
 
-$$e_t = \hat{\mu}_{f,t-1} - \bar{f}_t$$
+PCA factors have arbitrary mean returns (rotation artifacts with no economic meaning). Demeaning strips out this level and focuses on the cross-sectional ranking — analogous to an information coefficient (IC) feedback loop rather than a level-prediction loop.
 
-where $\bar{f}_t$ is the mean realized factor return over the rebalance interval (last `rebalance_freq` rows of the factor return matrix).
+**Realized asset returns** (from the factor model):
+
+$$r_{\text{realized},t} = B_t \, \bar{f}_t$$
+
+where $\bar{f}_t$ is the mean realized factor return over the rebalance interval.
+
+**Cross-sectional demeaning** (remove the mean, keep relative structure):
+
+$$\tilde{r}_{\text{pred},t} = \mu_{\text{base},t-1} - \overline{\mu_{\text{base},t-1}}$$
+
+$$\tilde{r}_{\text{real},t} = r_{\text{realized},t} - \overline{r_{\text{realized},t}}$$
+
+**Asset-space error**:
+
+$$e_{\text{asset},t} = \tilde{r}_{\text{pred},t} - \tilde{r}_{\text{real},t}$$
+
+This is an N-vector measuring "which assets did the model rank incorrectly?"
+
+**Factor-space projection** (for compact state):
+
+$$e_t = (B_t^\top B_t)^{-1} B_t^\top \, e_{\text{asset},t}$$
+
+All subsequent state updates use $e_t \in \mathbb{R}^K$.
 
 ---
 
 ## Channel 1: Return Correction
 
-**Adaptation law** (estimate of persistent model mismatch):
+**Adaptation law** (estimate of persistent cross-sectional model mismatch):
 
 $$\hat{\sigma}_t = \text{clip}\Big(\hat{\sigma}_{t-1} - \Gamma \cdot e_t,\ -\sigma_{\max},\ +\sigma_{\max}\Big)$$
 
@@ -54,11 +71,11 @@ The correction lives in factor space ($c_t \in \mathbb{R}^K$) and is projected t
 
 ## Channel 2: Covariance Correction
 
-The prediction errors also inform the **uncertainty** of the return estimate. We maintain an EMA of the error outer product:
+The cross-sectional prediction errors inform the **uncertainty** of the return estimate. We maintain an EMA of the error outer product in factor space:
 
 $$\Sigma_{e,t} = \alpha_{\text{cov}} \cdot \Sigma_{e,t-1} + (1 - \alpha_{\text{cov}}) \cdot e_t e_t^\top$$
 
-This is a running estimate of the covariance of the inner estimator's prediction errors — how wrong the model is, and in which factor directions.
+This is a running estimate of the covariance of the model's cross-sectional ranking errors — which factor directions the model is systematically misjudging.
 
 **Factor covariance correction**:
 
@@ -70,17 +87,17 @@ where $\lambda$ (`cov_correction_scale`) controls how aggressively estimation ri
 
 $$D_t^{\text{corrected}} = D_t + \text{diag}\!\left(B_t \cdot \lambda \Sigma_{e,t} \cdot B_t^\top\right)$$
 
-The corrected $F_t$ and $D_t$ are what the optimizer sees, so:
+The corrected $F_t$ and $D_t$ are what the optimizer sees:
 
 $$\Sigma_t^{\text{corrected}} = B_t \, F_t^{\text{corrected}} \, B_t^\top + \text{diag}\!\left(D_t^{\text{corrected}}\right)$$
 
-The net effect: when the model is wrong (large $\|e_t\|$), the optimizer sees a larger covariance → takes smaller, more diversified positions. When the model is accurate, $\Sigma_{e,t} \approx 0$ and the correction vanishes.
+When the model is wrong (large $\|e_t\|$), the optimizer sees a larger covariance → takes smaller, more diversified positions. When the model is accurate, $\Sigma_{e,t} \approx 0$ and the correction vanishes.
 
 ---
 
 ## Channel 3: Adaptive Risk Aversion
 
-We track the baseline level of prediction error via an EMA of the squared error norm:
+We track the baseline level of cross-sectional prediction error via an EMA of the squared error norm:
 
 $$\bar{E}_t = \alpha_{\text{cov}} \cdot \bar{E}_{t-1} + (1 - \alpha_{\text{cov}}) \cdot \|e_t\|^2$$
 
@@ -89,6 +106,7 @@ The RA multiplier compares the current error to this running baseline:
 $$m_t^{\text{RA}} = \text{clip}\!\left(\left(\frac{\|e_t\|^2}{\bar{E}_t}\right)^{\gamma_{\text{RA}}},\ m_{\text{floor}},\ m_{\text{cap}}\right)$$
 
 where:
+
 - $\gamma_{\text{RA}}$ (`ra_sensitivity`, default 0.5) controls responsiveness. Square-root scaling ($\gamma = 0.5$) dampens extreme spikes.
 - $m_{\text{floor}}$ (`ra_floor`, default 1.0) — never reduces RA below baseline.
 - $m_{\text{cap}}$ (`ra_cap`, default 3.0) — limits maximum RA inflation.
@@ -107,10 +125,10 @@ Three persistent vectors, one matrix, and one scalar — all in K-dimensional fa
 
 | State | Dimension | Role |
 |---|---|---|
-| $\hat{\mu}_{f,t}$ | K | Previous prediction (for computing $e_{t+1}$) |
+| $\mu_{\text{base},t}$ | N | Previous asset-space prediction (for computing $e_{t+1}$) |
 | $\hat{\sigma}_t$ | K | Adaptive disturbance estimate (clipped to $\pm\sigma_{\max}$) |
 | $c_t$ | K | Filtered return correction |
-| $\Sigma_{e,t}$ | K × K | Prediction error covariance (drives cov correction) |
+| $\Sigma_{e,t}$ | K × K | Cross-sectional prediction error covariance (drives cov correction) |
 | $\bar{E}_t$ | 1 | EMA of $\|e_t\|^2$ (baseline for RA scaling) |
 
 ---
@@ -139,7 +157,9 @@ Stability constraint: $\Gamma \cdot (1 - \alpha) \lesssim 0.1$
 
 In the White/Lavretsky framework, the separation between fast adaptation ($\hat{\sigma}$ updates at every step) and bandwidth-limited control ($c_t$ filtered through $\alpha$) is what provides robustness. We omit the explicit reference model dynamics ($A_m$) because there's no known "true" plant model for factor returns — the inner estimator serves that role.
 
-The covariance correction and adaptive RA extend beyond standard L1: they feed estimation risk back into the risk model and optimizer constraints, which classical OBLTR doesn't address since aerospace plants have known dynamics. In this financial application, we don't know the plant — so we compensate by adapting not just the control signal (mu) but also the optimizer's perception of uncertainty (Sigma, RA).
+The cross-sectional demeaning is a domain-specific adaptation: in aerospace, prediction errors are physically meaningful (tracking error in position/velocity). In finance with PCA factors, only the *relative* prediction matters — the level is a rotation artifact. Demeaning ensures the error signal reflects cross-sectional model quality (analogous to IC) rather than factor return magnitude.
+
+The covariance correction and adaptive RA extend beyond standard L1: they feed estimation risk back into the risk model and optimizer constraints, which classical OBLTR doesn't address since aerospace plants have known dynamics.
 
 ---
 
