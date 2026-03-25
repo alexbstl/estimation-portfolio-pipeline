@@ -56,6 +56,15 @@ Currently running N independent K-state Kalman filters to smooth PCA loadings wi
 - [ ] **Ensemble mu**: weighted average of multiple return estimators (e.g., 0.5*robust_kalman + 0.5*dual_kalman)
 - [ ] **Cross-sectional normalization**: z-score mu across assets before feeding to optimizer
 - [ ] **Macro-conditioned mu**: condition return estimates on macro regime (VIX level, yield curve slope, credit spreads)
+- [ ] **L1 adaptive tuning**: sweep alpha (0.95-0.99) and cov_correction_scale for the L1 controller; current best is alpha=0.95
+
+### Controller abstraction (return + covariance feedback)
+
+Currently the L1 adaptive controller passes covariance corrections via `ReturnEstimate.meta` (F_correction, D_correction) which the backtest loop applies if present. This works but couples the return estimator to covariance semantics via a dict.
+
+- [ ] **Controller ABC**: new abstraction that wraps both covariance and return estimation, returning a unified `ControlOutput(mu, B, F, D_diag)`. The backtest loop would call `controller.step()` instead of separate estimator calls. This cleanly supports any feedback between return and covariance estimation without meta-dict hacks.
+- [ ] **Migrate L1 adaptive**: reimplement as a Controller once the abstraction exists, removing the meta-dict covariance correction path from backtest.py.
+- [ ] **Model-predictive control (MPC)**: multi-step lookahead controller that jointly optimizes current weights and anticipated future rebalances. Natural fit for the Controller interface.
 
 ### New covariance estimators
 

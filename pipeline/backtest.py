@@ -148,6 +148,20 @@ def run_walk_forward(cfg: PipelineConfig, data: dict, output_dir: Path,
                 # New path: pluggable return estimator
                 ret_est = ret_estimator.estimate(est, train_weekly, train_daily, date, step)
                 mu = ret_est.mu
+
+                # Covariance corrections from adaptive controllers (e.g., L1).
+                # If the return estimator emits F_correction / D_correction in
+                # meta, apply them as additive estimation-risk adjustments.
+                # This inflates the covariance when prediction errors are large,
+                # making the optimizer more conservative under model uncertainty.
+                # See pipeline/returns/l1_adaptive.py for details.
+                if ret_est.meta.get("F_correction") is not None:
+                    est.F = est.F + ret_est.meta["F_correction"]
+                if ret_est.meta.get("D_correction") is not None:
+                    est.D_diag = est.D_diag + ret_est.meta["D_correction"]
+                # Recompute Sigma_t with corrected covariance components
+                if ret_est.meta.get("F_correction") is not None or ret_est.meta.get("D_correction") is not None:
+                    Sigma_t = factor_model_cov(est.B, est.F, est.D_diag)
             elif pc.mu_source == "risk_only":
                 mu = np.zeros(N)
             elif pc.mu_source == "factor_kalman" and getattr(est, 'mu_factor', None) is not None:

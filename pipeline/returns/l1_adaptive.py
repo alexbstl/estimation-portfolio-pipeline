@@ -3,17 +3,28 @@
 Implements a White/Lavretsky OBLTR-style feedback loop that corrects
 any inner return estimator's mu signal based on prediction error.
 
-Architecture:
+Architecture (return correction):
     mu_base = inner_estimator.estimate(...)        # open-loop signal
     e_t = mu_factor_{t-1} - f_realized_t           # prediction error
     sigma_hat_t = clip(sigma_hat_{t-1} - Gamma*e_t, ±sigma_max)  # adaptation
     correction_t = alpha * correction_{t-1} + (1-alpha) * sigma_hat_t  # low-pass
     mu_corrected = mu_base + B @ correction_t      # closed-loop output
 
+Covariance correction (optional, applied by backtest loop):
+    The prediction error history also informs covariance estimation risk.
+    When errors are persistently large, the factor covariance F underestimates
+    true uncertainty. The controller emits F_correction and D_correction in
+    ReturnEstimate.meta, which backtest.py applies if present. This is an
+    "estimation risk" premium (cf. Garlappi, Uppal, Wang 2007).
+
 The low-pass filter bandwidth (alpha) is the key tuning parameter:
     alpha -> 0: fast adaptation, less robust
     alpha -> 1: slow adaptation, more robust
 Stability requires adaptation_gain * (1 - alpha) < ~0.1.
+
+Note: This is an interim approach where corrections are passed via meta dict.
+A future Controller abstraction (TODO) will unify return and covariance
+correction under a single interface, replacing this meta-dict mechanism.
 """
 from typing import Optional
 
@@ -52,6 +63,17 @@ class L1AdaptiveEstimator(ReturnEstimator):
         Number of steps before the correction is applied.
     rebalance_freq : int
         Number of periods between rebalances (for multi-period error).
+    cov_correction : bool
+        If True, emit F_correction and D_correction in meta for the backtest
+        loop to apply. Based on exponentially-weighted prediction error
+        covariance (estimation risk). Default True.
+    cov_correction_scale : float
+        Scaling factor for the covariance correction. Higher = more
+        conservative (inflates covariance more per unit estimation error).
+        Default 1.0.
+    cov_error_alpha : float
+        EMA decay for the prediction error covariance estimate.
+        Higher = more smoothing. Default matches the main alpha.
     """
 
     def __init__(
@@ -63,6 +85,9 @@ class L1AdaptiveEstimator(ReturnEstimator):
         sigma_max: float = 0.05,
         burn_in: int = 26,
         rebalance_freq: int = 1,
+        cov_correction: bool = True,
+        cov_correction_scale: float = 1.0,
+        cov_error_alpha: float = None,
         # Accept and ignore extra kwargs from deep-merge
         **kwargs,
     ):
@@ -72,11 +97,16 @@ class L1AdaptiveEstimator(ReturnEstimator):
         self.sigma_max = sigma_max
         self.burn_in = burn_in
         self.rebalance_freq = max(1, rebalance_freq)
+        self.cov_correction = cov_correction
+        self.cov_correction_scale = cov_correction_scale
+        self.cov_error_alpha = cov_error_alpha if cov_error_alpha is not None else alpha
 
         # Persistent state (initialized on first call)
         self._prev_mu_factor: Optional[np.ndarray] = None  # (K,)
         self._sigma_hat: Optional[np.ndarray] = None        # (K,)
         self._mu_correction: Optional[np.ndarray] = None    # (K,)
+        # EMA estimate of prediction error covariance (K, K)
+        self._error_cov: Optional[np.ndarray] = None
 
     @property
     def requires_factors(self) -> bool:
@@ -89,8 +119,10 @@ class L1AdaptiveEstimator(ReturnEstimator):
         if self._sigma_hat is None:
             self._sigma_hat = np.zeros(K)
             self._mu_correction = np.zeros(K)
+            self._error_cov = np.zeros((K, K))
 
         # Compute prediction error from previous step
+        e_t = None
         if self._prev_mu_factor is not None and step > 0:
             # Realized factor returns: average over the rebalance interval
             fr = cov_est.factor_returns  # (T_w, K)
@@ -99,18 +131,23 @@ class L1AdaptiveEstimator(ReturnEstimator):
 
             e_t = self._prev_mu_factor - f_realized
 
-            # Adaptation law
+            # --- Return correction (adaptation law + low-pass filter) ---
             self._sigma_hat = self._sigma_hat - self.adaptation_gain * e_t
-
-            # Projection (bound)
             self._sigma_hat = np.clip(
                 self._sigma_hat, -self.sigma_max, self.sigma_max
             )
-
-            # Low-pass filter
             self._mu_correction = (
                 self.alpha * self._mu_correction
                 + (1.0 - self.alpha) * self._sigma_hat
+            )
+
+            # --- Covariance correction: EMA of prediction error outer product ---
+            # Tracks how much the inner estimator's predictions miss by,
+            # including cross-factor error structure. This is an empirical
+            # estimate of the "estimation risk" covariance.
+            self._error_cov = (
+                self.cov_error_alpha * self._error_cov
+                + (1.0 - self.cov_error_alpha) * np.outer(e_t, e_t)
             )
 
         # Get base estimate from inner estimator
@@ -122,21 +159,41 @@ class L1AdaptiveEstimator(ReturnEstimator):
         B = cov_est.B  # (N, K)
         self._prev_mu_factor = np.linalg.lstsq(B, base_est.mu, rcond=None)[0]
 
-        # Apply correction only after burn-in
+        # Apply return correction only after burn-in
         if step >= self.burn_in:
             mu_corrected = base_est.mu + B @ self._mu_correction
         else:
             mu_corrected = base_est.mu
 
-        return ReturnEstimate(
-            mu=mu_corrected,
-            meta={
-                **base_est.meta,
-                "l1_sigma_hat": self._sigma_hat.copy(),
-                "l1_correction": self._mu_correction.copy(),
-                "l1_prediction_error_norm": float(
-                    np.linalg.norm(self._prev_mu_factor - cov_est.factor_returns[-1])
-                ) if self._prev_mu_factor is not None else 0.0,
-                "l1_base_mu": base_est.mu.copy(),
-            },
-        )
+        # Build meta dict with diagnostics
+        meta = {
+            **base_est.meta,
+            "l1_sigma_hat": self._sigma_hat.copy(),
+            "l1_correction": self._mu_correction.copy(),
+            "l1_prediction_error_norm": float(np.linalg.norm(e_t)) if e_t is not None else 0.0,
+            "l1_base_mu": base_est.mu.copy(),
+        }
+
+        # Covariance corrections: additive terms for F and D_diag.
+        # The backtest loop applies these if present in meta:
+        #   F_used = est.F + ret_est.meta["F_correction"]
+        #   D_used = est.D_diag + ret_est.meta["D_correction"]
+        # Only emitted after burn-in when we have a reliable error estimate.
+        if self.cov_correction and step >= self.burn_in:
+            # F_correction: scaled prediction error covariance in factor space.
+            # When the inner estimator's predictions are inaccurate, this
+            # inflates the factor covariance to reflect estimation uncertainty.
+            F_correction = self.cov_correction_scale * self._error_cov
+
+            # D_correction: inflate idiosyncratic variance by the average
+            # factor prediction error variance projected to asset space.
+            # This captures the asset-level impact of factor estimation error.
+            asset_var_correction = np.sum(
+                (B @ F_correction) * B, axis=1
+            )  # diag(B @ F_correction @ B')
+            D_correction = asset_var_correction
+
+            meta["F_correction"] = F_correction
+            meta["D_correction"] = D_correction
+
+        return ReturnEstimate(mu=mu_corrected, meta=meta)
