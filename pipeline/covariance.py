@@ -123,6 +123,11 @@ def register_estimator(method_name: str):
     return decorator
 
 
+def list_covariance_estimators() -> list[str]:
+    """Return sorted list of registered covariance estimator names."""
+    return sorted(_ESTIMATOR_REGISTRY)
+
+
 def build_estimator(cfg: PipelineConfig) -> CovarianceEstimator:
     """Factory: instantiate the registered estimator for cfg.filtering.covariance_method."""
     method = cfg.filtering.covariance_method
