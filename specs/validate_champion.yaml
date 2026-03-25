@@ -6,31 +6,16 @@ experiment:
     source: sp500
     start_date: "2010-01-01"
     use_historical_constituents: true
-    min_price: 1.0
-    max_weekly_return: 1.0
 
   defaults:
     covariance:
       method: data_factor_model
       factors:
         n_factors: 10
-        var_threshold: 0.80
         selection: both
-      exposure:
-        method: kalman
-        q_scale: 1.0e-4
-        a_diag: 1.0
-        burn_in: 104
       idiosyncratic:
-        method: garch
-        p: 1
         o: 0
-        q: 1
         refit_freq: 4
-      shrinkage:
-        jse_pc1: false
-        shrink_all_pcs: false
-        ledoit_wolf: false
 
     returns:
       method: robust_kalman
@@ -43,16 +28,10 @@ experiment:
 
     backtest:
       strategy: meanvar
-      window_type: rolling
       window_weeks: 104
-      rebalance_freq: 1
       risk_aversion: 18.0
       constraints:
         long_only: false
-        dollar_neutral: false
-        max_position: 0.05
-        factor_exp_limit: 0.20
-        turnover_limit: 0.30
 
   strategies:
     "Champion 2yr daily RA18":

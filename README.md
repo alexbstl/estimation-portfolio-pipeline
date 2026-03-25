@@ -135,9 +135,7 @@ experiment:
     covariance:
       method: data_factor_model
       factors: { n_factors: 10, selection: both }
-      exposure: { method: kalman, burn_in: 104 }
-      idiosyncratic: { method: garch, p: 1, o: 0, q: 1, refit_freq: 4 }
-      shrinkage: { jse_pc1: false }
+      idiosyncratic: { refit_freq: 13 }
 
     returns:
       method: robust_kalman
@@ -151,12 +149,9 @@ experiment:
     backtest:
       strategy: meanvar
       window_weeks: 104
-      rebalance_freq: 1
       risk_aversion: 15.0
       constraints:
-        long_only: false
         max_position: 0.03
-        turnover_limit: 0.30
 
   strategies:
     "Baseline":
@@ -182,9 +177,26 @@ experiment:
         risk_aversion: 3.0
 ```
 
-Each strategy deep-merges with defaults. Covariance, returns, and backtest are independently overridable.
+Each strategy deep-merges with defaults. Covariance, returns, and backtest are independently overridable. You only need to specify values that differ from the schema defaults.
 
 See `specs/example_experiment.yaml` for a complete example.
+
+### Schema Defaults
+
+Only override what you need — everything below is applied automatically:
+
+| Section | Parameter | Default |
+| ------- | --------- | ------- |
+| **covariance** | `method` | `data_factor_model` |
+| covariance.factors | `n_factors` / `var_threshold` / `selection` | `10` / `0.80` / `both` |
+| covariance.exposure | `method` / `q_scale` / `a_diag` / `burn_in` | `kalman` / `1e-4` / `1.0` / `104` |
+| covariance.idiosyncratic | `method` / `p` / `o` / `q` / `refit_freq` | `garch` / `1` / `1` / `1` / `13` |
+| covariance.shrinkage | `jse_pc1` / `shrink_all_pcs` / `ledoit_wolf` | `false` / `false` / `false` |
+| **returns** | `method` / `frequency` | `bl` / `weekly` |
+| **backtest** | `strategy` / `window_type` / `window_weeks` / `rebalance_freq` | `meanvar` / `rolling` / `260` / `1` |
+| backtest | `risk_aversion` / `tc_penalty` | `3.0` / `0.0` |
+| backtest.constraints | `long_only` / `max_position` / `turnover_limit` | `true` / `0.05` / `0.30` |
+| backtest.constraints | `dollar_neutral` / `factor_exp_limit` | `false` / `0.20` |
 
 ---
 
