@@ -18,13 +18,13 @@ The error signal drives all three feedback channels. It is computed in **asset s
 
 PCA factors have arbitrary mean returns (rotation artifacts with no economic meaning). Demeaning strips out this level and focuses on the cross-sectional ranking — analogous to an information coefficient (IC) feedback loop rather than a level-prediction loop.
 
-**Realized asset returns** (from the factor model):
+**Realized asset returns** (actual, not model-reconstructed):
 
-$$r_{\text{realized},t} = B_t \, \bar{f}_t$$
+$$r_{\text{realized},t} = \frac{1}{n}\sum_{i=1}^{n} r_{t-n+i}$$
 
-where $\bar{f}_t$ is the mean realized factor return over the rebalance interval.
+where $r_i$ are the actual weekly asset returns over the rebalance interval (last `rebalance_freq` rows of the training window). We use actual returns rather than the factor model's reconstruction $B_t \bar{f}_t$ so the error captures everything the model gets wrong: factor return forecasts, factor structure ($B_t$), *and* idiosyncratic effects the model ignores.
 
-**Cross-sectional demeaning** (remove the mean, keep relative structure):
+**Cross-sectional demeaning** (remove the market level, keep relative structure):
 
 $$\tilde{r}_{\text{pred},t} = \mu_{\text{base},t-1} - \overline{\mu_{\text{base},t-1}}$$
 

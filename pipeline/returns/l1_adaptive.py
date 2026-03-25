@@ -177,13 +177,14 @@ class L1AdaptiveEstimator(ReturnEstimator):
         # levels (which are arbitrary PCA rotation artifacts).
         e_factor = None
         if self._prev_mu_asset is not None and step > 0:
-            # Realized asset returns from factor model: B @ mean(recent factor returns)
-            fr = cov_est.factor_returns  # (T_w, K)
-            n = min(self.rebalance_freq, fr.shape[0])
-            f_realized = fr[-n:].mean(axis=0)         # (K,)
-            r_realized = B @ f_realized                # (N,) realized in asset space
+            # Actual realized asset returns (not model-reconstructed).
+            # Using real returns rather than B @ f_realized means the error
+            # captures everything the model gets wrong: factor return
+            # forecasts, factor structure (B), and idiosyncratic effects.
+            n = min(self.rebalance_freq, len(train_weekly))
+            r_realized = train_weekly.iloc[-n:].mean().values  # (N,)
 
-            # Cross-sectional demeaning: strip out the level, keep the
+            # Cross-sectional demeaning: strip out the market level, keep
             # relative structure. After demeaning, the error measures
             # "which assets did the model rank incorrectly?"
             r_pred_dm = _demean(self._prev_mu_asset)   # (N,) predicted, demeaned
