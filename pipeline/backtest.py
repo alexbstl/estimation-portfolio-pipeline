@@ -200,6 +200,13 @@ def run_walk_forward(cfg: PipelineConfig, data: dict, output_dir: Path,
                         multiplier = max(dra.floor, min(multiplier, dra.cap))
                         ra_t = opt_ra * multiplier
 
+            # Adaptive RA from return estimator (e.g., L1 controller).
+            # Composes multiplicatively with VIX-based dynamic RA above:
+            # if both are active, ra_t = base_ra * vix_mult * l1_mult.
+            if ret_estimator is not None and ret_est.meta.get("ra_multiplier") is not None:
+                ra_base = ra_t if ra_t is not None else opt_ra
+                ra_t = ra_base * ret_est.meta["ra_multiplier"]
+
             w_opt = solve_optimization(prob, params, mu, est.B, est.F, est.D_diag, w_prev, N, K,
                                        max_position=pc.constraints.max_position,
                                        constituent_mask=mask,

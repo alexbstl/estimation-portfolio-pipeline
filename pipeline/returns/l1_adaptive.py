@@ -74,6 +74,18 @@ class L1AdaptiveEstimator(ReturnEstimator):
     cov_error_alpha : float
         EMA decay for the prediction error covariance estimate.
         Higher = more smoothing. Default matches the main alpha.
+    adaptive_ra : bool
+        If True, emit ra_multiplier in meta for the backtest loop to apply.
+        When prediction errors are large relative to history, RA increases,
+        making the optimizer more conservative. Default True.
+    ra_sensitivity : float
+        Controls how aggressively RA responds to prediction error magnitude.
+        The multiplier is (error_norm / baseline_norm) ** ra_sensitivity.
+        Default 0.5 (square-root scaling — dampens extreme spikes).
+    ra_floor : float
+        Minimum RA multiplier (never reduce RA below baseline). Default 1.0.
+    ra_cap : float
+        Maximum RA multiplier. Default 3.0.
     """
 
     def __init__(
@@ -88,6 +100,10 @@ class L1AdaptiveEstimator(ReturnEstimator):
         cov_correction: bool = True,
         cov_correction_scale: float = 1.0,
         cov_error_alpha: float = None,
+        adaptive_ra: bool = True,
+        ra_sensitivity: float = 0.5,
+        ra_floor: float = 1.0,
+        ra_cap: float = 3.0,
         # Accept and ignore extra kwargs from deep-merge
         **kwargs,
     ):
@@ -100,6 +116,10 @@ class L1AdaptiveEstimator(ReturnEstimator):
         self.cov_correction = cov_correction
         self.cov_correction_scale = cov_correction_scale
         self.cov_error_alpha = cov_error_alpha if cov_error_alpha is not None else alpha
+        self.adaptive_ra = adaptive_ra
+        self.ra_sensitivity = ra_sensitivity
+        self.ra_floor = ra_floor
+        self.ra_cap = ra_cap
 
         # Persistent state (initialized on first call)
         self._prev_mu_factor: Optional[np.ndarray] = None  # (K,)
@@ -107,6 +127,8 @@ class L1AdaptiveEstimator(ReturnEstimator):
         self._mu_correction: Optional[np.ndarray] = None    # (K,)
         # EMA estimate of prediction error covariance (K, K)
         self._error_cov: Optional[np.ndarray] = None
+        # EMA of squared error norm (scalar) — baseline for RA scaling
+        self._error_norm_ema: float = 0.0
 
     @property
     def requires_factors(self) -> bool:
@@ -148,6 +170,16 @@ class L1AdaptiveEstimator(ReturnEstimator):
             self._error_cov = (
                 self.cov_error_alpha * self._error_cov
                 + (1.0 - self.cov_error_alpha) * np.outer(e_t, e_t)
+            )
+
+            # --- Adaptive RA: EMA of squared error norm ---
+            # Tracks the baseline level of prediction error. The RA multiplier
+            # compares the current error to this baseline: when errors spike
+            # above normal, RA increases to make the optimizer more cautious.
+            e_norm_sq = float(np.dot(e_t, e_t))
+            self._error_norm_ema = (
+                self.cov_error_alpha * self._error_norm_ema
+                + (1.0 - self.cov_error_alpha) * e_norm_sq
             )
 
         # Get base estimate from inner estimator
@@ -195,5 +227,17 @@ class L1AdaptiveEstimator(ReturnEstimator):
 
             meta["F_correction"] = F_correction
             meta["D_correction"] = D_correction
+
+        # Adaptive risk aversion: multiplier based on current vs baseline
+        # prediction error magnitude. When errors spike above the running
+        # average, the multiplier exceeds 1.0, making the optimizer take
+        # smaller positions. Composes with VIX-based dynamic RA if active.
+        #   ra_multiplier = clip((||e_t||² / baseline)^sensitivity, floor, cap)
+        if self.adaptive_ra and step >= self.burn_in and e_t is not None:
+            e_norm_sq = float(np.dot(e_t, e_t))
+            baseline = max(self._error_norm_ema, 1e-12)
+            ratio = e_norm_sq / baseline
+            ra_mult = min(self.ra_cap, max(self.ra_floor, ratio ** self.ra_sensitivity))
+            meta["ra_multiplier"] = ra_mult
 
         return ReturnEstimate(mu=mu_corrected, meta=meta)
