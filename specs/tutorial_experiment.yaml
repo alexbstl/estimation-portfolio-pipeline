@@ -1,0 +1,68 @@
+experiment:
+  name: tutorial_experiment
+  output_subdir: tutorial
+
+  data:
+    source: sp500
+    start_date: "2010-01-01"
+    use_historical_constituents: true
+
+  defaults:
+    covariance:
+      method: data_factor_model
+      factors:
+        n_factors: 10
+        selection: both
+      idiosyncratic:
+        refit_freq: 13
+
+    returns:
+      method: robust_kalman
+      frequency: daily
+      params:
+        q_scale: 1.0e-6
+        a_diag: 0.99
+        burn_in: 26
+        df: 3
+
+    backtest:
+      strategy: meanvar
+      window_weeks: 104
+      rebalance_freq: 2
+      risk_aversion: 15.0
+      constraints:
+        max_position: 0.03
+
+  strategies:
+    # Baseline: built-in robust Kalman with daily frequency
+    "Robust Kalman":
+      {}
+
+    # Our custom momentum estimator with PCA factor covariance
+    "Exp Momentum (alpha=0.1)":
+      returns:
+        method: exp_momentum
+        params:
+          alpha: 0.1
+          scale: 1.0
+
+    # Faster-decaying momentum
+    "Exp Momentum (alpha=0.3)":
+      returns:
+        method: exp_momentum
+        params:
+          alpha: 0.3
+          scale: 1.0
+
+    # BL with default PCA covariance
+    "BL Equilibrium":
+      returns:
+        method: bl
+        params:
+          lambda_ra: 3.0
+          strategy: meanvar
+
+    # Risk-only (pure min-variance) — no return signal
+    "Min Variance":
+      returns:
+        method: risk_only
