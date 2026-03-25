@@ -21,6 +21,29 @@ python run_experiment.py specs/example_experiment.yaml --force-redownload
 
 All outputs (data, factors, filtered states, weights, plots) are saved to `./output/`. Strategy comparison results go to `output/backtest_compare/<experiment_name>/`.
 
+### Rebalancing
+
+After running an experiment, use `rebalance.py` to compute trades for a live portfolio:
+
+```bash
+# Compute trades for $500 new cash (dry run)
+python rebalance.py --cash 500
+
+# Pick a specific strategy from the experiment
+python rebalance.py --cash 500 --strategy "RA18"
+
+# List available strategies
+python rebalance.py --list
+
+# Execute and save holdings to holdings.json
+python rebalance.py --cash 500 --strategy "RA18" --execute
+
+# Re-run experiment first, then rebalance
+python rebalance.py --cash 0 --refresh --spec specs/example_experiment.yaml
+```
+
+Supports fractional and whole shares, min trade filters, and persistent holdings tracking via `holdings.json`.
+
 ---
 
 ## Setup
@@ -33,8 +56,6 @@ source .venv/bin/activate
 - **Python**: 3.13 (3.11+ should work)
 - **Key packages**: `cvxpy`, `clarabel`, `arch`, `scipy`, `joblib`, `yfinance`, `numba`
 - **Solver**: CLARABEL (primary), SCS (fallback)
-
-**Note**: PiHole blocks `fc.yahoo.com` — whitelist required for yfinance data downloads.
 
 ---
 
@@ -68,6 +89,7 @@ pipeline/
   factors.py                    # PCA factor construction
   filtering.py                  # GARCH, exposure Kalman, macro F_t
 run_experiment.py               # Main entry point
+rebalance.py                    # Portfolio rebalancer (compute trades for live execution)
 jse_shrinkage.py                # Goldberg-Kercheval eigenvector shrinkage
 tests/                          # Unit tests for specs and return estimators
 archive/                        # Legacy scripts, configs, notebooks
