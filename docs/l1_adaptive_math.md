@@ -42,7 +42,7 @@ This measures "which assets did the model rank incorrectly?" — analogous to th
 
 **Factor-space projection** (for compact state):
 
-$$e_t = (B_t^\top B_t)^{-1} B_t^\top \, e_{\text{asset},t}$$
+$$e_t = (B_t^\top B_t)^{-1} B_t^\top e_{\text{asset},t}$$
 
 All subsequent state updates use $e_t \in \mathbb{R}^K$.
 
@@ -62,7 +62,7 @@ $$\hat{\sigma}_t = \text{clip}\Big(\hat{\sigma}_{t-1} - \Gamma \cdot e_t,\ -\sig
 $$c_t = \alpha \cdot c_{t-1} + (1 - \alpha) \cdot \hat{\sigma}_t$$
 
 - $\alpha \in [0, 1)$ is the bandwidth parameter
-- Half-life $\approx \log 2 \,/\, (1 - \alpha)$ steps
+- Half-life $\approx \log 2 / (1 - \alpha)$ steps
 - $\alpha = 0.95$ → only persistent bias passes through; transient errors are filtered out
 
 **Corrected return forecast**:
@@ -83,17 +83,17 @@ This is a running estimate of the covariance of the model's cross-sectional rank
 
 **Factor covariance correction**:
 
-$$F_t^{\text{corrected}} = F_t + \lambda \cdot \Sigma_{e,t}$$
+$$F_t^{\text{corrected}} = F_t + \lambda \Sigma_{e,t}$$
 
 where $\lambda$ (`cov_correction_scale`) controls how aggressively estimation risk inflates the covariance.
 
 **Idiosyncratic variance correction** (projection of factor estimation risk to asset level):
 
-$$D_t^{\text{corrected}} = D_t + \text{diag}\!\left(B_t \cdot \lambda \Sigma_{e,t} \cdot B_t^\top\right)$$
+$$D_t^{\text{corrected}} = D_t + \text{diag}\left(B_t \lambda \Sigma_{e,t} B_t^\top\right)$$
 
 The corrected $F_t$ and $D_t$ are what the optimizer sees:
 
-$$\Sigma_t^{\text{corrected}} = B_t \, F_t^{\text{corrected}} \, B_t^\top + \text{diag}\!\left(D_t^{\text{corrected}}\right)$$
+$$\Sigma_t^{\text{corrected}} = B_t F_t^{\text{corrected}} B_t^\top + \text{diag}\left(D_t^{\text{corrected}}\right)$$
 
 When the model is wrong (large $\|e_t\|$), the optimizer sees a larger covariance → takes smaller, more diversified positions. When the model is accurate, $\Sigma_{e,t} \approx 0$ and the correction vanishes.
 
@@ -107,7 +107,7 @@ $$\bar{E}_t = \alpha_{\text{cov}} \cdot \bar{E}_{t-1} + (1 - \alpha_{\text{cov}}
 
 The RA multiplier compares the current error to this running baseline:
 
-$$m_t^{\text{RA}} = \text{clip}\!\left(\left(\frac{\|e_t\|^2}{\bar{E}_t}\right)^{\gamma_{\text{RA}}},\ m_{\text{floor}},\ m_{\text{cap}}\right)$$
+$$m_t^{\text{RA}} = \text{clip}\left(\left(\frac{\|e_t\|^2}{\bar{E}_t}\right)^{\gamma_{\text{RA}}}, m_{\text{floor}}, m_{\text{cap}}\right)$$
 
 where:
 

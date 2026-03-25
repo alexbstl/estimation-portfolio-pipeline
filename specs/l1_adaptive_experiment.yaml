@@ -38,23 +38,25 @@ experiment:
         max_position: 0.03
 
   strategies:
-    "L1 alpha=0.8":
-      {}
-
-    "L1 alpha=0.6 (faster)":
+    "L1 a98 cov3":
       returns:
         params:
-          alpha: 0.6
+          alpha: 0.98
+          cov_correction_scale: 3.0
 
-    "L1 alpha=0.95 (robust)":
+    "L1 a98 cov3 no-ra":
       returns:
         params:
-          alpha: 0.95
+          alpha: 0.98
+          cov_correction_scale: 3.0
+          adaptive_ra: false
 
-    "L1 gain=0.05 (conservative)":
+    "L1 a98 no-cov no-ra":
       returns:
         params:
-          adaptation_gain: 0.05
+          alpha: 0.98
+          cov_correction: false
+          adaptive_ra: false
 
     "No L1 (baseline)":
       returns:
