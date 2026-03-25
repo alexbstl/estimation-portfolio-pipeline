@@ -94,6 +94,7 @@ def run_walk_forward(cfg: PipelineConfig, data: dict, output_dir: Path,
 
     # Storage
     oos_weights = pd.DataFrame(index=rebalance_dates, columns=universe, dtype=float)
+    rp_weights = pd.DataFrame(index=rebalance_dates, columns=universe, dtype=float)  # risk parity benchmark
     w_prev = None
     sigma_accum = []
     holding_age = np.zeros(N, dtype=int)  # weeks each position has been continuously held
@@ -207,6 +208,18 @@ def run_walk_forward(cfg: PipelineConfig, data: dict, output_dir: Path,
                                        ra_t=ra_t)
         oos_weights.loc[date] = w_opt
 
+        # Risk parity benchmark: w_i ∝ 1/σ_i where σ_i = sqrt(Σ_ii)
+        # Equal risk contribution using marginal risk (diagonal of Sigma).
+        # Long-only, fully invested. Uses the same covariance estimate as
+        # the strategy so the benchmark reflects the same information set.
+        if bc.strategy != "equal":
+            sigma_i = np.sqrt(np.maximum(np.diag(Sigma_t), 1e-12))
+            w_rp = 1.0 / sigma_i
+            if mask is not None:
+                w_rp[~mask] = 0.0
+            w_rp /= w_rp.sum()
+            rp_weights.loc[date] = w_rp
+
         # Update holding ages (always, for tracking stats)
         if w_prev is not None:
             still_held = (np.abs(w_prev) > 1e-10) & (np.abs(w_opt) > 1e-10)
@@ -256,6 +269,11 @@ def run_walk_forward(cfg: PipelineConfig, data: dict, output_dir: Path,
 
     results_dict = {strategy_col: ret_raw, "EW_Bench": ew_bench}
 
+    # Risk parity benchmark returns (inverse-volatility weighted)
+    if rp_weights.notna().any().any():
+        rp_ret = _backtest_returns(rp_weights.dropna(how="all"), weekly_ret)
+        results_dict["RP_Bench"] = rp_ret
+
     # LQR smoothing (optional post-processing — smooths the raw weight sequence)
     oos_weights_smoothed = None
     if bc.smooth_oos:
@@ -303,8 +321,9 @@ def _plot_backtest(results, oos_weights, oos_weights_smoothed, strategy_col, bt_
     fig, ax = plt.subplots(figsize=(14, 6))
     cum = (1 + results).cumprod()
     for col in cum.columns:
-        lw = 2.5 if col == "EW_Bench" else 1.5
-        ls = "--" if col == "EW_Bench" else "-"
+        is_bench = col in ("EW_Bench", "RP_Bench")
+        lw = 2.5 if is_bench else 1.5
+        ls = "--" if is_bench else "-"
         ax.plot(cum.index, cum[col], label=col, linewidth=lw, linestyle=ls)
     ax.set_title("OOS Cumulative Returns")
     ax.set_ylabel("Cumulative Return")

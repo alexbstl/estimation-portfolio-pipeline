@@ -236,6 +236,7 @@ def run_experiment(spec_path: Path, force_redownload=False, force_backtest=False
     garch_cache = {}
     oos_returns = {}
     ew_bench = None
+    rp_bench = None
     timings = {}
 
     t_total_start = time.perf_counter()
@@ -265,12 +266,14 @@ def run_experiment(spec_path: Path, force_redownload=False, force_backtest=False
         timings[name] = t_elapsed
 
         oos = result["oos_returns"]
-        strategy_col = [c for c in oos.columns if c not in ("EW_Bench", "Smoothed_OOS")][0]
+        strategy_col = [c for c in oos.columns if c not in ("EW_Bench", "RP_Bench", "Smoothed_OOS")][0]
         oos_returns[name] = oos[strategy_col].rename(name)
 
         has_ew = any(k.startswith("EW") for k in strategy_names)
         if ew_bench is None and not has_ew:
             ew_bench = oos["EW_Bench"].rename("EW Benchmark")
+        if rp_bench is None and "RP_Bench" in oos.columns:
+            rp_bench = oos["RP_Bench"].rename("RP Benchmark")
 
         print(f"  {name}: {t_elapsed:.1f}s")
 
@@ -280,6 +283,8 @@ def run_experiment(spec_path: Path, force_redownload=False, force_backtest=False
     to_concat = list(oos_returns.values())
     if ew_bench is not None:
         to_concat.append(ew_bench)
+    if rp_bench is not None:
+        to_concat.append(rp_bench)
     all_series = pd.concat(to_concat, axis=1, sort=True)
     all_series.to_parquet(compare_dir / "all_oos_returns.parquet")
 
