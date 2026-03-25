@@ -3,19 +3,26 @@
 Implements a White/Lavretsky OBLTR-style feedback loop that corrects
 any inner return estimator's mu signal based on prediction error.
 
-Architecture (return correction):
+Three feedback channels, all driven by the same prediction error signal:
+
+1. Return correction (adaptation law + low-pass filter):
     mu_base = inner_estimator.estimate(...)        # open-loop signal
     e_t = mu_factor_{t-1} - f_realized_t           # prediction error
     sigma_hat_t = clip(sigma_hat_{t-1} - Gamma*e_t, ±sigma_max)  # adaptation
     correction_t = alpha * correction_{t-1} + (1-alpha) * sigma_hat_t  # low-pass
     mu_corrected = mu_base + B @ correction_t      # closed-loop output
 
-Covariance correction (optional, applied by backtest loop):
-    The prediction error history also informs covariance estimation risk.
-    When errors are persistently large, the factor covariance F underestimates
-    true uncertainty. The controller emits F_correction and D_correction in
-    ReturnEstimate.meta, which backtest.py applies if present. This is an
-    "estimation risk" premium (cf. Garlappi, Uppal, Wang 2007).
+2. Covariance correction (estimation risk, applied by backtest loop):
+    Sigma_e_t = EMA of e_t @ e_t'                  # error covariance
+    F_corrected = F + lambda * Sigma_e_t            # inflate factor cov
+    D_corrected = D + diag(B * lambda*Sigma_e * B') # inflate idiosyncratic
+    (cf. Garlappi, Uppal, Wang 2007)
+
+3. Adaptive risk aversion (applied by backtest loop):
+    ra_multiplier = clip((||e_t||^2 / baseline_ema)^sensitivity, floor, cap)
+    Spikes RA when current errors exceed historical baseline, making the
+    optimizer take smaller positions during high-uncertainty periods.
+    Composes multiplicatively with VIX-based dynamic RA if active.
 
 The low-pass filter bandwidth (alpha) is the key tuning parameter:
     alpha -> 0: fast adaptation, less robust
@@ -23,8 +30,9 @@ The low-pass filter bandwidth (alpha) is the key tuning parameter:
 Stability requires adaptation_gain * (1 - alpha) < ~0.1.
 
 Note: This is an interim approach where corrections are passed via meta dict.
-A future Controller abstraction (TODO) will unify return and covariance
-correction under a single interface, replacing this meta-dict mechanism.
+A future Controller abstraction (TODO) will unify return, covariance, and
+RA correction under a single interface, replacing this meta-dict mechanism.
+See docs/l1_adaptive_math.md for the full mathematical description.
 """
 from typing import Optional
 
@@ -58,7 +66,9 @@ class L1AdaptiveEstimator(ReturnEstimator):
     adaptation_gain : float
         Step size for the adaptation law (Gamma). Default 0.1.
     sigma_max : float
-        Projection bound on the adaptive estimate. Prevents drift.
+        Projection bound on the adaptive estimate (per factor dimension).
+        Should be ~3-4x the typical weekly factor return std (~0.02-0.04).
+        Prevents unbounded drift while allowing meaningful corrections.
     burn_in : int
         Number of steps before the correction is applied.
     rebalance_freq : int
@@ -94,7 +104,7 @@ class L1AdaptiveEstimator(ReturnEstimator):
         inner_params: dict = None,
         alpha: float = 0.8,
         adaptation_gain: float = 0.1,
-        sigma_max: float = 0.05,
+        sigma_max: float = 0.15,
         burn_in: int = 26,
         rebalance_freq: int = 1,
         cov_correction: bool = True,

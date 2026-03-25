@@ -26,7 +26,7 @@ experiment:
           frequency: daily
         alpha: 0.8
         adaptation_gain: 0.1
-        sigma_max: 0.05
+        sigma_max: 0.15
         burn_in: 26
 
     backtest:
