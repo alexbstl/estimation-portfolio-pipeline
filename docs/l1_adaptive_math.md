@@ -18,23 +18,27 @@ The error signal drives all three feedback channels. It is computed in **asset s
 
 PCA factors have arbitrary mean returns (rotation artifacts with no economic meaning). Demeaning strips out this level and focuses on the cross-sectional ranking — analogous to an information coefficient (IC) feedback loop rather than a level-prediction loop.
 
-**Realized asset returns** (actual, not model-reconstructed):
+**Step 1 — Realized asset returns** (average across time):
 
-$$r_{\text{realized},t} = \frac{1}{n}\sum_{i=1}^{n} r_{t-n+i}$$
+$$r_{\text{realized},t} = \frac{1}{n}\sum_{i=1}^{n} r_{t-n+i} \quad \in \mathbb{R}^N$$
 
-where $r_i$ are the actual weekly asset returns over the rebalance interval (last `rebalance_freq` rows of the training window). We use actual returns rather than the factor model's reconstruction $B_t \bar{f}_t$ so the error captures everything the model gets wrong: factor return forecasts, factor structure ($B_t$), *and* idiosyncratic effects the model ignores.
+where $r_i \in \mathbb{R}^N$ are actual weekly asset return vectors and $n$ = `rebalance_freq`. This gives one scalar per asset: its average return over the rebalance interval. We use actual returns rather than the factor model's reconstruction $B_t \bar{f}_t$ so the error captures everything the model gets wrong: factor return forecasts, factor structure ($B_t$), *and* idiosyncratic effects the model ignores.
 
-**Cross-sectional demeaning** (remove the market level, keep relative structure):
+**Step 2 — Cross-sectional demeaning** (average across assets, then subtract):
 
-$$\tilde{r}_{\text{pred},t} = \mu_{\text{base},t-1} - \overline{\mu_{\text{base},t-1}}$$
+For any $N$-vector $x$, define $\overline{x} = \frac{1}{N}\sum_{j=1}^{N} x_j$ (the scalar cross-sectional mean). Then:
 
-$$\tilde{r}_{\text{real},t} = r_{\text{realized},t} - \overline{r_{\text{realized},t}}$$
+$$\tilde{r}_{\text{pred},t} = \mu_{\text{base},t-1} - \overline{\mu_{\text{base},t-1}} \cdot \mathbf{1}_N \quad \in \mathbb{R}^N$$
 
-**Asset-space error**:
+$$\tilde{r}_{\text{real},t} = r_{\text{realized},t} - \overline{r_{\text{realized},t}} \cdot \mathbf{1}_N \quad \in \mathbb{R}^N$$
 
-$$e_{\text{asset},t} = \tilde{r}_{\text{pred},t} - \tilde{r}_{\text{real},t}$$
+Both vectors now sum to zero. The demeaning strips out the market level (which the model has no edge predicting) and isolates the cross-sectional structure: which assets does the model expect to *outperform or underperform* relative to the average?
 
-This is an N-vector measuring "which assets did the model rank incorrectly?"
+**Step 3 — Asset-space error**:
+
+$$e_{\text{asset},t} = \tilde{r}_{\text{pred},t} - \tilde{r}_{\text{real},t} \quad \in \mathbb{R}^N$$
+
+This measures "which assets did the model rank incorrectly?" — analogous to the residual that would drive a zero IC score.
 
 **Factor-space projection** (for compact state):
 
