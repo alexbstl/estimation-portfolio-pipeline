@@ -1,0 +1,127 @@
+experiment:
+  name: macro_kalman_shortwindow_refine
+  output_subdir: macro_kalman_shortwindow_refine
+
+  data:
+    source: sp500
+    start_date: "2010-01-01"
+    use_historical_constituents: true
+
+  defaults:
+    covariance:
+      method: data_factor_model
+      factors:
+        n_factors: 10
+
+    returns:
+      method: macro_kalman
+      params:
+        q_scale: 1.0e-6
+        burn_in: 26
+        frequency: daily
+        robust: true
+        df: 3.0
+        fit_a: true
+        lasso_alpha: 0.01
+        phi_window: 26
+        phi_decay: 0.03
+        refit_freq: 4
+
+    backtest:
+      strategy: meanvar
+      window_weeks: 104
+      rebalance_freq: 2
+      risk_aversion: 2.0
+      constraints:
+        max_position: 0.03
+
+  strategies:
+    # Current champion baseline
+    "W26 d0.03 rf4":
+      {}
+
+    # Window size
+    "W20 d0.03 rf4":
+      returns:
+        params:
+          phi_window: 20
+
+    "W35 d0.03 rf4":
+      returns:
+        params:
+          phi_window: 35
+
+    "W40 d0.03 rf4":
+      returns:
+        params:
+          phi_window: 40
+
+    # Decay rate
+    "W26 d0.02 rf4":
+      returns:
+        params:
+          phi_decay: 0.02
+
+    "W26 d0.05 rf4":
+      returns:
+        params:
+          phi_decay: 0.05
+
+    "W26 d0.07 rf4":
+      returns:
+        params:
+          phi_decay: 0.07
+
+    # Refit frequency
+    "W26 d0.03 rf2":
+      returns:
+        params:
+          refit_freq: 2
+
+    "W26 d0.03 rf6":
+      returns:
+        params:
+          refit_freq: 6
+
+    "W26 d0.03 rf8":
+      returns:
+        params:
+          refit_freq: 8
+
+    # RA sweep
+    "W26 d0.03 rf4 RA1.5":
+      backtest:
+        risk_aversion: 1.5
+
+    "W26 d0.03 rf4 RA3":
+      backtest:
+        risk_aversion: 3.0
+
+    "W26 d0.03 rf4 RA5":
+      backtest:
+        risk_aversion: 5.0
+
+    # Lasso penalty
+    "W26 d0.03 rf4 L0.005":
+      returns:
+        params:
+          lasso_alpha: 0.005
+
+    "W26 d0.03 rf4 L0.02":
+      returns:
+        params:
+          lasso_alpha: 0.02
+
+    # Combined best guesses
+    "W20 d0.05 rf2":
+      returns:
+        params:
+          phi_window: 20
+          phi_decay: 0.05
+          refit_freq: 2
+
+    "W35 d0.02 rf4":
+      returns:
+        params:
+          phi_window: 35
+          phi_decay: 0.02

@@ -1,0 +1,82 @@
+experiment:
+  name: macro_kalman_shortwindow
+  output_subdir: macro_kalman_shortwindow
+
+  data:
+    source: sp500
+    start_date: "2010-01-01"
+    use_historical_constituents: true
+
+  defaults:
+    covariance:
+      method: data_factor_model
+      factors:
+        n_factors: 10
+
+    returns:
+      method: macro_kalman
+      params:
+        q_scale: 1.0e-6
+        burn_in: 26
+        frequency: daily
+        robust: true
+        df: 3.0
+        refit_freq: 13        # refit every 13 steps (~6mo) since windows are shorter
+        fit_a: true
+        lasso_alpha: 0.01
+
+    backtest:
+      strategy: meanvar
+      window_weeks: 104
+      rebalance_freq: 2
+      risk_aversion: 2.0
+      constraints:
+        max_position: 0.03
+
+  strategies:
+    # Baseline: full window, no decay (current champion config)
+    "Full window":
+      {}
+
+    # Short windows: fit Phi on recent data only
+    "Win 52w":
+      returns:
+        params:
+          phi_window: 52
+
+    "Win 26w":
+      returns:
+        params:
+          phi_window: 26
+
+    # Short window + exponential decay
+    "Win 52w decay 0.02":
+      returns:
+        params:
+          phi_window: 52
+          phi_decay: 0.02
+
+    "Win 52w decay 0.05":
+      returns:
+        params:
+          phi_window: 52
+          phi_decay: 0.05
+
+    # Decay only (full window, but downweight old observations)
+    "Decay 0.02":
+      returns:
+        params:
+          phi_decay: 0.02
+
+    "Decay 0.05":
+      returns:
+        params:
+          phi_decay: 0.05
+
+    # Aggressive: very short window + frequent refit
+    "Win 26w decay 0.03 refit 4":
+      returns:
+        params:
+          phi_window: 26
+          phi_decay: 0.03
+          refit_freq: 4

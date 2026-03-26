@@ -1,0 +1,64 @@
+experiment:
+  name: macro_kalman_lasso_sweep
+  output_subdir: macro_kalman_lasso_sweep
+
+  data:
+    source: sp500
+    start_date: "1999-01-01"
+    use_historical_constituents: true
+
+  defaults:
+    covariance:
+      method: data_factor_model
+      factors:
+        n_factors: 10
+
+    returns:
+      method: macro_kalman
+      params:
+        q_scale: 1.0e-6
+        burn_in: 26
+        frequency: daily
+        robust: true
+        df: 3.0
+        refit_freq: 26
+        fit_a: true
+
+    backtest:
+      strategy: meanvar
+      window_weeks: 104
+      rebalance_freq: 2
+      risk_aversion: 2.0
+      constraints:
+        max_position: 0.03
+
+  strategies:
+    "lasso 0.005":
+      returns:
+        params:
+          lasso_alpha: 0.005
+
+    "lasso 0.01":
+      returns:
+        params:
+          lasso_alpha: 0.01
+
+    "lasso 0.02":
+      returns:
+        params:
+          lasso_alpha: 0.02
+
+    "lasso 0.05":
+      returns:
+        params:
+          lasso_alpha: 0.05
+
+    "lasso 0.1":
+      returns:
+        params:
+          lasso_alpha: 0.1
+
+    "lasso 0.2":
+      returns:
+        params:
+          lasso_alpha: 0.2

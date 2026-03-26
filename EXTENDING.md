@@ -96,6 +96,21 @@ returns:
 
 That's it. The backtest loop will call `est.estimate(cov_est, ..., macro=macro)` and use the returned `mu`. The `**kwargs` always includes `macro` (a DataFrame of FRED macro series, or None if unavailable).
 
+### Macro data and `macro_cols`
+
+The pipeline downloads 19 FRED series (rates, credit, vol, commodities, FX, activity, liquidity — see `pipeline/config.py` for the full list). By default, macro-aware estimators (`macro_kalman`, `l1_adaptive`) use all columns except CPI.
+
+**Important**: if you add new FRED series to `config.py`, existing experiment specs that don't specify `macro_cols` will silently pick up the new series on re-run, changing results. To ensure reproducibility, pin `macro_cols` in your spec to the exact series the experiment was designed for:
+
+```yaml
+returns:
+  method: macro_kalman
+  params:
+    macro_cols: ["treasury_10y", "treasury_2y", "inflation_breakeven", "vix", "wti_oil", "ovx"]
+```
+
+To use the full expanded dataset, omit `macro_cols` (or set it to `null`).
+
 ### Key fields on CovEstimate
 
 | Field | Shape | Description |
@@ -202,6 +217,9 @@ Return estimators that have `requires_factors = True` (Kalman, dual Kalman, Luen
 - **GARCH cache**: If your covariance estimator uses GARCH, accept `garch_cache` in `prepare_walk_forward()` to share fits across strategies with matching parameters.
 - **Numba cores**: For performance-critical inner loops, see `pipeline/returns/cores.py` for examples of `@njit(cache=True)` Kalman implementations.
 - **Testing**: Add tests to `tests/test_returns.py` — create a mock `CovEstimate` with small arrays and verify your estimator produces reasonable output.
+- **Macro-aware estimators**: See `macro_kalman.py` for a clean example of an estimator that uses exogenous macro data via `kwargs.get("macro")`. Key patterns: resample macro to weekly, standardize, fit a sparse mapping via Lasso, align dates carefully (use lagged macro for predictive relationships).
+- **Short-window adaptive parameters**: For time-varying relationships (e.g., macro→factor mappings), consider `phi_window` and `phi_decay` patterns from `macro_kalman.py`. Fitting on a short rolling window with exponential decay captures regime-dependent relationships without explicit regime identification.
+- **Dynamic universe**: The backtest runs on a per-step active sub-universe (S&P 500 members with sufficient data in the training window). Return estimators receive `train_weekly` sliced to active tickers — `N` may change between steps. Don't cache state arrays sized to a previous step's `N`; use the dimensions from the current `cov_est` and `train_weekly`.
 
 ---
 

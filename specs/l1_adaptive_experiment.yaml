@@ -33,14 +33,16 @@ experiment:
         cov_correction: true
         cov_correction_scale: 1.0
         adaptive_ra: true
+        macro_cols: ["treasury_10y", "treasury_2y", "inflation_breakeven", "vix", "wti_oil", "ovx"]
 
     backtest:
       strategy: meanvar
       window_weeks: 104
       rebalance_freq: 2
-      risk_aversion: 15.0
+      risk_aversion: 18.0
       constraints:
         max_position: 0.03
+        turnover_limit: 0.3
 
   strategies:
     "No L1 (baseline)":

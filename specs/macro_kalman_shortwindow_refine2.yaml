@@ -1,0 +1,110 @@
+experiment:
+  name: macro_kalman_shortwindow_refine2
+  output_subdir: macro_kalman_shortwindow_refine2
+
+  data:
+    source: sp500
+    start_date: "2010-01-01"
+    use_historical_constituents: true
+
+  defaults:
+    covariance:
+      method: data_factor_model
+      factors:
+        n_factors: 10
+
+    returns:
+      method: macro_kalman
+      params:
+        q_scale: 1.0e-6
+        burn_in: 26
+        frequency: daily
+        robust: true
+        df: 3.0
+        fit_a: true
+        lasso_alpha: 0.02
+        phi_window: 26
+        phi_decay: 0.05
+        refit_freq: 4
+
+    backtest:
+      strategy: meanvar
+      window_weeks: 104
+      rebalance_freq: 2
+      risk_aversion: 3.0
+      constraints:
+        max_position: 0.03
+
+  strategies:
+    # New baseline: L0.02 + d0.05 + RA3 (combines top 3 individual winners)
+    "L0.02 d0.05 RA3":
+      {}
+
+    # Decay variants at new baseline
+    "L0.02 d0.07 RA3":
+      returns:
+        params:
+          phi_decay: 0.07
+
+    "L0.02 d0.10 RA3":
+      returns:
+        params:
+          phi_decay: 0.10
+
+    # Window variants at new baseline
+    "L0.02 d0.05 RA3 W35":
+      returns:
+        params:
+          phi_window: 35
+
+    "L0.02 d0.05 RA3 W20":
+      returns:
+        params:
+          phi_window: 20
+
+    # RA fine-tuning around 3
+    "L0.02 d0.05 RA2.5":
+      backtest:
+        risk_aversion: 2.5
+
+    "L0.02 d0.05 RA4":
+      backtest:
+        risk_aversion: 4.0
+
+    # Lasso fine-tuning around 0.02
+    "L0.015 d0.05 RA3":
+      returns:
+        params:
+          lasso_alpha: 0.015
+
+    "L0.03 d0.05 RA3":
+      returns:
+        params:
+          lasso_alpha: 0.03
+
+    "L0.05 d0.05 RA3":
+      returns:
+        params:
+          lasso_alpha: 0.05
+
+    # Best combos from round 1 winners
+    "L0.02 d0.07 RA3 W35":
+      returns:
+        params:
+          phi_decay: 0.07
+          phi_window: 35
+
+    "L0.03 d0.07 RA3":
+      returns:
+        params:
+          lasso_alpha: 0.03
+          phi_decay: 0.07
+
+    # Previous champion for reference
+    "prev champ L0.01 d0.03 RA2":
+      returns:
+        params:
+          lasso_alpha: 0.01
+          phi_decay: 0.03
+      backtest:
+        risk_aversion: 2.0

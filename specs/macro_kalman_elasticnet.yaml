@@ -1,0 +1,72 @@
+experiment:
+  name: macro_kalman_elasticnet
+  output_subdir: macro_kalman_elasticnet
+
+  data:
+    source: sp500
+    start_date: "1999-01-01"
+    use_historical_constituents: true
+
+  defaults:
+    covariance:
+      method: data_factor_model
+      factors:
+        n_factors: 10
+
+    returns:
+      method: macro_kalman
+      params:
+        q_scale: 1.0e-6
+        burn_in: 26
+        frequency: daily
+        robust: true
+        df: 3.0
+        refit_freq: 26
+        fit_a: true
+
+    backtest:
+      strategy: meanvar
+      window_weeks: 104
+      rebalance_freq: 2
+      risk_aversion: 2.0
+      constraints:
+        max_position: 0.03
+
+  strategies:
+    # Elastic net: l1_ratio < 1.0 blends L1 (variable selection) + L2 (stabilization)
+    "EN a=0.01 r=0.7":
+      returns:
+        params:
+          lasso_alpha: 0.01
+          l1_ratio: 0.7
+
+    "EN a=0.01 r=0.5":
+      returns:
+        params:
+          lasso_alpha: 0.01
+          l1_ratio: 0.5
+
+    "EN a=0.02 r=0.7":
+      returns:
+        params:
+          lasso_alpha: 0.02
+          l1_ratio: 0.7
+
+    "EN a=0.02 r=0.5":
+      returns:
+        params:
+          lasso_alpha: 0.02
+          l1_ratio: 0.5
+
+    "EN a=0.05 r=0.5":
+      returns:
+        params:
+          lasso_alpha: 0.05
+          l1_ratio: 0.5
+
+    # Pure lasso baseline for comparison
+    "Lasso a=0.02":
+      returns:
+        params:
+          lasso_alpha: 0.02
+          l1_ratio: 1.0

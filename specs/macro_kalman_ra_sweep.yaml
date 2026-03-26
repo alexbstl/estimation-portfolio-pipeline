@@ -1,0 +1,59 @@
+experiment:
+  name: macro_kalman_ra_sweep
+  output_subdir: macro_kalman_ra_sweep
+
+  data:
+    source: sp500
+    start_date: "2010-01-01"
+    use_historical_constituents: true
+
+  defaults:
+    covariance:
+      method: data_factor_model
+      factors:
+        n_factors: 10
+
+    returns:
+      method: macro_kalman
+      params:
+        q_scale: 1.0e-6
+        lasso_alpha: 0.01
+        burn_in: 26
+        frequency: daily
+        robust: true
+        df: 3.0
+        refit_freq: 26
+        fit_a: true
+        macro_cols: ["treasury_10y", "treasury_2y", "inflation_breakeven", "vix", "wti_oil", "ovx"]
+
+    backtest:
+      strategy: meanvar
+      window_weeks: 104
+      rebalance_freq: 2
+      constraints:
+        max_position: 0.03
+
+  strategies:
+    "RA 1":
+      backtest:
+        risk_aversion: 1.0
+
+    "RA 2":
+      backtest:
+        risk_aversion: 2.0
+
+    "RA 3":
+      backtest:
+        risk_aversion: 3.0
+
+    "RA 5":
+      backtest:
+        risk_aversion: 5.0
+
+    "RA 8":
+      backtest:
+        risk_aversion: 8.0
+
+    "RA 12":
+      backtest:
+        risk_aversion: 12.0

@@ -1,0 +1,53 @@
+experiment:
+  name: macro_kalman_expanded
+  output_subdir: macro_kalman_expanded
+
+  data:
+    source: sp500
+    start_date: "1999-01-01"
+    use_historical_constituents: true
+
+  defaults:
+    covariance:
+      method: data_factor_model
+      factors:
+        n_factors: 10
+
+    returns:
+      method: macro_kalman
+      params:
+        q_scale: 1.0e-6
+        lasso_alpha: 0.01
+        burn_in: 26
+        frequency: daily
+        robust: true
+        df: 3.0
+        refit_freq: 26
+        fit_a: true
+
+    backtest:
+      strategy: meanvar
+      window_weeks: 104
+      rebalance_freq: 2
+      risk_aversion: 2.0
+      constraints:
+        max_position: 0.03
+
+  strategies:
+    "K10 M18":
+      {}
+
+    "K15 M18":
+      covariance:
+        factors:
+          n_factors: 15
+
+    "K20 M18":
+      covariance:
+        factors:
+          n_factors: 20
+
+    "K10 M6 (original macro)":
+      returns:
+        params:
+          macro_cols: ["treasury_10y", "treasury_2y", "inflation_breakeven", "vix", "wti_oil", "ovx"]

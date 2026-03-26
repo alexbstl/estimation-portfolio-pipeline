@@ -1,0 +1,50 @@
+experiment:
+  name: macro_kalman_diag
+  output_subdir: macro_kalman_diag
+
+  data:
+    source: sp500
+    start_date: "2010-01-01"
+    use_historical_constituents: true
+
+  defaults:
+    covariance:
+      method: data_factor_model
+      factors:
+        n_factors: 10
+
+    returns:
+      method: macro_kalman
+      params:
+        a_diag: 0.99
+        q_scale: 1.0e-6
+        lasso_alpha: 0.01
+        burn_in: 26
+        frequency: daily
+        robust: true
+        df: 3.0
+        refit_freq: 26
+        macro_cols: ["treasury_10y", "treasury_2y", "inflation_breakeven", "vix", "wti_oil", "ovx"]
+
+    backtest:
+      strategy: meanvar
+      window_weeks: 104
+      rebalance_freq: 2
+      constraints:
+        max_position: 0.03
+
+  strategies:
+    "Macro Kalman RA3":
+      backtest:
+        risk_aversion: 3.0
+
+    "Baseline RA3":
+      returns:
+        method: robust_kalman
+        frequency: daily
+        params:
+          a_diag: 0.99
+          q_scale: 1.0e-6
+          df: 3.0
+      backtest:
+        risk_aversion: 3.0

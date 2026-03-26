@@ -238,6 +238,7 @@ All return estimators implement the `ReturnEstimator` ABC and register via `@reg
 | `robust_dual_kalman` | Robust dual EKF | Yes | Dual EKF with Student-t VB gain scaling |
 | `adaptive_filter` | Adaptive filter | * | EMA-filtered integral controller (L1-inspired): corrects any inner estimator via cross-sectional prediction error feedback. Also emits covariance and RA corrections. |
 | `l1_adaptive` | L1 adaptive (macro) | * | True L1 architecture with FRED macro state predictor (AR(1) reference model), macro innovations mapped to factor space via Lasso-regularized regression. Champion config: Sharpe 0.937, DD -38.36% (vs baseline 0.833, -46.32%). |
+| `macro_kalman` | Macro-driven Kalman | Yes | Kalman filter on factor returns with exogenous macro driving term: `mu_{f,t+1} = a * mu_f,t + Phi @ z_t + eta`. Phi is Lasso-regularized (macro→factor mapping), `a` can be fitted from data (`fit_a: true`). Short-window adaptive Phi (`phi_window`, `phi_decay`) captures regime-dependent relationships. Champion config: W26/d0.03/rf4 Sharpe 0.863 at RA=2 with dynamic universe (vs EW 0.810). |
 
 \* Inherits `requires_factors` from the inner estimator.
 
@@ -277,6 +278,46 @@ Where `A_m` is a diagonal AR(1) model fit on macro state during burn-in, and `Ph
 Key parameters: `lasso_alpha` (L1 penalty for Phi, 0.01 recommended), `alpha` (filter bandwidth, 0.95), `adaptation_gain` (step size, 0.1), `inner_method`/`inner_params` (wrapped estimator).
 
 See [`docs/l1_adaptive_math.md`](docs/l1_adaptive_math.md) for full mathematical description.
+
+### Macro-Driven Kalman Filter
+
+Single Kalman filter on factor returns with macro state as an exogenous driving term:
+
+```
+State:    mu_{f,t+1} = a * mu_{f,t} + Phi @ z_t + eta_t
+Observed: f_t        = mu_{f,t} + eps_t
+```
+
+Where `z_t` is the standardized macro state from FRED (rates, credit spreads, VIX, oil, USD, jobless claims, etc.), `Phi` is a Lasso-regularized mapping from macro space to factor space, and `a` is the AR(1) persistence parameter.
+
+Key design decisions:
+- **Predictive lag**: `Phi` is fit on `f_{t+1} ~ z_t` (lagged macro predicts next-period returns), not contemporaneous. Fitting without the lag causes the Kalman state to echo current returns instead of forecasting, creating a lock-in feedback loop.
+- **Fitted persistence** (`fit_a: true`): jointly estimates `a` and `Phi` per factor via `f_{k,t+1} = a_k * f_{k,t} + Phi_k @ z_t`. Empirically, fitted `a ≈ 0` — weekly factor returns have no persistence, and the macro driving term carries all predictive content.
+- **Signal scaling**: with `a ≈ 0`, mu dispersion is comparable to the risk penalty term, allowing the optimizer to meaningfully balance return vs risk. High `a` (e.g., 0.99) causes state accumulation and requires very high RA to compensate, which then kills the signal.
+
+**Macro data**: the pipeline pulls 19 FRED series covering rates, curve shape, credit, equity vol, commodities, FX, activity, and liquidity. Old experiment specs pin `macro_cols` to the original 6 series for reproducibility. New experiments use all 18 (excluding CPI) by default.
+
+| Series Group | Variables |
+| --- | --- |
+| Rates | 10Y, 2Y, 30Y, 3M Treasury, 10Y TIPS, Fed Funds, Breakeven Inflation |
+| Curve | 10Y-2Y spread, 10Y-3M spread |
+| Credit | HY OAS, BBB spread, TED spread |
+| Equity vol | VIX |
+| Commodities | WTI oil, OVX |
+| FX | Trade-weighted USD |
+| Activity | Initial jobless claims |
+| Liquidity | Fed balance sheet |
+
+**Short-window adaptive Phi**: The full-window Phi captures the *average* macro→factor relationship, which washes out regime-dependent effects and produces a static cross-sectional ranking that freezes the portfolio. Two parameters make Phi locally adaptive:
+
+- `phi_window` (int): fit Phi on only the last N weeks of data (e.g., 26)
+- `phi_decay` (float): exponential decay weighting — recent observations count more (half-life = ln2/decay weeks)
+
+Combined with frequent refitting (`refit_freq: 4`), this captures regime-dependent macro→factor relationships without explicit regime identification.
+
+Key parameters: `fit_a` (estimate AR persistence from data), `lasso_alpha` (L1 penalty for Phi, 0.01), `macro_cols` (which FRED series to use, default all non-CPI), `refit_freq` (refit Phi every n steps), `phi_window` (short window for Phi fit), `phi_decay` (exponential decay rate).
+
+See [`docs/macro_kalman_math.md`](docs/macro_kalman_math.md) for full mathematical description.
 
 ### Factor Return Kalman Filter
 
@@ -336,9 +377,9 @@ See [EXTENDING.md](EXTENDING.md) for how to add custom covariance and return est
 
 - S&P 500 constituents from Wikipedia (503 tickers with GICS sector/industry)
 - **Historical constituents**: point-in-time membership from hanshof/sp500_constituents + riazarbi/sp500-scraper
-- Daily prices via yfinance, computes daily and weekly (W-FRI) returns
-- Macro from FRED: treasury yields, breakeven inflation, CPI, VIX, WTI oil, OVX
-- Universe filter: minimum history (156w), maximum missing data (20%) -> ~450-470 tickers
+- Daily prices via yfinance (batched downloads, 20 tickers/batch with retries), computes daily and weekly (W-FRI) returns
+- Macro from FRED: 19 series covering rates (10Y, 2Y, 30Y, 3M, TIPS, Fed Funds), inflation breakeven, curve spreads (10Y-2Y, 10Y-3M), credit (HY OAS, BBB, TED), VIX, oil (WTI, OVX), USD index, jobless claims, Fed balance sheet, CPI
+- **Superset universe**: all tickers ever in S&P 500 (current + historical). With `use_historical_constituents: true`, downloads ~1000 tickers; ~700 have valid data. The walk-forward backtest dynamically selects the active sub-universe per step based on constituent membership and data availability.
 
 ### 2. Factor Construction (`pipeline/factors.py`)
 
@@ -362,13 +403,17 @@ See [EXTENDING.md](EXTENDING.md) for how to add custom covariance and return est
 
 ### 5. Walk-Forward Backtest (`pipeline/backtest.py`)
 
+**Dynamic universe**: the active ticker set changes at each rebalance step based on S&P 500 constituent membership (point-in-time) and data availability in the training window (>=50% coverage). PCA, covariance, return estimation, and optimization all run on the active sub-universe. The CVXPY problem is cached by active count and rebuilt when it changes. Weights are scattered back to a full-universe DataFrame for return computation.
+
 At each rebalance date:
-1. PCA on training window (with JSE shrinkage)
-2. GARCH refit (periodic, every `refit_freq` steps)
-3. Exposure estimation (Kalman / OLS / raw PCA)
-4. Covariance reconstruction -> `CovEstimate`
-5. Return estimation via pluggable `ReturnEstimator`
-6. Constrained optimization -> weights
+
+1. Determine active tickers (constituent mask + data coverage)
+2. PCA on active training window (with JSE shrinkage)
+3. GARCH refit (periodic, every `refit_freq` steps)
+4. Exposure estimation (Kalman / OLS / raw PCA)
+5. Covariance reconstruction -> `CovEstimate`
+6. Return estimation via pluggable `ReturnEstimator`
+7. Constrained optimization on active sub-universe -> weights
 
 ---
 
