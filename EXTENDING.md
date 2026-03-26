@@ -9,6 +9,25 @@ There are two independent extension points, each with a clear interface:
 
 Both use a decorator registry pattern — no dispatch tables, no config changes.
 
+### What the optimizer sees
+
+At each rebalance step, the optimizer solves:
+
+```
+max  mu'w - (RA/2) w'Sigma w    s.t. 1'w = 1, + constraints
+```
+
+where `Sigma = B F B' + diag(D)`. A return estimator can influence **four inputs** to this objective:
+
+| Input | How to adapt | Mechanism |
+| --- | --- | --- |
+| `mu` (expected returns) | Return `ReturnEstimate(mu=...)` | Direct — all estimators do this |
+| `F` (factor covariance) | Set `meta["F_correction"]` to a (K, K) additive term | Backtest applies: `F += F_correction` |
+| `D` (idiosyncratic variance) | Set `meta["D_correction"]` to a (N,) additive term | Backtest applies: `D += D_correction` |
+| `RA` (risk aversion) | Set `meta["ra_multiplier"]` to a scalar | Backtest applies: `RA *= ra_multiplier` |
+
+The meta-dict corrections are optional — only set them if your estimator has a reason to adjust covariance or risk aversion. See `adaptive_filter.py` and `l1_adaptive.py` for examples.
+
 ---
 
 ## Adding a Return Estimator
@@ -36,12 +55,13 @@ class MyReturnEstimator(ReturnEstimator):
         # Return True if it needs cov_est.B, cov_est.factor_returns, etc.
         return True
 
-    def estimate(self, cov_est, train_weekly, train_daily=None, date=None, step=0):
+    def estimate(self, cov_est, train_weekly, train_daily=None, date=None, step=0, **kwargs):
         # cov_est: CovEstimate with B, F, D_diag, factor_returns, loadings, exposures, universe
         # train_weekly: DataFrame (T_w, N) weekly returns for training window
         # train_daily: DataFrame (T_d, N) or None
         # date: current rebalance date
         # step: walk-forward step index
+        # kwargs: additional data (e.g., macro=DataFrame of FRED series)
 
         # Example: exponential moving average of factor returns
         factor_ret = cov_est.factor_returns  # (T_w, K) numpy array
@@ -74,7 +94,7 @@ returns:
     lookback: 26
 ```
 
-That's it. The backtest loop will call `est.estimate(cov_est, ...)` and use the returned `mu`.
+That's it. The backtest loop will call `est.estimate(cov_est, ..., macro=macro)` and use the returned `mu`. The `**kwargs` always includes `macro` (a DataFrame of FRED macro series, or None if unavailable).
 
 ### Key fields on CovEstimate
 

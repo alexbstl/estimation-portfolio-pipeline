@@ -77,6 +77,8 @@ pipeline/
     luenberger.py               # Fixed-gain observer
     black_litterman.py          # Equilibrium prior (no views)
     risk_only.py                # Zero mu (pure variance minimization)
+    adaptive_filter.py          # EMA-filtered integral controller (L1-inspired)
+    l1_adaptive.py              # L1 adaptive controller with macro state predictor
   datasource/                   # Source-agnostic data interface
     interface.py                # PipelineData container + factory methods
     transforms.py               # Universe filtering, return computation
@@ -104,16 +106,37 @@ ExperimentSpec (YAML)
   |      |
   |      +--> CovEstimate(B, F, D_diag, factor_returns, loadings, exposures, universe)
   |
-  +--> ReturnEstimator.estimate(cov_est, train_weekly, train_daily, date, step)
+  +--> ReturnEstimator.estimate(cov_est, train_weekly, train_daily, date, step, macro=...)
   |      |
-  |      +--> ReturnEstimate(mu)
+  |      +--> ReturnEstimate(mu, meta)
+  |             meta may contain: F_correction, D_correction, ra_multiplier
   |
-  +--> solve_optimization(mu, B, F, D_diag, ...) --> weights
+  +--> Apply corrections: F += F_correction, D += D_correction, RA *= ra_multiplier
+  |
+  +--> solve_optimization(mu, B, F, D_diag, RA, ...) --> weights
          |
          +--> OOS returns + metrics
 ```
 
 The covariance estimator and return estimator are **completely decoupled**. The return estimator receives a `CovEstimate` and training data — it is blind to which covariance method produced them. The backtest loop has zero dispatch logic.
+
+### Optimizer Objective
+
+At each rebalance, the optimizer solves:
+
+```
+max  mu'w - (RA/2) w'Sigma w
+s.t. 1'w = 1, + additional constraints (e.g., max position, long-only)
+```
+
+where `Sigma = B F B' + diag(D)`. The pipeline provides four adaptable inputs to this objective:
+
+| Input | Source | Adaptable by |
+| --- | --- | --- |
+| `mu` (expected returns) | Return estimator | All return estimators; adaptive controllers correct via `B @ c_t` |
+| `F` (factor covariance) | Covariance estimator (PCA) | Controllers via `F_correction` in meta |
+| `D` (idiosyncratic variance) | Covariance estimator (GJR-GARCH) | Controllers via `D_correction` in meta |
+| `RA` (risk aversion) | Config + dynamic | VIX-based scaling, controllers via `ra_multiplier` in meta |
 
 ---
 
