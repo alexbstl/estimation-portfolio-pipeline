@@ -4,6 +4,36 @@
 
 This controller uses **observable macro state** from FRED as the plant, with a diagonal AR(1) reference model. The key structural difference from the adaptive filter: the prediction error comes from a *state predictor* on macro dynamics, not from cross-sectional return forecast errors.
 
+## Variable Glossary
+
+| Symbol | Dimension | Source | Description |
+| --- | --- | --- | --- |
+| $N$ | scalar | data | Number of assets in universe |
+| $K$ | scalar | PCA | Number of PCA factors |
+| $M$ | scalar | FRED | Number of macro series (default 6: 10Y, 2Y, breakeven, VIX, WTI, OVX) |
+| $x_t$ | $M$ | FRED | Raw macro state vector |
+| $z_t$ | $M$ | standardized | Standardized macro state (zero mean, unit variance) |
+| $A_m$ | $M \times M$ | fit (diag) | Reference model: diagonal AR(1) coefficients on macro state |
+| $\Phi$ | $K \times M$ | fit (OLS) | Mapping from macro innovations to factor return space |
+| $e_{\text{macro},t}$ | $M$ | computed | Macro innovation (state predictor error): $z_t - A_m z_{t-1}$ |
+| $e_t$ | $K$ | computed | Factor-space error signal: $\Phi \, e_{\text{macro},t}$ |
+| $B_t$ | $N \times K$ | PCA | Factor loadings from covariance estimator |
+| $F_t$ | $K \times K$ | PCA | Factor covariance matrix from PCA |
+| $D_t$ | $N$ | GJR-GARCH | Idiosyncratic variance (diagonal of $D$) |
+| $f_t$ | $K$ | PCA | Weekly factor returns (used to fit $\Phi$) |
+| $\mu_{\text{base},t}$ | $N$ | inner estimator | Base asset return forecast (e.g., from robust dual Kalman) |
+| $\hat{\sigma}_t$ | $K$ | state | Adaptive disturbance estimate (clipped to $\pm\sigma_{\max}$) |
+| $c_t$ | $K$ | state | Low-pass filtered correction (applied to returns) |
+| $\Sigma_{e,t}$ | $K \times K$ | state | EMA of factor-space error outer product (drives cov correction) |
+| $\bar{E}_t$ | scalar | state | EMA of $\|e_t\|^2$ (baseline for adaptive RA) |
+| $\Gamma$ | scalar | param | Adaptation gain (step size) |
+| $\alpha$ | scalar | param | Low-pass filter bandwidth |
+| $\alpha_{\text{cov}}$ | scalar | param | EMA decay for $\Sigma_{e,t}$ and $\bar{E}_t$ (defaults to $\alpha$) |
+| $\sigma_{\max}$ | scalar | param | Projection bound on $\hat{\sigma}_t$ |
+| $\lambda$ | scalar | param | Covariance correction scale |
+
+---
+
 At each rebalance step $t$, we observe:
 
 - $x_t \in \mathbb{R}^M$ — macro state vector (treasury yields, VIX, oil, etc.)
@@ -77,6 +107,8 @@ $$\mu_t = \mu_{\text{base},t} + B_t \cdot c_t$$
 EMA of the macro-driven error outer product in factor space:
 
 $$\Sigma_{e,t} = \alpha_{\text{cov}} \Sigma_{e,t-1} + (1 - \alpha_{\text{cov}}) e_t e_t^\top$$
+
+where $\alpha_{\text{cov}}$ defaults to $\alpha$ (the main filter bandwidth) but can be set independently via `cov_error_alpha`. Also used in Channel 3.
 
 Applied as additive inflation to the factor covariance and idiosyncratic variance:
 
