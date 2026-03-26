@@ -27,13 +27,48 @@ def get_sp500_tickers():
     return df
 
 
-def download_prices(tickers, start):
-    raw = yf.download(tickers, start=start, auto_adjust=True, progress=True, ignore_tz=True)
-    if isinstance(raw.columns, pd.MultiIndex):
-        prices = raw["Close"]
-    else:
-        prices = raw[["Close"]]
-    return prices
+def download_prices(tickers, start, batch_size=20, pause=1.0, retries=2):
+    """Download prices in small batches with pauses to avoid rate limits."""
+    all_prices = []
+    n_batches = (len(tickers) + batch_size - 1) // batch_size
+    failed = []
+    for i in range(0, len(tickers), batch_size):
+        batch = tickers[i:i + batch_size]
+        batch_num = i // batch_size + 1
+        print(f"  Batch {batch_num}/{n_batches} ({len(batch)} tickers)...", end="", flush=True)
+        ok = False
+        for attempt in range(retries + 1):
+            try:
+                raw = yf.download(batch, start=start, auto_adjust=True,
+                                  progress=False, ignore_tz=True, threads=False)
+                if not raw.empty:
+                    if isinstance(raw.columns, pd.MultiIndex):
+                        prices = raw["Close"]
+                    else:
+                        prices = raw[["Close"]]
+                        if len(batch) == 1:
+                            prices.columns = [batch[0]]
+                    all_prices.append(prices)
+                    got = prices.shape[1] if prices.ndim == 2 else 1
+                    print(f" got {got}", flush=True)
+                else:
+                    print(f" empty", flush=True)
+                ok = True
+                break
+            except Exception as e:
+                if attempt < retries:
+                    print(f" retry {attempt+1}...", end="", flush=True)
+                    time.sleep(pause * 2)
+                else:
+                    print(f" FAILED: {e}", flush=True)
+                    failed.extend(batch)
+        if ok:
+            time.sleep(pause)
+    if failed:
+        print(f"  {len(failed)} tickers failed all retries")
+    if not all_prices:
+        return pd.DataFrame()
+    return pd.concat(all_prices, axis=1)
 
 
 def compute_returns(prices):
@@ -67,11 +102,11 @@ def download_macro(series_dict, start, api_key):
 
 
 def get_clean_universe(prices, weekly_ret, min_weeks, max_missing, min_price=1.0):
-    missing = prices.isna().mean()
+    # Require at least min_weeks of non-NaN weekly returns (not necessarily contiguous)
     valid_history = weekly_ret.count()[weekly_ret.count() >= min_weeks].index
-    clean_missing = missing[missing <= max_missing].index
-    universe = valid_history.intersection(clean_missing)
+    universe = valid_history
     # Penny stock filter: exclude tickers with median price below threshold
+    # (median over non-NaN prices only, so late entrants aren't penalized)
     if min_price > 0:
         median_prices = prices.median()
         above_min = median_prices[median_prices >= min_price].index
@@ -406,7 +441,13 @@ def collect_data(cfg: DataConfig, output_dir: Path, verbose=True):
             raise RuntimeError("Download returned empty prices and no cached data exists.")
     prices.to_parquet(data_dir / "prices.parquet")
     if verbose:
+        requested = set(tickers)
+        got = set(prices.columns[prices.notna().any()])
+        n_got = len(got)
+        n_failed = len(requested - got)
         print(f"  Price data shape: {prices.shape}")
+        print(f"  Downloaded: {n_got}/{len(requested)} tickers "
+              f"({n_failed} failed/delisted)")
 
     # 3. Returns
     daily_ret, weekly_ret = compute_returns(prices)
