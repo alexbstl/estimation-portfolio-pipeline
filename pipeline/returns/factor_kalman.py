@@ -27,7 +27,7 @@ class FactorKalmanEstimator(ReturnEstimator):
         self.burn_in = burn_in
         self.frequency = frequency
 
-    def estimate(self, cov_est, train_weekly, train_daily=None, date=None, step=0):
+    def estimate(self, cov_est, train_weekly, train_daily=None, date=None, step=0, **kwargs):
         F_diag = np.diag(cov_est.F)
         cfg = _KalmanCfg(self.q_scale, self.a_diag)
 

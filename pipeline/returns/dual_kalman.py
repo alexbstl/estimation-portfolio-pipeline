@@ -32,7 +32,7 @@ class DualKalmanEstimator(ReturnEstimator):
         self.burn_in = burn_in
         self.frequency = frequency
 
-    def estimate(self, cov_est, train_weekly, train_daily=None, date=None, step=0):
+    def estimate(self, cov_est, train_weekly, train_daily=None, date=None, step=0, **kwargs):
         F_diag = np.diag(cov_est.F)
         cfg = _DualKalmanCfg(self.a_diag, self.q_mu, self.q_C, self.r_scale)
 

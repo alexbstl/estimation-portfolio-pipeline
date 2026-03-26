@@ -213,24 +213,45 @@ All return estimators implement the `ReturnEstimator` ABC and register via `@reg
 | `luenberger` | Luenberger observer | Yes | Fixed-gain observer, momentum-like signal |
 | `dual_kalman` | Dual EKF | Yes | Augmented `[mu; vec(C)]` state, jointly estimates returns + observation matrix |
 | `robust_dual_kalman` | Robust dual EKF | Yes | Dual EKF with Student-t VB gain scaling |
-| `l1_adaptive` | L1 adaptive controller | * | OBLTR-style wrapper: corrects any inner estimator via feedback from prediction errors. Also emits covariance corrections. |
+| `adaptive_filter` | Adaptive filter | * | EMA-filtered integral controller (L1-inspired): corrects any inner estimator via cross-sectional prediction error feedback. Also emits covariance and RA corrections. |
+| `l1_adaptive` | L1 adaptive (macro) | * | True L1 architecture with FRED macro state predictor (AR(1) reference model), macro innovations mapped to factor space via learned regression. |
 
 \* Inherits `requires_factors` from the inner estimator.
 
-### L1 Adaptive Controller
+### Adaptive Filter
 
-Wraps any inner return estimator with a White/Lavretsky OBLTR-style feedback loop. The controller operates in factor space:
+Wraps any inner return estimator with an EMA-filtered integral controller inspired by L1 adaptive control. Uses cross-sectional demeaned prediction error (relative ranking accuracy, not factor levels):
 
 ```
-e_t = mu_factor_{t-1} - f_realized_t           # prediction error
-sigma_hat_t = clip(sigma_hat_{t-1} - Gamma*e_t) # adaptation law
+e_asset_t = demean(mu_prev) - demean(r_realized)  # cross-sectional error
+e_factor_t = B+ @ e_asset_t                        # project to factor space
+sigma_hat_t = clip(sigma_hat_{t-1} - Gamma*e_factor_t)  # adaptation law
 correction_t = alpha * correction_{t-1} + (1-alpha) * sigma_hat_t  # low-pass filter
-mu_corrected = mu_base + B @ correction_t       # corrected output
+mu_corrected = mu_base + B @ correction_t           # corrected output
 ```
 
-**Covariance correction**: The controller also tracks an EMA of the prediction error outer product. When prediction errors are persistently large, it emits `F_correction` and `D_correction` in `ReturnEstimate.meta`, which the backtest loop applies as additive estimation-risk adjustments to the factor covariance and idiosyncratic variance. This makes the optimizer more conservative under model uncertainty (cf. Garlappi, Uppal, Wang 2007).
+Three feedback channels: (1) return correction via adaptation + low-pass filter, (2) covariance correction via EMA of error outer product (`F_correction`, `D_correction` in meta), (3) adaptive risk aversion via error norm ratio (`ra_multiplier` in meta).
 
-Key parameters: `alpha` (filter bandwidth, 0.95 recommended), `adaptation_gain` (step size), `inner_method`/`inner_params` (wrapped estimator), `cov_correction` (enable covariance feedback), `cov_correction_scale` (estimation risk scaling).
+Key parameters: `alpha` (filter bandwidth, 0.98 recommended), `adaptation_gain` (step size), `inner_method`/`inner_params` (wrapped estimator), `cov_correction_scale` (estimation risk scaling), `adaptive_ra` (enable RA feedback).
+
+See [`docs/adaptive_filter_math.md`](docs/adaptive_filter_math.md) for full mathematical description.
+
+### L1 Adaptive Controller (Macro)
+
+True L1 adaptive control architecture using observable macro state from FRED. Unlike the adaptive filter (which uses cross-sectional return error), this has a real state predictor:
+
+```
+z_t = standardize(macro_t)                      # standardized macro state (M,)
+e_macro_t = z_t - A_m * z_{t-1}                 # state predictor error (macro innovation)
+e_factor_t = Phi @ e_macro_t                     # map to factor space (K,)
+sigma_hat_t = clip(sigma_hat_{t-1} - Gamma*e_factor_t)  # adaptation law
+correction_t = alpha * correction_{t-1} + (1-alpha) * sigma_hat_t  # low-pass filter
+mu_corrected = mu_base + B @ correction_t        # corrected output
+```
+
+Where `A_m` is a diagonal AR(1) model fit on macro state during burn-in, and `Phi` is a regression mapping from macro innovations to factor returns. Same three feedback channels as adaptive_filter (return, covariance, RA).
+
+See [`docs/l1_adaptive_math.md`](docs/l1_adaptive_math.md) for full mathematical description.
 
 ### Factor Return Kalman Filter
 

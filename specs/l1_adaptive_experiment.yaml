@@ -1,6 +1,6 @@
 experiment:
-  name: l1_adaptive_comparison
-  output_subdir: l1_adaptive
+  name: l1_adaptive_macro_comparison
+  output_subdir: l1_adaptive_macro
 
   data:
     source: sp500
@@ -24,7 +24,7 @@ experiment:
           r_scale: 1.0
           df: 3.0
           frequency: daily
-        alpha: 0.8
+        alpha: 0.95
         adaptation_gain: 0.1
         sigma_max: 0.15
         burn_in: 26
@@ -38,24 +38,17 @@ experiment:
         max_position: 0.03
 
   strategies:
-    "L1 a98 cov3":
-      returns:
-        params:
-          alpha: 0.98
-          cov_correction_scale: 3.0
+    "L1 macro a95":
+      {}
 
-    "L1 a98 cov3 no-ra":
+    "L1 macro a98":
       returns:
         params:
           alpha: 0.98
-          cov_correction_scale: 3.0
-          adaptive_ra: false
 
-    "L1 a98 no-cov no-ra":
+    "L1 macro a95 no-ra":
       returns:
         params:
-          alpha: 0.98
-          cov_correction: false
           adaptive_ra: false
 
     "No L1 (baseline)":

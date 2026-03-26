@@ -1,0 +1,70 @@
+experiment:
+  name: adaptive_filter_comparison
+  output_subdir: adaptive_filter
+
+  data:
+    source: sp500
+    start_date: "2010-01-01"
+    use_historical_constituents: true
+
+  defaults:
+    covariance:
+      method: data_factor_model
+      factors:
+        n_factors: 10
+
+    returns:
+      method: adaptive_filter
+      params:
+        inner_method: robust_dual_kalman
+        inner_params:
+          a_diag: 0.99
+          q_mu: 1.0e-6
+          q_C: 1.0e-8
+          r_scale: 1.0
+          df: 3.0
+          frequency: daily
+        alpha: 0.8
+        adaptation_gain: 0.1
+        sigma_max: 0.15
+        burn_in: 26
+
+    backtest:
+      strategy: meanvar
+      window_weeks: 104
+      rebalance_freq: 2
+      risk_aversion: 18.0
+      constraints:
+        max_position: 0.03
+
+  strategies:
+    "L1 a98 cov3":
+      returns:
+        params:
+          alpha: 0.98
+          cov_correction_scale: 3.0
+
+    "L1 a98 cov3 no-ra":
+      returns:
+        params:
+          alpha: 0.98
+          cov_correction_scale: 3.0
+          adaptive_ra: false
+
+    "L1 a98 no-cov no-ra":
+      returns:
+        params:
+          alpha: 0.98
+          cov_correction: false
+          adaptive_ra: false
+
+    "No L1 (baseline)":
+      returns:
+        method: robust_dual_kalman
+        frequency: daily
+        params:
+          a_diag: 0.99
+          q_mu: 1.0e-6
+          q_C: 1.0e-8
+          r_scale: 1.0
+          df: 3.0

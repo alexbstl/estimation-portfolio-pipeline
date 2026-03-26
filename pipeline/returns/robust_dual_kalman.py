@@ -34,7 +34,7 @@ class RobustDualKalmanEstimator(ReturnEstimator):
         self.df = df
         self.frequency = frequency
 
-    def estimate(self, cov_est, train_weekly, train_daily=None, date=None, step=0):
+    def estimate(self, cov_est, train_weekly, train_daily=None, date=None, step=0, **kwargs):
         F_diag = np.diag(cov_est.F)
         cfg = _RobustDualKalmanCfg(self.a_diag, self.q_mu, self.q_C, self.r_scale, self.df)
 

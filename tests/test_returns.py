@@ -50,9 +50,10 @@ def _make_train_data(N=50, T_w=100, T_d=500):
 class TestRegistry:
     def test_all_registered(self):
         names = list_return_estimators()
-        assert len(names) == 8
-        expected = {"bl", "dual_kalman", "factor_kalman", "l1_adaptive",
-                    "luenberger", "risk_only", "robust_dual_kalman", "robust_kalman"}
+        assert len(names) == 9
+        expected = {"adaptive_filter", "bl", "dual_kalman", "factor_kalman",
+                    "l1_adaptive", "luenberger", "risk_only",
+                    "robust_dual_kalman", "robust_kalman"}
         assert set(names) == expected
 
     def test_build_with_params(self):

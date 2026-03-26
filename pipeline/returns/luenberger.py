@@ -26,7 +26,7 @@ class LuenbergerEstimator(ReturnEstimator):
         self.observer_gain = observer_gain
         self.a_diag = a_diag
 
-    def estimate(self, cov_est, train_weekly, train_daily=None, date=None, step=0):
+    def estimate(self, cov_est, train_weekly, train_daily=None, date=None, step=0, **kwargs):
         if cov_est.exposures is None:
             raise ValueError("Luenberger estimator requires time-varying exposures "
                              "(cov_est.exposures must not be None)")

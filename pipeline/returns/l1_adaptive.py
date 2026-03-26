@@ -1,46 +1,30 @@
-"""L1 adaptive controller wrapper for return estimators.
+"""L1 adaptive controller with macro state predictor.
 
-Implements a White/Lavretsky OBLTR-style feedback loop that corrects
-any inner return estimator's mu signal based on cross-sectional
-prediction error.
+True L1-style architecture (White/Lavretsky OBLTR) using observable
+macro state from FRED as the plant. The key structural difference from
+adaptive_filter.py: the prediction error comes from a *state predictor*
+(reference model on macro dynamics), not from cross-sectional return
+forecast errors.
 
-Three feedback channels, all driven by the same prediction error signal:
+Architecture:
+    1. State predictor: AR(1) reference model on standardized macro state
+       x_hat_{t+1} = A_m * x_t  (diagonal AR(1), fit on burn-in window)
+    2. State predictor error: e_macro_t = x_t - x_hat_t  (macro innovation)
+    3. Mapping to factor space: Phi estimated via regression of factor
+       returns on macro innovations during burn-in
+    4. Adaptation law: sigma_hat -= Gamma * Phi @ e_macro  (in factor space)
+    5. Low-pass filter: c_t = alpha * c_{t-1} + (1-alpha) * sigma_hat_t
+    6. Corrected return: mu_t = mu_base + B @ c_t
 
-1. Return correction (adaptation law + low-pass filter):
-    mu_base = inner_estimator.estimate(...)
-    r_pred = demean(mu_base)                       # predicted relative returns
-    r_real = demean(B @ f_realized)                # realized relative returns
-    e_t = r_pred - r_real                          # cross-sectional error (N,)
-    e_factor_t = B+ @ e_t                          # project to factor space (K,)
-    sigma_hat_t = clip(sigma_hat_{t-1} - Gamma*e_factor_t, ±sigma_max)
-    correction_t = alpha * correction_{t-1} + (1-alpha) * sigma_hat_t
-    mu_corrected = mu_base + B @ correction_t
+This has a real state predictor (A_m on observable macro dynamics),
+so the separation of fast adaptation and bandwidth-limited control
+has a meaningful robustness interpretation: only persistent macro
+regime shifts pass through the low-pass filter to the portfolio.
 
-   The error is cross-sectionally demeaned: we don't care about predicting
-   factor return levels (which are arbitrary PCA rotation artifacts), only
-   the relative ranking of assets. This makes the error a measure of
-   cross-sectional signal quality, analogous to IC.
+The covariance correction and adaptive RA channels from adaptive_filter
+are also available, driven by the macro innovation signal projected
+to factor space.
 
-2. Covariance correction (estimation risk, applied by backtest loop):
-    Sigma_e_t = EMA of e_factor_t @ e_factor_t'   # error covariance
-    F_corrected = F + lambda * Sigma_e_t           # inflate factor cov
-    D_corrected = D + diag(B * lambda*Sigma_e * B') # inflate idiosyncratic
-    (cf. Garlappi, Uppal, Wang 2007)
-
-3. Adaptive risk aversion (applied by backtest loop):
-    ra_multiplier = clip((||e_factor_t||^2 / baseline_ema)^sensitivity, floor, cap)
-    Spikes RA when current errors exceed historical baseline, making the
-    optimizer take smaller positions during high-uncertainty periods.
-    Composes multiplicatively with VIX-based dynamic RA if active.
-
-The low-pass filter bandwidth (alpha) is the key tuning parameter:
-    alpha -> 0: fast adaptation, less robust
-    alpha -> 1: slow adaptation, more robust
-Stability requires adaptation_gain * (1 - alpha) < ~0.1.
-
-Note: This is an interim approach where corrections are passed via meta dict.
-A future Controller abstraction (TODO) will unify return, covariance, and
-RA correction under a single interface, replacing this meta-dict mechanism.
 See docs/l1_adaptive_math.md for the full mathematical description.
 """
 from typing import Optional
@@ -56,21 +40,74 @@ from . import (
 )
 
 
-def _demean(x: np.ndarray) -> np.ndarray:
-    """Cross-sectionally demean a vector: remove the mean so only relative
-    differences remain. This strips out level effects (mean factor return)
-    and focuses on which dimensions the model got right/wrong relatively."""
-    return x - x.mean()
+def _standardize(x: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Standardize columns to zero mean, unit variance. Returns (z, mu, sigma)."""
+    mu = np.nanmean(x, axis=0)
+    sigma = np.nanstd(x, axis=0)
+    sigma = np.where(sigma < 1e-12, 1.0, sigma)
+    return (x - mu) / sigma, mu, sigma
+
+
+def _fit_ar1_diag(z: np.ndarray) -> np.ndarray:
+    """Fit diagonal AR(1) coefficients: z_t = a * z_{t-1} + eps.
+
+    Parameters
+    ----------
+    z : (T, M) standardized macro state
+
+    Returns
+    -------
+    a : (M,) diagonal AR(1) coefficients, clipped to (-1, 1) for stationarity.
+    """
+    M = z.shape[1]
+    a = np.zeros(M)
+    for j in range(M):
+        col = z[:, j]
+        mask = ~np.isnan(col[1:]) & ~np.isnan(col[:-1])
+        if mask.sum() < 10:
+            continue
+        y = col[1:][mask]
+        x = col[:-1][mask]
+        # OLS: a_j = (x'y) / (x'x)
+        denom = np.dot(x, x)
+        if denom > 1e-12:
+            a[j] = np.clip(np.dot(x, y) / denom, -0.99, 0.99)
+    return a
+
+
+def _fit_phi(factor_returns: np.ndarray, macro_innovations: np.ndarray) -> np.ndarray:
+    """Regress factor returns on macro innovations to get mapping Phi.
+
+    Parameters
+    ----------
+    factor_returns : (T, K) weekly factor returns
+    macro_innovations : (T, M) macro innovations (aligned to same dates)
+
+    Returns
+    -------
+    Phi : (K, M) mapping from macro innovations to factor return corrections
+    """
+    # Drop rows with NaN in either
+    mask = ~(np.isnan(factor_returns).any(axis=1) | np.isnan(macro_innovations).any(axis=1))
+    if mask.sum() < 20:
+        return np.zeros((factor_returns.shape[1], macro_innovations.shape[1]))
+    fr = factor_returns[mask]
+    mi = macro_innovations[mask]
+    # OLS: Phi = (fr' @ mi) @ (mi' @ mi)^{-1}  → (K, M)
+    try:
+        Phi = np.linalg.lstsq(mi, fr, rcond=None)[0].T  # (K, M)
+    except np.linalg.LinAlgError:
+        Phi = np.zeros((factor_returns.shape[1], macro_innovations.shape[1]))
+    return Phi
 
 
 @register_return_estimator("l1_adaptive")
 class L1AdaptiveEstimator(ReturnEstimator):
-    """L1 adaptive controller wrapping any inner return estimator.
+    """L1 adaptive controller with macro state predictor.
 
-    Closes the feedback loop from realized returns to the mu signal
-    via a low-pass filtered adaptation law. The prediction error is
-    cross-sectionally demeaned: we measure whether the model correctly
-    predicted *relative* asset returns, not factor return levels.
+    Uses FRED macro data as the observable plant state with a diagonal
+    AR(1) reference model. Macro innovations are mapped to factor space
+    via a learned regression, then drive the adaptation law.
 
     Parameters
     ----------
@@ -80,51 +117,43 @@ class L1AdaptiveEstimator(ReturnEstimator):
         Parameters forwarded to the inner estimator's constructor.
     alpha : float
         Low-pass filter coefficient in [0, 1). Higher = more filtering.
-        Default 0.8 gives ~5-period half-life.
     adaptation_gain : float
-        Step size for the adaptation law (Gamma). Default 0.1.
+        Step size for the adaptation law (Gamma).
     sigma_max : float
         Projection bound on the adaptive estimate (per factor dimension).
-        Should be ~3-4x the typical weekly factor return std (~0.02-0.04).
-        Prevents unbounded drift while allowing meaningful corrections.
     burn_in : int
-        Number of steps before the correction is applied.
-    rebalance_freq : int
-        Number of periods between rebalances (for multi-period error).
+        Steps before corrections applied. Also the window for fitting
+        A_m and Phi.
+    macro_cols : list of str or None
+        Which macro columns to use. None = all non-CPI columns
+        (daily frequency only).
+    macro_resample : str
+        Resample macro to this frequency before computing innovations.
+        Default "W-FRI" (weekly, aligned to return dates).
     cov_correction : bool
-        If True, emit F_correction and D_correction in meta for the backtest
-        loop to apply. Based on exponentially-weighted prediction error
-        covariance (estimation risk). Default True.
+        Enable covariance correction channel.
     cov_correction_scale : float
-        Scaling factor for the covariance correction. Higher = more
-        conservative (inflates covariance more per unit estimation error).
-        Default 1.0.
-    cov_error_alpha : float
-        EMA decay for the prediction error covariance estimate.
-        Higher = more smoothing. Default matches the main alpha.
+        Scaling for covariance inflation.
     adaptive_ra : bool
-        If True, emit ra_multiplier in meta for the backtest loop to apply.
-        When prediction errors are large relative to history, RA increases,
-        making the optimizer more conservative. Default True.
+        Enable adaptive risk aversion channel.
     ra_sensitivity : float
-        Controls how aggressively RA responds to prediction error magnitude.
-        The multiplier is (error_norm / baseline_norm) ** ra_sensitivity.
-        Default 0.5 (square-root scaling — dampens extreme spikes).
+        Exponent for RA scaling.
     ra_floor : float
-        Minimum RA multiplier (never reduce RA below baseline). Default 1.0.
+        Minimum RA multiplier.
     ra_cap : float
-        Maximum RA multiplier. Default 3.0.
+        Maximum RA multiplier.
     """
 
     def __init__(
         self,
         inner_method: str = "robust_kalman",
         inner_params: dict = None,
-        alpha: float = 0.8,
+        alpha: float = 0.95,
         adaptation_gain: float = 0.1,
         sigma_max: float = 0.15,
         burn_in: int = 26,
-        rebalance_freq: int = 1,
+        macro_cols: list = None,
+        macro_resample: str = "W-FRI",
         cov_correction: bool = True,
         cov_correction_scale: float = 1.0,
         cov_error_alpha: float = None,
@@ -132,7 +161,6 @@ class L1AdaptiveEstimator(ReturnEstimator):
         ra_sensitivity: float = 0.5,
         ra_floor: float = 1.0,
         ra_cap: float = 3.0,
-        # Accept and ignore extra kwargs from deep-merge
         **kwargs,
     ):
         self.inner = build_return_estimator(inner_method, inner_params or {})
@@ -140,7 +168,8 @@ class L1AdaptiveEstimator(ReturnEstimator):
         self.adaptation_gain = adaptation_gain
         self.sigma_max = sigma_max
         self.burn_in = burn_in
-        self.rebalance_freq = max(1, rebalance_freq)
+        self.macro_cols = macro_cols
+        self.macro_resample = macro_resample
         self.cov_correction = cov_correction
         self.cov_correction_scale = cov_correction_scale
         self.cov_error_alpha = cov_error_alpha if cov_error_alpha is not None else alpha
@@ -149,123 +178,202 @@ class L1AdaptiveEstimator(ReturnEstimator):
         self.ra_floor = ra_floor
         self.ra_cap = ra_cap
 
-        # Persistent state (initialized on first call)
-        self._prev_mu_asset: Optional[np.ndarray] = None   # (N,) previous predicted asset returns
-        self._sigma_hat: Optional[np.ndarray] = None        # (K,) adaptive disturbance estimate
-        self._mu_correction: Optional[np.ndarray] = None    # (K,) filtered correction
-        self._error_cov: Optional[np.ndarray] = None        # (K,K) EMA of error outer product
-        self._error_norm_ema: float = 0.0                   # scalar baseline for RA scaling
+        # State (initialized on first call or after burn-in)
+        self._sigma_hat: Optional[np.ndarray] = None    # (K,) adaptive estimate
+        self._mu_correction: Optional[np.ndarray] = None # (K,) filtered correction
+        self._error_cov: Optional[np.ndarray] = None     # (K,K) EMA of error outer product
+        self._error_norm_ema: float = 0.0                 # scalar baseline for RA
+
+        # Reference model (fit during burn-in)
+        self._a_diag: Optional[np.ndarray] = None        # (M,) AR(1) coefficients
+        self._Phi: Optional[np.ndarray] = None           # (K, M) macro→factor mapping
+        self._macro_mu: Optional[np.ndarray] = None      # (M,) macro mean for standardization
+        self._macro_sigma: Optional[np.ndarray] = None   # (M,) macro std for standardization
+        self._prev_z: Optional[np.ndarray] = None        # (M,) previous standardized macro state
+        self._fitted = False
 
     @property
     def requires_factors(self) -> bool:
         return self.inner.requires_factors
 
-    def estimate(self, cov_est, train_weekly, train_daily=None, date=None, step=0):
+    def _get_macro_weekly(self, macro: pd.DataFrame, date) -> Optional[pd.DataFrame]:
+        """Extract and resample macro data up to current date."""
+        if macro is None:
+            return None
+
+        # Select columns
+        if self.macro_cols is not None:
+            cols = [c for c in self.macro_cols if c in macro.columns]
+        else:
+            # Default: all daily-frequency columns (exclude CPI which is monthly)
+            cols = [c for c in macro.columns if c != "cpi"]
+
+        if not cols:
+            return None
+
+        m = macro[cols].loc[:date]
+        # Resample to weekly and forward-fill
+        m_weekly = m.resample(self.macro_resample).last().ffill()
+        return m_weekly
+
+    def _fit_reference_model(self, macro_weekly: pd.DataFrame,
+                             factor_returns: np.ndarray,
+                             train_weekly: pd.DataFrame):
+        """Fit AR(1) reference model and Phi mapping during burn-in.
+
+        Parameters
+        ----------
+        macro_weekly : DataFrame (T_m, M) weekly macro data
+        factor_returns : (T_f, K) weekly factor returns from cov_est
+        train_weekly : DataFrame (T_w, N) weekly asset returns (for date alignment)
+        """
+        M = macro_weekly.shape[1]
+        macro_vals = macro_weekly.values  # (T_m, M)
+
+        # Standardize macro state
+        z, self._macro_mu, self._macro_sigma = _standardize(macro_vals)
+
+        # Fit diagonal AR(1): z_t = a * z_{t-1} + eps
+        self._a_diag = _fit_ar1_diag(z)
+
+        # Compute macro innovations for the overlapping period
+        z_pred = z[:-1] * self._a_diag  # (T-1, M)
+        innovations = z[1:] - z_pred     # (T-1, M)
+
+        # Align factor returns with macro innovations by date
+        macro_dates = macro_weekly.index[1:]  # dates for innovations
+        train_dates = train_weekly.index
+
+        # Find overlapping dates
+        common = macro_dates.intersection(train_dates)
+        if len(common) < 20:
+            # Not enough overlap — use zero mapping
+            K = factor_returns.shape[1]
+            self._Phi = np.zeros((K, M))
+            self._fitted = True
+            return
+
+        # Get indices for alignment
+        macro_idx = np.array([macro_dates.get_loc(d) for d in common])
+        train_idx = np.array([train_dates.get_loc(d) for d in common])
+
+        # Align — factor_returns corresponds to train_weekly rows
+        n_fr = min(len(factor_returns), len(train_weekly))
+        valid = train_idx < n_fr
+        macro_idx = macro_idx[valid]
+        train_idx = train_idx[valid]
+
+        aligned_innovations = innovations[macro_idx]
+        aligned_factor_ret = factor_returns[train_idx]
+
+        # Fit Phi: factor_returns ~ Phi @ macro_innovations
+        self._Phi = _fit_phi(aligned_factor_ret, aligned_innovations)
+
+        # Store last standardized state for next step's prediction
+        self._prev_z = z[-1].copy()
+        self._fitted = True
+
+    def estimate(self, cov_est, train_weekly, train_daily=None, date=None, step=0, **kwargs):
         K = cov_est.F.shape[0]
         B = cov_est.B  # (N, K)
+        macro = kwargs.get("macro")
 
-        # Initialize state on first call
+        # Initialize factor-space state on first call
         if self._sigma_hat is None:
             self._sigma_hat = np.zeros(K)
             self._mu_correction = np.zeros(K)
             self._error_cov = np.zeros((K, K))
 
-        # --- Cross-sectional prediction error ---
-        # Compare previous predicted asset returns against realized asset
-        # returns, both demeaned. This measures whether the model got the
-        # *relative ranking* right, not whether it predicted factor return
-        # levels (which are arbitrary PCA rotation artifacts).
+        # Get macro data
+        macro_weekly = self._get_macro_weekly(macro, date) if macro is not None else None
+
+        # Fit reference model at burn-in boundary
+        if not self._fitted and step >= self.burn_in and macro_weekly is not None:
+            self._fit_reference_model(
+                macro_weekly, cov_est.factor_returns, train_weekly
+            )
+
+        # Compute macro innovation and update adaptation
         e_factor = None
-        if self._prev_mu_asset is not None and step > 0:
-            # Actual realized asset returns (not model-reconstructed).
-            # Using real returns rather than B @ f_realized means the error
-            # captures everything the model gets wrong: factor return
-            # forecasts, factor structure (B), and idiosyncratic effects.
-            n = min(self.rebalance_freq, len(train_weekly))
-            r_realized = train_weekly.iloc[-n:].mean().values  # (N,)
+        if self._fitted and self._prev_z is not None and macro_weekly is not None:
+            # Current standardized macro state
+            current_macro = macro_weekly.iloc[-1].values
+            z_current = (current_macro - self._macro_mu) / self._macro_sigma
 
-            # Cross-sectional demeaning: strip out the market level, keep
-            # relative structure. After demeaning, the error measures
-            # "which assets did the model rank incorrectly?"
-            r_pred_dm = _demean(self._prev_mu_asset)   # (N,) predicted, demeaned
-            r_real_dm = _demean(r_realized)            # (N,) realized, demeaned
-            e_asset = r_pred_dm - r_real_dm            # (N,) cross-sectional error
+            # State predictor error (macro innovation relative to AR(1))
+            z_pred = self._a_diag * self._prev_z
+            e_macro = z_current - z_pred  # (M,) macro innovation
 
-            # Project asset-space error to factor space for compact state
-            e_factor = np.linalg.lstsq(B, e_asset, rcond=None)[0]  # (K,)
+            # Handle NaN in macro data (missing series)
+            e_macro = np.nan_to_num(e_macro, nan=0.0)
 
-            # --- Return correction (adaptation law + low-pass filter) ---
+            # Map to factor space
+            e_factor = self._Phi @ e_macro  # (K,)
+
+            # --- Adaptation law ---
             self._sigma_hat = self._sigma_hat - self.adaptation_gain * e_factor
             self._sigma_hat = np.clip(
                 self._sigma_hat, -self.sigma_max, self.sigma_max
             )
+
+            # --- Low-pass filter ---
             self._mu_correction = (
                 self.alpha * self._mu_correction
                 + (1.0 - self.alpha) * self._sigma_hat
             )
 
-            # --- Covariance correction: EMA of prediction error outer product ---
-            # Tracks cross-sectional model mismatch in factor space.
-            # When the model consistently misjudges relative asset returns,
-            # this inflates the factor covariance to reflect estimation risk.
+            # --- Covariance correction: EMA of error outer product ---
             self._error_cov = (
                 self.cov_error_alpha * self._error_cov
                 + (1.0 - self.cov_error_alpha) * np.outer(e_factor, e_factor)
             )
 
             # --- Adaptive RA: EMA of squared error norm ---
-            # Tracks the baseline level of cross-sectional prediction error.
-            # When errors spike above normal, RA increases.
             e_norm_sq = float(np.dot(e_factor, e_factor))
             self._error_norm_ema = (
                 self.cov_error_alpha * self._error_norm_ema
                 + (1.0 - self.cov_error_alpha) * e_norm_sq
             )
 
+            # Update prev state for next step
+            self._prev_z = z_current.copy()
+
         # Get base estimate from inner estimator
         base_est = self.inner.estimate(
-            cov_est, train_weekly, train_daily, date, step
+            cov_est, train_weekly, train_daily, date, step, **kwargs
         )
 
-        # Store asset-space prediction for next step's cross-sectional error
-        self._prev_mu_asset = base_est.mu.copy()
-
-        # Apply return correction only after burn-in
-        if step >= self.burn_in:
+        # Apply return correction only after fitting
+        if self._fitted and step >= self.burn_in:
             mu_corrected = base_est.mu + B @ self._mu_correction
         else:
             mu_corrected = base_est.mu
 
-        # Build meta dict with diagnostics
+        # Build meta dict
         meta = {
             **base_est.meta,
             "l1_sigma_hat": self._sigma_hat.copy(),
             "l1_correction": self._mu_correction.copy(),
-            "l1_prediction_error_norm": float(np.linalg.norm(e_factor)) if e_factor is not None else 0.0,
+            "l1_macro_innovation_norm": float(np.linalg.norm(e_factor)) if e_factor is not None else 0.0,
             "l1_base_mu": base_est.mu.copy(),
         }
 
-        # Covariance corrections: additive terms for F and D_diag.
-        # The backtest loop applies these if present in meta:
-        #   F_used = est.F + ret_est.meta["F_correction"]
-        #   D_used = est.D_diag + ret_est.meta["D_correction"]
-        # Only emitted after burn-in when we have a reliable error estimate.
-        if self.cov_correction and step >= self.burn_in:
-            F_correction = self.cov_correction_scale * self._error_cov
+        # Add reference model diagnostics
+        if self._fitted:
+            meta["l1_ar1_coeffs"] = self._a_diag.copy()
+            meta["l1_phi_norm"] = float(np.linalg.norm(self._Phi))
 
-            # Project factor estimation risk to asset-level idiosyncratic variance
+        # Covariance corrections
+        if self.cov_correction and self._fitted and step >= self.burn_in:
+            F_correction = self.cov_correction_scale * self._error_cov
             asset_var_correction = np.sum(
                 (B @ F_correction) * B, axis=1
-            )  # diag(B @ F_correction @ B')
-
+            )
             meta["F_correction"] = F_correction
             meta["D_correction"] = asset_var_correction
 
-        # Adaptive risk aversion: multiplier based on current vs baseline
-        # cross-sectional error magnitude. When the model's ranking accuracy
-        # deteriorates, the optimizer takes smaller positions.
-        #   ra_multiplier = clip((||e_factor||² / baseline)^sensitivity, floor, cap)
-        if self.adaptive_ra and step >= self.burn_in and e_factor is not None:
+        # Adaptive risk aversion
+        if self.adaptive_ra and self._fitted and step >= self.burn_in and e_factor is not None:
             e_norm_sq = float(np.dot(e_factor, e_factor))
             baseline = max(self._error_norm_ema, 1e-12)
             ratio = e_norm_sq / baseline

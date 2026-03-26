@@ -44,7 +44,7 @@ class BLEstimator(ReturnEstimator):
         else:
             return np.ones(N) / N
 
-    def estimate(self, cov_est, train_weekly, train_daily=None, date=None, step=0):
+    def estimate(self, cov_est, train_weekly, train_daily=None, date=None, step=0, **kwargs):
         w_eq = self._get_equilibrium_weights(cov_est, train_weekly)
 
         if cov_est.B is not None:

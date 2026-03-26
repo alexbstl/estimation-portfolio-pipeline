@@ -29,7 +29,7 @@ class RobustKalmanEstimator(ReturnEstimator):
         self.df = df
         self.frequency = frequency
 
-    def estimate(self, cov_est, train_weekly, train_daily=None, date=None, step=0):
+    def estimate(self, cov_est, train_weekly, train_daily=None, date=None, step=0, **kwargs):
         F_diag = np.diag(cov_est.F)
         cfg = _RobustKalmanCfg(self.q_scale, self.a_diag, self.df)
 

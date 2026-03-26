@@ -1,174 +1,134 @@
-# L1 Adaptive Controller — Mathematical Description
+# L1 Adaptive Controller (Macro State Predictor) — Mathematical Description
 
 ## Setup
 
-We work in **asset space** (dimension N) for the prediction error, then project to **factor space** (dimension K) for compact state representation. At each rebalance step t, the pipeline produces:
+This controller uses **observable macro state** from FRED as the plant, with a diagonal AR(1) reference model. The key structural difference from the adaptive filter: the prediction error comes from a *state predictor* on macro dynamics, not from cross-sectional return forecast errors.
 
-- `f_t ∈ ℝ^K` — realized factor returns (observed from data)
-- `B_t ∈ ℝ^{N×K}` — factor loadings (from covariance estimator)
-- `F_t ∈ ℝ^{K×K}` — factor covariance (from covariance estimator)
-- `D_t ∈ ℝ^N` — idiosyncratic variances (from GJR-GARCH via covariance estimator)
-- `μ_base,t ∈ ℝ^N` — asset return forecast (from inner estimator, e.g. robust dual Kalman)
+At each rebalance step $t$, we observe:
+
+- $x_t \in \mathbb{R}^M$ — macro state vector (treasury yields, VIX, oil, etc.)
+- $B_t \in \mathbb{R}^{N \times K}$ — factor loadings (from covariance estimator)
+- $\mu_{\text{base},t} \in \mathbb{R}^N$ — asset return forecast (from inner estimator)
 
 ---
 
-## Cross-Sectional Prediction Error
+## Reference Model (State Predictor)
 
-The error signal drives all three feedback channels. It is computed in **asset space** and **cross-sectionally demeaned**: we measure whether the model correctly predicted *relative* asset returns, not factor return levels.
+The macro state is standardized to zero mean, unit variance:
 
-PCA factors have arbitrary mean returns (rotation artifacts with no economic meaning). Demeaning strips out this level and focuses on the cross-sectional ranking — analogous to an information coefficient (IC) feedback loop rather than a level-prediction loop.
+$$z_t = \frac{x_t - \bar{x}}{\sigma_x}$$
 
-**Step 1 — Realized asset returns** (average across time):
+where $\bar{x}, \sigma_x$ are estimated from the burn-in window.
 
-$$r_{\text{realized},t} = \frac{1}{n}\sum_{i=1}^{n} r_{t-n+i} \quad \in \mathbb{R}^N$$
+The reference model is a diagonal AR(1):
 
-where $r_i \in \mathbb{R}^N$ are actual weekly asset return vectors and $n$ = `rebalance_freq`. This gives one scalar per asset: its average return over the rebalance interval. We use actual returns rather than the factor model's reconstruction $B_t \bar{f}_t$ so the error captures everything the model gets wrong: factor return forecasts, factor structure ($B_t$), *and* idiosyncratic effects the model ignores.
+$$\hat{z}_{t+1} = A_m z_t, \quad A_m = \text{diag}(a_1, \ldots, a_M)$$
 
-**Step 2 — Cross-sectional demeaning** (average across assets, then subtract):
+Each $a_j$ is fit via OLS on the burn-in window and clipped to $(-1, 1)$ for stationarity:
 
-For any $N$-vector $x$, define $\overline{x} = \frac{1}{N}\sum_{j=1}^{N} x_j$ (the scalar cross-sectional mean). Then:
+$$a_j = \text{clip}\left(\frac{\sum_t z_{j,t} z_{j,t-1}}{\sum_t z_{j,t-1}^2}, -0.99, 0.99\right)$$
 
-$$\tilde{r}_{\text{pred},t} = \mu_{\text{base},t-1} - \overline{\mu_{\text{base},t-1}} \cdot \mathbf{1}_N \quad \in \mathbb{R}^N$$
+This is the simplest possible reference model that captures the autoregressive structure of macro variables (rates are persistent, VIX is mean-reverting, etc.).
 
-$$\tilde{r}_{\text{real},t} = r_{\text{realized},t} - \overline{r_{\text{realized},t}} \cdot \mathbf{1}_N \quad \in \mathbb{R}^N$$
+---
 
-Both vectors now sum to zero. The demeaning strips out the market level (which the model has no edge predicting) and isolates the cross-sectional structure: which assets does the model expect to *outperform or underperform* relative to the average?
+## State Predictor Error (Macro Innovation)
 
-**Step 3 — Asset-space error**:
+$$e_{\text{macro},t} = z_t - A_m z_{t-1} \in \mathbb{R}^M$$
 
-$$e_{\text{asset},t} = \tilde{r}_{\text{pred},t} - \tilde{r}_{\text{real},t} \quad \in \mathbb{R}^N$$
+This is the part of the macro state that the reference model didn't predict — the macro *innovation* or *surprise*. In L1 terms, this is the state predictor error that drives adaptation.
 
-This measures "which assets did the model rank incorrectly?" — analogous to the residual that would drive a zero IC score.
+---
 
-**Factor-space projection** (for compact state):
+## Mapping to Factor Space
 
-$$e_t = (B_t^\top B_t)^{-1} B_t^\top e_{\text{asset},t}$$
+We need to connect macro innovations to factor return corrections. During burn-in, we estimate $\Phi \in \mathbb{R}^{K \times M}$ by regressing factor returns on macro innovations:
 
-All subsequent state updates use $e_t \in \mathbb{R}^K$.
+$$\Phi = \arg\min \sum_t \| f_t - \Phi e_{\text{macro},t} \|^2$$
+
+where $f_t$ are weekly factor returns from the covariance estimator.
+
+The factor-space error signal is:
+
+$$e_t = \Phi \, e_{\text{macro},t} \in \mathbb{R}^K$$
 
 ---
 
 ## Channel 1: Return Correction
 
-**Adaptation law** (estimate of persistent cross-sectional model mismatch):
+**Adaptation law** (in factor space):
 
-$$\hat{\sigma}_t = \text{clip}\Big(\hat{\sigma}_{t-1} - \Gamma \cdot e_t,\ -\sigma_{\max},\ +\sigma_{\max}\Big)$$
+$$\hat{\sigma}_t = \text{clip}\Big(\hat{\sigma}_{t-1} - \Gamma \cdot e_t, -\sigma_{\max}, +\sigma_{\max}\Big)$$
 
-- $\Gamma$ (`adaptation_gain`) controls step size
-- $\sigma_{\max}$ (`sigma_max`, default 0.15) is the projection bound — should be ~3-4x typical weekly factor return std (~0.02-0.04) to allow meaningful corrections without runaway drift
-
-**Low-pass filter** (the defining feature of L1 adaptive control):
+**Low-pass filter** (bandwidth-limited control — the defining L1 feature):
 
 $$c_t = \alpha \cdot c_{t-1} + (1 - \alpha) \cdot \hat{\sigma}_t$$
 
-- $\alpha \in [0, 1)$ is the bandwidth parameter
-- Half-life $\approx \log 2 / (1 - \alpha)$ steps
-- $\alpha = 0.95$ → only persistent bias passes through; transient errors are filtered out
+The filter bandwidth has a concrete interpretation: only persistent macro regime shifts (not transient data releases or revisions) pass through to the portfolio correction.
 
 **Corrected return forecast**:
 
 $$\mu_t = \mu_{\text{base},t} + B_t \cdot c_t$$
 
-The correction lives in factor space ($c_t \in \mathbb{R}^K$) and is projected to asset space through the loadings. Only applied after burn-in.
-
 ---
 
 ## Channel 2: Covariance Correction
 
-The cross-sectional prediction errors inform the **uncertainty** of the return estimate. We maintain an EMA of the error outer product in factor space:
+EMA of the macro-driven error outer product in factor space:
 
-$$\Sigma_{e,t} = \alpha_{\text{cov}} \cdot \Sigma_{e,t-1} + (1 - \alpha_{\text{cov}}) \cdot e_t e_t^\top$$
+$$\Sigma_{e,t} = \alpha_{\text{cov}} \Sigma_{e,t-1} + (1 - \alpha_{\text{cov}}) e_t e_t^\top$$
 
-This is a running estimate of the covariance of the model's cross-sectional ranking errors — which factor directions the model is systematically misjudging.
-
-**Factor covariance correction**:
+Applied as additive inflation to the factor covariance and idiosyncratic variance:
 
 $$F_t^{\text{corrected}} = F_t + \lambda \Sigma_{e,t}$$
 
-where $\lambda$ (`cov_correction_scale`) controls how aggressively estimation risk inflates the covariance.
-
-**Idiosyncratic variance correction** (projection of factor estimation risk to asset level):
-
 $$D_t^{\text{corrected}} = D_t + \text{diag}\left(B_t \lambda \Sigma_{e,t} B_t^\top\right)$$
 
-The corrected $F_t$ and $D_t$ are what the optimizer sees:
-
-$$\Sigma_t^{\text{corrected}} = B_t F_t^{\text{corrected}} B_t^\top + \text{diag}\left(D_t^{\text{corrected}}\right)$$
-
-When the model is wrong (large $\|e_t\|$), the optimizer sees a larger covariance → takes smaller, more diversified positions. When the model is accurate, $\Sigma_{e,t} \approx 0$ and the correction vanishes.
+When macro surprises are large, the optimizer sees a larger covariance and takes more conservative positions.
 
 ---
 
 ## Channel 3: Adaptive Risk Aversion
 
-We track the baseline level of cross-sectional prediction error via an EMA of the squared error norm:
-
-$$\bar{E}_t = \alpha_{\text{cov}} \cdot \bar{E}_{t-1} + (1 - \alpha_{\text{cov}}) \cdot \|e_t\|^2$$
-
-The RA multiplier compares the current error to this running baseline:
+$$\bar{E}_t = \alpha_{\text{cov}} \bar{E}_{t-1} + (1 - \alpha_{\text{cov}}) \|e_t\|^2$$
 
 $$m_t^{\text{RA}} = \text{clip}\left(\left(\frac{\|e_t\|^2}{\bar{E}_t}\right)^{\gamma_{\text{RA}}}, m_{\text{floor}}, m_{\text{cap}}\right)$$
 
-where:
-
-- $\gamma_{\text{RA}}$ (`ra_sensitivity`, default 0.5) controls responsiveness. Square-root scaling ($\gamma = 0.5$) dampens extreme spikes.
-- $m_{\text{floor}}$ (`ra_floor`, default 1.0) — never reduces RA below baseline.
-- $m_{\text{cap}}$ (`ra_cap`, default 3.0) — limits maximum RA inflation.
-
-The effective risk aversion used by the optimizer is:
-
-$$\text{RA}_t = \text{RA}_{\text{base}} \times m_t^{\text{VIX}} \times m_t^{\text{RA}}$$
-
-where $m_t^{\text{VIX}}$ is the optional VIX-based dynamic RA multiplier (identity if disabled). The L1 multiplier composes multiplicatively — when both are active, the optimizer becomes doubly conservative during stressed markets with poor model fit.
+Spikes RA when macro surprises exceed historical baseline.
 
 ---
 
-## Summary of State
+## Why This is Closer to True L1
 
-Three persistent vectors, one matrix, and one scalar — all in K-dimensional factor space:
+In the White/Lavretsky framework, the L1 robustness guarantee comes from the separation:
 
-| State | Dimension | Role |
-|---|---|---|
-| $\mu_{\text{base},t}$ | N | Previous asset-space prediction (for computing $e_{t+1}$) |
-| $\hat{\sigma}_t$ | K | Adaptive disturbance estimate (clipped to $\pm\sigma_{\max}$) |
-| $c_t$ | K | Filtered return correction |
-| $\Sigma_{e,t}$ | K × K | Cross-sectional prediction error covariance (drives cov correction) |
-| $\bar{E}_t$ | 1 | EMA of $\|e_t\|^2$ (baseline for RA scaling) |
+1. **State predictor** with known reference dynamics $A_m$ — here, AR(1) on observable macro
+2. **Fast adaptation** $\hat{\sigma}_t$ driven by state predictor error
+3. **Bandwidth-limited control** $c_t$ via low-pass filter — only persistent model mismatch affects the output
+
+The adaptive filter (`adaptive_filter`) lacks element (1): its "error" is the return forecast residual, which has no state predictor or reference dynamics. Here, the macro AR(1) provides a real $A_m$, and the prediction error is a genuine state predictor error on an observable system.
+
+Formal robustness guarantees still require characterizing the plant (factor return dynamics) and proving the filter bandwidth keeps the closed loop stable. We don't have that — but the architecture is structurally correct.
 
 ---
 
 ## Parameters
 
 | Parameter | Symbol | Default | Effect |
-|---|---|---|---|
-| `alpha` | $\alpha$ | 0.8 | Low-pass filter bandwidth. Higher = more filtering, more robust. |
+| --- | --- | --- | --- |
+| `alpha` | $\alpha$ | 0.95 | Low-pass filter bandwidth. |
 | `adaptation_gain` | $\Gamma$ | 0.1 | Step size for adaptation law. |
-| `sigma_max` | $\sigma_{\max}$ | 0.15 | Projection bound on $\hat{\sigma}_t$. ~3-4x weekly factor return std. |
-| `burn_in` | — | 26 | Steps before corrections are applied. |
-| `cov_correction` | — | True | Enable covariance correction (F and D inflation). |
-| `cov_correction_scale` | $\lambda$ | 1.0 | Scaling for covariance inflation. Higher = more conservative. |
-| `cov_error_alpha` | $\alpha_{\text{cov}}$ | = $\alpha$ | EMA decay for error covariance and RA baseline. |
-| `adaptive_ra` | — | True | Enable adaptive risk aversion multiplier. |
-| `ra_sensitivity` | $\gamma_{\text{RA}}$ | 0.5 | Exponent for RA scaling (0.5 = sqrt, dampens spikes). |
-| `ra_floor` | $m_{\text{floor}}$ | 1.0 | Minimum RA multiplier. |
-| `ra_cap` | $m_{\text{cap}}$ | 3.0 | Maximum RA multiplier. |
-
-Stability constraint: $\Gamma \cdot (1 - \alpha) \lesssim 0.1$
-
----
-
-## Connection to OBLTR
-
-In the White/Lavretsky framework, the separation between fast adaptation ($\hat{\sigma}$ updates at every step) and bandwidth-limited control ($c_t$ filtered through $\alpha$) is what provides robustness. We omit the explicit reference model dynamics ($A_m$) because there's no known "true" plant model for factor returns — the inner estimator serves that role.
-
-The cross-sectional demeaning is a domain-specific adaptation: in aerospace, prediction errors are physically meaningful (tracking error in position/velocity). In finance with PCA factors, only the *relative* prediction matters — the level is a rotation artifact. Demeaning ensures the error signal reflects cross-sectional model quality (analogous to IC) rather than factor return magnitude.
-
-The covariance correction and adaptive RA extend beyond standard L1: they feed estimation risk back into the risk model and optimizer constraints, which classical OBLTR doesn't address since aerospace plants have known dynamics.
+| `sigma_max` | $\sigma_{\max}$ | 0.15 | Projection bound on $\hat{\sigma}_t$. |
+| `burn_in` | — | 26 | Steps for fitting $A_m$ and $\Phi$. |
+| `macro_cols` | — | all daily | Which FRED series to use as state. |
+| `cov_correction_scale` | $\lambda$ | 1.0 | Covariance inflation scaling. |
+| `adaptive_ra` | — | True | Enable adaptive RA channel. |
+| `ra_sensitivity` | $\gamma_{\text{RA}}$ | 0.5 | Exponent for RA scaling. |
 
 ---
 
 ## Implementation
 
-- L1 adaptive estimator (all three channels): [`pipeline/returns/l1_adaptive.py`](../pipeline/returns/l1_adaptive.py)
-- Backtest applies F/D/RA corrections from meta: [`pipeline/backtest.py`](../pipeline/backtest.py)
-- Experiment spec: [`specs/l1_adaptive_experiment.yaml`](../specs/l1_adaptive_experiment.yaml)
+- L1 adaptive estimator: [`pipeline/returns/l1_adaptive.py`](../pipeline/returns/l1_adaptive.py)
+- Adaptive filter (cross-sectional error variant): [`pipeline/returns/adaptive_filter.py`](../pipeline/returns/adaptive_filter.py)
+- Backtest applies corrections from meta: [`pipeline/backtest.py`](../pipeline/backtest.py)

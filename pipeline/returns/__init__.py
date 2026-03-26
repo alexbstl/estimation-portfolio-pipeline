@@ -60,6 +60,7 @@ class ReturnEstimator(ABC):
         train_daily: Optional[pd.DataFrame],
         date,
         step: int,
+        **kwargs,
     ) -> ReturnEstimate:
         """Produce μ_t given covariance estimate and training data.
 
@@ -75,6 +76,8 @@ class ReturnEstimator(ABC):
             Current rebalance date.
         step : int
             Walk-forward step index.
+        **kwargs
+            Additional data (e.g., macro=DataFrame for macro-aware estimators).
 
         Returns
         -------
@@ -146,6 +149,7 @@ from .robust_dual_kalman import RobustDualKalmanEstimator
 from .luenberger import LuenbergerEstimator
 from .black_litterman import BLEstimator
 from .risk_only import RiskOnlyEstimator
+from .adaptive_filter import AdaptiveFilterEstimator
 from .l1_adaptive import L1AdaptiveEstimator
 
 __all__ = [
@@ -161,5 +165,6 @@ __all__ = [
     "LuenbergerEstimator",
     "BLEstimator",
     "RiskOnlyEstimator",
+    "AdaptiveFilterEstimator",
     "L1AdaptiveEstimator",
 ]

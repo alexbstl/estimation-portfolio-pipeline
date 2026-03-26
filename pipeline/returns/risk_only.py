@@ -18,6 +18,6 @@ class RiskOnlyEstimator(ReturnEstimator):
     def requires_factors(self) -> bool:
         return False
 
-    def estimate(self, cov_est, train_weekly, train_daily=None, date=None, step=0):
+    def estimate(self, cov_est, train_weekly, train_daily=None, date=None, step=0, **kwargs):
         N = cov_est.B.shape[0] if cov_est.B is not None else len(cov_est.D_diag)
         return ReturnEstimate(mu=np.zeros(N))

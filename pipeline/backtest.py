@@ -77,11 +77,13 @@ def run_walk_forward(cfg: PipelineConfig, data: dict, output_dir: Path,
         print(f"  Tax-aware sell penalty: multiplier={pc.tax_multiplier}, "
               f"threshold={pc.holding_threshold_weeks}w")
 
+    # Macro data (passed to return estimators that need it)
+    macro = data.get("macro")
+
     # Dynamic risk aversion from VIX
     dra = pc.dynamic_ra
     vix_weekly = None
     if dra.enabled:
-        macro = data.get("macro")
         if macro is not None and "vix" in macro.columns:
             vix_weekly = macro["vix"].resample("W-FRI").last().ffill()
             if verbose:
@@ -147,7 +149,7 @@ def run_walk_forward(cfg: PipelineConfig, data: dict, output_dir: Path,
 
             if ret_estimator is not None:
                 # New path: pluggable return estimator
-                ret_est = ret_estimator.estimate(est, train_weekly, train_daily, date, step)
+                ret_est = ret_estimator.estimate(est, train_weekly, train_daily, date, step, macro=macro)
                 mu = ret_est.mu
 
                 # Covariance corrections from adaptive controllers (e.g., L1).
@@ -155,7 +157,7 @@ def run_walk_forward(cfg: PipelineConfig, data: dict, output_dir: Path,
                 # meta, apply them as additive estimation-risk adjustments.
                 # This inflates the covariance when prediction errors are large,
                 # making the optimizer more conservative under model uncertainty.
-                # See pipeline/returns/l1_adaptive.py for details.
+                # See pipeline/returns/adaptive_filter.py for details.
                 if ret_est.meta.get("F_correction") is not None:
                     est.F = est.F + ret_est.meta["F_correction"]
                 if ret_est.meta.get("D_correction") is not None:
