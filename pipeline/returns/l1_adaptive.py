@@ -75,7 +75,7 @@ def _fit_ar1_diag(z: np.ndarray) -> np.ndarray:
     return a
 
 
-def _fit_phi(factor_returns: np.ndarray, macro_innovations: np.ndarray) -> np.ndarray:
+def _fit_phi(factor_returns: np.ndarray, macro_innovations: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Regress factor returns on macro innovations to get mapping Phi.
 
     Parameters
@@ -86,19 +86,40 @@ def _fit_phi(factor_returns: np.ndarray, macro_innovations: np.ndarray) -> np.nd
     Returns
     -------
     Phi : (K, M) mapping from macro innovations to factor return corrections
+    valid_cols : (M,) bool mask of which macro columns had enough data
     """
-    # Drop rows with NaN in either
-    mask = ~(np.isnan(factor_returns).any(axis=1) | np.isnan(macro_innovations).any(axis=1))
-    if mask.sum() < 20:
-        return np.zeros((factor_returns.shape[1], macro_innovations.shape[1]))
-    fr = factor_returns[mask]
-    mi = macro_innovations[mask]
-    # OLS: Phi = (fr' @ mi) @ (mi' @ mi)^{-1}  → (K, M)
+    K = factor_returns.shape[1]
+    M = macro_innovations.shape[1]
+
+    # Identify macro columns that are mostly NaN (e.g., series that start late)
+    col_valid = np.isnan(macro_innovations).mean(axis=0) < 0.5  # (M,)
+    if col_valid.sum() == 0:
+        return np.zeros((K, M)), col_valid
+
+    # Use only valid macro columns for regression
+    mi_clean = macro_innovations[:, col_valid]
+    # Replace remaining NaN with 0 (rare gaps in otherwise-valid columns)
+    mi_clean = np.nan_to_num(mi_clean, nan=0.0)
+    fr_clean = np.nan_to_num(factor_returns, nan=0.0)
+
+    # Drop rows where factor returns are all zero (missing data)
+    row_mask = ~(np.abs(fr_clean).sum(axis=1) < 1e-15)
+    if row_mask.sum() < 20:
+        return np.zeros((K, M)), col_valid
+
+    fr = fr_clean[row_mask]
+    mi = mi_clean[row_mask]
+
+    # OLS: fr = mi @ Phi_sub'  → Phi_sub = lstsq(mi, fr).T  shape (K, M_valid)
     try:
-        Phi = np.linalg.lstsq(mi, fr, rcond=None)[0].T  # (K, M)
+        Phi_sub = np.linalg.lstsq(mi, fr, rcond=None)[0].T  # (K, M_valid)
     except np.linalg.LinAlgError:
-        Phi = np.zeros((factor_returns.shape[1], macro_innovations.shape[1]))
-    return Phi
+        return np.zeros((K, M)), col_valid
+
+    # Expand back to full M columns (zeros for invalid columns)
+    Phi = np.zeros((K, M))
+    Phi[:, col_valid] = Phi_sub
+    return Phi, col_valid
 
 
 @register_return_estimator("l1_adaptive")
@@ -267,7 +288,7 @@ class L1AdaptiveEstimator(ReturnEstimator):
         aligned_factor_ret = factor_returns[train_idx]
 
         # Fit Phi: factor_returns ~ Phi @ macro_innovations
-        self._Phi = _fit_phi(aligned_factor_ret, aligned_innovations)
+        self._Phi, _ = _fit_phi(aligned_factor_ret, aligned_innovations)
 
         # Store last standardized state for next step's prediction
         self._prev_z = z[-1].copy()
