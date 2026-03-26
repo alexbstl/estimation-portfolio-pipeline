@@ -27,6 +27,7 @@ to factor space.
 
 See docs/l1_adaptive_math.md for the full mathematical description.
 """
+import warnings
 from typing import Optional
 
 import numpy as np
@@ -42,8 +43,10 @@ from . import (
 
 def _standardize(x: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Standardize columns to zero mean, unit variance. Returns (z, mu, sigma)."""
-    mu = np.nanmean(x, axis=0)
-    sigma = np.nanstd(x, axis=0)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        mu = np.nanmean(x, axis=0)
+        sigma = np.nanstd(x, axis=0)
     sigma = np.where(sigma < 1e-12, 1.0, sigma)
     return (x - mu) / sigma, mu, sigma
 
