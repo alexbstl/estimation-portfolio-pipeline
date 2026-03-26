@@ -12,13 +12,34 @@ from typing import Optional, Literal
 class DataConfig:
     fred_api_key: str = "REDACTED"
     fred_series: dict = field(default_factory=lambda: {
+        # Rates
         "DGS10":      "treasury_10y",
         "DGS2":       "treasury_2y",
+        "DGS30":      "treasury_30y",
+        "DGS3MO":     "treasury_3m",
+        "DFII10":     "tips_10y",
+        "DFF":        "fed_funds",
         "T10YIE":     "inflation_breakeven",
-        "CPIAUCSL":   "cpi",
+        # Curve shape
+        "T10Y2Y":     "term_spread_10y2y",
+        "T10Y3M":     "term_spread_10y3m",
+        # Credit
+        "BAMLH0A0HYM2": "hy_oas",
+        "BAMLC0A4CBBB":  "bbb_spread",
+        "TEDRATE":    "ted_spread",
+        # Equity vol
         "VIXCLS":     "vix",
+        # Commodities
         "DCOILWTICO": "wti_oil",
         "OVXCLS":     "ovx",
+        # FX
+        "DTWEXBGS":   "usd_index",
+        # Activity (weekly)
+        "ICSA":       "jobless_claims",
+        # Liquidity
+        "WALCL":      "fed_balance_sheet",
+        # Kept for other uses but excluded from macro_kalman by default
+        "CPIAUCSL":   "cpi",
     })
     start_date: str = "2010-01-01"
     min_weeks: int = 156          # 3 * 52

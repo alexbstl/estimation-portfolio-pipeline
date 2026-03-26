@@ -1,0 +1,517 @@
+"""Macro-driven Kalman filter for factor returns.
+
+State model with exogenous macro input:
+    mu_{f,t+1} = a * mu_{f,t} + Phi @ z_t + eta_t,   eta ~ N(0, Q)
+    f_t        = mu_{f,t} + eps_t,                     eps ~ N(0, R)
+
+where z_t is the standardized macro state (from FRED), Phi is a
+Lasso-regularized mapping from macro space to factor space, and a
+is the AR(1) persistence parameter.
+
+B is frozen between PCA refits — the Kalman tracks factor return
+dynamics only, not loading rotation. GARCH handles idiosyncratic vol.
+
+Phi can be fit on a short rolling window with exponential decay
+weighting (phi_window, phi_decay) to make the macro->factor
+relationship locally adaptive — a simple alternative to regime
+switching.
+"""
+import warnings
+from typing import Optional
+
+import numpy as np
+import pandas as pd
+from numba import njit
+
+from . import ReturnEstimate, ReturnEstimator, register_return_estimator
+
+
+DAILY_TO_WEEKLY = 5.0
+
+
+# ---------------------------------------------------------------------------
+# Numba core
+# ---------------------------------------------------------------------------
+
+@njit(cache=True)
+def _macro_kalman_core(factor_returns, a, Q, R, macro_input):
+    """Kalman filter with exogenous macro driving term.
+
+    Parameters
+    ----------
+    factor_returns : (T, K) observed factor returns
+    a : float, AR(1) persistence
+    Q : (K, K) process noise
+    R : (K, K) observation noise
+    macro_input : (T, K) pre-computed Phi @ z_t for each timestep
+                  (already in factor space, K-dim)
+
+    Returns
+    -------
+    mu_filtered : (T, K) filtered factor return estimates
+    """
+    T, K = factor_returns.shape
+    x = np.zeros(K)
+    P = np.eye(K) * 1e-4
+    I_K = np.eye(K)
+    mu_filtered = np.zeros((T, K))
+
+    for t in range(T):
+        # Predict: AR(1) + macro driving term
+        x_pred = a * x + macro_input[t]
+        P_pred = a * a * P + Q
+
+        # Update
+        y = factor_returns[t] - x_pred
+        S = P_pred + R
+        K_gain = P_pred @ np.linalg.inv(S)
+        x = x_pred + K_gain @ y
+        P = (I_K - K_gain) @ P_pred
+        mu_filtered[t] = x
+
+    return mu_filtered
+
+
+@njit(cache=True)
+def _macro_robust_kalman_core(factor_returns, a, Q, R, macro_input, df):
+    """Robust Student-t Kalman with exogenous macro input.
+
+    Same as _macro_kalman_core but scales gain down for outliers
+    using Student-t VB approximation.
+    """
+    T, K = factor_returns.shape
+    x = np.zeros(K)
+    P = np.eye(K) * 1e-4
+    I_K = np.eye(K)
+    mu_filtered = np.zeros((T, K))
+
+    for t in range(T):
+        x_pred = a * x + macro_input[t]
+        P_pred = a * a * P + Q
+
+        y = factor_returns[t] - x_pred
+        S = P_pred + R
+        S_inv = np.linalg.inv(S)
+        maha_sq = float(y @ S_inv @ y)
+        nu = (df + K) / (df + maha_sq)
+
+        # Inflate observation noise for outliers
+        S_robust = P_pred + R / nu
+        K_gain = P_pred @ np.linalg.inv(S_robust)
+        x = x_pred + K_gain @ y
+        P = (I_K - K_gain) @ P_pred
+        mu_filtered[t] = x
+
+    return mu_filtered
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+def _standardize(x: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Standardize columns to zero mean, unit variance."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        mu = np.nanmean(x, axis=0)
+        sigma = np.nanstd(x, axis=0)
+    sigma = np.where(sigma < 1e-12, 1.0, sigma)
+    return (x - mu) / sigma, mu, sigma
+
+
+def _fit_phi_lasso(factor_returns: np.ndarray, macro_z: np.ndarray,
+                   lasso_alpha: float, l1_ratio: float = 1.0,
+                   sample_weight: np.ndarray = None) -> np.ndarray:
+    """Fit Phi via Lasso or Elastic Net: factor_returns ~ macro_z @ Phi.T
+
+    Parameters
+    ----------
+    factor_returns : (T, K)
+    macro_z : (T, M) standardized macro state
+    lasso_alpha : float, total penalty strength
+    l1_ratio : float, 1.0 = pure Lasso, 0.0 = pure Ridge, between = Elastic Net
+    sample_weight : (T,) or None, per-observation weights (e.g. exponential decay)
+
+    Returns
+    -------
+    Phi : (K, M)
+    """
+    K = factor_returns.shape[1]
+    M = macro_z.shape[1]
+
+    # Handle NaN
+    fr = np.nan_to_num(factor_returns, nan=0.0)
+    mz = np.nan_to_num(macro_z, nan=0.0)
+
+    # Drop rows where either is all zero
+    row_ok = (np.abs(fr).sum(axis=1) > 1e-15) & (np.abs(mz).sum(axis=1) > 1e-15)
+    if row_ok.sum() < 20:
+        return np.zeros((K, M))
+
+    fr = fr[row_ok]
+    mz = mz[row_ok]
+    sw = sample_weight[row_ok] if sample_weight is not None else None
+
+    if lasso_alpha > 0:
+        if l1_ratio < 1.0:
+            from sklearn.linear_model import ElasticNet
+            model = ElasticNet(alpha=lasso_alpha, l1_ratio=l1_ratio,
+                               fit_intercept=False, max_iter=5000)
+        else:
+            from sklearn.linear_model import Lasso
+            model = Lasso(alpha=lasso_alpha, fit_intercept=False, max_iter=5000)
+        Phi = np.zeros((K, M))
+        for k in range(K):
+            model.fit(mz, fr[:, k], sample_weight=sw)
+            Phi[k] = model.coef_
+    else:
+        if sw is not None:
+            # Weighted least squares: W^{1/2} X beta = W^{1/2} y
+            w_sqrt = np.sqrt(sw)[:, None]
+            mz_w = mz * w_sqrt
+            fr_w = fr * w_sqrt
+        else:
+            mz_w, fr_w = mz, fr
+        try:
+            Phi = np.linalg.lstsq(mz_w, fr_w, rcond=None)[0].T
+        except np.linalg.LinAlgError:
+            return np.zeros((K, M))
+
+    return Phi
+
+
+# ---------------------------------------------------------------------------
+# Estimator
+# ---------------------------------------------------------------------------
+
+@register_return_estimator("macro_kalman")
+class MacroKalmanEstimator(ReturnEstimator):
+    """Kalman filter on factor returns with macro-driven state dynamics.
+
+    State: mu_{f,t+1} = a * mu_{f,t} + Phi @ z_t + eta
+    Obs:   f_t = mu_{f,t} + eps
+
+    Parameters
+    ----------
+    a_diag : float
+        AR(1) persistence on factor state.
+    q_scale : float
+        Process noise scaling.
+    lasso_alpha : float
+        L1 penalty for Phi regression. 0 = OLS.
+    burn_in : int
+        Steps before macro input is used (Phi fit on burn-in data).
+    frequency : str
+        "daily" or "weekly" for factor returns.
+    robust : bool
+        Use Student-t robust Kalman.
+    df : float
+        Degrees of freedom for robust Kalman.
+    macro_cols : list or None
+        Which macro columns to use. None = all non-CPI.
+    macro_resample : str
+        Resample frequency for macro data.
+    refit_freq : int
+        Refit Phi every this many steps. 0 = only at burn-in.
+    phi_window : int or None
+        If set, fit Phi on only the last phi_window observations (weeks)
+        instead of the full training window. None = use full window.
+    phi_decay : float or None
+        If set, apply exponential decay weighting when fitting Phi.
+        Weight for observation i steps from the end = exp(-phi_decay * i).
+        Typical values: 0.01-0.05 (half-life 14-70 weeks).
+        None = uniform weighting.
+    """
+
+    def __init__(
+        self,
+        a_diag: float = 0.99,
+        q_scale: float = 1e-6,
+        lasso_alpha: float = 0.01,
+        burn_in: int = 26,
+        frequency: str = "daily",
+        robust: bool = True,
+        df: float = 3.0,
+        macro_cols: list = None,
+        macro_resample: str = "W-FRI",
+        refit_freq: int = 26,
+        fit_a: bool = False,
+        l1_ratio: float = 1.0,
+        phi_window: int = None,
+        phi_decay: float = None,
+        **kwargs,
+    ):
+        self.a_diag = a_diag
+        self.q_scale = q_scale
+        self.lasso_alpha = lasso_alpha
+        self.burn_in = burn_in
+        self.frequency = frequency
+        self.robust = robust
+        self.df = df
+        self.macro_cols = macro_cols
+        self.macro_resample = macro_resample
+        self.refit_freq = refit_freq
+        self.fit_a = fit_a
+        self.l1_ratio = l1_ratio
+        self.phi_window = phi_window
+        self.phi_decay = phi_decay
+
+        # Fitted state
+        self._Phi: Optional[np.ndarray] = None       # (K, M)
+        self._a_fitted: Optional[float] = None        # fitted AR(1) coef
+        self._macro_mu: Optional[np.ndarray] = None   # (M,)
+        self._macro_sigma: Optional[np.ndarray] = None # (M,)
+        self._fitted = False
+
+    def _get_macro_weekly(self, macro: pd.DataFrame, date) -> Optional[pd.DataFrame]:
+        """Extract and resample macro data up to current date."""
+        if macro is None:
+            return None
+        if self.macro_cols is not None:
+            cols = [c for c in self.macro_cols if c in macro.columns]
+        else:
+            cols = [c for c in macro.columns if c != "cpi"]
+        if not cols:
+            return None
+        m = macro[cols].loc[:date]
+        return m.resample(self.macro_resample).last().ffill()
+
+    def _fit_phi(self, macro_weekly: pd.DataFrame, factor_returns: np.ndarray,
+                 train_weekly: pd.DataFrame):
+        """Fit Phi (and optionally a) mapping from macro state to factor returns.
+
+        When fit_a=True, jointly estimates:
+            f_{t+1} = a * f_t + Phi @ z_t + eps
+        by stacking [f_t, z_t] as regressors. The fitted a is the average
+        across factors, clipped to (-1, 1) for stationarity.
+        """
+        macro_vals = macro_weekly.values
+        z, self._macro_mu, self._macro_sigma = _standardize(macro_vals)
+
+        # Align macro with factor returns by date
+        macro_dates = macro_weekly.index
+        train_dates = train_weekly.index
+        common = macro_dates.intersection(train_dates)
+
+        K = factor_returns.shape[1]
+        M = macro_weekly.shape[1]
+
+        if len(common) < 20:
+            self._Phi = np.zeros((K, M))
+            self._fitted = True
+            return
+
+        macro_idx = np.array([macro_dates.get_loc(d) for d in common])
+        train_idx = np.array([train_dates.get_loc(d) for d in common])
+
+        n_fr = min(len(factor_returns), len(train_weekly))
+        valid = train_idx < n_fr
+        macro_idx = macro_idx[valid]
+        train_idx = train_idx[valid]
+
+        # Lag: regress f_{t+1} on [f_t, z_t]
+        # Need at least 2 aligned points to form lags
+        if len(macro_idx) < 3:
+            self._Phi = np.zeros((K, M))
+            self._fitted = True
+            return
+
+        aligned_z_lag = z[macro_idx[:-1]]       # z_t
+        aligned_fr_next = factor_returns[train_idx[1:]]  # f_{t+1}
+        aligned_fr_lag = factor_returns[train_idx[:-1]]   # f_t
+
+        # Short-window: truncate to most recent phi_window observations
+        T_aligned = len(aligned_z_lag)
+        if self.phi_window is not None and T_aligned > self.phi_window:
+            aligned_z_lag = aligned_z_lag[-self.phi_window:]
+            aligned_fr_next = aligned_fr_next[-self.phi_window:]
+            aligned_fr_lag = aligned_fr_lag[-self.phi_window:]
+            T_aligned = self.phi_window
+
+        # Exponential decay weighting: recent observations weighted more
+        if self.phi_decay is not None and self.phi_decay > 0:
+            # Weight[i] = exp(-decay * distance_from_end)
+            # Last observation gets weight 1.0, first gets exp(-decay * (T-1))
+            distances = np.arange(T_aligned)[::-1]  # T-1, T-2, ..., 0
+            sample_weight = np.exp(-self.phi_decay * distances)
+            sample_weight /= sample_weight.mean()  # normalize to mean 1
+        else:
+            sample_weight = None
+
+        if self.fit_a:
+            # Joint regression per factor: f_{k,t+1} = a_k * f_{k,t} + Phi_k @ z_t
+            # Each factor gets its own lag (1 col) + macro (M cols) = M+1 regressors
+            fr_lag = np.nan_to_num(aligned_fr_lag, nan=0.0)
+            fr_next = np.nan_to_num(aligned_fr_next, nan=0.0)
+            mz = np.nan_to_num(aligned_z_lag, nan=0.0)
+
+            a_per_factor = np.zeros(K)
+            Phi = np.zeros((K, M))
+
+            if self.lasso_alpha > 0:
+                if self.l1_ratio < 1.0:
+                    from sklearn.linear_model import ElasticNet
+                    model = ElasticNet(alpha=self.lasso_alpha, l1_ratio=self.l1_ratio,
+                                       fit_intercept=False, max_iter=5000)
+                else:
+                    from sklearn.linear_model import Lasso
+                    model = Lasso(alpha=self.lasso_alpha, fit_intercept=False, max_iter=5000)
+            else:
+                model = None
+
+            for k in range(K):
+                # X_k = [f_{k,t}, z_t], shape (T-1, 1+M)
+                X_k = np.hstack([fr_lag[:, k:k+1], mz])
+                y_k = fr_next[:, k]
+                row_ok = (np.abs(X_k).sum(axis=1) > 1e-15) & (np.abs(y_k) > 1e-15)
+                if row_ok.sum() < 20:
+                    continue
+                X_k = X_k[row_ok]
+                y_k = y_k[row_ok]
+                sw_k = sample_weight[row_ok] if sample_weight is not None else None
+
+                if model is not None:
+                    model.fit(X_k, y_k, sample_weight=sw_k)
+                    coef = model.coef_
+                else:
+                    if sw_k is not None:
+                        w_sqrt = np.sqrt(sw_k)[:, None]
+                        X_k = X_k * w_sqrt
+                        y_k = y_k * np.sqrt(sw_k)
+                    try:
+                        coef = np.linalg.lstsq(X_k, y_k, rcond=None)[0]
+                    except np.linalg.LinAlgError:
+                        continue
+                a_per_factor[k] = coef[0]
+                Phi[k] = coef[1:]
+
+            self._a_fitted = float(np.clip(np.median(a_per_factor), -0.99, 0.99))
+            self._Phi = Phi
+
+            n_nonzero = np.count_nonzero(self._Phi)
+            win_str = f" win={T_aligned}" if self.phi_window else ""
+            dec_str = f" decay={self.phi_decay}" if self.phi_decay else ""
+            print(f"  Macro Kalman fit: a={self._a_fitted:.3f}, "
+                  f"Phi {n_nonzero}/{self._Phi.size} nonzero, "
+                  f"|Phi|={np.linalg.norm(self._Phi):.4f}{win_str}{dec_str}")
+        else:
+            # Original: just fit Phi with lagged macro
+            self._Phi = _fit_phi_lasso(aligned_fr_next, aligned_z_lag, self.lasso_alpha,
+                                       self.l1_ratio, sample_weight=sample_weight)
+
+            n_nonzero = np.count_nonzero(self._Phi)
+            win_str = f" win={T_aligned}" if self.phi_window else ""
+            dec_str = f" decay={self.phi_decay}" if self.phi_decay else ""
+            print(f"  Macro Kalman fit: Phi {n_nonzero}/{self._Phi.size} nonzero, "
+                  f"|Phi|={np.linalg.norm(self._Phi):.4f}{win_str}{dec_str}")
+
+        self._fitted = True
+
+    def _get_macro_input(self, macro_weekly: pd.DataFrame,
+                         factor_returns_dates: pd.Index,
+                         T: int) -> np.ndarray:
+        """Build the (T, K) macro input array: Phi @ z_t for each timestep."""
+        K = self._Phi.shape[0]
+        macro_input = np.zeros((T, K))
+
+        if not self._fitted or self._Phi is None:
+            return macro_input
+
+        macro_vals = macro_weekly.values
+        z = (macro_vals - self._macro_mu) / self._macro_sigma
+        z = np.nan_to_num(z, nan=0.0)
+
+        # Align macro dates with factor return dates
+        macro_dates = macro_weekly.index
+        for t_idx, date in enumerate(factor_returns_dates[:T]):
+            # Find closest macro date <= this date
+            mask = macro_dates <= date
+            if mask.any():
+                m_idx = macro_dates[mask][-1]
+                z_idx = macro_dates.get_loc(m_idx)
+                macro_input[t_idx] = self._Phi @ z[z_idx]
+
+        return macro_input
+
+    def estimate(self, cov_est, train_weekly, train_daily=None, date=None, step=0, **kwargs):
+        K = cov_est.F.shape[0]
+        F_diag = np.diag(cov_est.F)
+        macro = kwargs.get("macro")
+
+        # Get macro data
+        macro_weekly = self._get_macro_weekly(macro, date) if macro is not None else None
+
+        # Fit/refit Phi
+        should_fit = (
+            step >= self.burn_in
+            and macro_weekly is not None
+            and (not self._fitted
+                 or (self.refit_freq > 0 and step % self.refit_freq == 0))
+        )
+        if should_fit:
+            self._fit_phi(macro_weekly, cov_est.factor_returns, train_weekly)
+
+        # Run Kalman on factor returns
+        if self.frequency == "daily" and train_daily is not None:
+            factor_arr = cov_est.get_daily_factor_returns(train_daily)
+            freq_scale = DAILY_TO_WEEKLY
+            # For daily, use daily dates for macro alignment
+            daily_dates = train_daily.index
+        else:
+            factor_arr = cov_est.factor_returns
+            freq_scale = 1.0
+            daily_dates = None
+
+        T_obs = factor_arr.shape[0]
+
+        # Build macro input for each timestep
+        if self._fitted and macro_weekly is not None:
+            if daily_dates is not None:
+                macro_input = self._get_macro_input(macro_weekly, daily_dates, T_obs)
+            else:
+                macro_input = self._get_macro_input(macro_weekly, train_weekly.index, T_obs)
+            # Scale macro input for daily frequency
+            macro_input = macro_input / freq_scale
+        else:
+            macro_input = np.zeros((T_obs, K))
+
+        Q = np.ascontiguousarray(
+            (self.q_scale / freq_scale) * np.eye(K), dtype=np.float64
+        )
+        R = np.ascontiguousarray(np.diag(F_diag), dtype=np.float64)
+        arr = np.ascontiguousarray(factor_arr, dtype=np.float64)
+        mi = np.ascontiguousarray(macro_input, dtype=np.float64)
+
+        # Use fitted a if available, otherwise use configured a_diag
+        a = self._a_fitted if self._a_fitted is not None else self.a_diag
+
+        if self.robust:
+            mu_filtered = _macro_robust_kalman_core(
+                arr, a, Q, R, mi, self.df
+            )
+        else:
+            mu_filtered = _macro_kalman_core(arr, a, Q, R, mi)
+
+        # Extract last filtered state, scale to weekly
+        if len(mu_filtered) > 0:
+            mu_factor = mu_filtered[-1] * freq_scale
+        else:
+            mu_factor = np.zeros(K)
+
+        # Project to asset space with frozen B
+        mu = cov_est.B @ mu_factor
+
+        meta = {
+            "mu_factor": mu_factor,
+            "macro_kalman_fitted": self._fitted,
+            "a_used": float(a),
+        }
+        if self._fitted and self._Phi is not None:
+            meta["phi_norm"] = float(np.linalg.norm(self._Phi))
+            meta["phi_nonzero"] = int(np.count_nonzero(self._Phi))
+        if self.phi_window is not None:
+            meta["phi_window"] = self.phi_window
+        if self.phi_decay is not None:
+            meta["phi_decay"] = self.phi_decay
+
+        return ReturnEstimate(mu=mu, meta=meta)

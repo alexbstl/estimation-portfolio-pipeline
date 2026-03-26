@@ -151,6 +151,7 @@ from .black_litterman import BLEstimator
 from .risk_only import RiskOnlyEstimator
 from .adaptive_filter import AdaptiveFilterEstimator
 from .l1_adaptive import L1AdaptiveEstimator
+from .macro_kalman import MacroKalmanEstimator
 
 __all__ = [
     "ReturnEstimate",
@@ -167,4 +168,5 @@ __all__ = [
     "RiskOnlyEstimator",
     "AdaptiveFilterEstimator",
     "L1AdaptiveEstimator",
+    "MacroKalmanEstimator",
 ]
