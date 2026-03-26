@@ -308,11 +308,11 @@ class L1AdaptiveEstimator(ReturnEstimator):
         # Get macro data
         macro_weekly = self._get_macro_weekly(macro, date) if macro is not None else None
 
-        # Fit/refit reference model every step after burn-in.
-        # A_m and Phi are cheap (diagonal OLS + one lstsq) and should
-        # track PCA refits (factor_returns change every window) and
-        # incorporate new macro data as series become available.
-        if step >= self.burn_in and macro_weekly is not None:
+        # Fit/refit reference model periodically after burn-in.
+        # Refits every burn_in steps (~1 year) to track PCA rotation
+        # changes and incorporate new macro series as they become available.
+        if (step >= self.burn_in and macro_weekly is not None
+                and (not self._fitted or step % self.burn_in == 0)):
             self._fit_reference_model(
                 macro_weekly, cov_est.factor_returns, train_weekly
             )
