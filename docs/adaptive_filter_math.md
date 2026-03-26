@@ -2,13 +2,36 @@
 
 ## Setup
 
-We work in **asset space** (dimension N) for the prediction error, then project to **factor space** (dimension K) for compact state representation. At each rebalance step t, the pipeline produces:
+We work in **asset space** (dimension $N$) for the prediction error, then project to **factor space** (dimension $K$) for compact state representation. At each rebalance step $t$, the pipeline produces:
 
-- `f_t ∈ ℝ^K` — realized factor returns (observed from data)
-- `B_t ∈ ℝ^{N×K}` — factor loadings (from covariance estimator)
-- `F_t ∈ ℝ^{K×K}` — factor covariance (from covariance estimator)
-- `D_t ∈ ℝ^N` — idiosyncratic variances (from GJR-GARCH via covariance estimator)
-- `μ_base,t ∈ ℝ^N` — asset return forecast (from inner estimator, e.g. robust dual Kalman)
+- $B_t \in \mathbb{R}^{N \times K}$ — factor loadings (from PCA via covariance estimator)
+- $F_t \in \mathbb{R}^{K \times K}$ — factor covariance (from PCA)
+- $D_t \in \mathbb{R}^N$ — idiosyncratic variances (from GJR-GARCH)
+- $\mu_{\text{base},t} \in \mathbb{R}^N$ — asset return forecast (from inner estimator, e.g. robust dual Kalman)
+- $r_t \in \mathbb{R}^N$ — realized weekly asset returns (observed from data)
+
+## Variable Glossary
+
+| Symbol | Dimension | Source | Description |
+| --- | --- | --- | --- |
+| $N$ | scalar | data | Number of assets in universe |
+| $K$ | scalar | PCA | Number of PCA factors |
+| $r_t$ | $N$ | data | Realized weekly asset returns |
+| $B_t$ | $N \times K$ | PCA | Factor loadings from covariance estimator |
+| $F_t$ | $K \times K$ | PCA | Factor covariance matrix |
+| $D_t$ | $N$ | GJR-GARCH | Idiosyncratic variances (diagonal of $D$) |
+| $\mu_{\text{base},t}$ | $N$ | inner estimator | Base asset return forecast |
+| $e_{\text{asset},t}$ | $N$ | computed | Cross-sectional prediction error in asset space |
+| $e_t$ | $K$ | computed | Factor-space projection of error (via least-squares) |
+| $\hat{\sigma}_t$ | $K$ | state | Adaptive disturbance estimate (clipped to $\pm\sigma_{\max}$) |
+| $c_t$ | $K$ | state | Low-pass filtered correction (applied to returns) |
+| $\Sigma_{e,t}$ | $K \times K$ | state | EMA of factor-space error outer product (drives cov correction) |
+| $\bar{E}_t$ | scalar | state | EMA of $\|e_t\|^2$ (baseline for adaptive RA) |
+| $\Gamma$ | scalar | param | Adaptation gain (step size) |
+| $\alpha$ | scalar | param | Low-pass filter bandwidth |
+| $\alpha_{\text{cov}}$ | scalar | param | EMA decay for $\Sigma_{e,t}$ and $\bar{E}_t$ (defaults to $\alpha$) |
+| $\sigma_{\max}$ | scalar | param | Projection bound on $\hat{\sigma}_t$ |
+| $\lambda$ | scalar | param | Covariance correction scale |
 
 ---
 
@@ -48,6 +71,16 @@ All subsequent state updates use $e_t \in \mathbb{R}^K$.
 
 ---
 
+## Optimizer Objective
+
+The controller adjusts three inputs to the mean-variance optimizer:
+
+$$\max_w \; \mu_t^\top w - \frac{\text{RA}_t}{2} w^\top \Sigma_t w \quad \text{s.t.} \quad \mathbf{1}^\top w = 1, \; \text{+ additional constraints}$$
+
+where $\Sigma_t = B_t F_t^{\text{corrected}} B_t^\top + \text{diag}(D_t^{\text{corrected}})$. Channel 1 adjusts $\mu_t$, Channel 2 adjusts $\Sigma_t$ (via $F_t$ and $D_t$), and Channel 3 adjusts $\text{RA}_t$.
+
+---
+
 ## Channel 1: Return Correction
 
 **Adaptation law** (estimate of persistent cross-sectional model mismatch):
@@ -57,7 +90,7 @@ $$\hat{\sigma}_t = \text{clip}\Big(\hat{\sigma}_{t-1} - \Gamma \cdot e_t,\ -\sig
 - $\Gamma$ (`adaptation_gain`) controls step size
 - $\sigma_{\max}$ (`sigma_max`, default 0.15) is the projection bound — should be ~3-4x typical weekly factor return std (~0.02-0.04) to allow meaningful corrections without runaway drift
 
-**Low-pass filter** (the defining feature of L1 adaptive control):
+**Low-pass filter** (bandwidth-limited control, inspired by L1 adaptive control):
 
 $$c_t = \alpha \cdot c_{t-1} + (1 - \alpha) \cdot \hat{\sigma}_t$$
 
@@ -78,6 +111,8 @@ The correction lives in factor space ($c_t \in \mathbb{R}^K$) and is projected t
 The cross-sectional prediction errors inform the **uncertainty** of the return estimate. We maintain an EMA of the error outer product in factor space:
 
 $$\Sigma_{e,t} = \alpha_{\text{cov}} \cdot \Sigma_{e,t-1} + (1 - \alpha_{\text{cov}}) \cdot e_t e_t^\top$$
+
+where $\alpha_{\text{cov}}$ defaults to $\alpha$ (the main filter bandwidth) but can be set independently via `cov_error_alpha`. Also used in Channel 3.
 
 This is a running estimate of the covariance of the model's cross-sectional ranking errors — which factor directions the model is systematically misjudging.
 
@@ -119,7 +154,7 @@ The effective risk aversion used by the optimizer is:
 
 $$\text{RA}_t = \text{RA}_{\text{base}} \times m_t^{\text{VIX}} \times m_t^{\text{RA}}$$
 
-where $m_t^{\text{VIX}}$ is the optional VIX-based dynamic RA multiplier (identity if disabled). The L1 multiplier composes multiplicatively — when both are active, the optimizer becomes doubly conservative during stressed markets with poor model fit.
+where $m_t^{\text{VIX}}$ is the optional VIX-based dynamic RA multiplier (identity if disabled). The adaptive filter multiplier composes multiplicatively — when both are active, the optimizer becomes doubly conservative during stressed markets with poor model fit.
 
 ---
 
