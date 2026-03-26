@@ -84,6 +84,16 @@ $$e_t = \Phi \, e_{\text{macro},t} \in \mathbb{R}^K$$
 
 ---
 
+## Optimizer Objective
+
+The controller adjusts three inputs to the mean-variance optimizer:
+
+$$\max_w \; \mu_t^\top w - \frac{\text{RA}_t}{2} w^\top \Sigma_t w \quad \text{s.t.} \quad \mathbf{1}^\top w = 1, \; \text{+ additional constraints}$$
+
+where $\Sigma_t = B_t F_t^{\text{corrected}} B_t^\top + \text{diag}(D_t^{\text{corrected}})$. Channel 1 adjusts $\mu_t$, Channel 2 adjusts $\Sigma_t$ (via $F_t$ and $D_t$), and Channel 3 adjusts $\text{RA}_t$.
+
+---
+
 ## Channel 1: Return Correction
 
 **Adaptation law** (in factor space):
@@ -122,11 +132,19 @@ When macro surprises are large, the optimizer sees a larger covariance and takes
 
 ## Channel 3: Adaptive Risk Aversion
 
+We track the baseline level of macro-driven error via an EMA of the squared norm:
+
 $$\bar{E}_t = \alpha_{\text{cov}} \bar{E}_{t-1} + (1 - \alpha_{\text{cov}}) \|e_t\|^2$$
+
+The RA multiplier compares the current error to this baseline:
 
 $$m_t^{\text{RA}} = \text{clip}\left(\left(\frac{\|e_t\|^2}{\bar{E}_t}\right)^{\gamma_{\text{RA}}}, m_{\text{floor}}, m_{\text{cap}}\right)$$
 
-Spikes RA when macro surprises exceed historical baseline.
+The effective risk aversion is:
+
+$$\text{RA}_t = \text{RA}_{\text{base}} \times m_t^{\text{VIX}} \times m_t^{\text{RA}}$$
+
+where $m_t^{\text{VIX}}$ is the optional VIX-based dynamic RA (identity if disabled). When macro surprises spike above the historical baseline, $m_t^{\text{RA}} > 1$ and the optimizer takes smaller positions.
 
 ---
 
