@@ -12,6 +12,7 @@ Usage:
 import argparse
 import time
 from pathlib import Path
+from tqdm import tqdm
 
 import pandas as pd
 
@@ -241,12 +242,12 @@ def run_experiment(spec_path: Path, force_redownload=False, force_backtest=False
 
     t_total_start = time.perf_counter()
 
-    for name in strategy_names:
+    for name in tqdm(strategy_names, desc="Strategies", unit="strat"):
         cov_spec, ret_spec, bt_spec = resolve_strategy(spec, name)
 
-        print(f"\n{'='*60}")
-        print(f"Running: {name}  (ret={ret_spec.method}, window={bt_spec.window_weeks}w)")
-        print("=" * 60)
+        tqdm.write(f"\n{'='*60}")
+        tqdm.write(f"Running: {name}  (ret={ret_spec.method}, window={bt_spec.window_weeks}w)")
+        tqdm.write("=" * 60)
 
         t_start = time.perf_counter()
 
