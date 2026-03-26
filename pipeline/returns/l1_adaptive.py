@@ -78,13 +78,24 @@ def _fit_ar1_diag(z: np.ndarray) -> np.ndarray:
     return a
 
 
-def _fit_phi(factor_returns: np.ndarray, macro_innovations: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def _fit_phi(factor_returns: np.ndarray, macro_innovations: np.ndarray,
+             n_l1_factors: int = None, lasso_alpha: float = 0.0,
+             ridge_alpha: float = 0.0,
+             ) -> tuple[np.ndarray, np.ndarray]:
     """Regress factor returns on macro innovations to get mapping Phi.
 
     Parameters
     ----------
     factor_returns : (T, K) weekly factor returns
     macro_innovations : (T, M) macro innovations (aligned to same dates)
+    n_l1_factors : int or None
+        Only fit Phi for the top n_l1_factors PCA factors (by variance).
+        None = all K factors.
+    lasso_alpha : float
+        L1 penalty for Lasso regression. 0 = OLS (no penalty).
+    ridge_alpha : float
+        L2 penalty for Ridge regression. 0 = OLS (no penalty).
+        If both lasso_alpha and ridge_alpha are set, lasso takes precedence.
 
     Returns
     -------
@@ -93,6 +104,7 @@ def _fit_phi(factor_returns: np.ndarray, macro_innovations: np.ndarray) -> tuple
     """
     K = factor_returns.shape[1]
     M = macro_innovations.shape[1]
+    K_fit = min(n_l1_factors, K) if n_l1_factors is not None else K
 
     # Identify macro columns that are mostly NaN (e.g., series that start late)
     col_valid = np.isnan(macro_innovations).mean(axis=0) < 0.5  # (M,)
@@ -103,7 +115,7 @@ def _fit_phi(factor_returns: np.ndarray, macro_innovations: np.ndarray) -> tuple
     mi_clean = macro_innovations[:, col_valid]
     # Replace remaining NaN with 0 (rare gaps in otherwise-valid columns)
     mi_clean = np.nan_to_num(mi_clean, nan=0.0)
-    fr_clean = np.nan_to_num(factor_returns, nan=0.0)
+    fr_clean = np.nan_to_num(factor_returns[:, :K_fit], nan=0.0)
 
     # Drop rows where factor returns are all zero (missing data)
     row_mask = ~(np.abs(fr_clean).sum(axis=1) < 1e-15)
@@ -112,16 +124,45 @@ def _fit_phi(factor_returns: np.ndarray, macro_innovations: np.ndarray) -> tuple
 
     fr = fr_clean[row_mask]
     mi = mi_clean[row_mask]
+    M_valid = mi.shape[1]
 
-    # OLS: fr = mi @ Phi_sub'  → Phi_sub = lstsq(mi, fr).T  shape (K, M_valid)
-    try:
-        Phi_sub = np.linalg.lstsq(mi, fr, rcond=None)[0].T  # (K, M_valid)
-    except np.linalg.LinAlgError:
-        return np.zeros((K, M)), col_valid
+    if lasso_alpha > 0:
+        # Adaptive Lasso: OLS first stage for weights, then weighted Lasso.
+        # Weights = 1/|beta_OLS|, so large OLS coefficients get less penalty
+        # and small ones get shrunk harder toward zero (oracle property).
+        from sklearn.linear_model import Lasso
+        # First stage: OLS per factor
+        try:
+            beta_ols = np.linalg.lstsq(mi, fr, rcond=None)[0].T  # (K_fit, M_valid)
+        except np.linalg.LinAlgError:
+            return np.zeros((K, M)), col_valid
+        Phi_sub = np.zeros((K_fit, M_valid))
+        for k in range(K_fit):
+            # Adaptive weights: 1/|beta_ols| (clipped to avoid inf)
+            w_adapt = 1.0 / np.maximum(np.abs(beta_ols[k]), 1e-8)
+            # Scale features by 1/w so sklearn's uniform penalty becomes adaptive
+            mi_scaled = mi / w_adapt
+            model = Lasso(alpha=lasso_alpha, fit_intercept=False, max_iter=5000)
+            model.fit(mi_scaled, fr[:, k])
+            # Undo scaling: true coef = fitted coef / w_adapt
+            Phi_sub[k] = model.coef_ / w_adapt
+    elif ridge_alpha > 0:
+        # Ridge: closed-form (X'X + aI)^{-1} X'Y
+        XtX = mi.T @ mi
+        XtY = mi.T @ fr
+        Phi_sub = np.linalg.solve(
+            XtX + ridge_alpha * np.eye(M_valid), XtY
+        ).T  # (K_fit, M_valid)
+    else:
+        # OLS: fr = mi @ Phi_sub'  → Phi_sub = lstsq(mi, fr).T
+        try:
+            Phi_sub = np.linalg.lstsq(mi, fr, rcond=None)[0].T  # (K_fit, M_valid)
+        except np.linalg.LinAlgError:
+            return np.zeros((K, M)), col_valid
 
-    # Expand back to full M columns (zeros for invalid columns)
+    # Expand back to full K factors and M columns (zeros for unused)
     Phi = np.zeros((K, M))
-    Phi[:, col_valid] = Phi_sub
+    Phi[:K_fit, col_valid] = Phi_sub
     return Phi, col_valid
 
 
@@ -154,6 +195,16 @@ class L1AdaptiveEstimator(ReturnEstimator):
     macro_resample : str
         Resample macro to this frequency before computing innovations.
         Default "W-FRI" (weekly, aligned to return dates).
+    n_l1_factors : int or None
+        Only correct the top n PCA factors (by variance explained).
+        None = all K factors. Reduces overfitting when macro dimension
+        is small relative to K.
+    lasso_alpha : float
+        L1 penalty for Phi regression. 0 = OLS. Positive values
+        zero out weak macro→factor links via Lasso.
+    ridge_alpha : float
+        L2 penalty for Phi regression. 0 = OLS. Shrinks all
+        coefficients toward zero without zeroing any out.
     cov_correction : bool
         Enable covariance correction channel.
     cov_correction_scale : float
@@ -178,6 +229,9 @@ class L1AdaptiveEstimator(ReturnEstimator):
         burn_in: int = 26,
         macro_cols: list = None,
         macro_resample: str = "W-FRI",
+        n_l1_factors: int = None,
+        lasso_alpha: float = 0.0,
+        ridge_alpha: float = 0.0,
         cov_correction: bool = True,
         cov_correction_scale: float = 1.0,
         cov_error_alpha: float = None,
@@ -194,6 +248,9 @@ class L1AdaptiveEstimator(ReturnEstimator):
         self.burn_in = burn_in
         self.macro_cols = macro_cols
         self.macro_resample = macro_resample
+        self.n_l1_factors = n_l1_factors
+        self.lasso_alpha = lasso_alpha
+        self.ridge_alpha = ridge_alpha
         self.cov_correction = cov_correction
         self.cov_correction_scale = cov_correction_scale
         self.cov_error_alpha = cov_error_alpha if cov_error_alpha is not None else alpha
@@ -291,7 +348,17 @@ class L1AdaptiveEstimator(ReturnEstimator):
         aligned_factor_ret = factor_returns[train_idx]
 
         # Fit Phi: factor_returns ~ Phi @ macro_innovations
-        self._Phi, _ = _fit_phi(aligned_factor_ret, aligned_innovations)
+        self._Phi, valid_cols = _fit_phi(
+            aligned_factor_ret, aligned_innovations,
+            n_l1_factors=self.n_l1_factors, lasso_alpha=self.lasso_alpha,
+            ridge_alpha=self.ridge_alpha,
+        )
+
+        active = [macro_weekly.columns[i] for i in range(M) if valid_cols[i]]
+        n_nonzero = np.count_nonzero(self._Phi)
+        n_total = self._Phi.size
+        print(f"  L1 refit: {len(active)}/{M} macro cols, "
+              f"Phi {n_nonzero}/{n_total} nonzero, |Phi|={np.linalg.norm(self._Phi):.4f}")
 
         # Store last standardized state for next step's prediction
         self._prev_z = z[-1].copy()

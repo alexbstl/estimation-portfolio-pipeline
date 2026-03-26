@@ -261,6 +261,7 @@ def run_experiment(spec_path: Path, force_redownload=False, force_backtest=False
             suppress_dpp_warning=SUPPRESS_DPP_WARNING,
             garch_cache=garch_cache,
             ret_estimator=ret_estimator,
+            label=name,
         )
 
         t_elapsed = time.perf_counter() - t_start

@@ -20,7 +20,7 @@ from .portfolio import (factor_model_cov, get_equilibrium_weights, get_benchmark
 
 def run_walk_forward(cfg: PipelineConfig, data: dict, output_dir: Path,
                      suppress_dpp_warning: bool = False, garch_cache: dict = None,
-                     ret_estimator=None):
+                     ret_estimator=None, label: str = None):
     """
     Run walk-forward OOS backtest.
 
@@ -272,7 +272,7 @@ def run_walk_forward(cfg: PipelineConfig, data: dict, output_dir: Path,
         r = returns_df.loc[all_weekly]
         return (w.shift(1) * r).sum(axis=1).dropna()
 
-    strategy_col = f"{pc.mu_source}_{bc.strategy.title()}_OOS"
+    strategy_col = f"{label}_OOS" if label else f"{pc.mu_source}_{bc.strategy.title()}_OOS"
     ret_raw = _backtest_returns(oos_weights, weekly_ret)
     ew_bench = weekly_ret.loc[ret_raw.index].mean(axis=1)
 

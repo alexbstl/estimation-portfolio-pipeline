@@ -14,7 +14,7 @@ This controller uses **observable macro state** from FRED as the plant, with a d
 | $x_t$ | $M$ | FRED | Raw macro state vector |
 | $z_t$ | $M$ | standardized | Standardized macro state (zero mean, unit variance) |
 | $A_m$ | $M \times M$ | fit (diag) | Reference model: diagonal AR(1) coefficients on macro state |
-| $\Phi$ | $K \times M$ | fit (OLS) | Mapping from macro innovations to factor return space |
+| $\Phi$ | $K \times M$ | fit (regularized) | Mapping from macro innovations to factor return space |
 | $e_{\text{macro},t}$ | $M$ | computed | Macro innovation (state predictor error): $z_t - A_m z_{t-1}$ |
 | $e_t$ | $K$ | computed | Factor-space error signal: $\Phi \, e_{\text{macro},t}$ |
 | $B_t$ | $N \times K$ | PCA | Factor loadings from covariance estimator |
@@ -74,9 +74,32 @@ This is the part of the macro state that the reference model didn't predict — 
 
 We need to connect macro innovations to factor return corrections. During burn-in, we estimate $\Phi \in \mathbb{R}^{K \times M}$ by regressing factor returns on macro innovations:
 
-$$\Phi = \arg\min \sum_t \| f_t - \Phi e_{\text{macro},t} \|^2$$
+$$f_t \approx \Phi^\top e_{\text{macro},t}$$
 
-where $f_t$ are weekly factor returns from the covariance estimator.
+where $f_t$ are weekly factor returns from the covariance estimator. Each row $\Phi_k$ is fit independently (one regression per factor).
+
+### Regularization of $\Phi$
+
+With $M = 6$ macro series and $K = 10$ PCA factors, the system is underdetermined in the factor direction — most macro→factor links are noise. Regularization controls which entries of $\Phi$ survive.
+
+The implementation supports three options, selected via `lasso_alpha` and `ridge_alpha`:
+
+**Adaptive Lasso** (`lasso_alpha > 0`, default). Two-stage procedure (Zou 2006):
+
+1. Fit OLS to get initial estimates $\hat{\beta}^{\text{OLS}}_k$ for each factor $k$
+2. Solve the weighted Lasso with adaptive weights $w_j = 1 / |\hat{\beta}^{\text{OLS}}_{k,j}|$:
+
+$$\Phi_k = \arg\min \| f_{k} - E_{\text{macro}} \beta \|^2 + \lambda \sum_{j=1}^{M} w_j |\beta_j|$$
+
+Large OLS coefficients receive less penalty; small ones are shrunk aggressively to zero. This has the oracle property: asymptotically, it selects the correct support and estimates the nonzero coefficients as efficiently as if the true support were known in advance.
+
+**Ridge** (`ridge_alpha > 0`). Standard L2 penalty — shrinks all coefficients toward zero without producing exact zeros:
+
+$$\Phi_k = \arg\min \| f_{k} - E_{\text{macro}} \beta \|^2 + \alpha_{\text{ridge}} \| \beta \|^2$$
+
+**OLS** (both penalties = 0). Unregularized least squares. Tends to overfit when $M$ is close to the number of observations.
+
+An optional `n_l1_factors` parameter restricts $\Phi$ to only the top PCA factors (by variance explained), zeroing out corrections to minor factors regardless of the regression method.
 
 The factor-space error signal is:
 
@@ -171,7 +194,10 @@ Formal robustness guarantees still require characterizing the plant (factor retu
 | `sigma_max` | $\sigma_{\max}$ | 0.15 | Projection bound on $\hat{\sigma}_t$. |
 | `burn_in` | — | 26 | Steps for fitting $A_m$ and $\Phi$. |
 | `macro_cols` | — | all daily | Which FRED series to use as state. |
-| `cov_correction_scale` | $\lambda$ | 1.0 | Covariance inflation scaling. |
+| `lasso_alpha` | $\lambda$ | 0.01 | Adaptive Lasso penalty for $\Phi$. 0 = OLS. |
+| `ridge_alpha` | $\alpha_{\text{ridge}}$ | 0.0 | Ridge penalty for $\Phi$. 0 = OLS. Lasso takes precedence. |
+| `n_l1_factors` | — | None (all $K$) | Restrict $\Phi$ to top $n$ PCA factors. |
+| `cov_correction_scale` | $\lambda_{\text{cov}}$ | 1.0 | Covariance inflation scaling. |
 | `adaptive_ra` | — | True | Enable adaptive RA channel. |
 | `ra_sensitivity` | $\gamma_{\text{RA}}$ | 0.5 | Exponent for RA scaling. |
 

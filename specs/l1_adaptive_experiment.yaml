@@ -1,5 +1,5 @@
 experiment:
-  name: l1_adaptive_macro_comparison
+  name: l1_adaptive_adaptive_lasso
   output_subdir: l1_adaptive_macro
 
   data:
@@ -28,6 +28,9 @@ experiment:
         adaptation_gain: 0.1
         sigma_max: 0.15
         burn_in: 26
+        cov_correction: true
+        cov_correction_scale: 1.0
+        adaptive_ra: true
 
     backtest:
       strategy: meanvar
@@ -38,19 +41,6 @@ experiment:
         max_position: 0.03
 
   strategies:
-    "L1 macro a95":
-      {}
-
-    "L1 macro a98":
-      returns:
-        params:
-          alpha: 0.98
-
-    "L1 macro a95 no-ra":
-      returns:
-        params:
-          adaptive_ra: false
-
     "No L1 (baseline)":
       returns:
         method: robust_dual_kalman
@@ -61,3 +51,23 @@ experiment:
           q_C: 1.0e-8
           r_scale: 1.0
           df: 3.0
+
+    "adaptive lasso 0.005":
+      returns:
+        params:
+          lasso_alpha: 0.005
+
+    "adaptive lasso 0.01":
+      returns:
+        params:
+          lasso_alpha: 0.01
+
+    "adaptive lasso 0.02":
+      returns:
+        params:
+          lasso_alpha: 0.02
+
+    "adaptive lasso 0.05":
+      returns:
+        params:
+          lasso_alpha: 0.05
