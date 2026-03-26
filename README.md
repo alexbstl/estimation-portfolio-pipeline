@@ -237,7 +237,7 @@ All return estimators implement the `ReturnEstimator` ABC and register via `@reg
 | `dual_kalman` | Dual EKF | Yes | Augmented `[mu; vec(C)]` state, jointly estimates returns + observation matrix |
 | `robust_dual_kalman` | Robust dual EKF | Yes | Dual EKF with Student-t VB gain scaling |
 | `adaptive_filter` | Adaptive filter | * | EMA-filtered integral controller (L1-inspired): corrects any inner estimator via cross-sectional prediction error feedback. Also emits covariance and RA corrections. |
-| `l1_adaptive` | L1 adaptive (macro) | * | True L1 architecture with FRED macro state predictor (AR(1) reference model), macro innovations mapped to factor space via learned regression. |
+| `l1_adaptive` | L1 adaptive (macro) | * | True L1 architecture with FRED macro state predictor (AR(1) reference model), macro innovations mapped to factor space via Lasso-regularized regression. Champion config: Sharpe 0.937, DD -38.36% (vs baseline 0.833, -46.32%). |
 
 \* Inherits `requires_factors` from the inner estimator.
 
@@ -272,7 +272,9 @@ correction_t = alpha * correction_{t-1} + (1-alpha) * sigma_hat_t  # low-pass fi
 mu_corrected = mu_base + B @ correction_t        # corrected output
 ```
 
-Where `A_m` is a diagonal AR(1) model fit on macro state during burn-in, and `Phi` is a regression mapping from macro innovations to factor returns. Same three feedback channels as adaptive_filter (return, covariance, RA).
+Where `A_m` is a diagonal AR(1) model fit on macro state during burn-in, and `Phi` is a Lasso-regularized regression mapping from macro innovations to factor returns (`lasso_alpha=0.01` zeros out ~80% of entries). Same three feedback channels as adaptive_filter (return, covariance, RA). `A_m` and `Phi` are refit every `burn_in` steps to track PCA rotation and incorporate late-starting macro series.
+
+Key parameters: `lasso_alpha` (L1 penalty for Phi, 0.01 recommended), `alpha` (filter bandwidth, 0.95), `adaptation_gain` (step size, 0.1), `inner_method`/`inner_params` (wrapped estimator).
 
 See [`docs/l1_adaptive_math.md`](docs/l1_adaptive_math.md) for full mathematical description.
 

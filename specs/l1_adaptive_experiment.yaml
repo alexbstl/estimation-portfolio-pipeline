@@ -1,5 +1,5 @@
 experiment:
-  name: l1_adaptive_adaptive_lasso
+  name: l1_adaptive_ra_sweep
   output_subdir: l1_adaptive_macro
 
   data:
@@ -28,6 +28,8 @@ experiment:
         adaptation_gain: 0.1
         sigma_max: 0.15
         burn_in: 26
+        lasso_alpha: 0.01
+        adaptive_lasso: false
         cov_correction: true
         cov_correction_scale: 1.0
         adaptive_ra: true
@@ -36,7 +38,7 @@ experiment:
       strategy: meanvar
       window_weeks: 104
       rebalance_freq: 2
-      risk_aversion: 18.0
+      risk_aversion: 15.0
       constraints:
         max_position: 0.03
 
@@ -52,22 +54,5 @@ experiment:
           r_scale: 1.0
           df: 3.0
 
-    "adaptive lasso 0.005":
-      returns:
-        params:
-          lasso_alpha: 0.005
-
-    "adaptive lasso 0.01":
-      returns:
-        params:
-          lasso_alpha: 0.01
-
-    "adaptive lasso 0.02":
-      returns:
-        params:
-          lasso_alpha: 0.02
-
-    "adaptive lasso 0.05":
-      returns:
-        params:
-          lasso_alpha: 0.05
+    "plain lasso 0.01":
+      {}

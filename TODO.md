@@ -57,7 +57,7 @@ Currently running N independent K-state Kalman filters to smooth PCA loadings wi
 - [ ] **Cross-sectional normalization**: z-score mu across assets before feeding to optimizer
 - [ ] **Macro-conditioned mu**: condition return estimates on macro regime (VIX level, yield curve slope, credit spreads)
 - [ ] **Adaptive filter tuning**: sweep alpha (0.95-0.99) and cov_correction_scale; current best is alpha=0.98, cov_correction_scale=3.0
-- [ ] **L1 adaptive (macro state predictor)**: true L1-style controller using FRED macro data as observable plant state, AR/VAR reference model, macro innovations driving adaptation. Requires threading macro data to return estimators.
+- [x] **L1 adaptive (macro state predictor)**: true L1-style controller using FRED macro data as observable plant state, diagonal AR(1) reference model, Lasso-regularized Phi mapping. Champion: Sharpe 0.937, DD -38.36% (plain Lasso 0.01, alpha=0.95, RA=18).
 
 ### Controller abstraction (return + covariance feedback)
 

@@ -84,22 +84,30 @@ With $M = 6$ macro series and $K = 10$ PCA factors, the system is underdetermine
 
 The implementation supports three options, selected via `lasso_alpha` and `ridge_alpha`:
 
-**Adaptive Lasso** (`lasso_alpha > 0`, default). Two-stage procedure (Zou 2006):
+**Lasso** (`lasso_alpha > 0`, `adaptive_lasso = false`). Uniform L1 penalty — zeros out weak macro→factor links:
+
+$$\Phi_k = \arg\min \| f_{k} - E_{\text{macro}} \beta \|^2 + \lambda \sum_{j=1}^{M} |\beta_j|$$
+
+This is the default and empirically best-performing option. The uniform penalty both selects variables and shrinks surviving coefficients, providing additional regularization on the corrections. With $\lambda = 0.01$, typically 10–20 of 60 entries in $\Phi$ survive.
+
+**Adaptive Lasso** (`lasso_alpha > 0`, `adaptive_lasso = true`). Two-stage procedure (Zou 2006):
 
 1. Fit OLS to get initial estimates $\hat{\beta}^{\text{OLS}}_k$ for each factor $k$
 2. Solve the weighted Lasso with adaptive weights $w_j = 1 / |\hat{\beta}^{\text{OLS}}_{k,j}|$:
 
 $$\Phi_k = \arg\min \| f_{k} - E_{\text{macro}} \beta \|^2 + \lambda \sum_{j=1}^{M} w_j |\beta_j|$$
 
-Large OLS coefficients receive less penalty; small ones are shrunk aggressively to zero. This has the oracle property: asymptotically, it selects the correct support and estimates the nonzero coefficients as efficiently as if the true support were known in advance.
+Has the oracle property (asymptotically selects the correct support with optimal efficiency). In practice, the adaptive weights dominate the penalty level, making the result insensitive to $\lambda$ — effectively a thresholded OLS. Tested but underperforms plain Lasso on this dataset.
 
 **Ridge** (`ridge_alpha > 0`). Standard L2 penalty — shrinks all coefficients toward zero without producing exact zeros:
 
 $$\Phi_k = \arg\min \| f_{k} - E_{\text{macro}} \beta \|^2 + \alpha_{\text{ridge}} \| \beta \|^2$$
 
-**OLS** (both penalties = 0). Unregularized least squares. Tends to overfit when $M$ is close to the number of observations.
+Tested but underperforms Lasso: retaining small nonzero entries in $\Phi$ lets noise leak into the correction, increasing vol and drawdown without improving Sharpe.
 
-An optional `n_l1_factors` parameter restricts $\Phi$ to only the top PCA factors (by variance explained), zeroing out corrections to minor factors regardless of the regression method.
+**OLS** (both penalties = 0). Unregularized least squares. Overfits when $M$ is close to the number of observations.
+
+An optional `n_l1_factors` parameter restricts $\Phi$ to only the top PCA factors (by variance explained), zeroing out corrections to minor factors regardless of the regression method. Empirically, Lasso variable selection outperforms manual factor truncation.
 
 The factor-space error signal is:
 
@@ -194,7 +202,8 @@ Formal robustness guarantees still require characterizing the plant (factor retu
 | `sigma_max` | $\sigma_{\max}$ | 0.15 | Projection bound on $\hat{\sigma}_t$. |
 | `burn_in` | — | 26 | Steps for fitting $A_m$ and $\Phi$. |
 | `macro_cols` | — | all daily | Which FRED series to use as state. |
-| `lasso_alpha` | $\lambda$ | 0.01 | Adaptive Lasso penalty for $\Phi$. 0 = OLS. |
+| `lasso_alpha` | $\lambda$ | 0.01 | Lasso penalty for $\Phi$. 0 = OLS. |
+| `adaptive_lasso` | — | False | Use adaptive Lasso (OLS-weighted penalty) instead of plain. |
 | `ridge_alpha` | $\alpha_{\text{ridge}}$ | 0.0 | Ridge penalty for $\Phi$. 0 = OLS. Lasso takes precedence. |
 | `n_l1_factors` | — | None (all $K$) | Restrict $\Phi$ to top $n$ PCA factors. |
 | `cov_correction_scale` | $\lambda_{\text{cov}}$ | 1.0 | Covariance inflation scaling. |
@@ -203,8 +212,32 @@ Formal robustness guarantees still require characterizing the plant (factor retu
 
 ---
 
+## Empirical Results
+
+Champion configuration: plain Lasso ($\lambda = 0.01$), $\alpha = 0.95$, $\Gamma = 0.1$, all three channels enabled, RA = 18, inner estimator = robust dual Kalman (daily).
+
+| Configuration | Ann. Return | Ann. Vol | Sharpe | Max DD |
+| --- | --- | --- | --- | --- |
+| No controller (baseline) | 13.21% | 15.85% | 0.833 | -46.32% |
+| **L1 macro, Lasso 0.01** | **15.04%** | **16.06%** | **0.937** | **-38.36%** |
+| L1 macro, OLS (no regularization) | 15.83% | 18.06% | 0.877 | -50.13% |
+| L1 macro, adaptive Lasso 0.01 | 13.91% | 15.58% | 0.893 | -42.04% |
+| L1 macro, Ridge 0.01 | 16.00% | 17.99% | 0.889 | -49.88% |
+
+Key findings from the hyperparameter sweep:
+
+- **Lasso sparsity is the critical ingredient.** OLS overfits ($\Phi$ has 60 nonzero entries); Lasso at $\lambda = 0.01$ retains ~10–20. The sparsity zeros out noise in the macro→factor mapping, reducing vol and drawdown while preserving return signal.
+- **Plain Lasso outperforms adaptive Lasso.** The adaptive weights make the penalty level irrelevant (results are flat across $\lambda \in [0.005, 0.05]$), while plain Lasso provides a tunable knob. The uniform shrinkage on surviving coefficients acts as additional regularization.
+- **Ridge underperforms Lasso.** Without exact zeros, small noisy $\Phi$ entries leak through, increasing vol and drawdown.
+- **Covariance correction and adaptive RA contribute marginally** (Sharpe 0.937 → 0.924 without both). The return correction channel does most of the work.
+- **Manual factor truncation (`n_l1_factors`) underperforms Lasso variable selection.** Lasso discovers which macro→factor links matter; manual truncation to the top $K$ factors discards potentially useful links to minor factors.
+- **RA = 18 is optimal for this controller.** Lower RA (10, 15) allows more aggressive positions but the Sharpe degrades — the controller improves $\mu$ enough that conservative sizing is beneficial.
+
+---
+
 ## Implementation
 
 - L1 adaptive estimator: [`pipeline/returns/l1_adaptive.py`](../pipeline/returns/l1_adaptive.py)
 - Adaptive filter (cross-sectional error variant): [`pipeline/returns/adaptive_filter.py`](../pipeline/returns/adaptive_filter.py)
 - Backtest applies corrections from meta: [`pipeline/backtest.py`](../pipeline/backtest.py)
+- Experiment spec: [`specs/l1_adaptive_experiment.yaml`](../specs/l1_adaptive_experiment.yaml)

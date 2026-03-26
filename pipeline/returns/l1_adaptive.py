@@ -80,7 +80,7 @@ def _fit_ar1_diag(z: np.ndarray) -> np.ndarray:
 
 def _fit_phi(factor_returns: np.ndarray, macro_innovations: np.ndarray,
              n_l1_factors: int = None, lasso_alpha: float = 0.0,
-             ridge_alpha: float = 0.0,
+             ridge_alpha: float = 0.0, adaptive_lasso: bool = True,
              ) -> tuple[np.ndarray, np.ndarray]:
     """Regress factor returns on macro innovations to get mapping Phi.
 
@@ -127,25 +127,28 @@ def _fit_phi(factor_returns: np.ndarray, macro_innovations: np.ndarray,
     M_valid = mi.shape[1]
 
     if lasso_alpha > 0:
-        # Adaptive Lasso: OLS first stage for weights, then weighted Lasso.
-        # Weights = 1/|beta_OLS|, so large OLS coefficients get less penalty
-        # and small ones get shrunk harder toward zero (oracle property).
         from sklearn.linear_model import Lasso
-        # First stage: OLS per factor
-        try:
-            beta_ols = np.linalg.lstsq(mi, fr, rcond=None)[0].T  # (K_fit, M_valid)
-        except np.linalg.LinAlgError:
-            return np.zeros((K, M)), col_valid
         Phi_sub = np.zeros((K_fit, M_valid))
-        for k in range(K_fit):
-            # Adaptive weights: 1/|beta_ols| (clipped to avoid inf)
-            w_adapt = 1.0 / np.maximum(np.abs(beta_ols[k]), 1e-8)
-            # Scale features by 1/w so sklearn's uniform penalty becomes adaptive
-            mi_scaled = mi / w_adapt
+        if adaptive_lasso:
+            # Adaptive Lasso: OLS first stage for weights, then weighted Lasso.
+            # Weights = 1/|beta_OLS|, so large OLS coefficients get less penalty
+            # and small ones get shrunk harder toward zero (oracle property).
+            try:
+                beta_ols = np.linalg.lstsq(mi, fr, rcond=None)[0].T  # (K_fit, M_valid)
+            except np.linalg.LinAlgError:
+                return np.zeros((K, M)), col_valid
+            for k in range(K_fit):
+                w_adapt = 1.0 / np.maximum(np.abs(beta_ols[k]), 1e-8)
+                mi_scaled = mi / w_adapt
+                model = Lasso(alpha=lasso_alpha, fit_intercept=False, max_iter=5000)
+                model.fit(mi_scaled, fr[:, k])
+                Phi_sub[k] = model.coef_ / w_adapt
+        else:
+            # Plain Lasso: uniform L1 penalty
             model = Lasso(alpha=lasso_alpha, fit_intercept=False, max_iter=5000)
-            model.fit(mi_scaled, fr[:, k])
-            # Undo scaling: true coef = fitted coef / w_adapt
-            Phi_sub[k] = model.coef_ / w_adapt
+            for k in range(K_fit):
+                model.fit(mi, fr[:, k])
+                Phi_sub[k] = model.coef_
     elif ridge_alpha > 0:
         # Ridge: closed-form (X'X + aI)^{-1} X'Y
         XtX = mi.T @ mi
@@ -202,6 +205,9 @@ class L1AdaptiveEstimator(ReturnEstimator):
     lasso_alpha : float
         L1 penalty for Phi regression. 0 = OLS. Positive values
         zero out weak macro→factor links via Lasso.
+    adaptive_lasso : bool
+        If True (default), use adaptive Lasso (OLS first stage for
+        weights). If False, use plain Lasso with uniform penalty.
     ridge_alpha : float
         L2 penalty for Phi regression. 0 = OLS. Shrinks all
         coefficients toward zero without zeroing any out.
@@ -231,6 +237,7 @@ class L1AdaptiveEstimator(ReturnEstimator):
         macro_resample: str = "W-FRI",
         n_l1_factors: int = None,
         lasso_alpha: float = 0.0,
+        adaptive_lasso: bool = True,
         ridge_alpha: float = 0.0,
         cov_correction: bool = True,
         cov_correction_scale: float = 1.0,
@@ -250,6 +257,7 @@ class L1AdaptiveEstimator(ReturnEstimator):
         self.macro_resample = macro_resample
         self.n_l1_factors = n_l1_factors
         self.lasso_alpha = lasso_alpha
+        self.adaptive_lasso = adaptive_lasso
         self.ridge_alpha = ridge_alpha
         self.cov_correction = cov_correction
         self.cov_correction_scale = cov_correction_scale
@@ -351,7 +359,7 @@ class L1AdaptiveEstimator(ReturnEstimator):
         self._Phi, valid_cols = _fit_phi(
             aligned_factor_ret, aligned_innovations,
             n_l1_factors=self.n_l1_factors, lasso_alpha=self.lasso_alpha,
-            ridge_alpha=self.ridge_alpha,
+            ridge_alpha=self.ridge_alpha, adaptive_lasso=self.adaptive_lasso,
         )
 
         active = [macro_weekly.columns[i] for i in range(M) if valid_cols[i]]
