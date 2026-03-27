@@ -106,7 +106,7 @@ def run_walk_forward(cfg: PipelineConfig, data: dict, output_dir: Path,
         if n_active not in _problem_cache:
             _problem_cache[n_active] = make_parametric_problem(
                 n_active, K, constraints_dict, opt_ra, pc.tc_penalty,
-                tax_aware=tax_aware)
+                tax_aware=tax_aware, l2_reg=pc.l2_reg)
         return _problem_cache[n_active]
 
     if tax_aware and verbose:
@@ -297,6 +297,7 @@ def run_walk_forward(cfg: PipelineConfig, data: dict, output_dir: Path,
                 prob, params, mu, est.B, est.F, est.D_diag,
                 w_prev_active, N_active, K,
                 max_position=pc.constraints.max_position,
+                min_position=pc.constraints.min_position,
                 constituent_mask=None,  # already filtered to active members
                 suppress_dpp_warning=suppress_dpp_warning,
                 sell_penalty_vec=sell_penalty_vec,

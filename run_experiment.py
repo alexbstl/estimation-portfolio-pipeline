@@ -78,6 +78,8 @@ def _spec_to_pipeline_config(cov_spec, ret_spec, bt_spec, data_spec) -> Pipeline
         long_only=bt_spec.constraints.long_only,
         dollar_neutral=bt_spec.constraints.dollar_neutral,
         max_position=bt_spec.constraints.max_position,
+        min_position=bt_spec.constraints.min_position,
+        gross_exposure=bt_spec.constraints.gross_exposure,
         factor_exp_limit=bt_spec.constraints.factor_exp_limit,
         turnover_limit=bt_spec.constraints.turnover_limit,
     )
@@ -108,6 +110,7 @@ def _spec_to_pipeline_config(cov_spec, ret_spec, bt_spec, data_spec) -> Pipeline
             lambda_ra=ra,
             risk_aversion=ra,
             tc_penalty=bt_spec.tc_penalty,
+            l2_reg=bt_spec.l2_reg,
             tax_multiplier=bt_spec.tax_multiplier,
             holding_threshold_weeks=bt_spec.holding_threshold_weeks,
             benchmark=bt_spec.benchmark,

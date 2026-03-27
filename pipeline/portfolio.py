@@ -85,8 +85,12 @@ def black_litterman_prior(Sigma, w_eq, lambda_ra=3.0, tau=0.05):
 
 
 def make_parametric_problem(N, K, constraints_dict, lambda_ra=3.0, tc_penalty=0.0,
-                            tax_aware=False):
-    """Build a parametric cvxpy problem. Returns (problem, params dict)."""
+                            tax_aware=False, l2_reg=0.0):
+    """Build a parametric cvxpy problem. Returns (problem, params dict).
+
+    l2_reg: L2 penalty on weights (shrinks toward equal weight 1/N).
+            Adds -l2_reg * ||w - 1/N||^2 to objective.
+    """
     w = cp.Variable(N)
     mu_p = cp.Parameter(N)
     FB_p = cp.Parameter((K, N))
@@ -101,6 +105,8 @@ def make_parametric_problem(N, K, constraints_dict, lambda_ra=3.0, tc_penalty=0.
         cp.sum_squares(FB_p @ w) +
         cp.sum_squares(cp.multiply(d_p, w))
     )
+    if l2_reg > 0:
+        obj_expr -= l2_reg * cp.sum_squares(w - 1.0 / N)
     if tc_penalty > 0:
         if tax_aware:
             # Asymmetric: age-dependent sell penalty, flat buy penalty
@@ -122,23 +128,31 @@ def make_parametric_problem(N, K, constraints_dict, lambda_ra=3.0, tc_penalty=0.
     # Per-asset upper bound (replaces scalar max_position)
     cons.append(w <= ub_p)
     if not constraints_dict.get("long_only"):
-        cons.append(w >= -ub_p)
+        lb_p = cp.Parameter(N)
+        cons.append(w >= lb_p)
+    else:
+        lb_p = None
 
     if constraints_dict.get("factor_exp_limit"):
         cons.append(cp.norm(B_p.T @ w, "inf") <= constraints_dict["factor_exp_limit"])
+
+    if constraints_dict.get("gross_exposure"):
+        cons.append(cp.norm1(w) <= constraints_dict["gross_exposure"])
 
     if constraints_dict.get("turnover_limit"):
         cons.append(cp.norm1(w - w_prev_p) <= constraints_dict["turnover_limit"])
 
     prob = cp.Problem(objective, cons)
     params = dict(mu=mu_p, FB=FB_p, d=d_p, w_prev=w_prev_p, B=B_p, w=w, ub=ub_p, ra=ra_p)
+    if lb_p is not None:
+        params["lb"] = lb_p
     if tax_aware and tc_penalty > 0:
         params["sell_pen"] = sell_pen_p
     return prob, params
 
 
 def solve_optimization(prob, params, mu, B_t, F, D_diag, w_prev, N, K,
-                       max_position=0.05, constituent_mask=None,
+                       max_position=0.05, min_position=None, constituent_mask=None,
                        suppress_dpp_warning=False, sell_penalty_vec=None,
                        ra_t=None):
     """Update parameters and solve. Returns weight vector."""
@@ -179,6 +193,14 @@ def solve_optimization(prob, params, mu, B_t, F, D_diag, w_prev, N, K,
     params["w_prev"].value = fallback
     params["B"].value = B_t
     params["ub"].value = ub
+
+    # Per-asset lower bound (for short-selling)
+    if "lb" in params:
+        lb_val = min_position if min_position is not None else -max_position
+        lb = np.full(N, lb_val)
+        if constituent_mask is not None:
+            lb[~constituent_mask] = 0.0
+        params["lb"].value = lb
 
     # Dynamic risk aversion (per-step)
     if ra_t is not None:
@@ -334,6 +356,32 @@ def performance_metrics(returns, freq=52, var_level=0.05, garch_p=1, garch_o=0, 
         avg_st_turnover = holding_stats["ST Turnover Frac"].mean()
         avg_st_weight = holding_stats["ST Weight Frac"].mean()
 
+    # Concentration metrics (if weights provided)
+    avg_hhi = np.nan
+    avg_gini = np.nan
+    avg_eff_n = np.nan
+    if weights is not None:
+        def _hhi(row):
+            w = row.values
+            w = w[np.abs(w) > 1e-10]
+            return np.sum(w ** 2) if len(w) > 0 else 0.0
+
+        def _gini(row):
+            w = np.abs(row.values)
+            w = w[w > 1e-10]
+            if len(w) == 0:
+                return 0.0
+            w = np.sort(w)
+            n = len(w)
+            idx = np.arange(1, n + 1)
+            return (2 * np.sum(idx * w) / (n * np.sum(w))) - (n + 1) / n
+
+        hhis = weights.apply(_hhi, axis=1)
+        ginis = weights.apply(_gini, axis=1)
+        avg_hhi = hhis.mean()
+        avg_gini = ginis.mean()
+        avg_eff_n = (1.0 / hhis).mean() if (hhis > 0).all() else np.nan
+
     pct = int(var_level * 100)
     result = {
         "Ann. Return": round(ann_ret * 100, 2),
@@ -352,6 +400,9 @@ def performance_metrics(returns, freq=52, var_level=0.05, garch_p=1, garch_o=0, 
         "Med Turnover": round(med_turnover * 100, 2),
         "ST Turnover %": round(avg_st_turnover * 100, 1),
         "ST Weight %": round(avg_st_weight * 100, 1),
+        "Avg HHI": round(avg_hhi, 4),
+        "Avg Gini": round(avg_gini, 3),
+        "Eff N": round(avg_eff_n, 1),
     }
     return pd.Series(result)
 

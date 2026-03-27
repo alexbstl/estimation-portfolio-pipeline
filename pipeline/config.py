@@ -187,6 +187,8 @@ class ConstraintsConfig:
     long_only: bool = True
     dollar_neutral: bool = False
     max_position: float = 0.05
+    min_position: float = None       # lower bound on weights (e.g., -0.01); None = -max_position when not long_only
+    gross_exposure: float = None     # max sum(|w|) (e.g., 1.3 = 130% gross); None = unconstrained
     factor_exp_limit: float = 0.20
     turnover_limit: float = 0.30
 
@@ -195,6 +197,8 @@ class ConstraintsConfig:
             "long_only": self.long_only,
             "dollar_neutral": self.dollar_neutral,
             "max_position": self.max_position,
+            "min_position": self.min_position,
+            "gross_exposure": self.gross_exposure,
             "factor_exp_limit": self.factor_exp_limit,
             "turnover_limit": self.turnover_limit,
         }
@@ -212,6 +216,7 @@ class PortfolioConfig:
     lambda_ra: float = 3.0        # BL implied return scaling
     risk_aversion: Optional[float] = None  # optimizer risk aversion (defaults to lambda_ra)
     tc_penalty: float = 0.0       # transaction cost penalty in objective (L1, 0=off)
+    l2_reg: float = 0.0           # L2 penalty on weights (shrinks toward 1/N, 0=off)
     tax_multiplier: float = 1.0    # sell penalty multiplier for young positions (1.0=off)
     holding_threshold_weeks: int = 52  # positions held >= this get base tc_penalty only
     benchmark: str = "equal"      # benchmark for tracking strategy: "mktcap", "equal"

@@ -137,6 +137,8 @@ class ConstraintsSpec:
     long_only: bool = True
     dollar_neutral: bool = False
     max_position: float = 0.05
+    min_position: float = None       # lower bound on weights; None = -max_position when not long_only
+    gross_exposure: float = None     # max sum(|w|); None = unconstrained
     factor_exp_limit: float = 0.20
     turnover_limit: float = 0.30
 
@@ -145,6 +147,8 @@ class ConstraintsSpec:
             "long_only": self.long_only,
             "dollar_neutral": self.dollar_neutral,
             "max_position": self.max_position,
+            "min_position": self.min_position,
+            "gross_exposure": self.gross_exposure,
             "factor_exp_limit": self.factor_exp_limit,
             "turnover_limit": self.turnover_limit,
         }
@@ -168,6 +172,7 @@ class BacktestSpec:
 
     risk_aversion: float = 3.0
     tc_penalty: float = 0.0
+    l2_reg: float = 0.0
     tax_multiplier: float = 1.0
     holding_threshold_weeks: int = 52
 
