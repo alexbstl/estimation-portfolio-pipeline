@@ -1,0 +1,107 @@
+experiment:
+  name: poet_sweep
+  output_subdir: poet_sweep
+
+  data:
+    source: sp500
+    start_date: "2010-01-01"
+    use_historical_constituents: true
+
+  defaults:
+    covariance:
+      method: poet
+      factors:
+        n_factors: 10
+      poet_C: 0.5
+
+    returns:
+      method: macro_kalman
+      params:
+        q_scale: 1.0e-6
+        burn_in: 26
+        frequency: daily
+        robust: true
+        df: 3.0
+        fit_a: true
+        lasso_alpha: 0.02
+        phi_window: 26
+        phi_decay: 0.05
+        refit_freq: 4
+
+    backtest:
+      strategy: meanvar
+      window_weeks: 104
+      rebalance_freq: 2
+      risk_aversion: 2.0
+      constraints:
+        long_only: false
+        min_position: -0.01
+        max_position: 0.02
+        gross_exposure: 1.25
+
+  strategies:
+    # Baseline: pca_kalman (diagonal D from GARCH)
+    "pca_kalman baseline":
+      covariance:
+        method: data_factor_model
+
+    # POET C sweep (correlation-based, soft threshold)
+    "POET C=0.1":
+      covariance:
+        poet_C: 0.1
+
+    "POET C=0.25":
+      covariance:
+        poet_C: 0.25
+
+    "POET C=0.5":
+      {}
+
+    "POET C=0.75":
+      covariance:
+        poet_C: 0.75
+
+    "POET C=1.0":
+      covariance:
+        poet_C: 1.0
+
+    # POET with fixed residual factor counts
+    "POET C=0.5 M=10":
+      covariance:
+        poet_n_resid_factors: 10
+
+    "POET C=0.5 M=20":
+      covariance:
+        poet_n_resid_factors: 20
+
+    "POET C=0.5 M=30":
+      covariance:
+        poet_n_resid_factors: 30
+
+    # POET + RA sweep
+    "POET C=0.25 RA3":
+      covariance:
+        poet_C: 0.25
+      backtest:
+        risk_aversion: 3.0
+
+    "POET C=0.5 RA3":
+      backtest:
+        risk_aversion: 3.0
+
+    # Long-only comparison
+    "POET C=0.5 LO":
+      backtest:
+        constraints:
+          long_only: true
+          max_position: 0.02
+          gross_exposure: null
+
+    "pca_kalman LO":
+      covariance:
+        method: data_factor_model
+      backtest:
+        constraints:
+          long_only: true
+          max_position: 0.02
+          gross_exposure: null

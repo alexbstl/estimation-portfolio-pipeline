@@ -25,6 +25,10 @@ class DataSpec:
     min_price: float = 1.0
     max_weekly_return: float = 1.0
 
+    # Price data source: "ibkr" (default, requires Client Portal Gateway) or "yfinance"
+    price_source: Literal["yfinance", "ibkr"] = "ibkr"
+    ibkr_base_url: str = "https://localhost:5001/v1/api"
+
     # S&P 500-specific (ignored for other sources)
     fred_api_key: Optional[str] = None
     fred_series: Optional[Dict[str, str]] = None
@@ -93,6 +97,10 @@ class CovarianceSpec:
     exposure: ExposureSpec = field(default_factory=ExposureSpec)
     idiosyncratic: IdiosyncraticSpec = field(default_factory=IdiosyncraticSpec)
     shrinkage: ShrinkageSpec = field(default_factory=ShrinkageSpec)
+
+    # POET-specific (method="poet")
+    poet_C: float = 0.5                             # threshold constant
+    poet_n_resid_factors: Optional[int] = None       # residual factors (None = auto)
 
     # For structural/hybrid models
     structural_factors: Optional[List[str]] = None    # e.g. ["MKT", "SMB", "HML"]

@@ -1,5 +1,9 @@
 """
 Data collection: S&P 500 constituents, prices, returns, macro from FRED.
+
+Price sources:
+  - yfinance: free, no auth needed, rate-limited
+  - ibkr: Client Portal Gateway REST API (requires Gateway running + browser auth)
 """
 import io
 import time
@@ -9,6 +13,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import requests
+import urllib3
 import yfinance as yf
 from tqdm import tqdm
 
@@ -69,6 +74,150 @@ def download_prices(tickers, start, batch_size=20, pause=1.0, retries=2):
     if not all_prices:
         return pd.DataFrame()
     return pd.concat(all_prices, axis=1)
+
+
+def _ibkr_search_conid(session, base_url, ticker):
+    """Search IBKR for a stock conId. Returns int or None."""
+    try:
+        r = session.get(f"{base_url}/iserver/secdef/search",
+                        params={"symbol": ticker}, timeout=10)
+        r.raise_for_status()
+        results = r.json()
+    except Exception:
+        return None
+    if not results:
+        return None
+    for item in results:
+        for s in item.get("sections", []):
+            if s.get("secType") == "STK":
+                return int(item["conid"])
+        if "conid" in item:
+            return int(item["conid"])
+    return int(results[0]["conid"]) if results and "conid" in results[0] else None
+
+
+def _ibkr_get_history(session, base_url, conid, period="16Y", bar="1d"):
+    """Fetch historical daily bars from IBKR. Returns list of dicts or None."""
+    try:
+        r = session.get(
+            f"{base_url}/iserver/marketdata/history",
+            params={"conid": conid, "period": period, "bar": bar,
+                    "outsideRth": False},
+            timeout=30,
+        )
+        r.raise_for_status()
+        data = r.json()
+    except Exception:
+        return None
+    return data.get("data", None)
+
+
+def download_prices_ibkr(tickers, start, base_url="https://localhost:5001/v1/api",
+                         batch_pause=0.3, verbose=True):
+    """Download daily close prices from IBKR Client Portal Gateway.
+
+    Requires the Gateway to be running and authenticated via browser.
+    Falls back gracefully — returns whatever it can get.
+    """
+    urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+    session = requests.Session()
+    session.verify = False
+
+    # Check auth
+    try:
+        r = session.get(f"{base_url}/iserver/auth/status", timeout=5)
+        status = r.json()
+        if not status.get("authenticated", False):
+            raise RuntimeError("IBKR Client Portal Gateway not authenticated. "
+                               "Log in via browser at the Gateway URL first.")
+    except requests.exceptions.ConnectionError:
+        raise RuntimeError(
+            f"Cannot connect to IBKR Client Portal Gateway at {base_url}. "
+            "Start it with: ./bin/run.sh root/conf.yaml")
+
+    start_dt = pd.Timestamp(start)
+    years = max(1, int((pd.Timestamp.now() - start_dt).days / 365) + 1)
+    period = f"{years}Y"
+
+    all_prices = {}
+    failed = []
+    n = len(tickers)
+
+    if verbose:
+        print(f"  IBKR: resolving contracts for {n} tickers...")
+
+    # Resolve conIds first (batched with rate limiting)
+    conid_map = {}
+    for i, ticker in enumerate(tickers):
+        if verbose and (i + 1) % 50 == 0:
+            print(f"    resolved {i + 1}/{n}...", flush=True)
+        conid = _ibkr_search_conid(session, base_url, ticker)
+        if conid is not None:
+            conid_map[ticker] = conid
+        else:
+            failed.append(ticker)
+        time.sleep(batch_pause)
+
+    if verbose:
+        print(f"  IBKR: resolved {len(conid_map)}/{n} contracts "
+              f"({len(failed)} failed)")
+
+    # Fetch historical data
+    if verbose:
+        print(f"  IBKR: downloading {period} daily bars...")
+
+    for i, (ticker, conid) in enumerate(conid_map.items()):
+        if verbose and (i + 1) % 20 == 0:
+            print(f"    downloaded {i + 1}/{len(conid_map)}...", flush=True)
+        bars = _ibkr_get_history(session, base_url, conid, period=period)
+        if bars:
+            dates = []
+            closes = []
+            for bar_data in bars:
+                # IBKR returns timestamp in ms
+                ts = bar_data.get("t")
+                close = bar_data.get("c")
+                if ts is not None and close is not None:
+                    dates.append(pd.Timestamp(ts, unit="ms"))
+                    closes.append(float(close))
+            if dates:
+                s = pd.Series(closes, index=pd.DatetimeIndex(dates), name=ticker)
+                # Filter to start date
+                s = s[s.index >= start_dt]
+                if len(s) > 0:
+                    all_prices[ticker] = s
+                else:
+                    failed.append(ticker)
+            else:
+                failed.append(ticker)
+        else:
+            failed.append(ticker)
+        time.sleep(batch_pause)
+
+    # Keep session alive
+    try:
+        session.post(f"{base_url}/tickle", timeout=5)
+    except Exception:
+        pass
+
+    if not all_prices:
+        if verbose:
+            print("  IBKR: no prices downloaded")
+        return pd.DataFrame()
+
+    prices = pd.DataFrame(all_prices)
+    # Normalize timestamps to date-only (IBKR returns intraday timestamps)
+    prices.index = prices.index.normalize()
+    # Drop duplicate dates (can happen at DST boundaries)
+    prices = prices[~prices.index.duplicated(keep="last")]
+    prices.index.name = "Date"
+    prices = prices.sort_index()
+
+    if verbose:
+        print(f"  IBKR: got {prices.shape[1]} tickers, "
+              f"{prices.shape[0]} days, {len(failed)} failed")
+
+    return prices
 
 
 def compute_returns(prices):
@@ -430,12 +579,66 @@ def collect_data(cfg: DataConfig, output_dir: Path, verbose=True):
     if hist_constituents is not None:
         tickers = _build_superset_tickers(tickers, hist_constituents, verbose=verbose)
     if verbose:
-        print(f"Downloading prices for {len(tickers)} tickers...")
-    prices = download_prices(tickers, start=cfg.start_date)
+        print(f"Downloading prices for {len(tickers)} tickers "
+              f"(source: {cfg.price_source})...")
+
+    prices = pd.DataFrame()
+    source_used = cfg.price_source
+
+    if cfg.price_source == "ibkr":
+        try:
+            ibkr_prices = download_prices_ibkr(
+                tickers, start=cfg.start_date,
+                base_url=cfg.ibkr_base_url, verbose=verbose)
+        except RuntimeError as e:
+            warnings.warn(f"IBKR download failed ({e}). Falling back to yfinance.")
+            ibkr_prices = pd.DataFrame()
+            source_used = "yfinance"
+
+        if not ibkr_prices.empty:
+            # Check if IBKR returned enough history (paper accounts are limited)
+            start_dt = pd.Timestamp(cfg.start_date)
+            ibkr_start = ibkr_prices.index.min()
+            if ibkr_start > start_dt + pd.Timedelta(days=365):
+                if verbose:
+                    print(f"  IBKR history starts {ibkr_start.date()} "
+                          f"(need {start_dt.date()}). "
+                          f"Using yfinance for full history + IBKR for recent data...")
+                yf_prices = download_prices(tickers, start=cfg.start_date)
+                # Merge: use yfinance as base, overlay IBKR for recent dates
+                if not yf_prices.empty:
+                    # Align columns
+                    common = yf_prices.columns.intersection(ibkr_prices.columns)
+                    # Use IBKR data for dates after yfinance ends
+                    yf_end = yf_prices.index.max()
+                    ibkr_new = ibkr_prices.loc[ibkr_prices.index > yf_end, common]
+                    if len(ibkr_new) > 0:
+                        prices = pd.concat([yf_prices, ibkr_new], axis=0)
+                        source_used = "yfinance+ibkr"
+                    else:
+                        prices = yf_prices
+                        source_used = "yfinance"
+                    # Add IBKR-only tickers
+                    ibkr_only = ibkr_prices.columns.difference(yf_prices.columns)
+                    if len(ibkr_only) > 0:
+                        prices = pd.concat([prices, ibkr_prices[ibkr_only]], axis=1)
+                else:
+                    prices = ibkr_prices
+                    source_used = "ibkr (partial)"
+            else:
+                prices = ibkr_prices
+                source_used = "ibkr"
+
+    if prices.empty:
+        if verbose and cfg.price_source == "ibkr":
+            print("  IBKR returned no data, falling back to yfinance...")
+        prices = download_prices(tickers, start=cfg.start_date)
+        source_used = "yfinance"
+
     if prices.empty:
         existing = data_dir / "prices.parquet"
         if existing.exists():
-            warnings.warn("Download returned empty prices (rate limited?). Keeping existing cached data.")
+            warnings.warn("Download returned empty prices. Keeping existing cached data.")
             prices = pd.read_parquet(existing)
         else:
             raise RuntimeError("Download returned empty prices and no cached data exists.")
@@ -445,7 +648,7 @@ def collect_data(cfg: DataConfig, output_dir: Path, verbose=True):
         got = set(prices.columns[prices.notna().any()])
         n_got = len(got)
         n_failed = len(requested - got)
-        print(f"  Price data shape: {prices.shape}")
+        print(f"  Price data shape: {prices.shape} (via {source_used})")
         print(f"  Downloaded: {n_got}/{len(requested)} tickers "
               f"({n_failed} failed/delisted)")
 

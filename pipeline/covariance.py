@@ -146,3 +146,4 @@ def build_estimator(cfg: PipelineConfig) -> CovarianceEstimator:
 # ---------------------------------------------------------------------------
 
 from .covariance_estimation_methods import FactorModelEstimator  # noqa: E402
+from .covariance_poet import POETEstimator  # noqa: E402

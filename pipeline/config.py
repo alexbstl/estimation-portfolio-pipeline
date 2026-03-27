@@ -47,6 +47,8 @@ class DataConfig:
     min_price: float = 1.0        # exclude tickers with median price below this (penny stock filter)
     max_weekly_return: float = 1.0  # clip weekly returns to [-x, +x] (1.0 = ±100%)
     use_historical_constituents: bool = False  # point-in-time S&P 500 membership
+    price_source: Literal["yfinance", "ibkr"] = "ibkr"  # ibkr requires Client Portal Gateway running
+    ibkr_base_url: str = "https://localhost:5001/v1/api"
 
 
 @dataclass
@@ -112,7 +114,10 @@ class FilterConfig:
     exposure: ExposureConfig = field(default_factory=ExposureConfig)
     macro_factor_var_window: int = 63
     macro_factor_var: MacroFactorVarConfig = field(default_factory=MacroFactorVarConfig)
-    covariance_method: str = "pca_kalman"  # extensible: "fama_french", "hoff_niu_em", etc.
+    covariance_method: str = "pca_kalman"  # extensible: "poet", "fama_french", etc.
+    # POET-specific (only used when covariance_method="poet")
+    poet_C: float = 0.5              # threshold constant (higher = sparser residuals)
+    poet_n_resid_factors: Optional[int] = None  # residual factors to extract (None = auto)
 
 
 @dataclass

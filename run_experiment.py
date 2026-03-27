@@ -45,6 +45,8 @@ def _spec_to_pipeline_config(cov_spec, ret_spec, bt_spec, data_spec) -> Pipeline
         use_historical_constituents=data_spec.use_historical_constituents,
         min_price=data_spec.min_price,
         max_weekly_return=data_spec.max_weekly_return,
+        price_source=data_spec.price_source,
+        ibkr_base_url=data_spec.ibkr_base_url,
     )
 
     shrinkage_cfg = ShrinkageConfig(
@@ -93,6 +95,14 @@ def _spec_to_pipeline_config(cov_spec, ret_spec, bt_spec, data_spec) -> Pipeline
 
     ra = bt_spec.risk_aversion
 
+    # Map spec covariance method → registry name
+    _cov_method_map = {
+        "data_factor_model": "pca_kalman",
+        "pca_kalman": "pca_kalman",
+        "poet": "poet",
+    }
+    cov_method = _cov_method_map.get(cov_spec.method, cov_spec.method)
+
     return PipelineConfig(
         data=data_cfg,
         factors=factor_cfg,
@@ -102,7 +112,9 @@ def _spec_to_pipeline_config(cov_spec, ret_spec, bt_spec, data_spec) -> Pipeline
             exposure=exposure_cfg,
             macro_factor_var_window=63,
             macro_factor_var=MacroFactorVarConfig(),
-            covariance_method="pca_kalman",
+            covariance_method=cov_method,
+            poet_C=cov_spec.poet_C,
+            poet_n_resid_factors=cov_spec.poet_n_resid_factors,
         ),
         portfolio=PortfolioConfig(
             mu_source="risk_only",  # unused — ret_estimator handles mu
@@ -158,6 +170,8 @@ def ensure_data(data_spec, force_redownload: bool) -> dict:
         use_historical_constituents=data_spec.use_historical_constituents,
         min_price=data_spec.min_price,
         max_weekly_return=data_spec.max_weekly_return,
+        price_source=data_spec.price_source,
+        ibkr_base_url=data_spec.ibkr_base_url,
     )
     data_dir = OUTPUT_DIR / "data"
     required = ["prices.parquet", "returns_weekly.parquet",

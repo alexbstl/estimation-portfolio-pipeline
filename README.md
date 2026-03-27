@@ -84,6 +84,8 @@ pipeline/
     transforms.py               # Universe filtering, return computation
   covariance.py                 # CovarianceEstimator ABC, CovEstimate, registry
   covariance_estimation_methods.py  # FactorModelEstimator (PCA + Kalman + GARCH)
+  covariance_poet.py            # POETEstimator (PCA + thresholded residual cov)
+  poet.py                       # POET thresholding + factor absorption
   backtest.py                   # Walk-forward OOS engine
   portfolio.py                  # Optimizer, metrics, LQR
   config.py                     # Legacy PipelineConfig (bridge to specs)
@@ -212,7 +214,7 @@ Only override what you need — everything below is applied automatically:
 
 | Section | Parameter | Default |
 | ------- | --------- | ------- |
-| **covariance** | `method` | `data_factor_model` |
+| **covariance** | `method` | `data_factor_model` (or `poet`) |
 | covariance.factors | `n_factors` / `var_threshold` / `selection` | `10` / `0.80` / `both` |
 | covariance.exposure | `method` / `q_scale` / `a_diag` / `burn_in` | `kalman` / `1e-4` / `1.0` / `104` |
 | covariance.idiosyncratic | `method` / `p` / `o` / `q` / `refit_freq` | `garch` / `1` / `1` / `1` / `13` |
@@ -367,9 +369,14 @@ class CovEstimate:
 
 Covariance: `Sigma_t = B_t F_t B_t' + diag(D_diag)`.
 
-**Current implementation**: `FactorModelEstimator` (`pca_kalman`) — PCA + Kalman-filtered loadings + GARCH idiosyncratic variance + optional macro-conditioned F_t.
+| Name | Registry key | Description |
+| --- | --- | --- |
+| `FactorModelEstimator` | `pca_kalman` | PCA + Kalman-filtered loadings + GARCH idiosyncratic variance + optional macro-conditioned F_t |
+| `POETEstimator` | `poet` | PCA + POET-thresholded residual covariance. Absorbs off-diagonal residual structure into additional factors via eigendecomposition, preserving the (B, F, D_diag) contract. |
 
-See [EXTENDING.md](EXTENDING.md) for how to add custom covariance and return estimators.
+POET addresses the diagonal-D assumption: with K=10 PCA factors on ~660 S&P 500 names, 41% of residual pairs have |correlation| > 0.1 — structure that cannot be removed by adding more PCA components. POET soft-thresholds the residual correlation matrix and absorbs the surviving structure into M extra "residual factors" stacked into B and F. Downstream code (optimizer, return estimators) sees K+M factors and is blind to the POET layer.
+
+See [`docs/poet_math.md`](docs/poet_math.md) for the full algorithm and [`EXTENDING.md`](EXTENDING.md) for how to add custom covariance and return estimators.
 
 ---
 
@@ -379,7 +386,7 @@ See [EXTENDING.md](EXTENDING.md) for how to add custom covariance and return est
 
 - S&P 500 constituents from Wikipedia (503 tickers with GICS sector/industry)
 - **Historical constituents**: point-in-time membership from hanshof/sp500_constituents + riazarbi/sp500-scraper
-- Daily prices via yfinance (batched downloads, 20 tickers/batch with retries), computes daily and weekly (W-FRI) returns
+- Daily prices via IBKR Client Portal Gateway (default) or yfinance (fallback). IBKR requires the Gateway running + browser auth; falls back automatically to yfinance if unavailable or if IBKR returns insufficient history (paper accounts are limited to ~84 days). Set `price_source: yfinance` in data config to skip IBKR.
 - Macro from FRED: 19 series covering rates (10Y, 2Y, 30Y, 3M, TIPS, Fed Funds), inflation breakeven, curve spreads (10Y-2Y, 10Y-3M), credit (HY OAS, BBB, TED), VIX, oil (WTI, OVX), USD index, jobless claims, Fed balance sheet, CPI
 - **Superset universe**: all tickers ever in S&P 500 (current + historical). With `use_historical_constituents: true`, downloads ~1000 tickers; ~700 have valid data. The walk-forward backtest dynamically selects the active sub-universe per step based on constituent membership and data availability.
 
@@ -530,6 +537,7 @@ State dimension: K + K^2 = 110 for K=10 factors.
 - **Connor & Korajczyk** (1986). Asymptotic PCA for factor extraction.
 - **Bai & Ng** (2002). Determining the number of factors.
 - **Fan, Fan & Lv** (2008). Factor model covariance estimation.
+- **Fan, Liao & Mincheva** (2013). POET: large covariance estimation by thresholding principal orthogonal complements.
 - **Goldberg & Kercheval** (2023). James-Stein for the leading eigenvector.
 - **Menchero, Orr & Wang** (2011). The Barra US Equity Model (USE4).
 
