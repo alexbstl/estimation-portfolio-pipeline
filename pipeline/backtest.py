@@ -97,17 +97,20 @@ def run_walk_forward(cfg: PipelineConfig, data: dict, output_dir: Path,
             print(f"  Macro factor variance F_t: {mfv.n_factors or K}/{K} PCs"
                   + (f", ridge={mfv.ridge_alpha}" if mfv.ridge_alpha > 0 else ""))
 
-    # CVXPY problem cache — rebuilt when N_active changes
+    # CVXPY problem cache — rebuilt when (N_active, K_actual) changes
+    # K_actual may differ from cfg.factors.n_factors when the covariance estimator
+    # adds extra factors (e.g., POET absorbs residual structure into K+M factors).
     opt_ra = pc.risk_aversion if pc.risk_aversion is not None else pc.lambda_ra
     tax_aware = pc.tax_multiplier > 1.0 and pc.tc_penalty > 0
-    _problem_cache = {}  # keyed by N_active
+    _problem_cache = {}  # keyed by (N_active, K_actual)
 
-    def _get_problem(n_active):
-        if n_active not in _problem_cache:
-            _problem_cache[n_active] = make_parametric_problem(
-                n_active, K, constraints_dict, opt_ra, pc.tc_penalty,
+    def _get_problem(n_active, k_actual):
+        key = (n_active, k_actual)
+        if key not in _problem_cache:
+            _problem_cache[key] = make_parametric_problem(
+                n_active, k_actual, constraints_dict, opt_ra, pc.tc_penalty,
                 tax_aware=tax_aware, l2_reg=pc.l2_reg)
-        return _problem_cache[n_active]
+        return _problem_cache[key]
 
     if tax_aware and verbose:
         print(f"  Tax-aware sell penalty: multiplier={pc.tax_multiplier}, "
@@ -291,11 +294,12 @@ def run_walk_forward(cfg: PipelineConfig, data: dict, output_dir: Path,
                         diag_entry[mk] = ret_est.meta[mk]
             mu_diagnostics.append(diag_entry)
 
-            # Solve on active sub-universe (rebuild CVXPY problem if N changed)
-            prob, params = _get_problem(N_active)
+            # Solve on active sub-universe (rebuild CVXPY problem if N or K changed)
+            K_actual = est.F.shape[0]
+            prob, params = _get_problem(N_active, K_actual)
             w_opt_active = solve_optimization(
                 prob, params, mu, est.B, est.F, est.D_diag,
-                w_prev_active, N_active, K,
+                w_prev_active, N_active, K_actual,
                 max_position=pc.constraints.max_position,
                 min_position=pc.constraints.min_position,
                 constituent_mask=None,  # already filtered to active members
