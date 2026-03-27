@@ -47,6 +47,14 @@ class CovEstimate:
     exposures: np.ndarray = None        # (T, N, K) time-varying exposures (Kalman/OLS/PCA)
     universe: list = None               # ticker list (ordered same as B rows)
 
+    # Number of "primary" factors (e.g., PCA factors before any stacking).
+    # When a covariance estimator absorbs extra structure into B/F (e.g., POET
+    # residual factors), K_total > K_primary.  Return estimators that model
+    # dynamics (Kalman, macro_kalman) should use only the first K_primary factors
+    # for state estimation, then project through the full B for asset-space mu.
+    # If None, K_primary == K_total (no stacking).
+    K_primary: int = None
+
     def get_daily_factor_returns(self, train_daily: pd.DataFrame) -> np.ndarray:
         """Project daily asset returns through PCA loadings → (T_d, K) factor returns."""
         if self.loadings is None:

@@ -162,10 +162,11 @@ class AdaptiveFilterEstimator(ReturnEstimator):
         return self.inner.requires_factors
 
     def estimate(self, cov_est, train_weekly, train_daily=None, date=None, step=0, **kwargs):
-        K = cov_est.F.shape[0]
-        B = cov_est.B  # (N, K)
+        K_total = cov_est.F.shape[0]
+        K = cov_est.K_primary if cov_est.K_primary is not None else K_total
+        B = cov_est.B  # (N, K_total)
 
-        # Initialize state on first call
+        # Initialize state on first call (use K_primary for state dimensions)
         if self._sigma_hat is None:
             self._sigma_hat = np.zeros(K)
             self._mu_correction = np.zeros(K)
@@ -192,8 +193,9 @@ class AdaptiveFilterEstimator(ReturnEstimator):
             r_real_dm = _demean(r_realized)            # (N,) realized, demeaned
             e_asset = r_pred_dm - r_real_dm            # (N,) cross-sectional error
 
-            # Project asset-space error to factor space for compact state
-            e_factor = np.linalg.lstsq(B, e_asset, rcond=None)[0]  # (K,)
+            # Project asset-space error to primary factor space for compact state
+            B_primary = B[:, :K]
+            e_factor = np.linalg.lstsq(B_primary, e_asset, rcond=None)[0]  # (K,)
 
             # --- Return correction (adaptation law + low-pass filter) ---
             self._sigma_hat = self._sigma_hat - self.adaptation_gain * e_factor
@@ -233,7 +235,7 @@ class AdaptiveFilterEstimator(ReturnEstimator):
 
         # Apply return correction only after burn-in
         if step >= self.burn_in:
-            mu_corrected = base_est.mu + B @ self._mu_correction
+            mu_corrected = base_est.mu + B[:, :K] @ self._mu_correction
         else:
             mu_corrected = base_est.mu
 
@@ -255,9 +257,10 @@ class AdaptiveFilterEstimator(ReturnEstimator):
             F_correction = self.cov_correction_scale * self._error_cov
 
             # Project factor estimation risk to asset-level idiosyncratic variance
+            B_primary = B[:, :K]
             asset_var_correction = np.sum(
-                (B @ F_correction) * B, axis=1
-            )  # diag(B @ F_correction @ B')
+                (B_primary @ F_correction) * B_primary, axis=1
+            )  # diag(B_primary @ F_correction @ B_primary')
 
             meta["F_correction"] = F_correction
             meta["D_correction"] = asset_var_correction

@@ -373,11 +373,12 @@ class L1AdaptiveEstimator(ReturnEstimator):
         self._fitted = True
 
     def estimate(self, cov_est, train_weekly, train_daily=None, date=None, step=0, **kwargs):
-        K = cov_est.F.shape[0]
-        B = cov_est.B  # (N, K)
+        K_total = cov_est.F.shape[0]
+        K = cov_est.K_primary if cov_est.K_primary is not None else K_total
+        B = cov_est.B  # (N, K_total)
         macro = kwargs.get("macro")
 
-        # Initialize factor-space state on first call
+        # Initialize factor-space state on first call (use K_primary)
         if self._sigma_hat is None:
             self._sigma_hat = np.zeros(K)
             self._mu_correction = np.zeros(K)
@@ -392,7 +393,7 @@ class L1AdaptiveEstimator(ReturnEstimator):
         if (step >= self.burn_in and macro_weekly is not None
                 and (not self._fitted or step % self.burn_in == 0)):
             self._fit_reference_model(
-                macro_weekly, cov_est.factor_returns, train_weekly
+                macro_weekly, cov_est.factor_returns[:, :K], train_weekly
             )
 
         # Compute macro innovation and update adaptation
@@ -447,7 +448,7 @@ class L1AdaptiveEstimator(ReturnEstimator):
 
         # Apply return correction only after fitting
         if self._fitted and step >= self.burn_in:
-            mu_corrected = base_est.mu + B @ self._mu_correction
+            mu_corrected = base_est.mu + B[:, :K] @ self._mu_correction
         else:
             mu_corrected = base_est.mu
 
@@ -468,8 +469,9 @@ class L1AdaptiveEstimator(ReturnEstimator):
         # Covariance corrections
         if self.cov_correction and self._fitted and step >= self.burn_in:
             F_correction = self.cov_correction_scale * self._error_cov
+            B_primary = B[:, :K]
             asset_var_correction = np.sum(
-                (B @ F_correction) * B, axis=1
+                (B_primary @ F_correction) * B_primary, axis=1
             )
             meta["F_correction"] = F_correction
             meta["D_correction"] = asset_var_correction

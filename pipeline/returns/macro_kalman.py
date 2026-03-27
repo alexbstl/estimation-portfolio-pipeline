@@ -434,8 +434,12 @@ class MacroKalmanEstimator(ReturnEstimator):
         return macro_input
 
     def estimate(self, cov_est, train_weekly, train_daily=None, date=None, step=0, **kwargs):
-        K = cov_est.F.shape[0]
-        F_diag = np.diag(cov_est.F)
+        K_total = cov_est.F.shape[0]
+        # Use only primary factors for dynamics (Kalman, Phi).
+        # Covariance estimators that stack extra factors (e.g., POET) set K_primary
+        # to indicate how many factors have meaningful return dynamics.
+        K = cov_est.K_primary if cov_est.K_primary is not None else K_total
+        F_diag = np.diag(cov_est.F)[:K]
         macro = kwargs.get("macro")
 
         # Get macro data
@@ -449,16 +453,17 @@ class MacroKalmanEstimator(ReturnEstimator):
                  or (self.refit_freq > 0 and step % self.refit_freq == 0))
         )
         if should_fit:
-            self._fit_phi(macro_weekly, cov_est.factor_returns, train_weekly)
+            # Fit Phi on primary factors only
+            self._fit_phi(macro_weekly, cov_est.factor_returns[:, :K], train_weekly)
 
-        # Run Kalman on factor returns
+        # Run Kalman on primary factor returns only
         if self.frequency == "daily" and train_daily is not None:
-            factor_arr = cov_est.get_daily_factor_returns(train_daily)
+            factor_arr = cov_est.get_daily_factor_returns(train_daily)[:, :K]
             freq_scale = DAILY_TO_WEEKLY
             # For daily, use daily dates for macro alignment
             daily_dates = train_daily.index
         else:
-            factor_arr = cov_est.factor_returns
+            factor_arr = cov_est.factor_returns[:, :K]
             freq_scale = 1.0
             daily_dates = None
 
@@ -494,11 +499,19 @@ class MacroKalmanEstimator(ReturnEstimator):
 
         # Extract last filtered state, scale to weekly
         if len(mu_filtered) > 0:
-            mu_factor = mu_filtered[-1] * freq_scale
+            mu_factor_primary = mu_filtered[-1] * freq_scale
         else:
-            mu_factor = np.zeros(K)
+            mu_factor_primary = np.zeros(K)
 
-        # Project to asset space with frozen B
+        # Zero-pad to K_total if covariance estimator added extra factors.
+        # Residual factors (POET etc.) have no modeled return dynamics — mu=0.
+        if K < K_total:
+            mu_factor = np.zeros(K_total)
+            mu_factor[:K] = mu_factor_primary
+        else:
+            mu_factor = mu_factor_primary
+
+        # Project to asset space with frozen B (full K_total columns)
         mu = cov_est.B @ mu_factor
 
         meta = {

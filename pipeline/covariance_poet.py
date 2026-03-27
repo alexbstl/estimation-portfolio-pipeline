@@ -84,11 +84,16 @@ class POETEstimator(CovarianceEstimator):
                                 thres="soft", matrix="cor")
 
         # Absorb into augmented factor structure
-        B_aug, F_aug, D_diag_new, M = absorb_into_factors(
+        B_aug, F_aug, _, M = absorb_into_factors(
             D_poet, base.B, base.F,
             n_resid_factors=self._poet_n_resid,
         )
         self._K_total = K + M
+
+        # Use GJR-GARCH D (time-varying) instead of POET's sample diagonal.
+        # POET captures off-diagonal residual structure → absorbed into factors.
+        # GJR-GARCH captures volatility clustering + leverage → kept as idiosyncratic variance.
+        D_diag_new = base.D_diag
 
         # Compute augmented factor returns for return estimators
         # Residual factor returns = residuals projected through POET eigenvectors
@@ -109,6 +114,7 @@ class POETEstimator(CovarianceEstimator):
             loadings=loadings_aug,
             exposures=base.exposures,
             universe=universe,
+            K_primary=K,  # return estimators model dynamics on first K factors only
         )
 
     # --- In-sample interface ---

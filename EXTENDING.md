@@ -96,6 +96,33 @@ class MyReturnEstimator(ReturnEstimator):
 - `mu` must be (N,) in asset space. If you estimate in factor space, project via `cov_est.B @ mu_factor`.
 - Dynamic universe: `N` may change between steps. Don't cache arrays sized to a previous step's `N`.
 
+#### The K_primary pattern
+
+When a covariance estimator stacks extra factors (e.g., POET residual factors), `K_total > K_primary`. Return estimators that model dynamics (Kalman filters, macro regression, etc.) should only estimate on the first `K_primary` factors — the residual factors are static and get `mu=0`.
+
+```python
+def estimate(self, cov_est, train_weekly, train_daily=None, date=None, step=0, **kwargs):
+    K_total = cov_est.F.shape[0]
+    K = cov_est.K_primary if cov_est.K_primary is not None else K_total
+    F_diag = np.diag(cov_est.F)[:K]  # only primary factor variances
+
+    # Run dynamics on primary factors only
+    mu_filtered = run_my_filter(cov_est.factor_returns[:, :K], F_diag, ...)
+    mu_factor_primary = mu_filtered[-1] if len(mu_filtered) > 0 else np.zeros(K)
+
+    # Zero-pad for stacked factors (residual factors get mu=0)
+    if K < K_total:
+        mu_factor = np.zeros(K_total)
+        mu_factor[:K] = mu_factor_primary
+    else:
+        mu_factor = mu_factor_primary
+
+    mu = cov_est.B @ mu_factor  # project through full B (N, K_total)
+    return ReturnEstimate(mu=mu, meta={"mu_factor": mu_factor})
+```
+
+Simple estimators (like the EMA example above) that don't model dynamics can safely use all K factors — the stacked residual factor returns are valid observations, they just don't have persistent dynamics worth filtering.
+
 ### Step 2: Register the return estimator
 
 Add one import to `pipeline/returns/__init__.py`:
@@ -140,8 +167,9 @@ returns:
 | `loadings` | (N, K) | PCA loadings (for daily projection via `get_daily_factor_returns`) |
 | `exposures` | (T, N, K) | Time-varying exposure matrices (or None) |
 | `universe` | list[str] | Ticker names (same order as B rows) |
+| `K_primary` | int or None | Number of "real" factors (e.g., PCA factors). If set, the remaining K - K_primary factors are stacked residual factors (e.g., from POET). If None, all K factors are primary. |
 
-K may be larger than `n_factors` from config — covariance estimators can add extra factors (e.g., POET adds residual factors). Return estimators should use the K they receive, not the configured value.
+K may be larger than `n_factors` from config — covariance estimators can add extra factors (e.g., POET adds residual factors). The optimizer sees all K factors, but **return estimators that model dynamics (Kalman, dual Kalman, etc.) should only estimate on the first `K_primary` factors** and zero-pad the result to K_total before projecting through the full B. See the K_primary pattern below.
 
 ---
 
@@ -298,7 +326,19 @@ factor_returns_aug = np.hstack([factor_returns, resid_factor_returns])
 loadings_aug = np.hstack([loadings, L_d])
 ```
 
-Return estimators will see K+M factors and model dynamics on all of them. They don't know (or care) that the last M came from residual eigendecomposition.
+**Set `K_primary`** on the returned `CovEstimate` so return estimators know which factors have meaningful dynamics:
+
+```python
+return CovEstimate(
+    B=B_aug, F=F_aug, D_diag=D_diag_new,
+    factor_returns=factor_returns_aug,
+    loadings=loadings_aug,
+    universe=universe,
+    K_primary=K,  # original factor count before stacking
+)
+```
+
+Return estimators that model dynamics (Kalman, dual Kalman, macro) will use only the first `K_primary` factors for state estimation, zero-pad to `K_total`, and project through the full `B_aug`. Simple estimators (EMA, BL) can safely use all `K_total` factors.
 
 See `pipeline/poet.py` (`absorb_into_factors`) and `pipeline/covariance_poet.py` for a complete implementation of this pattern.
 

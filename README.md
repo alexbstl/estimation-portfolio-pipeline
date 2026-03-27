@@ -365,16 +365,19 @@ class CovEstimate:
     loadings: np.ndarray    # (N, K) PCA loadings
     exposures: np.ndarray   # (T, N, K) time-varying exposures
     universe: list          # ticker list
+    K_primary: int          # number of "real" factors (None = all K)
 ```
 
 Covariance: `Sigma_t = B_t F_t B_t' + diag(D_diag)`.
+
+When a covariance estimator stacks extra factors (e.g., POET residual factors), `K > K_primary`. Return estimators that model dynamics use only the first `K_primary` factors for state estimation, zero-pad to K, and project through the full B. The optimizer always sees all K factors.
 
 | Name | Registry key | Description |
 | --- | --- | --- |
 | `FactorModelEstimator` | `pca_kalman` | PCA + Kalman-filtered loadings + GARCH idiosyncratic variance + optional macro-conditioned F_t |
 | `POETEstimator` | `poet` | PCA + POET-thresholded residual covariance. Absorbs off-diagonal residual structure into additional factors via eigendecomposition, preserving the (B, F, D_diag) contract. |
 
-POET addresses the diagonal-D assumption: with K=10 PCA factors on ~660 S&P 500 names, 41% of residual pairs have |correlation| > 0.1 — structure that cannot be removed by adding more PCA components. POET soft-thresholds the residual correlation matrix and absorbs the surviving structure into M extra "residual factors" stacked into B and F. Downstream code (optimizer, return estimators) sees K+M factors and is blind to the POET layer.
+POET addresses the diagonal-D assumption: with K=10 PCA factors on ~660 S&P 500 names, 41% of residual pairs have |correlation| > 0.1 — structure that cannot be removed by adding more PCA components. POET soft-thresholds the residual correlation matrix and absorbs the surviving structure into M extra "residual factors" stacked into B and F. The optimizer sees K+M factors. Return estimators that model dynamics (Kalman, dual Kalman, macro) use `K_primary=K` to estimate only on the real PCA factors, zero-padding residual factors to mu=0. Simple estimators (BL, risk_only) are blind to the distinction.
 
 See [`docs/poet_math.md`](docs/poet_math.md) for the full algorithm and [`EXTENDING.md`](EXTENDING.md) for how to add custom covariance and return estimators.
 

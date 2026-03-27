@@ -99,14 +99,11 @@ def _compute_threshold_matrix(residuals: np.ndarray, C: float = 0.5) -> np.ndarr
     # sigma_ij = sample covariance (on standardized residuals = correlation)
     sigma = (residuals.T @ residuals) / T  # (N, N)
 
-    # theta_ij = (1/T) sum_t (u_it*u_jt - sigma_ij)^2
-    # Vectorized: theta = E[(u_i*u_j)^2] - sigma_ij^2
-    # E[(u_i*u_j)^2] via loop (O(T*N^2) but N~600, T~104 is fast)
-    theta = np.zeros((N, N))
-    for t in range(T):
-        outer = np.outer(residuals[t], residuals[t])
-        theta += (outer - sigma) ** 2
-    theta /= T
+    # theta_ij = E[(u_i*u_j)^2] - sigma_ij^2  (variance of pairwise products)
+    # E[(u_i*u_j)^2] = (1/T) sum_t (u_it * u_jt)^2 = (R^2)' @ 1 / T
+    R_sq = residuals ** 2  # (T, N)
+    E_uiuj_sq = (R_sq.T @ R_sq) / T  # (N, N) — E[(u_i*u_j)^2] via Hadamard trick
+    theta = np.maximum(E_uiuj_sq - sigma ** 2, 0.0)
 
     tau = C * np.sqrt(theta) * omega_T
     return tau
