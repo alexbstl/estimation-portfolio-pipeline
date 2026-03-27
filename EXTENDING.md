@@ -14,10 +14,10 @@ Both use a decorator registry pattern — no dispatch tables, no config changes.
 At each rebalance step, the optimizer solves:
 
 ```
-max  mu'w - (RA/2) w'Sigma w    s.t. 1'w = 1, + constraints
+max  mu'w - (RA/2) w'Sigma w    s.t. 1'w = 1, min_pos <= w_i <= max_pos, + constraints
 ```
 
-where `Sigma = B F B' + diag(D)`. A return estimator can influence **four inputs** to this objective:
+where `Sigma = B F B' + diag(D)`. When `long_only: true` (default), `min_pos = 0`. When `long_only: false`, `min_pos` defaults to `-max_position` but can be set independently via `min_position` (e.g., `-0.01` for limited short-selling). A return estimator can influence **four inputs** to this objective:
 
 | Input | How to adapt | Mechanism |
 | --- | --- | --- |

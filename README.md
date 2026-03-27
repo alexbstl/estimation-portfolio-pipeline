@@ -126,7 +126,7 @@ At each rebalance, the optimizer solves:
 
 ```
 max  mu'w - (RA/2) w'Sigma w
-s.t. 1'w = 1, + additional constraints (e.g., max position, long-only)
+s.t. 1'w = 1, min_pos <= w_i <= max_pos, + additional constraints
 ```
 
 where `Sigma = B F B' + diag(D)`. The pipeline provides four adaptable inputs to this objective:
@@ -137,6 +137,8 @@ where `Sigma = B F B' + diag(D)`. The pipeline provides four adaptable inputs to
 | `F` (factor covariance) | Covariance estimator (PCA) | Controllers via `F_correction` in meta |
 | `D` (idiosyncratic variance) | Covariance estimator (GJR-GARCH) | Controllers via `D_correction` in meta |
 | `RA` (risk aversion) | Config + dynamic | VIX-based scaling, controllers via `ra_multiplier` in meta |
+
+**Constraints**: `long_only: true` (default) enforces `w >= 0`. When `long_only: false`, weights are bounded by `min_position` (default: `-max_position`). Set `min_position` to a small negative value (e.g., `-0.01`) to allow limited short-selling without mirroring the long cap.
 
 ---
 
@@ -218,7 +220,7 @@ Only override what you need — everything below is applied automatically:
 | **returns** | `method` / `frequency` | `bl` / `weekly` |
 | **backtest** | `strategy` / `window_type` / `window_weeks` / `rebalance_freq` | `meanvar` / `rolling` / `260` / `1` |
 | backtest | `risk_aversion` / `tc_penalty` | `3.0` / `0.0` |
-| backtest.constraints | `long_only` / `max_position` / `turnover_limit` | `true` / `0.05` / `0.30` |
+| backtest.constraints | `long_only` / `max_position` / `min_position` / `turnover_limit` | `true` / `0.05` / `null` / `0.30` |
 | backtest.constraints | `dollar_neutral` / `factor_exp_limit` | `false` / `0.20` |
 
 ---
