@@ -1,0 +1,97 @@
+experiment:
+  name: macro_kalman_shortwindow_refine3
+  output_subdir: macro_kalman_shortwindow_refine3
+
+  data:
+    source: sp500
+    start_date: "2010-01-01"
+    use_historical_constituents: true
+
+  defaults:
+    covariance:
+      method: data_factor_model
+      factors:
+        n_factors: 10
+
+    returns:
+      method: macro_kalman
+      params:
+        q_scale: 1.0e-6
+        burn_in: 26
+        frequency: daily
+        robust: true
+        df: 3.0
+        fit_a: true
+        lasso_alpha: 0.02
+        phi_window: 26
+        phi_decay: 0.05
+        refit_freq: 4
+
+    backtest:
+      strategy: meanvar
+      window_weeks: 104
+      rebalance_freq: 2
+      risk_aversion: 2.5
+      constraints:
+        max_position: 0.03
+
+  strategies:
+    # Current champion (long-only, from refine2)
+    "champion long-only":
+      {}
+
+    # Short-selling: small shorts allowed
+    "short -1%":
+      backtest:
+        constraints:
+          long_only: false
+          min_position: -0.01
+
+    "short -2%":
+      backtest:
+        constraints:
+          long_only: false
+          min_position: -0.02
+
+    "short -3% (mirror)":
+      backtest:
+        constraints:
+          long_only: false
+
+    # Short-selling + RA variants (more freedom may need different RA)
+    "short -1% RA3":
+      backtest:
+        risk_aversion: 3.0
+        constraints:
+          long_only: false
+          min_position: -0.01
+
+    "short -2% RA3":
+      backtest:
+        risk_aversion: 3.0
+        constraints:
+          long_only: false
+          min_position: -0.02
+
+    "short -1% RA2":
+      backtest:
+        risk_aversion: 2.0
+        constraints:
+          long_only: false
+          min_position: -0.01
+
+    # Concentration metrics: relax max_position to see effect
+    "short -1% max5%":
+      backtest:
+        constraints:
+          long_only: false
+          min_position: -0.01
+          max_position: 0.05
+
+    # Tighter max_position for comparison
+    "short -1% max2%":
+      backtest:
+        constraints:
+          long_only: false
+          min_position: -0.01
+          max_position: 0.02

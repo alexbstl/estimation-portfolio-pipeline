@@ -1,0 +1,132 @@
+experiment:
+  name: macro_kalman_shortwindow_refine4
+  output_subdir: macro_kalman_shortwindow_refine4
+
+  data:
+    source: sp500
+    start_date: "2010-01-01"
+    use_historical_constituents: true
+
+  defaults:
+    covariance:
+      method: data_factor_model
+      factors:
+        n_factors: 10
+
+    returns:
+      method: macro_kalman
+      params:
+        q_scale: 1.0e-6
+        burn_in: 26
+        frequency: daily
+        robust: true
+        df: 3.0
+        fit_a: true
+        lasso_alpha: 0.02
+        phi_window: 26
+        phi_decay: 0.05
+        refit_freq: 4
+
+    backtest:
+      strategy: meanvar
+      window_weeks: 104
+      rebalance_freq: 2
+      risk_aversion: 2.5
+      constraints:
+        long_only: false
+        min_position: -0.01
+        max_position: 0.02
+
+  strategies:
+    # Round 3 champion baseline
+    "base max2% min-1%":
+      {}
+
+    # Position cap sweep
+    "max1.5% min-1%":
+      backtest:
+        constraints:
+          max_position: 0.015
+
+    "max2.5% min-1%":
+      backtest:
+        constraints:
+          max_position: 0.025
+
+    "max3% min-1%":
+      backtest:
+        constraints:
+          max_position: 0.03
+
+    # Min position sweep
+    "max2% min-0.5%":
+      backtest:
+        constraints:
+          min_position: -0.005
+
+    "max2% min-1.5%":
+      backtest:
+        constraints:
+          min_position: -0.015
+
+    "max2% min-2%":
+      backtest:
+        constraints:
+          min_position: -0.02
+
+    # RA sweep at new baseline
+    "RA2":
+      backtest:
+        risk_aversion: 2.0
+
+    "RA3":
+      backtest:
+        risk_aversion: 3.0
+
+    "RA4":
+      backtest:
+        risk_aversion: 4.0
+
+    # L2 regularization (shrink toward 1/N)
+    "L2 0.1":
+      backtest:
+        l2_reg: 0.1
+
+    "L2 0.5":
+      backtest:
+        l2_reg: 0.5
+
+    "L2 1.0":
+      backtest:
+        l2_reg: 1.0
+
+    "L2 5.0":
+      backtest:
+        l2_reg: 5.0
+
+    "L2 10.0":
+      backtest:
+        l2_reg: 10.0
+
+    # L2 + wider box (L2 handles concentration, relax box constraints)
+    "L2 1.0 max3% min-2%":
+      backtest:
+        l2_reg: 1.0
+        constraints:
+          max_position: 0.03
+          min_position: -0.02
+
+    "L2 5.0 max3% min-2%":
+      backtest:
+        l2_reg: 5.0
+        constraints:
+          max_position: 0.03
+          min_position: -0.02
+
+    # Long-only + L2 for comparison
+    "long-only L2 1.0":
+      backtest:
+        l2_reg: 1.0
+        constraints:
+          long_only: true
+          max_position: 0.03

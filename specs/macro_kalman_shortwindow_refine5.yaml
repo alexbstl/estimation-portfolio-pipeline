@@ -1,0 +1,118 @@
+experiment:
+  name: macro_kalman_shortwindow_refine5
+  output_subdir: macro_kalman_shortwindow_refine5
+
+  data:
+    source: sp500
+    start_date: "2010-01-01"
+    use_historical_constituents: true
+
+  defaults:
+    covariance:
+      method: data_factor_model
+      factors:
+        n_factors: 10
+
+    returns:
+      method: macro_kalman
+      params:
+        q_scale: 1.0e-6
+        burn_in: 26
+        frequency: daily
+        robust: true
+        df: 3.0
+        fit_a: true
+        lasso_alpha: 0.02
+        phi_window: 26
+        phi_decay: 0.05
+        refit_freq: 4
+
+    backtest:
+      strategy: meanvar
+      window_weeks: 104
+      rebalance_freq: 2
+      risk_aversion: 2.0
+      constraints:
+        long_only: false
+        min_position: -0.01
+        max_position: 0.02
+        gross_exposure: 1.25
+
+  strategies:
+    # Gross exposure sweep
+    "GE 1.0 (LO equivalent)":
+      backtest:
+        constraints:
+          gross_exposure: 1.0
+
+    "GE 1.1":
+      backtest:
+        constraints:
+          gross_exposure: 1.1
+
+    "GE 1.25":
+      {}
+
+    "GE 1.5":
+      backtest:
+        constraints:
+          gross_exposure: 1.5
+
+    "GE 2.0":
+      backtest:
+        constraints:
+          gross_exposure: 2.0
+
+    # No GE constraint (round 4 champion for reference)
+    "unconstrained GE":
+      backtest:
+        constraints:
+          gross_exposure: null
+
+    # GE + RA sweep
+    "GE 1.25 RA2.5":
+      backtest:
+        risk_aversion: 2.5
+
+    "GE 1.25 RA3":
+      backtest:
+        risk_aversion: 3.0
+
+    "GE 1.5 RA2.5":
+      backtest:
+        risk_aversion: 2.5
+        constraints:
+          gross_exposure: 1.5
+
+    "GE 1.5 RA3":
+      backtest:
+        risk_aversion: 3.0
+        constraints:
+          gross_exposure: 1.5
+
+    # GE + max_position variants
+    "GE 1.25 max3%":
+      backtest:
+        constraints:
+          max_position: 0.03
+
+    "GE 1.5 max3%":
+      backtest:
+        constraints:
+          max_position: 0.03
+          gross_exposure: 1.5
+
+    # Long-only baseline for comparison
+    "long-only max2%":
+      backtest:
+        constraints:
+          long_only: true
+          max_position: 0.02
+          gross_exposure: null
+
+    "long-only max3%":
+      backtest:
+        constraints:
+          long_only: true
+          max_position: 0.03
+          gross_exposure: null
