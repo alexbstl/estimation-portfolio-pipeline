@@ -322,7 +322,7 @@ def download_prices_alpaca(tickers, start, paper=True, verbose=True):
             if sym not in all_prices:
                 all_prices[sym] = {"dates": [], "closes": []}
             for bar in sym_bars:
-                dt = pd.Timestamp(bar["t"]).normalize()
+                dt = pd.Timestamp(bar["t"]).tz_localize(None).normalize()
                 all_prices[sym]["dates"].append(dt)
                 all_prices[sym]["closes"].append(bar["c"])
 
