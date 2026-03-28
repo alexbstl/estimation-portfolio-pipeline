@@ -781,26 +781,23 @@ def collect_data(cfg: DataConfig, output_dir: Path, verbose=True):
         if not alpaca_prices.empty:
             start_dt = pd.Timestamp(cfg.start_date)
             alpaca_start = alpaca_prices.index.min()
-            # IEX feed typically starts ~2016; backfill older history from yfinance
+            # IEX feed typically starts ~2016; use yfinance only for pre-Alpaca gap
             if alpaca_start > start_dt + pd.Timedelta(days=365):
                 if verbose:
                     print(f"  Alpaca history starts {alpaca_start.date()} "
                           f"(need {start_dt.date()}). "
-                          f"Using yfinance for full history + Alpaca for recent data...")
+                          f"Using yfinance for pre-{alpaca_start.year} + Alpaca from there...")
                 yf_prices = download_prices(tickers, start=cfg.start_date)
                 if not yf_prices.empty:
-                    common = yf_prices.columns.intersection(alpaca_prices.columns)
-                    yf_end = yf_prices.index.max()
-                    alpaca_new = alpaca_prices.loc[alpaca_prices.index > yf_end, common]
-                    if len(alpaca_new) > 0:
-                        prices = pd.concat([yf_prices, alpaca_new], axis=0)
-                        source_used = "yfinance+alpaca"
-                    else:
-                        prices = yf_prices
-                        source_used = "yfinance"
-                    alpaca_only = alpaca_prices.columns.difference(yf_prices.columns)
-                    if len(alpaca_only) > 0:
-                        prices = pd.concat([prices, alpaca_prices[alpaca_only]], axis=1)
+                    # yfinance only for dates BEFORE Alpaca's range
+                    yf_early = yf_prices.loc[yf_prices.index < alpaca_start]
+                    # Alpaca is primary for its full range
+                    prices = pd.concat([yf_early, alpaca_prices], axis=0)
+                    # Add yfinance-only tickers (delisted, not on Alpaca)
+                    yf_only = yf_prices.columns.difference(alpaca_prices.columns)
+                    if len(yf_only) > 0:
+                        prices = pd.concat([prices, yf_prices[yf_only]], axis=1)
+                    source_used = "yfinance+alpaca"
                 else:
                     prices = alpaca_prices
                     source_used = "alpaca (partial)"
