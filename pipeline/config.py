@@ -47,8 +47,9 @@ class DataConfig:
     min_price: float = 1.0        # exclude tickers with median price below this (penny stock filter)
     max_weekly_return: float = 1.0  # clip weekly returns to [-x, +x] (1.0 = ±100%)
     use_historical_constituents: bool = False  # point-in-time S&P 500 membership
-    price_source: Literal["yfinance", "ibkr"] = "ibkr"  # ibkr requires Client Portal Gateway running
+    price_source: Literal["yfinance", "ibkr", "alpaca"] = "ibkr"  # ibkr requires Gateway; alpaca needs API keys
     ibkr_base_url: str = "https://localhost:5001/v1/api"
+    alpaca_paper: bool = True  # use paper API keys by default
 
 
 @dataclass

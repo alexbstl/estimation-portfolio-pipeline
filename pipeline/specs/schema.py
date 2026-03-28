@@ -25,9 +25,10 @@ class DataSpec:
     min_price: float = 1.0
     max_weekly_return: float = 1.0
 
-    # Price data source: "ibkr" (default, requires Client Portal Gateway) or "yfinance"
-    price_source: Literal["yfinance", "ibkr"] = "ibkr"
+    # Price data source: "ibkr" (requires Gateway), "alpaca" (requires API keys), or "yfinance"
+    price_source: Literal["yfinance", "ibkr", "alpaca"] = "ibkr"
     ibkr_base_url: str = "https://localhost:5001/v1/api"
+    alpaca_paper: bool = True
 
     # S&P 500-specific (ignored for other sources)
     fred_api_key: Optional[str] = None

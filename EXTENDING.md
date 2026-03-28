@@ -377,6 +377,31 @@ The pipeline sees K_total = 10 + M factors. The optimizer, Kalman filters, and e
 
 ---
 
+## Price Data Sources
+
+The pipeline supports three price data sources, configured via `price_source` in the spec's `data:` section or `DataConfig`:
+
+| Source | Auth | History | Notes |
+|--------|------|---------|-------|
+| `ibkr` (default) | Client Portal Gateway + browser auth | Full (depends on account) | Requires local Gateway running |
+| `alpaca` | `ALPACA_API_KEY` + `ALPACA_SECRET_KEY` env vars | ~2016–present (IEX feed) | No local process needed; auto-backfills older data from yfinance |
+| `yfinance` | None | Full | Free, rate-limited |
+
+All three produce the same `prices.parquet` → returns → backtest flow. When `alpaca` or `ibkr` can't provide full history back to `start_date`, the pipeline automatically merges yfinance (older) + broker API (recent).
+
+Alpaca key variants: `ALPACA_PAPER_API_KEY`/`ALPACA_PAPER_SECRET_KEY` for paper, `ALPACA_LIVE_API_KEY`/`ALPACA_LIVE_SECRET_KEY` for live, with `ALPACA_API_KEY`/`ALPACA_SECRET_KEY` as fallback. Set `alpaca_paper: false` in the spec for live keys.
+
+```yaml
+experiment:
+  data:
+    source: sp500
+    start_date: "2010-01-01"
+    price_source: alpaca       # or ibkr, yfinance
+    alpaca_paper: true          # use paper API keys
+```
+
+---
+
 ## Tutorial
 
 See `Tutorial.ipynb` for a complete worked example that implements a custom momentum return estimator and an exponentially-weighted sample covariance estimator, writes a spec, and runs a backtest.

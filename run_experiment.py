@@ -47,6 +47,7 @@ def _spec_to_pipeline_config(cov_spec, ret_spec, bt_spec, data_spec) -> Pipeline
         max_weekly_return=data_spec.max_weekly_return,
         price_source=data_spec.price_source,
         ibkr_base_url=data_spec.ibkr_base_url,
+        alpaca_paper=data_spec.alpaca_paper,
     )
 
     shrinkage_cfg = ShrinkageConfig(
@@ -172,6 +173,7 @@ def ensure_data(data_spec, force_redownload: bool) -> dict:
         max_weekly_return=data_spec.max_weekly_return,
         price_source=data_spec.price_source,
         ibkr_base_url=data_spec.ibkr_base_url,
+        alpaca_paper=data_spec.alpaca_paper,
     )
     data_dir = OUTPUT_DIR / "data"
     required = ["prices.parquet", "returns_weekly.parquet",

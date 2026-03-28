@@ -389,7 +389,10 @@ See [`docs/poet_math.md`](docs/poet_math.md) for the full algorithm and [`EXTEND
 
 - S&P 500 constituents from Wikipedia (503 tickers with GICS sector/industry)
 - **Historical constituents**: point-in-time membership from hanshof/sp500_constituents + riazarbi/sp500-scraper
-- Daily prices via IBKR Client Portal Gateway (default) or yfinance (fallback). IBKR requires the Gateway running + browser auth; falls back automatically to yfinance if unavailable or if IBKR returns insufficient history (paper accounts are limited to ~84 days). Set `price_source: yfinance` in data config to skip IBKR.
+- Daily prices via IBKR Client Portal Gateway (default), Alpaca Data API, or yfinance (fallback). Set `price_source` in data config:
+  - `ibkr` (default): requires Gateway running + browser auth; falls back to yfinance if unavailable or if IBKR returns insufficient history (paper accounts limited to ~84 days)
+  - `alpaca`: REST API, requires `ALPACA_API_KEY` + `ALPACA_SECRET_KEY` env vars (or `ALPACA_PAPER_API_KEY`/`ALPACA_LIVE_API_KEY` variants). IEX feed provides split+dividend-adjusted daily bars back to ~2016; automatically backfills older history from yfinance
+  - `yfinance`: free, no auth, rate-limited
 - Macro from FRED: 19 series covering rates (10Y, 2Y, 30Y, 3M, TIPS, Fed Funds), inflation breakeven, curve spreads (10Y-2Y, 10Y-3M), credit (HY OAS, BBB, TED), VIX, oil (WTI, OVX), USD index, jobless claims, Fed balance sheet, CPI
 - **Superset universe**: all tickers ever in S&P 500 (current + historical). With `use_historical_constituents: true`, downloads ~1000 tickers; ~700 have valid data. The walk-forward backtest dynamically selects the active sub-universe per step based on constituent membership and data availability.
 
@@ -531,6 +534,40 @@ State dimension: K + K^2 = 110 for K=10 factors.
 - **Transaction costs in objective only**: tc_penalty penalizes turnover but costs are not deducted from OOS returns.
 - **Market cap proxy**: latest price used instead of shares outstanding x price.
 - **Gross of fees and slippage**.
+
+---
+
+## Trading (`trading/`)
+
+Broker-agnostic rebalance logic in `trading/common.py`, with broker-specific execution scripts:
+
+### Shared (`trading/common.py`)
+
+- `find_latest_weights(base_dir, strategy)` — load most recent OOS weights from pipeline output
+- `compute_orders(target_weights, account_value, current_positions, prices)` — compute order list (sells-first, then buys by value)
+- `print_target_summary()`, `print_orders()`, `list_strategies()` — display helpers
+
+### Alpaca (`trading/trade_alpaca.py`)
+
+- REST API — no local gateway needed, just env vars
+- Supports paper and live trading (`--live` flag, with confirmation prompt)
+- Fractional shares for buys; short sells rounded to whole shares (Alpaca restriction)
+- `--offline` mode for portfolio preview without connecting
+
+```bash
+export ALPACA_PAPER_API_KEY=...
+export ALPACA_PAPER_SECRET_KEY=...
+python trading/trade_alpaca.py --weights-dir output/backtest_compare/champions --strategy "GE 1.25 RA2"
+python trading/trade_alpaca.py ... --execute   # submit orders
+```
+
+### IBKR (`trading/trade_ibkr.py`)
+
+- Client Portal Gateway REST API (requires Gateway running + browser auth)
+- Same CLI interface as Alpaca script
+
+### Alpaca as a Data Source
+Alpaca can also be used as a price data source for the pipeline itself (instead of IBKR or yfinance). Set `price_source: alpaca` in your experiment spec's `data:` section. The IEX feed provides split+dividend-adjusted daily bars back to ~2016; older history is automatically backfilled from yfinance. Useful on headless machines where running IBKR Gateway is impractical.
 
 ---
 

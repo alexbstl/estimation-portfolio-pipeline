@@ -4,8 +4,10 @@ Data collection: S&P 500 constituents, prices, returns, macro from FRED.
 Price sources:
   - yfinance: free, no auth needed, rate-limited
   - ibkr: Client Portal Gateway REST API (requires Gateway running + browser auth)
+  - alpaca: REST API (requires ALPACA_API_KEY + ALPACA_SECRET_KEY env vars)
 """
 import io
+import os
 import time
 import warnings
 from pathlib import Path
@@ -216,6 +218,123 @@ def download_prices_ibkr(tickers, start, base_url="https://localhost:5001/v1/api
     if verbose:
         print(f"  IBKR: got {prices.shape[1]} tickers, "
               f"{prices.shape[0]} days, {len(failed)} failed")
+
+    return prices
+
+
+def download_prices_alpaca(tickers, start, paper=True, verbose=True):
+    """Download daily close prices from Alpaca Data API (IEX feed).
+
+    Requires ALPACA_API_KEY + ALPACA_SECRET_KEY env vars
+    (or ALPACA_PAPER_API_KEY / ALPACA_LIVE_API_KEY variants).
+    Free tier provides IEX daily bars back to ~2016.
+    """
+    if paper:
+        api_key = os.environ.get("ALPACA_PAPER_API_KEY") or os.environ.get("ALPACA_API_KEY")
+        secret_key = os.environ.get("ALPACA_PAPER_SECRET_KEY") or os.environ.get("ALPACA_SECRET_KEY")
+    else:
+        api_key = os.environ.get("ALPACA_LIVE_API_KEY") or os.environ.get("ALPACA_API_KEY")
+        secret_key = os.environ.get("ALPACA_LIVE_SECRET_KEY") or os.environ.get("ALPACA_SECRET_KEY")
+
+    if not api_key or not secret_key:
+        raise RuntimeError(
+            "Alpaca API keys required. Set ALPACA_API_KEY and ALPACA_SECRET_KEY "
+            "(or ALPACA_PAPER_API_KEY/ALPACA_LIVE_API_KEY variants).")
+
+    base_url = "https://data.alpaca.markets"
+    session = requests.Session()
+    session.headers.update({
+        "APCA-API-KEY-ID": api_key,
+        "APCA-API-SECRET-KEY": secret_key,
+    })
+
+    start_str = pd.Timestamp(start).strftime("%Y-%m-%d")
+    all_prices = {}
+    failed = []
+
+    # Process in batches of 50 (Alpaca multi-symbol limit)
+    n_batches = (len(tickers) + 49) // 50
+    for batch_idx in range(0, len(tickers), 50):
+        batch = tickers[batch_idx:batch_idx + 50]
+        batch_num = batch_idx // 50 + 1
+        if verbose:
+            print(f"  Alpaca batch {batch_num}/{n_batches} "
+                  f"({len(batch)} tickers)...", flush=True)
+
+        symbols = ",".join(batch)
+        page_token = None
+
+        while True:
+            params = {
+                "symbols": symbols,
+                "timeframe": "1Day",
+                "start": start_str,
+                "feed": "iex",
+                "limit": 10000,
+                "adjustment": "all",  # split + dividend adjusted
+            }
+            if page_token:
+                params["page_token"] = page_token
+
+            try:
+                r = session.get(f"{base_url}/v2/stocks/bars", params=params,
+                                timeout=30)
+                r.raise_for_status()
+                data = r.json()
+            except requests.HTTPError as e:
+                if verbose:
+                    print(f"    HTTP error: {e}")
+                failed.extend(batch)
+                break
+            except Exception as e:
+                if verbose:
+                    print(f"    Error: {e}")
+                failed.extend(batch)
+                break
+
+            bars = data.get("bars", {})
+            for sym, sym_bars in bars.items():
+                if sym not in all_prices:
+                    all_prices[sym] = {"dates": [], "closes": []}
+                for bar in sym_bars:
+                    dt = pd.Timestamp(bar["t"]).normalize()
+                    all_prices[sym]["dates"].append(dt)
+                    all_prices[sym]["closes"].append(bar["c"])
+
+            page_token = data.get("next_page_token")
+            if not page_token:
+                break
+            time.sleep(0.1)  # rate limit courtesy
+
+        time.sleep(0.2)  # pause between batches
+
+    if not all_prices:
+        if verbose:
+            print("  Alpaca: no prices downloaded")
+        return pd.DataFrame()
+
+    # Build DataFrame
+    series = {}
+    for sym, vals in all_prices.items():
+        if vals["dates"]:
+            s = pd.Series(vals["closes"], index=pd.DatetimeIndex(vals["dates"]),
+                          name=sym)
+            s = s[~s.index.duplicated(keep="last")]
+            series[sym] = s
+
+    got_tickers = set(series.keys())
+    failed.extend([t for t in tickers if t not in got_tickers and t not in failed])
+
+    prices = pd.DataFrame(series)
+    prices.index.name = "Date"
+    prices = prices.sort_index()
+
+    if verbose:
+        print(f"  Alpaca: got {prices.shape[1]} tickers, "
+              f"{prices.shape[0]} days, {len(set(failed))} failed")
+        if not prices.empty:
+            print(f"  Alpaca: date range {prices.index[0].date()} to "
+                  f"{prices.index[-1].date()}")
 
     return prices
 
@@ -629,9 +748,49 @@ def collect_data(cfg: DataConfig, output_dir: Path, verbose=True):
                 prices = ibkr_prices
                 source_used = "ibkr"
 
+    if cfg.price_source == "alpaca":
+        try:
+            alpaca_prices = download_prices_alpaca(
+                tickers, start=cfg.start_date,
+                paper=cfg.alpaca_paper, verbose=verbose)
+        except RuntimeError as e:
+            warnings.warn(f"Alpaca download failed ({e}). Falling back to yfinance.")
+            alpaca_prices = pd.DataFrame()
+            source_used = "yfinance"
+
+        if not alpaca_prices.empty:
+            start_dt = pd.Timestamp(cfg.start_date)
+            alpaca_start = alpaca_prices.index.min()
+            # IEX feed typically starts ~2016; backfill older history from yfinance
+            if alpaca_start > start_dt + pd.Timedelta(days=365):
+                if verbose:
+                    print(f"  Alpaca history starts {alpaca_start.date()} "
+                          f"(need {start_dt.date()}). "
+                          f"Using yfinance for full history + Alpaca for recent data...")
+                yf_prices = download_prices(tickers, start=cfg.start_date)
+                if not yf_prices.empty:
+                    common = yf_prices.columns.intersection(alpaca_prices.columns)
+                    yf_end = yf_prices.index.max()
+                    alpaca_new = alpaca_prices.loc[alpaca_prices.index > yf_end, common]
+                    if len(alpaca_new) > 0:
+                        prices = pd.concat([yf_prices, alpaca_new], axis=0)
+                        source_used = "yfinance+alpaca"
+                    else:
+                        prices = yf_prices
+                        source_used = "yfinance"
+                    alpaca_only = alpaca_prices.columns.difference(yf_prices.columns)
+                    if len(alpaca_only) > 0:
+                        prices = pd.concat([prices, alpaca_prices[alpaca_only]], axis=1)
+                else:
+                    prices = alpaca_prices
+                    source_used = "alpaca (partial)"
+            else:
+                prices = alpaca_prices
+                source_used = "alpaca"
+
     if prices.empty:
-        if verbose and cfg.price_source == "ibkr":
-            print("  IBKR returned no data, falling back to yfinance...")
+        if verbose and cfg.price_source in ("ibkr", "alpaca"):
+            print(f"  {cfg.price_source.upper()} returned no data, falling back to yfinance...")
         prices = download_prices(tickers, start=cfg.start_date)
         source_used = "yfinance"
 
