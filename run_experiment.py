@@ -19,7 +19,7 @@ import pandas as pd
 from pipeline.specs import load_spec, resolve_strategy
 from pipeline.returns import build_return_estimator
 from pipeline.backtest import run_walk_forward
-from pipeline.data import load_data, collect_data
+from pipeline.data import load_data, collect_data, update_data
 from pipeline.portfolio import performance_metrics
 from pipeline.config import (
     PipelineConfig, DataConfig, FactorConfig, ShrinkageConfig,
@@ -191,10 +191,12 @@ def ensure_data(data_spec, force_redownload: bool) -> dict:
             age_days = (time.time() - oldest) / 86400
             stale = age_days > MAX_DATA_AGE_DAYS
 
-        if not all_exist or stale:
-            reason = "not found" if not all_exist else f"stale ({age_days:.1f}d old)"
-            print(f"Data {reason} — downloading...")
+        if not all_exist:
+            print(f"Data not found — downloading...")
             collect_data(data_cfg, OUTPUT_DIR, verbose=True)
+        elif stale:
+            print(f"Data stale ({age_days:.1f}d old) — incremental update...")
+            update_data(data_cfg, OUTPUT_DIR, verbose=True)
         else:
             print(f"Data cached ({age_days:.1f}d old) — skipping download.")
 

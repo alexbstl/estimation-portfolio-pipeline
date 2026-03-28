@@ -389,6 +389,107 @@ def download_macro(series_dict, start, api_key):
     return pd.DataFrame(frames).sort_index()
 
 
+def update_data(cfg: DataConfig, output_dir: Path, verbose=True):
+    """Incremental update: pull only new dates since last cached data.
+
+    Reads existing prices.parquet, fetches new bars from Alpaca (or yfinance),
+    appends, and recomputes returns. Much faster than full collect_data().
+    """
+    data_dir = output_dir / "data"
+    prices_path = data_dir / "prices.parquet"
+
+    if not prices_path.exists():
+        if verbose:
+            print("No cached prices — running full download...")
+        return collect_data(cfg, output_dir, verbose=verbose)
+
+    prices = pd.read_parquet(prices_path)
+    last_date = prices.index.max()
+    tickers = list(prices.columns)
+
+    if verbose:
+        print(f"Incremental update from {last_date.date()}...")
+        print(f"  Existing: {prices.shape[0]} days, {prices.shape[1]} tickers")
+
+    from_date = (last_date + pd.Timedelta(days=1)).strftime("%Y-%m-%d")
+    today = pd.Timestamp.now().normalize()
+
+    if last_date >= today - pd.Timedelta(days=1):
+        if verbose:
+            print("  Data is up to date — nothing to fetch.")
+        # Still reload and return
+        return load_data(output_dir, cfg)
+
+    new_prices = pd.DataFrame()
+
+    if cfg.price_source == "alpaca":
+        try:
+            new_prices = download_prices_alpaca(
+                tickers, start=from_date,
+                paper=cfg.alpaca_paper, verbose=verbose)
+        except RuntimeError as e:
+            if verbose:
+                print(f"  Alpaca failed ({e}), trying yfinance...")
+
+    if new_prices.empty:
+        new_prices = download_prices(tickers, start=from_date)
+
+    if new_prices.empty:
+        if verbose:
+            print("  No new data available.")
+        return load_data(output_dir, cfg)
+
+    # Append new rows (only dates after existing data)
+    new_prices = new_prices.loc[new_prices.index > last_date]
+    if new_prices.empty:
+        if verbose:
+            print("  No new dates to add.")
+        return load_data(output_dir, cfg)
+
+    # Align columns and append
+    new_prices = new_prices.reindex(columns=prices.columns)
+    prices = pd.concat([prices, new_prices], axis=0)
+    prices = prices[~prices.index.duplicated(keep="last")]
+    prices = prices.sort_index()
+    prices.to_parquet(prices_path)
+
+    if verbose:
+        print(f"  Updated: {prices.shape[0]} days "
+              f"(+{len(new_prices)} new, through {prices.index[-1].date()})")
+
+    # Recompute returns
+    daily_ret, weekly_ret = compute_returns(prices)
+    daily_ret.to_parquet(data_dir / "returns_daily.parquet")
+    weekly_ret.to_parquet(data_dir / "returns_weekly.parquet")
+    if verbose:
+        print(f"  Daily returns:  {daily_ret.shape}")
+        print(f"  Weekly returns: {weekly_ret.shape}")
+
+    # Update macro
+    if verbose:
+        print("  Updating macro data...")
+    macro = download_macro(cfg.fred_series, cfg.start_date, cfg.fred_api_key)
+    macro.to_parquet(data_dir / "macro.parquet")
+
+    universe = get_clean_universe(prices, weekly_ret, cfg.min_weeks, cfg.max_missing, cfg.min_price)
+    if verbose:
+        print(f"  Clean universe: {len(universe)} tickers")
+
+    constituents = pd.read_parquet(data_dir / "constituents.parquet")
+    hist_path = data_dir / "sp500_historical_constituents.parquet"
+    hist_constituents = pd.read_parquet(hist_path) if hist_path.exists() else None
+
+    return {
+        "constituents": constituents,
+        "prices": prices,
+        "daily_ret": daily_ret,
+        "weekly_ret": weekly_ret,
+        "macro": macro,
+        "universe": universe,
+        "hist_constituents": hist_constituents,
+    }
+
+
 def get_clean_universe(prices, weekly_ret, min_weeks, max_missing, min_price=1.0):
     # Require at least min_weeks of non-NaN weekly returns (not necessarily contiguous)
     valid_history = weekly_ret.count()[weekly_ret.count() >= min_weeks].index
