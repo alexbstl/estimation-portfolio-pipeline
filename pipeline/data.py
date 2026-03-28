@@ -8,6 +8,7 @@ Price sources:
 """
 import io
 import os
+import re
 import time
 import warnings
 from pathlib import Path
@@ -252,59 +253,78 @@ def download_prices_alpaca(tickers, start, paper=True, verbose=True):
     all_prices = {}
     failed = []
 
+    def _fetch_batch(syms):
+        """Fetch bars for a list of symbols. Returns {sym: [{t, c}, ...]}."""
+        result = {}
+        page_token = None
+        while True:
+            params = {
+                "symbols": ",".join(syms),
+                "timeframe": "1Day",
+                "start": start_str,
+                "feed": "iex",
+                "limit": 10000,
+                "adjustment": "all",
+            }
+            if page_token:
+                params["page_token"] = page_token
+            r = session.get(f"{base_url}/v2/stocks/bars", params=params,
+                            timeout=30)
+            r.raise_for_status()
+            data = r.json()
+            for sym, sym_bars in data.get("bars", {}).items():
+                result.setdefault(sym, []).extend(sym_bars)
+            page_token = data.get("next_page_token")
+            if not page_token:
+                break
+            time.sleep(0.1)
+        return result
+
+    # Pre-filter: Alpaca rejects symbols with special chars (e.g. BRK-B, AFS-A, AAMRQ)
+    # Keep only uppercase alpha tickers (no hyphens, dots, digits-only suffixes like Q for bankrupt)
+    valid_pattern = re.compile(r'^[A-Z]{1,5}$')
+    valid_tickers = [t for t in tickers if valid_pattern.match(t)]
+    skipped = [t for t in tickers if not valid_pattern.match(t)]
+    if verbose and skipped:
+        print(f"  Alpaca: skipping {len(skipped)} tickers with special chars "
+              f"(e.g. {skipped[:5]})")
+
     # Process in batches of 50 (Alpaca multi-symbol limit)
-    n_batches = (len(tickers) + 49) // 50
-    for batch_idx in range(0, len(tickers), 50):
-        batch = tickers[batch_idx:batch_idx + 50]
+    n_batches = (len(valid_tickers) + 49) // 50
+    for batch_idx in range(0, len(valid_tickers), 50):
+        batch = valid_tickers[batch_idx:batch_idx + 50]
         batch_num = batch_idx // 50 + 1
         if verbose:
             print(f"  Alpaca batch {batch_num}/{n_batches} "
                   f"({len(batch)} tickers)...", flush=True)
 
-        symbols = ",".join(batch)
-        page_token = None
+        try:
+            bars = _fetch_batch(batch)
+        except requests.HTTPError:
+            # Batch failed — retry individually to isolate bad symbols
+            if verbose:
+                print(f"    Batch failed, retrying {len(batch)} individually...")
+            bars = {}
+            for sym in batch:
+                try:
+                    sym_bars = _fetch_batch([sym])
+                    bars.update(sym_bars)
+                except Exception:
+                    failed.append(sym)
+                time.sleep(0.05)
+        except Exception as e:
+            if verbose:
+                print(f"    Error: {e}")
+            failed.extend(batch)
+            continue
 
-        while True:
-            params = {
-                "symbols": symbols,
-                "timeframe": "1Day",
-                "start": start_str,
-                "feed": "iex",
-                "limit": 10000,
-                "adjustment": "all",  # split + dividend adjusted
-            }
-            if page_token:
-                params["page_token"] = page_token
-
-            try:
-                r = session.get(f"{base_url}/v2/stocks/bars", params=params,
-                                timeout=30)
-                r.raise_for_status()
-                data = r.json()
-            except requests.HTTPError as e:
-                if verbose:
-                    print(f"    HTTP error: {e}")
-                failed.extend(batch)
-                break
-            except Exception as e:
-                if verbose:
-                    print(f"    Error: {e}")
-                failed.extend(batch)
-                break
-
-            bars = data.get("bars", {})
-            for sym, sym_bars in bars.items():
-                if sym not in all_prices:
-                    all_prices[sym] = {"dates": [], "closes": []}
-                for bar in sym_bars:
-                    dt = pd.Timestamp(bar["t"]).normalize()
-                    all_prices[sym]["dates"].append(dt)
-                    all_prices[sym]["closes"].append(bar["c"])
-
-            page_token = data.get("next_page_token")
-            if not page_token:
-                break
-            time.sleep(0.1)  # rate limit courtesy
+        for sym, sym_bars in bars.items():
+            if sym not in all_prices:
+                all_prices[sym] = {"dates": [], "closes": []}
+            for bar in sym_bars:
+                dt = pd.Timestamp(bar["t"]).normalize()
+                all_prices[sym]["dates"].append(dt)
+                all_prices[sym]["closes"].append(bar["c"])
 
         time.sleep(0.2)  # pause between batches
 
