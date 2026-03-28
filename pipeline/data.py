@@ -797,6 +797,11 @@ def collect_data(cfg: DataConfig, output_dir: Path, verbose=True):
                     yf_only = yf_prices.columns.difference(alpaca_prices.columns)
                     if len(yf_only) > 0:
                         prices = pd.concat([prices, yf_prices[yf_only]], axis=1)
+                    # Fill gaps: yfinance data for dates where Alpaca has NaN
+                    # (tickers Alpaca returned but with missing days/periods)
+                    common = yf_prices.columns.intersection(alpaca_prices.columns)
+                    if len(common) > 0:
+                        prices[common] = prices[common].fillna(yf_prices[common])
                     source_used = "yfinance+alpaca"
                 else:
                     prices = alpaca_prices
