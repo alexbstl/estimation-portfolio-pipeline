@@ -97,6 +97,12 @@ experiment:
           max_position: 0.02
           gross_exposure: null
 
+    "pca_kalman RA3":
+      covariance:
+        method: data_factor_model
+      backtest:
+        risk_aversion: 3.0
+
     "pca_kalman LO":
       covariance:
         method: data_factor_model
