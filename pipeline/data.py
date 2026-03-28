@@ -789,19 +789,14 @@ def collect_data(cfg: DataConfig, output_dir: Path, verbose=True):
                           f"Using yfinance for pre-{alpaca_start.year} + Alpaca from there...")
                 yf_prices = download_prices(tickers, start=cfg.start_date)
                 if not yf_prices.empty:
-                    # yfinance only for dates BEFORE Alpaca's range
+                    # Alpaca is primary for its full range;
+                    # yfinance fills the pre-Alpaca gap and any missing tickers/dates
                     yf_early = yf_prices.loc[yf_prices.index < alpaca_start]
-                    # Alpaca is primary for its full range
                     prices = pd.concat([yf_early, alpaca_prices], axis=0)
-                    # Add yfinance-only tickers (delisted, not on Alpaca)
-                    yf_only = yf_prices.columns.difference(alpaca_prices.columns)
-                    if len(yf_only) > 0:
-                        prices = pd.concat([prices, yf_prices[yf_only]], axis=1)
-                    # Fill gaps: yfinance data for dates where Alpaca has NaN
-                    # (tickers Alpaca returned but with missing days/periods)
-                    common = yf_prices.columns.intersection(alpaca_prices.columns)
-                    if len(common) > 0:
-                        prices[common] = prices[common].fillna(yf_prices[common])
+                    # fillna covers: (1) yf-only tickers that are NaN in Alpaca rows,
+                    # (2) Alpaca tickers with sporadic missing dates
+                    prices = prices.fillna(yf_prices.reindex(
+                        index=prices.index, columns=prices.columns))
                     source_used = "yfinance+alpaca"
                 else:
                     prices = alpaca_prices
