@@ -73,3 +73,28 @@ experiment:
           long_only: true
           max_position: 0.02
           gross_exposure: null
+    # Unconstrained minvar baselines — pure covariance model, no return signal
+    "LS minvar unconstrained":
+      returns:
+        method: risk_only
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "LO minvar unconstrained":
+      returns:
+        method: risk_only
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: true
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
