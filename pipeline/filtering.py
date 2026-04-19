@@ -279,16 +279,134 @@ def macro_weekly_diffs(macro):
     """Compute weekly macro diffs for macro-conditioned factor variance prediction."""
     mw = (
         macro
+        .astype(float)  # ensure numeric (resample can introduce None objects)
         .reindex(pd.date_range(macro.index.min(), macro.index.max(), freq="D"))
         .ffill()
         .resample("W-FRI")
         .last()
         .ffill()
         .diff()
-        .dropna()
+        .dropna(how="all")
     )
     mw.columns = [f"macro_{c}" for c in mw.columns]
     return mw
+
+
+# --- Sector stress on idiosyncratic variance ---
+
+# Default sector → macro indicator mapping.
+# Each entry maps a GICS sector name to a macro column used as a stress indicator.
+# The indicator's z-score (rolling) scales D_diag for tickers in that sector.
+DEFAULT_SECTOR_MACRO_MAP = {
+    "Energy":                 "ovx",
+    "Financials":             "ccc_oas",
+    "Real Estate":            "treasury_10y",
+    "Utilities":              "treasury_10y",
+    "Information Technology":  "vix",
+    "Health Care":            "vix",
+    "Communication Services": "vix",
+    "Consumer Discretionary": "continued_claims",
+    "Consumer Staples":       "vix",
+    "Industrials":            "vix",
+    "Materials":              "wti_oil",
+}
+
+
+def compute_sector_stress(
+    macro: pd.DataFrame,
+    date,
+    sector_map: dict = None,
+    lookback: int = 52,
+    scale: float = 1.0,
+    cap: float = 3.0,
+) -> dict:
+    """Compute per-sector stress multipliers from macro indicators.
+
+    For each sector, takes the z-score of its macro indicator over the
+    lookback window, then converts to a multiplicative stress factor:
+        multiplier = 1 + scale * max(z, 0)
+
+    Only positive z-scores (elevated stress) inflate D_diag. Negative
+    z-scores (calm periods) don't deflate — GARCH already captures that.
+
+    Parameters
+    ----------
+    macro : DataFrame — raw macro data (daily frequency)
+    date : Timestamp — current rebalance date
+    sector_map : dict — sector name → macro column name
+    lookback : int — weeks for z-score computation
+    scale : float — sensitivity (higher = more stress inflation)
+
+    Returns
+    -------
+    dict : sector name → multiplier (>= 1.0)
+    """
+    if sector_map is None:
+        sector_map = DEFAULT_SECTOR_MACRO_MAP
+
+    # Resample macro to weekly, take last value
+    macro_to_date = macro.loc[:date]
+    macro_weekly = macro_to_date.resample("W-FRI").last().ffill()
+
+    if len(macro_weekly) < 10:
+        return {s: 1.0 for s in sector_map}
+
+    # Use last `lookback` weeks for z-score
+    window = macro_weekly.iloc[-lookback:]
+
+    multipliers = {}
+    for sector, indicator in sector_map.items():
+        if indicator not in window.columns:
+            multipliers[sector] = 1.0
+            continue
+
+        vals = window[indicator].dropna()
+        if len(vals) < 10:
+            multipliers[sector] = 1.0
+            continue
+
+        current = vals.iloc[-1]
+        mu = vals.mean()
+        sigma = vals.std()
+        if sigma < 1e-10:
+            multipliers[sector] = 1.0
+            continue
+
+        z = (current - mu) / sigma
+        # Only inflate on positive z (elevated stress), don't deflate
+        multipliers[sector] = min(1.0 + scale * max(z, 0.0), cap)
+
+    return multipliers
+
+
+def apply_sector_stress(
+    D_diag: np.ndarray,
+    universe: list,
+    sector_map_df: pd.DataFrame,
+    multipliers: dict,
+) -> np.ndarray:
+    """Apply per-sector stress multipliers to D_diag.
+
+    Parameters
+    ----------
+    D_diag : (N,) idiosyncratic variances
+    universe : list of ticker names (length N)
+    sector_map_df : DataFrame with columns ['ticker', 'sector']
+    multipliers : dict sector → multiplier from compute_sector_stress
+
+    Returns
+    -------
+    D_diag_stressed : (N,) with sector-specific scaling applied
+    """
+    D_out = D_diag.copy()
+    ticker_to_sector = dict(zip(sector_map_df["ticker"], sector_map_df["sector"]))
+
+    for i, ticker in enumerate(universe):
+        sector = ticker_to_sector.get(ticker)
+        if sector is not None and sector in multipliers:
+            D_out[i] *= multipliers[sector]
+
+    return D_out
 
 
 # --- Full filtering pipeline ---

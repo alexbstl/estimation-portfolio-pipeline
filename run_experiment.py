@@ -23,7 +23,7 @@ from pipeline.data import load_data, collect_data, update_data
 from pipeline.portfolio import performance_metrics
 from pipeline.config import (
     PipelineConfig, DataConfig, FactorConfig, ShrinkageConfig,
-    FilterConfig, GarchConfig, ExposureConfig, MacroFactorVarConfig,
+    FilterConfig, GarchConfig, ExposureConfig, MacroFactorVarConfig, SectorStressConfig,
     PortfolioConfig, BacktestConfig, ConstraintsConfig, DynamicRAConfig,
 )
 
@@ -101,6 +101,7 @@ def _spec_to_pipeline_config(cov_spec, ret_spec, bt_spec, data_spec) -> Pipeline
         "data_factor_model": "pca_kalman",
         "pca_kalman": "pca_kalman",
         "poet": "poet",
+        "hybrid_fwl": "hybrid_fwl",
     }
     cov_method = _cov_method_map.get(cov_spec.method, cov_spec.method)
 
@@ -113,6 +114,7 @@ def _spec_to_pipeline_config(cov_spec, ret_spec, bt_spec, data_spec) -> Pipeline
             exposure=exposure_cfg,
             macro_factor_var_window=63,
             macro_factor_var=MacroFactorVarConfig(),
+            sector_stress=SectorStressConfig(**(cov_spec.sector_stress or {})),
             covariance_method=cov_method,
             poet_C=cov_spec.poet_C,
             poet_n_resid_factors=cov_spec.poet_n_resid_factors,

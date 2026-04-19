@@ -157,7 +157,7 @@ def solve_optimization(prob, params, mu, B_t, F, D_diag, w_prev, N, K,
                        ra_t=None):
     """Update parameters and solve. Returns weight vector."""
     # Per-asset upper bound: max_position for members, 0 for non-members
-    ub = np.full(N, max_position)
+    ub = np.full(N, max_position if max_position is not None else 1.0)
     if constituent_mask is not None:
         ub[~constituent_mask] = 0.0
 
@@ -196,7 +196,7 @@ def solve_optimization(prob, params, mu, B_t, F, D_diag, w_prev, N, K,
 
     # Per-asset lower bound (for short-selling)
     if "lb" in params:
-        lb_val = min_position if min_position is not None else -max_position
+        lb_val = min_position if min_position is not None else -(max_position if max_position is not None else 1.0)
         lb = np.full(N, lb_val)
         if constituent_mask is not None:
             lb[~constituent_mask] = 0.0

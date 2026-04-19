@@ -274,7 +274,12 @@ class MacroKalmanEstimator(ReturnEstimator):
         if not cols:
             return None
         m = macro[cols].loc[:date]
-        return m.resample(self.macro_resample).last().ffill()
+        m = m.resample(self.macro_resample).last().ffill()
+        # Drop columns that are all-NaN in this window (e.g. SOFR before 2018)
+        m = m.dropna(axis=1, how="all")
+        # Ensure float dtype (resample can introduce None objects)
+        m = m.astype(float)
+        return m if not m.empty else None
 
     def _fit_phi(self, macro_weekly: pd.DataFrame, factor_returns: np.ndarray,
                  train_weekly: pd.DataFrame):
@@ -285,6 +290,7 @@ class MacroKalmanEstimator(ReturnEstimator):
         by stacking [f_t, z_t] as regressors. The fitted a is the average
         across factors, clipped to (-1, 1) for stationarity.
         """
+        self._macro_cols = list(macro_weekly.columns)
         macro_vals = macro_weekly.values
         z, self._macro_mu, self._macro_sigma = _standardize(macro_vals)
 
@@ -409,13 +415,26 @@ class MacroKalmanEstimator(ReturnEstimator):
 
     def _get_macro_input(self, macro_weekly: pd.DataFrame,
                          factor_returns_dates: pd.Index,
-                         T: int) -> np.ndarray:
-        """Build the (T, K) macro input array: Phi @ z_t for each timestep."""
-        K = self._Phi.shape[0]
+                         T: int, K_target: int = None) -> np.ndarray:
+        """Build the (T, K_target) macro input array: Phi @ z_t for each timestep."""
+        if not self._fitted or self._Phi is None:
+            K = K_target if K_target is not None else 1
+            return np.zeros((T, K))
+
+        K_phi = self._Phi.shape[0]
+        K = K_target if K_target is not None else K_phi
         macro_input = np.zeros((T, K))
 
-        if not self._fitted or self._Phi is None:
-            return macro_input
+        # Re-align to columns used during Phi fitting (columns may change
+        # across windows as late-starting series become available)
+        fit_cols = getattr(self, "_macro_cols", None)
+        if fit_cols is not None:
+            available = [c for c in fit_cols if c in macro_weekly.columns]
+            if len(available) < len(fit_cols):
+                # Some columns from fitting are missing — zero-fill them
+                macro_weekly = macro_weekly.reindex(columns=fit_cols, fill_value=np.nan)
+            else:
+                macro_weekly = macro_weekly[fit_cols]
 
         macro_vals = macro_weekly.values
         z = (macro_vals - self._macro_mu) / self._macro_sigma
@@ -423,13 +442,15 @@ class MacroKalmanEstimator(ReturnEstimator):
 
         # Align macro dates with factor return dates
         macro_dates = macro_weekly.index
+        K_use = min(K_phi, K)  # use overlapping factors
         for t_idx, date in enumerate(factor_returns_dates[:T]):
             # Find closest macro date <= this date
             mask = macro_dates <= date
             if mask.any():
                 m_idx = macro_dates[mask][-1]
                 z_idx = macro_dates.get_loc(m_idx)
-                macro_input[t_idx] = self._Phi @ z[z_idx]
+                phi_z = self._Phi @ z[z_idx]  # (K_phi,)
+                macro_input[t_idx, :K_use] = phi_z[:K_use]
 
         return macro_input
 
@@ -446,10 +467,13 @@ class MacroKalmanEstimator(ReturnEstimator):
         macro_weekly = self._get_macro_weekly(macro, date) if macro is not None else None
 
         # Fit/refit Phi
+        # Also refit if K changed (e.g. FWL adds ETF factors as they become available)
+        k_changed = self._fitted and self._Phi is not None and self._Phi.shape[0] != K
         should_fit = (
             step >= self.burn_in
             and macro_weekly is not None
             and (not self._fitted
+                 or k_changed
                  or (self.refit_freq > 0 and step % self.refit_freq == 0))
         )
         if should_fit:
@@ -472,9 +496,9 @@ class MacroKalmanEstimator(ReturnEstimator):
         # Build macro input for each timestep
         if self._fitted and macro_weekly is not None:
             if daily_dates is not None:
-                macro_input = self._get_macro_input(macro_weekly, daily_dates, T_obs)
+                macro_input = self._get_macro_input(macro_weekly, daily_dates, T_obs, K_target=K)
             else:
-                macro_input = self._get_macro_input(macro_weekly, train_weekly.index, T_obs)
+                macro_input = self._get_macro_input(macro_weekly, train_weekly.index, T_obs, K_target=K)
             # Scale macro input for daily frequency
             macro_input = macro_input / freq_scale
         else:

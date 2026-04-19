@@ -303,7 +303,11 @@ class L1AdaptiveEstimator(ReturnEstimator):
         m = macro[cols].loc[:date]
         # Resample to weekly and forward-fill
         m_weekly = m.resample(self.macro_resample).last().ffill()
-        return m_weekly
+        # Drop columns that are all-NaN in this window (e.g. SOFR before 2018)
+        m_weekly = m_weekly.dropna(axis=1, how="all")
+        # Ensure float dtype (resample can introduce None objects)
+        m_weekly = m_weekly.astype(float)
+        return m_weekly if not m_weekly.empty else None
 
     def _fit_reference_model(self, macro_weekly: pd.DataFrame,
                              factor_returns: np.ndarray,
@@ -316,6 +320,7 @@ class L1AdaptiveEstimator(ReturnEstimator):
         factor_returns : (T_f, K) weekly factor returns from cov_est
         train_weekly : DataFrame (T_w, N) weekly asset returns (for date alignment)
         """
+        self._macro_cols = list(macro_weekly.columns)
         M = macro_weekly.shape[1]
         macro_vals = macro_weekly.values  # (T_m, M)
 
@@ -399,9 +404,13 @@ class L1AdaptiveEstimator(ReturnEstimator):
         # Compute macro innovation and update adaptation
         e_factor = None
         if self._fitted and self._prev_z is not None and macro_weekly is not None:
-            # Current standardized macro state
-            current_macro = macro_weekly.iloc[-1].values
-            z_current = (current_macro - self._macro_mu) / self._macro_sigma
+            # Re-align to columns used during fitting
+            fit_cols = getattr(self, "_macro_cols", None)
+            if fit_cols is not None:
+                macro_aligned = macro_weekly.reindex(columns=fit_cols).iloc[-1].values
+            else:
+                macro_aligned = macro_weekly.iloc[-1].values
+            z_current = (macro_aligned - self._macro_mu) / self._macro_sigma
 
             # State predictor error (macro innovation relative to AR(1))
             z_pred = self._a_diag * self._prev_z

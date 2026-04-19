@@ -55,8 +55,19 @@ class CovEstimate:
     # If None, K_primary == K_total (no stacking).
     K_primary: int = None
 
+    # Optional custom daily factor return projection (e.g. for FWL which needs
+    # ETF daily returns + residual PCA projection, not just asset @ loadings).
+    _daily_factor_fn: object = None
+
     def get_daily_factor_returns(self, train_daily: pd.DataFrame) -> np.ndarray:
-        """Project daily asset returns through PCA loadings → (T_d, K) factor returns."""
+        """Project daily asset returns → (T_d, K) factor returns.
+
+        Default: asset returns @ PCA loadings.
+        Override via _daily_factor_fn for estimators that need custom projection
+        (e.g. FWL: ETF daily returns + residual PCA on daily residuals).
+        """
+        if self._daily_factor_fn is not None:
+            return self._daily_factor_fn(train_daily)
         if self.loadings is None:
             raise ValueError("CovEstimate has no loadings — cannot compute daily factor returns")
         if self.universe is not None:
@@ -155,3 +166,4 @@ def build_estimator(cfg: PipelineConfig) -> CovarianceEstimator:
 
 from .covariance_estimation_methods import FactorModelEstimator  # noqa: E402
 from .covariance_poet import POETEstimator  # noqa: E402
+from .covariance_fwl import HybridFWLEstimator  # noqa: E402

@@ -1,0 +1,78 @@
+experiment:
+  name: fwl_test
+  output_subdir: fwl_test
+
+  data:
+    source: sp500
+    start_date: "2010-01-01"
+    use_historical_constituents: true
+
+  defaults:
+    covariance:
+      method: hybrid_fwl
+      factors:
+        n_factors: 5        # residual PCA factors (ETF count is automatic)
+        selection: both
+      idiosyncratic:
+        refit_freq: 13
+
+    returns:
+      method: macro_kalman
+      frequency: daily
+      params:
+        q_scale: 1.0e-6
+        burn_in: 26
+        robust: true
+        df: 3.0
+        fit_a: true
+        lasso_alpha: 0.02
+        phi_window: 26
+        phi_decay: 0.05
+        refit_freq: 4
+
+    backtest:
+      strategy: meanvar
+      window_weeks: 104
+      rebalance_freq: 2
+      risk_aversion: 2.0
+      constraints:
+        long_only: false
+        min_position: -0.01
+        max_position: 0.02
+        gross_exposure: 1.25
+
+  strategies:
+    # FWL with same settings as champion
+    "FWL GE unconstrained RA2":
+      backtest:
+        constraints:
+          gross_exposure: null
+
+    "FWL GE 1.25 RA2":
+      {}
+
+    # Minvar baselines (pure covariance quality)
+    "FWL LS minvar":
+      returns:
+        method: risk_only
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "FWL LO minvar":
+      returns:
+        method: risk_only
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: true
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null

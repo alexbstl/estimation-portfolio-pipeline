@@ -99,6 +99,9 @@ class CovarianceSpec:
     idiosyncratic: IdiosyncraticSpec = field(default_factory=IdiosyncraticSpec)
     shrinkage: ShrinkageSpec = field(default_factory=ShrinkageSpec)
 
+    # Sector stress on D_diag
+    sector_stress: Optional[dict] = None  # {enabled: true, lookback: 52, scale: 1.0}
+
     # POET-specific (method="poet")
     poet_C: float = 0.5                             # threshold constant
     poet_n_resid_factors: Optional[int] = None       # residual factors (None = auto)

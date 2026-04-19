@@ -27,6 +27,7 @@ from .covariance import register_estimator, CovarianceEstimator, CovEstimate
 from .filtering import (
     fit_garch_parallel, aggregate_garch_weekly, run_kalman_filter,
     fit_macro_factor_var_from_factors, predict_factor_cov, macro_weekly_diffs,
+    compute_sector_stress, apply_sector_stress,
 )
 
 
@@ -194,6 +195,17 @@ class FactorModelEstimator(CovarianceEstimator):
         else:
             D_diag = np.ones(N) * 1e-4
 
+        # Per-sector stress on D_diag
+        ss = cfg.filtering.sector_stress
+        if ss.enabled and self._sector_stress_macro is not None and self._sector_stress_constituents is not None:
+            multipliers = compute_sector_stress(
+                self._sector_stress_macro, date,
+                lookback=ss.lookback, scale=ss.scale,
+            )
+            D_diag = apply_sector_stress(
+                D_diag, list(universe), self._sector_stress_constituents, multipliers,
+            )
+
         B_t, exposures = self._estimate_exposures(
             train_weekly, factor_returns, loadings, universe, kc,
         )
@@ -224,6 +236,14 @@ class FactorModelEstimator(CovarianceEstimator):
         if mfv.enabled and "macro" in data:
             self._macro_diffs = macro_weekly_diffs(data["macro"])
             self._macro_data = data["macro"]
+        # Sector stress: store macro and constituents for per-sector D_diag scaling
+        ss = cfg.filtering.sector_stress
+        if ss.enabled and "macro" in data:
+            self._sector_stress_macro = data["macro"]
+            self._sector_stress_constituents = data.get("constituents")
+        else:
+            self._sector_stress_macro = None
+            self._sector_stress_constituents = None
         self._garch_cache = garch_cache
         self._garch_cache_key = self._make_garch_cache_key(cfg) if garch_cache is not None else None
         self.reset_walk_forward()

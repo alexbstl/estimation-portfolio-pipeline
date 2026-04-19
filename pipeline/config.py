@@ -12,35 +12,65 @@ from typing import Optional, Literal
 class DataConfig:
     fred_api_key: str = "REDACTED"
     fred_series: dict = field(default_factory=lambda: {
-        # Rates
+        # Rates (daily)
         "DGS10":      "treasury_10y",
         "DGS2":       "treasury_2y",
         "DGS30":      "treasury_30y",
         "DGS3MO":     "treasury_3m",
+        "DGS5":       "treasury_5y",
+        "DGS1":       "treasury_1y",
         "DFII10":     "tips_10y",
+        "DFII5":      "tips_5y",
         "DFF":        "fed_funds",
         "T10YIE":     "inflation_breakeven",
-        # Curve shape
+        "T5YIFR":     "fwd_inflation_5y5y",
+        # Curve shape (daily)
         "T10Y2Y":     "term_spread_10y2y",
         "T10Y3M":     "term_spread_10y3m",
-        # Credit
+        # Credit (daily)
         "BAMLH0A0HYM2": "hy_oas",
         "BAMLC0A4CBBB":  "bbb_spread",
+        "BAMLC0A0CM":    "ig_oas",
+        "BAMLH0A1HYBB":  "bb_oas",
+        "BAMLH0A3HYC":   "ccc_oas",
         "TEDRATE":    "ted_spread",
-        # Equity vol
+        # DSWP10 (10Y Swap Rate) discontinued 2016 — omitted
+        # Equity vol (daily)
         "VIXCLS":     "vix",
-        # Commodities
+        # Commodities (daily)
         "DCOILWTICO": "wti_oil",
         "OVXCLS":     "ovx",
-        # FX
+        "DHHNGSP":    "natgas",
+        # Gold: London fix (GOLDAMGBD228NLBM) removed from FRED; use GLD ETF instead via etf_tickers
+        # FX (daily)
         "DTWEXBGS":   "usd_index",
+        "DEXJPUS":    "jpyusd",
+        "DEXUSEU":    "usdeur",
+        # Funding / Liquidity (daily or weekly)
+        "SOFR":       "sofr",
+        "RRPONTSYD":  "reverse_repo",
+        "WALCL":      "fed_balance_sheet",
         # Activity (weekly)
         "ICSA":       "jobless_claims",
-        # Liquidity
-        "WALCL":      "fed_balance_sheet",
-        # Kept for other uses but excluded from macro_kalman by default
+        "CCSA":       "continued_claims",
+        # Monthly (kept for reference, excluded from high-freq models by default)
         "CPIAUCSL":   "cpi",
     })
+    etf_tickers: list = field(default_factory=lambda: [
+        "SPY",   # S&P 500 (market)
+        "XLE",   # Energy
+        "XLF",   # Financials
+        "XLK",   # Technology
+        "XLV",   # Health Care
+        "XLI",   # Industrials
+        "XLC",   # Communication Services (launched 2018-06)
+        "XLY",   # Consumer Discretionary
+        "XLP",   # Consumer Staples
+        "XLU",   # Utilities
+        "XLRE",  # Real Estate (launched 2015-10)
+        "XLB",   # Materials
+        "GLD",   # Gold (proxy — FRED series removed)
+    ])
     start_date: str = "2010-01-01"
     min_weeks: int = 156          # 3 * 52
     max_missing: float = 0.20
@@ -110,11 +140,19 @@ class MacroFactorVarConfig:
 
 
 @dataclass
+class SectorStressConfig:
+    enabled: bool = False         # apply per-sector macro stress to D_diag
+    lookback: int = 52            # weeks for z-score computation
+    scale: float = 1.0            # sensitivity (higher = more stress inflation)
+
+
+@dataclass
 class FilterConfig:
     garch: GarchConfig = field(default_factory=GarchConfig)
     exposure: ExposureConfig = field(default_factory=ExposureConfig)
     macro_factor_var_window: int = 63
     macro_factor_var: MacroFactorVarConfig = field(default_factory=MacroFactorVarConfig)
+    sector_stress: SectorStressConfig = field(default_factory=SectorStressConfig)
     covariance_method: str = "pca_kalman"  # extensible: "poet", "fama_french", etc.
     # POET-specific (only used when covariance_method="poet")
     poet_C: float = 0.5              # threshold constant (higher = sparser residuals)

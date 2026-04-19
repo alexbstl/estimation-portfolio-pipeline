@@ -4,6 +4,37 @@ Organized by the **estimator vs strategy** separation: estimator quality (is the
 
 ---
 
+## PRIORITY: Macro-Informed Covariance & Time Series Analysis
+
+The covariance estimator relies entirely on returns data — macro state is ignored. This is the current focus.
+
+### A. Macro Time Series Investigation (in `Notebooks/Macro_Data.ipynb`)
+- [ ] **Stationarity testing**: ADF + KPSS on all 19 FRED series (levels, diffs, log-diffs). Classify I(0) vs I(1) vs trend-stationary. Current `macro_weekly_diffs()` blindly first-differences everything.
+- [ ] **Lag structure**: CCF between each macro series and weekly factor returns. Granger causality tests. Identify optimal lag per variable (currently Φ uses contemporaneous only).
+- [ ] **Transformation selection**: For each series, best transform (level, diff, log-diff, z-score, percentile rank, regime indicator). E.g., does VIX *level* or VIX *change* predict factor vol better?
+- [ ] **Cointegration**: Test rate pairs (10y/2y, 10y/3m) and spread pairs (HY OAS/BBB). Use error correction terms if cointegrated.
+- [ ] **Deliverable**: Transformation config table mapping each series → recommended transform + lag.
+
+### B. ETF + Macro Factors in Covariance
+
+**Multicollinearity problem**: Adding ETF factors alongside PCA factors introduces massive redundancy (PCA factor 1 ≈ SPY, higher PCs correlate with sector ETFs). Correlated factors inflate the apparent factor space rank, causing the model to **underestimate risk** — the covariance matrix looks more diversified than it really is. We need to remove this redundancy. FWL is the current approach: regress out ETF factors first, PCA on residuals, so the two blocks are orthogonal by construction. Open question: is FWL sufficient, or do we also need to address multicollinearity *within* the ETF block itself (sector ETFs are correlated with each other and with SPY)? May need to consider the return estimator side too — if Φ maps correlated macro variables to correlated factors, same problem.
+
+- [ ] **B1: ETF data**: Download SPY + 11 sector ETFs (XLE, XLF, XLK, XLV, XLI, XLC, XLY, XLP, XLU, XLRE, XLB). Add to DataConfig, store as `etf_prices.parquet`.
+- [ ] **B2: FWL hybrid estimator** (`hybrid_fwl`): (1) Regress returns on ETF factors, (2) PCA on residuals — orthogonal to ETF block by construction, (3) Stack B = [B_etf | B_pca_resid], F = block_diag. Addresses cross-block multicollinearity but within-ETF redundancy may still need attention (e.g., market-neutralize sector ETFs before using as factors).
+- [ ] **B3: Macro-conditioned F_t**: Improve existing `macro_factor_var` with proper transforms from Part A.
+- [ ] **B4: Per-sector stress on D_diag**: Sector-specific macro indicators (Energy→OVX, Financials→HY_OAS, etc.) scale idiosyncratic variance. Uniform scalar tested and confirmed useless — must be per-sector.
+- [ ] **B5: Spec integration**: Wire `hybrid_fwl`, ETF tickers, sector stress into YAML schema.
+
+### C. Improve Return Estimator's Macro Usage (benefits from Part A)
+
+Part A's stationarity/lag/transform findings apply directly here — the return estimator's Φ fitting currently uses the same blind first-differencing and no lags.
+
+- [ ] **Per-series transforms**: Replace uniform `macro_weekly_diffs()` with transform table from Part A. Some series (VIX, spreads) are stationary in levels; others (rates, CPI) need differencing. Using the wrong transform adds noise to Φ.
+- [ ] **Lagged Φ fitting**: Include lagged macro terms per CCF/Granger analysis from Part A. Currently Φ uses contemporaneous values only — if macro leads factor returns by 1-4 weeks, we're leaving signal on the table.
+- [ ] **Separate Lasso per factor**: Allow different macro variables (and lags) per factor. Energy factor may respond to OVX while rate-sensitive factors respond to term spread.
+
+---
+
 ## Estimator Evaluation (measure signal quality directly)
 
 - [ ] **Information Coefficient (IC)**: rank correlation of predicted mu vs realized returns each period. Track rolling IC over time to see regime dependence.
@@ -55,7 +86,7 @@ Currently running N independent K-state Kalman filters to smooth PCA loadings wi
 - [ ] **Kalman burn-in sensitivity**: 26 vs 52 vs 78 weeks
 - [ ] **Ensemble mu**: weighted average of multiple return estimators (e.g., 0.5*robust_kalman + 0.5*dual_kalman)
 - [ ] **Cross-sectional normalization**: z-score mu across assets before feeding to optimizer
-- [ ] **Macro-conditioned mu**: condition return estimates on macro regime (VIX level, yield curve slope, credit spreads)
+- [ ] **Macro-conditioned mu**: condition return estimates on macro regime (VIX level, yield curve slope, credit spreads) → *See Part C above.*
 - [ ] **Adaptive filter tuning**: sweep alpha (0.95-0.99) and cov_correction_scale; current best is alpha=0.98, cov_correction_scale=3.0
 - [x] **L1 adaptive (macro state predictor)**: true L1-style controller using FRED macro data as observable plant state, diagonal AR(1) reference model, Lasso-regularized Phi mapping. Champion: Sharpe 0.937, DD -38.36% (plain Lasso 0.01, alpha=0.95, RA=18).
 
@@ -69,9 +100,9 @@ Currently the adaptive filter passes covariance corrections via `ReturnEstimate.
 
 ### New covariance estimators
 
-- [ ] **Shrunk sample covariance**: model-free, no factors. Pluggable demo for the new architecture.
-- [ ] **Structural factor model**: named/economic factors loaded externally (Fama-French, sector, macro).
-- [ ] **Hybrid factor model**: structural factors + PCA on residuals.
+- [x] **Shrunk sample covariance**: implemented in Tutorial notebook as demo.
+- [ ] **Structural factor model**: named/economic factors loaded externally (Fama-French, sector, macro). → *Subsumed by B2 (hybrid_fwl) above.*
+- [ ] **Hybrid factor model**: structural factors + PCA on residuals. → *See B2 (hybrid_fwl) above.*
 
 ---
 
