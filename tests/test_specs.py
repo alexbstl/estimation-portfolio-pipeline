@@ -73,7 +73,7 @@ class TestLegacyPriceSource:
         assert c.factor_model.n_factors == 10
         assert c.factor_model.jse_pc1 is False
         assert c.exposure.method == "kalman"
-        assert c.exposure.burn_in == 104
+        assert not hasattr(c.exposure, "burn_in")
         assert c.factor_cov.method == "sample"
         assert c.factor_cov.ledoit_wolf is False
         assert c.idiosyncratic.method == "garch"
@@ -96,6 +96,7 @@ class TestLegacyPriceSource:
         b = BacktestSpec()
         assert b.strategy == "meanvar"
         assert b.risk_aversion == 3.0
+        assert b.warmup_weeks == 104
         assert b.constraints.long_only is True
 
 
@@ -121,7 +122,6 @@ experiment:
         n_factors: 10
       exposure:
         method: kalman
-        burn_in: 104
       factor_cov:
         method: sample
       idiosyncratic:
@@ -144,6 +144,7 @@ experiment:
       rebalance_freq: 2
       risk_aversion: 15.0
       tc_penalty: 0.0002
+      warmup_weeks: 90
       constraints:
         long_only: true
         max_position: 0.03
@@ -191,7 +192,6 @@ class TestLoadYAML:
         spec = load_spec(spec_path)
         assert spec.covariance.method == "pca_kalman"
         assert spec.covariance.factor_model.n_factors == 10
-        assert spec.covariance.exposure.burn_in == 104
         assert spec.covariance.factor_cov.method == "sample"
 
     def test_return_defaults(self, spec_path):
@@ -204,6 +204,7 @@ class TestLoadYAML:
         spec = load_spec(spec_path)
         assert spec.backtest.window_weeks == 104
         assert spec.backtest.risk_aversion == 15.0
+        assert spec.backtest.warmup_weeks == 90
         assert spec.backtest.constraints.max_position == 0.03
 
     def test_strategies_present(self, spec_path):
@@ -226,7 +227,7 @@ class TestResolveStrategy:
 
     def test_baseline_inherits_defaults(self, spec):
         cov, ret, bt = resolve_strategy(spec, "Baseline")
-        assert cov.exposure.burn_in == 104
+        assert bt.warmup_weeks == 90
         assert ret.params["df"] == 3
         assert bt.risk_aversion == 15.0
 
@@ -238,9 +239,10 @@ class TestResolveStrategy:
         assert ret.method == "robust_kalman"
 
     def test_3yr_deep_merge(self, spec):
-        cov, ret, bt = resolve_strategy(spec, "3yr window")
+        with pytest.warns(UserWarning, match="exposure.burn_in"):
+            cov, ret, bt = resolve_strategy(spec, "3yr window")
         # Overridden
-        assert cov.exposure.burn_in == 78
+        assert bt.warmup_weeks == 78              # legacy exposure.burn_in override
         assert ret.params["burn_in"] == 39
         assert bt.window_weeks == 156
         # Defaults preserved
@@ -297,32 +299,79 @@ class TestLegacyCovarianceKeys:
     def test_legacy_override_deep_merged_over_new_defaults(self):
         """A strategy override written with legacy keys must still resolve when the
         defaults are written in the new sub-spec style."""
-        spec = load_spec_from_dict({
-            "name": "t",
-            "defaults": {
-                "covariance": {
-                    "method": "pca_kalman",
-                    "factor_model": {"n_factors": 10},
-                    "exposure": {"method": "kalman", "burn_in": 104},
+        with pytest.warns(UserWarning, match="exposure.burn_in"):
+            spec = load_spec_from_dict({
+                "name": "t",
+                "defaults": {
+                    "covariance": {
+                        "method": "pca_kalman",
+                        "factor_model": {"n_factors": 10},
+                        "exposure": {"method": "kalman", "burn_in": 104},
+                    },
                 },
-            },
-            "strategies": {
-                "legacy": {"covariance": {
-                    "method": "poet",
-                    "factors": {"n_factors": 4},
-                    "poet_C": 0.25,
-                    "exposure": {"method": "pca_raw"},
-                    "shrinkage": {"ledoit_wolf": True},
-                }},
-            },
-        })
-        cov, _, _ = resolve_strategy(spec, "legacy")
+                "strategies": {
+                    "legacy": {"covariance": {
+                        "method": "poet",
+                        "factors": {"n_factors": 4},
+                        "poet_C": 0.25,
+                        "exposure": {"method": "pca_raw"},
+                        "shrinkage": {"ledoit_wolf": True},
+                    }},
+                },
+            })
+        cov, _, bt = resolve_strategy(spec, "legacy")
         assert cov.method == "poet"
         assert cov.factor_model.n_factors == 4     # legacy key wins over the default
         assert cov.exposure.method == "raw"
-        assert cov.exposure.burn_in == 104         # default preserved
+        assert bt.warmup_weeks == 104              # default preserved (lifted from exposure.burn_in)
         assert cov.residual.C == 0.25
         assert cov.factor_cov.ledoit_wolf is True
+
+
+# ---------------------------------------------------------------------------
+# Legacy exposure.burn_in -> backtest.warmup_weeks
+# ---------------------------------------------------------------------------
+
+class TestLegacyWarmupWeeks:
+    def test_defaults_level_warns_and_maps(self):
+        with pytest.warns(UserWarning, match="exposure.burn_in"):
+            spec = load_spec_from_dict({
+                "name": "t",
+                "defaults": {"covariance": {"exposure": {"burn_in": 78}}},
+            })
+        assert spec.backtest.warmup_weeks == 78
+
+    def test_strategy_override_warns_and_maps(self):
+        spec = load_spec_from_dict({
+            "name": "t",
+            "strategies": {"legacy": {"covariance": {"exposure": {"burn_in": 78}}}},
+        })
+        with pytest.warns(UserWarning, match="exposure.burn_in"):
+            _, _, bt = resolve_strategy(spec, "legacy")
+        assert bt.warmup_weeks == 78
+
+    def test_explicit_warmup_weeks_wins_over_legacy_at_defaults_level(self):
+        with pytest.warns(UserWarning, match="exposure.burn_in"):
+            spec = load_spec_from_dict({
+                "name": "t",
+                "defaults": {
+                    "covariance": {"exposure": {"burn_in": 78}},
+                    "backtest": {"warmup_weeks": 50},
+                },
+            })
+        assert spec.backtest.warmup_weeks == 50
+
+    def test_explicit_warmup_weeks_wins_over_legacy_in_override(self):
+        spec = load_spec_from_dict({
+            "name": "t",
+            "strategies": {"legacy": {
+                "covariance": {"exposure": {"burn_in": 78}},
+                "backtest": {"warmup_weeks": 50},
+            }},
+        })
+        with pytest.warns(UserWarning, match="exposure.burn_in"):
+            _, _, bt = resolve_strategy(spec, "legacy")
+        assert bt.warmup_weeks == 50
 
 
 # ---------------------------------------------------------------------------

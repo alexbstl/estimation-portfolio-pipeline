@@ -31,7 +31,6 @@ experiment:
     covariance:
       method: pca_kalman
       factor_model: { n_factors: 3 }
-      exposure: { burn_in: 0 }
       idiosyncratic: { method: sample }
     returns:
       method: bl
@@ -41,6 +40,7 @@ experiment:
       window_weeks: 60
       rebalance_freq: 8
       risk_aversion: 3.0
+      warmup_weeks: 0
       constraints: { long_only: true, max_position: 0.2 }
 
   strategies:

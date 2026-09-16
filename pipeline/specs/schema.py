@@ -56,7 +56,6 @@ class ExposureSpec:
     method: str = "kalman"        # kalman | ols | raw
     q_scale: float = 1e-4
     a_diag: float = 1.0
-    burn_in: int = 104            # warm-up weeks before the first rebalance
 
     # Extra keyword arguments for custom implementations; built-in settings
     # have their own fields above.
@@ -190,6 +189,10 @@ class BacktestSpec:
     window_type: Literal["rolling", "expanding"] = "rolling"
     window_weeks: int = 260
     rebalance_freq: int = 1
+    # Weeks skipped after the training window before the first rebalance
+    # (historically the exposure filter's burn-in; applies regardless of
+    # exposure method).
+    warmup_weeks: int = 104
 
     risk_aversion: float = 3.0
     tc_penalty: float = 0.0

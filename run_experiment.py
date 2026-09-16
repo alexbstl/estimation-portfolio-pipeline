@@ -179,7 +179,7 @@ def run_strategy(spec_path, strategy_name: str, output_dir: Path, flags: dict,
     result = run_walk_forward(
         bt_spec, data, _compare_dir(spec, output_dir) / _label_to_dirname(strategy_name),
         cov_estimator, ret_estimator,
-        warmup_weeks=cov_spec.exposure.burn_in,
+        warmup_weeks=bt_spec.warmup_weeks,
         max_weekly_return=spec.data.max_weekly_return,
         garch_cache=garch_cache,
         suppress_dpp_warning=SUPPRESS_DPP_WARNING,

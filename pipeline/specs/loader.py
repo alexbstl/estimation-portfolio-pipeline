@@ -150,6 +150,29 @@ def _build_covariance_spec(d: dict) -> CovarianceSpec:
     )
 
 
+def _lift_legacy_warmup(cov: dict, bt: dict) -> None:
+    """Move the legacy ``exposure.burn_in`` key onto ``backtest.warmup_weeks``, in place.
+
+    ``burn_in`` used to live on the exposure sub-spec but is a backtest scheduling
+    decision (how many weeks to skip before the first rebalance), so it now lives
+    on ``BacktestSpec.warmup_weeks``. The covariance and backtest blocks are built
+    independently, so this has to run before either is built rather than inside
+    ``_build_covariance_spec``. Pops ``burn_in`` from ``cov["exposure"]`` when
+    present and sets ``bt["warmup_weeks"]`` from it, unless ``bt`` already sets
+    ``warmup_weeks`` explicitly (that wins).
+    """
+    exposure = cov.get("exposure")
+    if not isinstance(exposure, dict) or "burn_in" not in exposure:
+        return
+    burn_in = exposure.pop("burn_in")
+    warnings.warn(
+        "covariance.exposure.burn_in is deprecated in favour of backtest.warmup_weeks",
+        UserWarning,
+    )
+    if "warmup_weeks" not in bt:
+        bt["warmup_weeks"] = burn_in
+
+
 def _build_return_spec(d: dict) -> ReturnSpec:
     known = set(ReturnSpec.__dataclass_fields__.keys())
     top = {k: v for k, v in d.items() if k in known}
@@ -209,9 +232,12 @@ def load_spec(path: Union[str, Path]) -> ExperimentSpec:
 
     # Defaults
     defaults = raw.get("defaults", {})
-    covariance = _build_covariance_spec(defaults.get("covariance", {}))
+    cov_dict = copy.deepcopy(defaults.get("covariance") or {})
+    bt_dict = copy.deepcopy(defaults.get("backtest") or {})
+    _lift_legacy_warmup(cov_dict, bt_dict)
+    covariance = _build_covariance_spec(cov_dict)
     returns = _build_return_spec(defaults.get("returns", {}))
-    backtest = _build_backtest_spec(defaults.get("backtest", {}))
+    backtest = _build_backtest_spec(bt_dict)
 
     # Strategies: raw dicts to be deep-merged at runtime
     strategies = raw.get("strategies", {})
@@ -237,9 +263,12 @@ def load_spec_from_dict(d: dict) -> ExperimentSpec:
 
     data = _build_data_spec(d.get("data", {}))
     defaults = d.get("defaults", {})
-    covariance = _build_covariance_spec(defaults.get("covariance", {}))
+    cov_dict = copy.deepcopy(defaults.get("covariance") or {})
+    bt_dict = copy.deepcopy(defaults.get("backtest") or {})
+    _lift_legacy_warmup(cov_dict, bt_dict)
+    covariance = _build_covariance_spec(cov_dict)
     returns = _build_return_spec(defaults.get("returns", {}))
-    backtest = _build_backtest_spec(defaults.get("backtest", {}))
+    backtest = _build_backtest_spec(bt_dict)
     strategies = d.get("strategies", {})
 
     return ExperimentSpec(
@@ -265,15 +294,23 @@ def resolve_strategy(
 
     overrides = spec.strategies.get(strategy_name, {})
 
+    # Lift the legacy exposure.burn_in key on the override itself, before it is
+    # merged with the resolved defaults — the merged backtest dict always has
+    # a warmup_weeks entry (from the defaults), which would otherwise mask
+    # whether this override explicitly set one.
+    cov_override = copy.deepcopy(overrides.get("covariance") or {})
+    bt_override = copy.deepcopy(overrides.get("backtest") or {})
+    _lift_legacy_warmup(cov_override, bt_override)
+
     # Convert defaults to dicts for merging
     cov_base = asdict(spec.covariance)
     ret_base = asdict(spec.returns)
     bt_base = asdict(spec.backtest)
 
     # Deep merge overrides
-    cov_merged = deep_merge(cov_base, overrides.get("covariance", {}))
+    cov_merged = deep_merge(cov_base, cov_override)
     ret_merged = deep_merge(ret_base, overrides.get("returns", {}))
-    bt_merged = deep_merge(bt_base, overrides.get("backtest", {}))
+    bt_merged = deep_merge(bt_base, bt_override)
 
     return (
         _build_covariance_spec(cov_merged),

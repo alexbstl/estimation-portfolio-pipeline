@@ -73,8 +73,8 @@ its module docstring is the canonical short version; what follows is the same th
 Before the loop, `run_walk_forward` takes the full universe (the superset of everything ever in the
 index), fills missing returns with zero, optionally clips extreme weekly returns, and picks the
 rebalance dates as `all_dates[window_weeks + warmup_weeks :: rebalance_freq]`. `warmup_weeks` is
-passed by the runner as `covariance.exposure.burn_in`, so the exposure filter's burn-in also decides
-how much history is skipped before trading starts. `cov_estimator.prepare_walk_forward(data, ...)`
+passed by the runner as `backtest.warmup_weeks`, so that setting alone decides how much history is
+skipped before trading starts, regardless of exposure method. `cov_estimator.prepare_walk_forward(data, ...)`
 runs once, giving components a chance to grab macro, ETF or constituent data and the shared GARCH
 cache.
 
@@ -205,7 +205,7 @@ experiment:
     covariance:
       method: pca_kalman
       factor_model:  { method: pca, n_factors: 10 }
-      exposure:      { method: kalman, burn_in: 104 }
+      exposure:      { method: kalman }
       factor_cov:    { method: sample }
       idiosyncratic: { method: garch, refit_freq: 13 }
       residual:      { method: none }
@@ -229,6 +229,7 @@ experiment:
       window_weeks: 104
       rebalance_freq: 2
       risk_aversion: 2.0
+      warmup_weeks: 104
       constraints:
         long_only: false
         min_position: -0.01
@@ -252,8 +253,10 @@ The file on disk still uses the pre-rework spelling (`method: data_factor_model`
 `method: data_factor_model` -> `pca_kalman`, `factors.n_factors` -> `factor_model.n_factors`,
 `shrinkage.jse_pc1` / `shrinkage.shrink_all_pcs` -> `factor_model.*`, `shrinkage.ledoit_wolf` /
 `shrinkage.lw_alpha` -> `factor_cov.*`, `poet_C` / `poet_n_resid_factors` -> `residual.C` /
-`residual.n_factors`, `exposure.method: pca_raw` -> `raw`, and `price_source: ibkr` -> `yfinance`
-with a warning. Unrecognised keys under `covariance:` are collected into `covariance.params`, and
+`residual.n_factors`, `exposure.method: pca_raw` -> `raw`, `exposure.burn_in` ->
+`backtest.warmup_weeks` (with a deprecation warning, unless `backtest.warmup_weeks` is already set
+explicitly), and `price_source: ibkr` -> `yfinance` with a warning. Unrecognised keys under
+`covariance:` are collected into `covariance.params`, and
 those under each of its five component blocks (`factor_model`, `exposure`, `factor_cov`,
 `idiosyncratic`, `residual`) into that block's own `params` — both are handed to the custom
 implementation's `__init__`, and a key it does not accept is dropped with a warning naming it.
@@ -270,13 +273,13 @@ only what differs.
 | `data` | `source: "sp500"`, `path: null`, `start_date: "2010-01-01"`, `use_historical_constituents: false`, `min_price: 1.0`, `max_weekly_return: 1.0`, `price_source: "yfinance"`, `alpaca_paper: true`, `fred_api_key: null`, `fred_series: null` |
 | `covariance` | `method: "pca_kalman"`, `params: {}` |
 | `covariance.factor_model` | `method: "pca"`, `n_factors: 10`, `jse_pc1: false`, `shrink_all_pcs: false`, `params: {}` |
-| `covariance.exposure` | `method: "kalman"`, `q_scale: 0.0001`, `a_diag: 1.0`, `burn_in: 104`, `params: {}` |
+| `covariance.exposure` | `method: "kalman"`, `q_scale: 0.0001`, `a_diag: 1.0`, `params: {}` |
 | `covariance.factor_cov` | `method: "sample"`, `ledoit_wolf: false`, `lw_alpha: null`, `window: 63`, `n_factors: null`, `ridge_alpha: 0.0`, `params: {}` |
 | `covariance.idiosyncratic` | `method: "garch"`, `p: 1`, `o: 1`, `q: 1`, `refit_freq: 13`, `n_jobs: -1`, `params: {}` |
 | `covariance.residual` | `method: "none"`, `C: 0.5`, `n_factors: null`, `params: {}` |
 | `covariance.sector_stress` | `enabled: false`, `lookback: 52`, `scale: 1.0`, `cap: 3.0` |
 | `returns` | `method: "bl"`, `frequency: "weekly"`, `params: {}` |
-| `backtest` | `strategy: "meanvar"`, `window_type: "rolling"`, `window_weeks: 260`, `rebalance_freq: 1`, `risk_aversion: 3.0`, `tc_penalty: 0.0`, `l2_reg: 0.0`, `tax_multiplier: 1.0`, `holding_threshold_weeks: 52` |
+| `backtest` | `strategy: "meanvar"`, `window_type: "rolling"`, `window_weeks: 260`, `rebalance_freq: 1`, `warmup_weeks: 104`, `risk_aversion: 3.0`, `tc_penalty: 0.0`, `l2_reg: 0.0`, `tax_multiplier: 1.0`, `holding_threshold_weeks: 52` |
 | `backtest.constraints` | `long_only: true`, `dollar_neutral: false`, `max_position: 0.05`, `min_position: null`, `gross_exposure: null`, `factor_exp_limit: 0.2`, `turnover_limit: 0.3` |
 | `backtest.dynamic_ra` | `enabled: false`, `gamma: 2.0`, `cap: 20.0`, `floor: 0.0` |
 
