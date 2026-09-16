@@ -1,27 +1,49 @@
 """
 Factor covariance estimators: F_t (K, K) for one window.
+
+``sample`` and ``macro`` read the window's weekly factor returns. The
+time-varying ones (``ewma``, ``ogarch``, ``dcc``) model how factor risk moves
+within the window: ``ewma`` still on weekly data, ``ogarch`` and ``dcc`` on the
+daily factor returns, where 104 weeks of history becomes roughly 520
+observations — enough to fit GARCH-type dynamics on K factors.
 """
 from __future__ import annotations
 
+import hashlib
+import warnings
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 from typing import Optional
 
 import numpy as np
 import pandas as pd
+from scipy.optimize import minimize
 from sklearn.linear_model import LinearRegression, Ridge
 
 from .base import make_registry
 from .factor_models import FactorFit
+from .idio import fit_garch_single
 from .shrinkage import ledoit_wolf_from_returns
 
 
 class FactorCovEstimator(ABC):
-    def prepare(self, data: dict) -> None:
-        """Called once before the walk-forward loop."""
+    def prepare(self, data: dict, cache=None) -> None:
+        """Called once before the walk-forward loop.
+
+        ``cache`` is the shared dict-like fit cache (a dict, or
+        ``pipeline.cache.DiskCache``) that the GARCH-family estimators memoise
+        their per-window fits in; estimators that fit nothing expensive ignore
+        it.
+        """
 
     @abstractmethod
-    def estimate(self, fit: FactorFit, date) -> np.ndarray:
-        ...
+    def estimate(self, fit: FactorFit, date, train_daily: pd.DataFrame = None) -> np.ndarray:
+        """Return F (K, K) for the window ``fit`` describes.
+
+        Estimators that need daily data for dynamics use
+        ``fit.daily_factor_returns(train_daily)``; weekly variance = 5 x daily
+        variance (the convention used by ``pipeline/returns/factor_state.py``).
+        """
 
 
 register_factor_cov, build_factor_cov, list_factor_covs = make_registry("factor covariance estimator")
@@ -41,29 +63,33 @@ class SampleFactorCov(FactorCovEstimator):
 
     Honours the factor model's block structure (blocks are kept uncorrelated,
     diagonal-only blocks keep only their variances). Optional Ledoit-Wolf
-    shrinkage toward scaled identity.
+    shrinkage toward scaled identity, applied *inside* each full block — a
+    diagonal-only block is diagonal by construction and shrinking it would
+    invent correlations the factor model says are not there, and shrinking
+    across blocks would do the same between blocks.
     """
 
     def __init__(self, ledoit_wolf: bool = False, lw_alpha: Optional[float] = None):
         self.ledoit_wolf = ledoit_wolf
         self.lw_alpha = lw_alpha
 
-    def estimate(self, fit: FactorFit, date) -> np.ndarray:
+    def estimate(self, fit: FactorFit, date, train_daily: pd.DataFrame = None) -> np.ndarray:
         fr = fit.factor_returns.values
         K = fr.shape[1]
         if fit.blocks:
             F = np.zeros((K, K))
             for sl, diagonal_only in fit.blocks:
-                block = np.atleast_2d(np.cov(fr[:, sl].T))
                 if diagonal_only:
-                    block = np.diag(np.diag(block))
-                F[sl, sl] = block
-            F = _ensure_psd(F)
-        else:
-            F = np.atleast_2d(np.cov(fr.T))
+                    F[sl, sl] = np.diag(np.diag(np.atleast_2d(np.cov(fr[:, sl].T))))
+                elif self.ledoit_wolf:
+                    F[sl, sl], _ = ledoit_wolf_from_returns(fr[:, sl], alpha=self.lw_alpha)
+                else:
+                    F[sl, sl] = np.atleast_2d(np.cov(fr[:, sl].T))
+            return _ensure_psd(F)
         if self.ledoit_wolf:
             F, _ = ledoit_wolf_from_returns(fr, alpha=self.lw_alpha)
-        return F
+            return F
+        return np.atleast_2d(np.cov(fr.T))
 
 
 # ---------------------------------------------------------------------------
@@ -146,14 +172,14 @@ class MacroConditionedFactorCov(SampleFactorCov):
         self._macro = None
         self._macro_diffs = None
 
-    def prepare(self, data: dict) -> None:
+    def prepare(self, data: dict, cache=None) -> None:
         macro = data.get("macro")
         if macro is None or macro.empty:
             raise ValueError("factor_cov.method='macro' requires macro data")
         self._macro = macro
         self._macro_diffs = macro_weekly_diffs(macro)
 
-    def estimate(self, fit: FactorFit, date) -> np.ndarray:
+    def estimate(self, fit: FactorFit, date, train_daily: pd.DataFrame = None) -> np.ndarray:
         F_static = super().estimate(fit, date)
         betas = fit_macro_factor_var(
             fit.factor_returns, self._macro.loc[:date],
@@ -163,3 +189,335 @@ class MacroConditionedFactorCov(SampleFactorCov):
         if betas is None or date not in self._macro_diffs.index:
             return F_static
         return predict_factor_cov(F_static, betas, self._macro_diffs.loc[date])
+
+
+# ---------------------------------------------------------------------------
+# Time-varying F: shared helpers
+# ---------------------------------------------------------------------------
+
+# A weekly variance is five daily variances — the convention
+# ``pipeline/returns/factor_state.py`` uses when it reads daily factor returns.
+DAILY_TO_WEEKLY = 5.0
+
+VAR_FLOOR = 1e-12
+
+
+def _apply_blocks(F: np.ndarray, blocks) -> np.ndarray:
+    """Zero everything outside the factor model's blocks.
+
+    ``blocks`` is the ``(slice, diagonal_only)`` list a factor model may report
+    (the FWL model does): factors in different blocks are uncorrelated by
+    construction, and a diagonal-only block keeps just its variances. No blocks
+    means no structure to impose.
+    """
+    if not blocks:
+        return F
+    out = np.zeros_like(F)
+    for sl, diagonal_only in blocks:
+        block = F[sl, sl]
+        out[sl, sl] = np.diag(np.diag(block)) if diagonal_only else block
+    return out
+
+
+def ewma_cov(returns, half_life: int) -> np.ndarray:
+    """Exponentially weighted covariance of (T, K) returns about their weighted mean.
+
+        F = Σ_t w_t f_t f_t' / Σ_t w_t,   w_t = 0.5 ** ((T - 1 - t) / half_life)
+
+    so the weight halves every ``half_life`` observations going back from the
+    end of the window.
+    """
+    X = np.asarray(returns, dtype=float)
+    w = 0.5 ** ((len(X) - 1 - np.arange(len(X))) / float(half_life))
+    X = X - np.average(X, axis=0, weights=w)
+    return (X * w[:, None]).T @ X / w.sum()
+
+
+def correlation_from_cov(F: np.ndarray) -> np.ndarray:
+    """Correlation matrix of a covariance (or quasi-covariance) matrix."""
+    sd = np.sqrt(np.maximum(np.diag(F), 0.0))
+    safe = np.where(sd > 0, sd, 1.0)
+    R = F / np.outer(safe, safe)
+    np.fill_diagonal(R, 1.0)
+    return R
+
+
+@register_factor_cov("ewma")
+class EwmaFactorCov(FactorCovEstimator):
+    """Exponentially weighted covariance of the window's *weekly* factor returns.
+
+        F = Σ_t w_t f_t f_t' / Σ_t w_t,   w_t = 0.5 ** ((T - 1 - t) / half_life)
+
+    The cheapest way to make F time-varying: same data as ``sample``, but the
+    recent weeks count for more, so the level of factor risk follows the window
+    instead of being an equal-weighted average over all of it. ``half_life`` is
+    in weeks. No daily data needed.
+    """
+
+    def __init__(self, half_life: int = 26):
+        self.half_life = half_life
+
+    def estimate(self, fit: FactorFit, date, train_daily: pd.DataFrame = None) -> np.ndarray:
+        F = ewma_cov(fit.factor_returns.values, self.half_life)
+        return _ensure_psd(_apply_blocks(F, fit.blocks))
+
+
+# ---------------------------------------------------------------------------
+# GJR-GARCH on daily factor returns (O-GARCH and DCC share the fits)
+# ---------------------------------------------------------------------------
+
+@dataclass
+class FactorGarchFits:
+    """One window's per-factor GJR-GARCH output, in *daily* units."""
+    next_var: np.ndarray        # (K,) one-step-ahead conditional variance
+    std_resid: np.ndarray       # (T_d, K) standardized residuals e_t / sqrt(h_t)
+    fitted: np.ndarray          # (K,) bool — False where the fit did not converge
+    names: list                 # factor names, in column order
+
+
+def forecast_next_variance(params, r_pct, h_pct, p: int, o: int, q: int) -> float:
+    """One-step-ahead variance of a constant-mean GJR-GARCH(p, o, q).
+
+    ``arch`` orders such a model's parameters as
+    ``[mu, omega, alpha_1..alpha_p, gamma_1..gamma_o, beta_1..beta_q]`` and
+    ``fit_garch_single`` fits it on returns scaled by 100, so ``r_pct`` (returns)
+    and ``h_pct`` (conditional variances) must be on that same percent scale.
+    With ``e_t = r_t - mu``:
+
+        h_{T+1} = omega + Σ_i alpha_i e²_{T+1-i}
+                        + Σ_j gamma_j e²_{T+1-j} 1[e_{T+1-j} < 0]
+                        + Σ_k beta_k h_{T+1-k}
+
+    Returns the forecast on the percent² scale it was given.
+    """
+    mu, omega = params[0], params[1]
+    alpha = params[2:2 + p]
+    gamma = params[2 + p:2 + p + o]
+    beta = params[2 + p + o:2 + p + o + q]
+
+    e = np.asarray(r_pct, dtype=float) - mu
+    h = float(omega)
+    for i, a in enumerate(alpha):
+        h += a * e[-1 - i] ** 2
+    for j, g in enumerate(gamma):
+        h += g * e[-1 - j] ** 2 * (e[-1 - j] < 0)
+    for k, b in enumerate(beta):
+        h += b * h_pct[-1 - k]
+    return h
+
+
+def fit_factor_garch(daily_factors: pd.DataFrame, p: int, o: int, q: int) -> FactorGarchFits:
+    """Fit one GJR-GARCH per factor column of a daily factor-return frame.
+
+    Uses ``fit_garch_single`` — the same routine the idiosyncratic GARCH uses,
+    which needs at least 100 observations and returns None when the fit fails.
+    Those factors come back with ``fitted=False``; the caller fills their
+    variance in from the EWMA estimate.
+    """
+    K = daily_factors.shape[1]
+    next_var = np.zeros(K)
+    std_resid = pd.DataFrame(0.0, index=daily_factors.index, columns=daily_factors.columns)
+    fitted = np.zeros(K, dtype=bool)
+
+    for k, name in enumerate(daily_factors.columns):
+        _, cond_var, params = fit_garch_single(name, daily_factors, p=p, o=o, q=q)
+        if cond_var is None:
+            continue
+        # fit_garch_single fits on returns x 100 and divides the variance back.
+        r_pct = daily_factors[name].reindex(cond_var.index).values * 100.0
+        h_pct = cond_var.values * 100.0 ** 2
+        next_var[k] = forecast_next_variance(params, r_pct, h_pct, p, o, q) / 100.0 ** 2
+        std_resid.loc[cond_var.index, name] = (r_pct - params[0]) / np.sqrt(h_pct)
+        fitted[k] = True
+
+    return FactorGarchFits(next_var=next_var, std_resid=std_resid.values,
+                           fitted=fitted, names=list(daily_factors.columns))
+
+
+@register_factor_cov("ogarch")
+class OGarchFactorCov(FactorCovEstimator):
+    """GJR-GARCH variances on daily factor returns; EWMA correlations.
+
+    Diagonal: one GJR-GARCH(p, o, q) per factor, fitted on the window's daily
+    factor returns (``fit.daily_factor_returns(train_daily)``, about five times
+    as many observations as the weekly panel), one-step-ahead conditional
+    variance x 5 for the weekly scale.
+
+    Off-diagonal: the correlations of the EWMA covariance of the *weekly* factor
+    returns. For PCA factors the in-window sample correlation is exactly zero by
+    construction, but the EWMA one is not — it weights the recent weeks more, so
+    it shows where the window's fixed rotation has stopped diagonalising. Those
+    are the correlations used here, deliberately, rather than an identity.
+
+    Fits are memoised in the shared fit cache (keyed by the GARCH order, the
+    window's daily dates and the factor names) and refreshed every
+    ``refit_freq`` walk-forward steps, the way ``GarchIdioVar`` does it.
+    """
+
+    def __init__(self, half_life: int = 26, p: int = 1, o: int = 1, q: int = 1,
+                 refit_freq: int = 13):
+        self.half_life = half_life
+        self.p, self.o, self.q = p, o, q
+        self.refit_freq = refit_freq
+        self._cache = None
+        self._fits = None
+        self._step = -1
+        self._last_refit = None
+
+    def prepare(self, data: dict, cache=None) -> None:
+        self._cache = cache
+        self._fits = None
+        self._step = -1
+        self._last_refit = None
+
+    def _cache_key(self, daily_factors: pd.DataFrame):
+        """Key for one window's fits — every part stable across processes.
+
+        ``hash()`` of the factor names is not: Python randomises string hashing
+        per interpreter, so a disk cache written by one worker would miss in the
+        next.
+        """
+        names_digest = hashlib.sha1("|".join(daily_factors.columns).encode("utf-8")).hexdigest()
+        return ("factor_garch", self.p, self.o, self.q,
+                daily_factors.index[0], daily_factors.index[-1],
+                names_digest, daily_factors.shape[1])
+
+    def _garch_fits(self, fit: FactorFit, train_daily: pd.DataFrame) -> FactorGarchFits:
+        """This window's per-factor fits: refit, or the last ones reused.
+
+        Called exactly once per ``estimate``, which is what makes the internal
+        step counter a walk-forward step counter.
+        """
+        self._step += 1
+        stale = self._fits is None or len(self._fits.next_var) != fit.K
+        due = self._last_refit is None or self._step - self._last_refit >= self.refit_freq
+        if not (stale or due):
+            return self._fits
+
+        daily_factors = pd.DataFrame(fit.daily_factor_returns(train_daily),
+                                     index=train_daily.index, columns=fit.names)
+        key = self._cache_key(daily_factors) if self._cache is not None else None
+        if key is not None and key in self._cache:
+            self._fits = self._cache[key]
+        else:
+            self._fits = fit_factor_garch(daily_factors, self.p, self.o, self.q)
+            if key is not None:
+                self._cache[key] = self._fits
+        self._last_refit = self._step
+        return self._fits
+
+    def _weekly_variances(self, fits: FactorGarchFits, F_ewma: np.ndarray) -> np.ndarray:
+        """(K,) weekly factor variances: 5 x the GARCH forecast, EWMA where it failed."""
+        var = DAILY_TO_WEEKLY * fits.next_var
+        failed = ~fits.fitted
+        if failed.any():
+            failed_names = [n for n, bad in zip(fits.names, failed) if bad]
+            warnings.warn(
+                f"GARCH fit failed for factors {failed_names} — using the EWMA "
+                f"variance for them (fit_garch_single needs >= 100 daily observations).",
+                UserWarning,
+            )
+            var[failed] = np.diag(F_ewma)[failed]
+        return np.maximum(var, VAR_FLOOR)
+
+    def _correlations(self, fits: FactorGarchFits, F_ewma: np.ndarray) -> np.ndarray:
+        """Correlation matrix to pair with the GARCH variances."""
+        return correlation_from_cov(F_ewma)
+
+    def estimate(self, fit: FactorFit, date, train_daily: pd.DataFrame = None) -> np.ndarray:
+        F_ewma = ewma_cov(fit.factor_returns.values, self.half_life)
+        if train_daily is None or len(train_daily) == 0:
+            warnings.warn(f"{type(self).__name__} needs daily returns — "
+                          f"falling back to the EWMA covariance.", UserWarning)
+            return _ensure_psd(_apply_blocks(F_ewma, fit.blocks))
+
+        fits = self._garch_fits(fit, train_daily)
+        sd = np.sqrt(self._weekly_variances(fits, F_ewma))
+        F = np.outer(sd, sd) * self._correlations(fits, F_ewma)
+        return _ensure_psd(_apply_blocks(F, fit.blocks))
+
+
+# ---------------------------------------------------------------------------
+# DCC(1, 1) on the standardized residuals
+# ---------------------------------------------------------------------------
+
+def dcc_loglike_and_forecast(E: np.ndarray, Qbar: np.ndarray, a: float, b: float):
+    """Gaussian correlation log-likelihood of DCC(1, 1), and the Q it ends on.
+
+        Q_t = (1 - a - b) Qbar + a e_{t-1} e_{t-1}' + b Q_{t-1},   Q_0 = Qbar
+        R_t = diag(Q_t)^{-1/2} Q_t diag(Q_t)^{-1/2}
+
+    with log-likelihood ``-1/2 Σ_t [log|R_t| + e_t' R_t^{-1} e_t]`` over the
+    standardized residuals ``E`` (T, K). ``Q_t`` is built from observations up
+    to ``t - 1``, so scoring ``e_t`` under it is a one-step-ahead forecast; the
+    Q returned after the last update is the forecast ``Q_{T+1}``.
+
+    Returns ``(loglike, Q_next)``; the log-likelihood is ``-inf`` if the
+    recursion leaves the correlation matrix non-positive-definite.
+    """
+    Q = Qbar.copy()
+    loglike = 0.0
+    for e in E:
+        R = correlation_from_cov(Q)
+        sign, logdet = np.linalg.slogdet(R)
+        if sign <= 0 or not np.isfinite(logdet):
+            return -np.inf, Q
+        loglike -= 0.5 * (logdet + e @ np.linalg.solve(R, e))
+        Q = (1 - a - b) * Qbar + a * np.outer(e, e) + b * Q
+    return loglike, Q
+
+
+def dcc_correlation_forecast(std_resid: np.ndarray) -> np.ndarray:
+    """One-step-ahead DCC(1, 1) correlation matrix R_{T+1}.
+
+    Correlation targeting: ``Qbar`` is the sample correlation of the
+    standardized residuals, and only ``(a, b)`` are estimated — by maximising
+    the log-likelihood above with L-BFGS-B under ``a, b >= 0`` and
+    ``a + b < 1``, started at the usual (0.02, 0.95).
+
+    Raises ``RuntimeError`` if the optimiser does not converge, which is the
+    caller's signal to fall back to a simpler correlation estimate.
+    """
+    E = np.asarray(std_resid, dtype=float)
+    Qbar = np.atleast_2d(np.corrcoef(E, rowvar=False))
+
+    def negative_loglike(theta):
+        a, b = theta
+        if a + b >= 0.999:            # outside the stationarity region
+            return 1e10
+        loglike, _ = dcc_loglike_and_forecast(E, Qbar, a, b)
+        return -loglike if np.isfinite(loglike) else 1e10
+
+    result = minimize(negative_loglike, np.array([0.02, 0.95]), method="L-BFGS-B",
+                      bounds=[(0.0, 0.5), (0.0, 0.999)])
+    a, b = result.x
+    if not result.success or a + b >= 1.0 or not np.isfinite(result.fun):
+        raise RuntimeError(f"DCC (a, b) did not converge: {result.message}")
+
+    _, Q_next = dcc_loglike_and_forecast(E, Qbar, a, b)
+    return correlation_from_cov(Q_next)
+
+
+@register_factor_cov("dcc")
+class DCCFactorCov(OGarchFactorCov):
+    """O-GARCH variances with DCC(1, 1) correlations.
+
+    The variances are exactly ``ogarch``'s — one GJR-GARCH per factor on daily
+    factor returns, one-step-ahead forecast x 5. The correlations come from a
+    DCC(1, 1) recursion on the same fits' standardized residuals rather than
+    from an EWMA of weekly returns, so they move with the daily data too:
+    ``F = D R_{T+1} D`` with ``D = diag(sqrt(5 h_{T+1}))``.
+
+    The installed ``arch`` (8.0) ships no multivariate models, so the DCC step
+    is the plain implementation in ``dcc_correlation_forecast`` above. If its
+    optimiser does not converge, this falls back to ``ogarch``'s EWMA
+    correlations with a warning.
+    """
+
+    def _correlations(self, fits: FactorGarchFits, F_ewma: np.ndarray) -> np.ndarray:
+        try:
+            return dcc_correlation_forecast(fits.std_resid)
+        except Exception as exc:
+            warnings.warn(f"DCC correlation fit failed ({exc}) — "
+                          f"using the EWMA correlations instead.", UserWarning)
+            return correlation_from_cov(F_ewma)

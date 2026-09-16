@@ -17,7 +17,7 @@ import numpy as np
 import pandas as pd
 from sklearn.decomposition import PCA
 
-from .base import make_registry
+from .base import make_registry, project_daily
 from .shrinkage import shrink_and_project
 
 
@@ -29,6 +29,7 @@ class FactorFit:
     residuals: np.ndarray               # (T, N) weekly residuals r - f @ loadings'
     K_primary: int                      # factors that dynamic return estimators should model
     names: list                         # factor names, length K
+    universe: Optional[list] = None     # tickers, in the row order of ``loadings``
     # Optional block structure for F: list of (slice, diagonal_only). Used by
     # models whose factor blocks are orthogonal by construction (e.g. FWL).
     blocks: Optional[list] = None
@@ -38,6 +39,21 @@ class FactorFit:
     @property
     def K(self) -> int:
         return self.factor_returns.shape[1]
+
+    def daily_factor_returns(self, train_daily: pd.DataFrame) -> np.ndarray:
+        """Project daily asset returns onto this window's factors -> (T_d, K).
+
+        The model's own ``daily_factor_fn`` when it has one (the FWL model
+        projects through its ETF block), otherwise
+        ``train_daily[universe].fillna(0) @ loadings``.
+
+        Factor covariance estimators that fit dynamics on daily data call this;
+        a weekly variance is 5 x the daily one, the convention
+        ``pipeline/returns/factor_state.py`` also uses.
+        """
+        if self.daily_factor_fn is not None:
+            return self.daily_factor_fn(train_daily)
+        return project_daily(train_daily, self.universe, self.loadings)
 
 
 class FactorModel(ABC):
@@ -91,7 +107,7 @@ class PCAFactorModel(FactorModel):
         residuals = ret_filled.values - scores @ components      # (T, N)
         return FactorFit(
             factor_returns=factor_returns, loadings=loadings, residuals=residuals,
-            K_primary=K, names=names,
+            K_primary=K, names=names, universe=list(train_weekly.columns),
         )
 
 
@@ -172,6 +188,7 @@ class FWLFactorModel(FactorModel):
         return FactorFit(
             factor_returns=factor_returns, loadings=loadings, residuals=final_residuals,
             K_primary=K_total, names=list(factor_returns.columns),
+            universe=universe,
             blocks=[(slice(0, K_etf), False), (slice(K_etf, K_total), True)],
             daily_factor_fn=daily_factor_fn,
         )

@@ -282,7 +282,7 @@ only what differs.
 | `covariance` | `method: "pca_kalman"`, `params: {}` |
 | `covariance.factor_model` | `method: "pca"`, `n_factors: 10`, `jse_pc1: false`, `shrink_all_pcs: false`, `params: {}` |
 | `covariance.exposure` | `method: "kalman"`, `q_scale: 0.0001`, `a_diag: 1.0`, `params: {}` |
-| `covariance.factor_cov` | `method: "sample"`, `ledoit_wolf: false`, `lw_alpha: null`, `window: 63`, `n_factors: null`, `ridge_alpha: 0.0`, `params: {}` |
+| `covariance.factor_cov` | `method: "sample"`, `ledoit_wolf: false`, `lw_alpha: null`, `window: 63`, `n_factors: null`, `ridge_alpha: 0.0`, `half_life: 26`, `p: 1`, `o: 1`, `q: 1`, `refit_freq: 13`, `params: {}` |
 | `covariance.idiosyncratic` | `method: "garch"`, `p: 1`, `o: 1`, `q: 1`, `refit_freq: 13`, `n_jobs: -1`, `params: {}` |
 | `covariance.residual` | `method: "none"`, `C: 0.5`, `n_factors: null`, `params: {}` |
 | `covariance.sector_stress` | `enabled: false`, `lookback: 52`, `scale: 1.0`, `cap: 3.0` |
@@ -316,7 +316,11 @@ the schema but are not read by `run_experiment.py`: `source`, `path`, `fred_api_
 | `K_primary` | int | how many factors have modelled return dynamics |
 
 `get_daily_factor_returns(train_daily)` projects daily asset returns to (T_d, K), either through
-`loadings` or through a model-supplied function (the FWL model uses its own).
+`loadings` or through a model-supplied function (the FWL model uses its own). The same projection
+lives on `FactorFit` as `daily_factor_returns(train_daily)`, which is what a `factor_cov` estimator
+calls when it fits dynamics on daily data — 104 weeks of history is about 520 daily observations.
+A weekly variance is 5 x the daily one throughout, the convention
+[`pipeline/returns/factor_state.py`](pipeline/returns/factor_state.py) already uses.
 
 ### The five components
 
@@ -326,7 +330,7 @@ Each has its own registry and its own block in `CovarianceSpec`.
 | --- | --- | --- | --- |
 | `FactorModel` | `factor_model` | `pca`, `fwl` | Defines the factor space for the window: factor returns, loadings, residuals |
 | `ExposureEstimator` | `exposure` | `kalman`, `ols`, `raw` | Turns those factor returns into `B_t` |
-| `FactorCovEstimator` | `factor_cov` | `sample`, `macro` | Estimates `F` |
+| `FactorCovEstimator` | `factor_cov` | `sample`, `macro`, `ewma`, `ogarch`, `dcc` | Estimates `F` |
 | `IdioVarEstimator` | `idiosyncratic` | `garch`, `sample` | Estimates `D_diag` and the weekly variance panel |
 | `ResidualStructure` | `residual` | `none`, `poet` | Optionally absorbs residual structure into extra stacked factors |
 
@@ -342,9 +346,24 @@ Each has its own registry and its own block in `CovarianceSpec`.
   parallel over assets) with the idiosyncratic variance panel as observation noise; `ols` is a plain
   per-asset regression; `raw` uses the factor model's own loadings.
 - **`sample`** is the sample covariance of the window's factor returns, block-aware, with optional
-  Ledoit-Wolf shrinkage toward scaled identity. **`macro`** starts there and rescales the leading
-  factor *variances* by a rolling regression of factor variances on weekly macro first differences,
-  keeping the correlations fixed.
+  Ledoit-Wolf shrinkage toward scaled identity — applied *inside* each full block, never to a
+  diagonal-only block (which is diagonal by construction) and never across blocks. **`macro`** starts
+  there and rescales the leading factor *variances* by a rolling regression of factor variances on
+  weekly macro first differences, keeping the correlations fixed.
+- The other three make `F` time-varying, because an equal-weighted `sample` over 104 weeks gets the
+  *level* of factor risk roughly right and its *variation* almost not at all (Mincer-Zarnowitz slopes
+  of 0.04-0.65 on the regression suite). **`ewma`** is the cheap version: the same weekly factor
+  returns with weights `0.5 ** ((T - 1 - t) / half_life)`, `half_life` in weeks. **`ogarch`** fits one
+  GJR-GARCH(`p`, `o`, `q`) per factor on the *daily* factor returns and puts its one-step-ahead
+  conditional variance x 5 on the diagonal, with the EWMA correlations of the weekly returns
+  off-diagonal (for PCA factors the in-window sample correlation is exactly zero, the EWMA one is
+  not). **`dcc`** keeps those variances and replaces the correlations with a DCC(1,1) forecast on the
+  same fits' standardized residuals: `Q_t = (1 - a - b) Qbar + a e e' + b Q_{t-1}`, with `(a, b)` by
+  Gaussian QMLE and correlation targeting. The `arch` package ships no multivariate models, so DCC is
+  implemented in [`factor_cov.py`](pipeline/estimation/factor_cov.py); if its optimiser does not
+  converge the estimator falls back to `ogarch`'s correlations with a warning. Both GARCH estimators
+  refit every `refit_freq` steps and share their fits through the same on-disk cache as the
+  idiosyncratic GARCH.
 - **`garch`** fits a per-asset (GJR-)GARCH on daily returns — `sigma^2_t = omega + alpha e^2_{t-1} +
   gamma e^2_{t-1} I[e<0] + beta sigma^2_{t-1}`, with `o: 1` enabling the leverage term — aggregates
   to weekly, and refits every `refit_freq` steps. Fits are memoised by (GARCH order, window dates,
@@ -403,6 +422,12 @@ Every estimator subclasses `ReturnEstimator` and registers with
 | `macro_kalman` | Yes | Kalman on factor returns with a macro driving term |
 | `adaptive_filter` | inherited | Controller wrapping any inner estimator, driven by its own forecast error |
 | `l1_adaptive` | inherited | Controller wrapping any inner estimator, driven by macro surprises |
+
+Every Kalman-family estimator reads only `diag(F)` from the covariance, as observation noise, so a
+richer factor covariance reaches the optimizer in full but reaches `mu` only through its variances:
+`F`'s correlations never affect the filtered state (see
+[`factor_state.py`](pipeline/returns/factor_state.py) and
+[`macro_kalman.py`](pipeline/returns/macro_kalman.py)).
 
 ### The `FactorStateEstimator` boilerplate rule
 

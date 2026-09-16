@@ -42,7 +42,7 @@ class FactorCovarianceEstimator(CovarianceEstimator):
 
     def prepare_walk_forward(self, data: dict, garch_cache=None) -> None:
         self.factor_model.prepare(data)
-        self.factor_cov.prepare(data)
+        self.factor_cov.prepare(data, garch_cache)
         self.idio.prepare(data, garch_cache)
         if self.sector_stress is not None:
             self.sector_stress.prepare(data)
@@ -56,7 +56,7 @@ class FactorCovarianceEstimator(CovarianceEstimator):
         if self.sector_stress is not None:
             D_diag = self.sector_stress.apply(D_diag, universe, date)
         B_t, exposures = self.exposures.estimate(train_weekly, fit, idio_panel)
-        F = self.factor_cov.estimate(fit, date)
+        F = self.factor_cov.estimate(fit, date, train_daily)
 
         factor_returns = fit.factor_returns.values
         loadings = np.asarray(fit.loadings)

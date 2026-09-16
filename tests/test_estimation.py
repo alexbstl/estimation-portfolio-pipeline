@@ -10,6 +10,7 @@ from pipeline.estimation import (
     CovarianceEstimator,
     CovEstimate,
     FactorCovEstimator,
+    FactorFit,
     build_covariance_estimator,
     list_covariance_estimators,
     list_exposure_estimators,
@@ -24,6 +25,8 @@ from pipeline.estimation import (
     register_idio_estimator,
     register_residual_structure,
 )
+from pipeline.estimation.factor_cov import build_factor_cov, forecast_next_variance
+from pipeline.estimation.idio import fit_garch_single
 from pipeline.specs import (
     CovarianceSpec,
     ExposureSpec,
@@ -152,7 +155,7 @@ class TestRegistries:
             "factor_model", "pca_kalman", "data_factor_model", "poet", "hybrid_fwl"}
         assert set(list_factor_models()) == {"pca", "fwl"}
         assert set(list_exposure_estimators()) == {"kalman", "ols", "raw"}
-        assert builtin(list_factor_covs()) == {"sample", "macro"}
+        assert builtin(list_factor_covs()) == {"sample", "macro", "ewma", "ogarch", "dcc"}
         assert set(list_idio_estimators()) == {"garch", "sample"}
         assert set(list_residual_structures()) == {"poet"}
 
@@ -450,7 +453,7 @@ class _ToyEWMAFactorCov(FactorCovEstimator):
     def __init__(self, lam: float = 0.5):
         self.lam = lam
 
-    def estimate(self, fit, date):
+    def estimate(self, fit, date, train_daily=None):
         return np.cov(fit.factor_returns.values, rowvar=False)
 
 
@@ -546,3 +549,258 @@ class TestComponentParams:
         for name in spec.strategies:
             cov, _, _ = resolve_strategy(spec, name)
             assert _no_warnings(lambda: build_covariance_estimator(cov)) == [], name
+
+
+# ---------------------------------------------------------------------------
+# (h) Time-varying factor covariance: ewma, ogarch, dcc
+# ---------------------------------------------------------------------------
+
+def _toy_fit(factor_returns: np.ndarray, blocks=None) -> FactorFit:
+    """A FactorFit carrying nothing but the factor returns a ``factor_cov`` reads."""
+    T, K = factor_returns.shape
+    index = pd.date_range("2018-01-05", periods=T, freq="W-FRI")
+    names = [f"PC{k+1}" for k in range(K)]
+    return FactorFit(
+        factor_returns=pd.DataFrame(factor_returns, index=index, columns=names),
+        loadings=np.eye(K), residuals=np.zeros((T, K)),
+        K_primary=K, names=names, blocks=blocks,
+    )
+
+
+class TestEwmaFactorCov:
+    def test_follows_the_recent_regime(self):
+        """First half sigma=1, second half sigma=2: EWMA lands nearer the second."""
+        rng = np.random.RandomState(0)
+        half = 104
+        fr = np.vstack([rng.randn(half, 3) * 1.0, rng.randn(half, 3) * 2.0])
+        fit = _toy_fit(fr)
+
+        F_ewma = build_factor_cov("ewma", FactorCovSpec(method="ewma", half_life=13))
+        F_sample = build_factor_cov("sample", FactorCovSpec(method="sample"))
+        ewma_var = np.diag(F_ewma.estimate(fit, None))
+        sample_var = np.diag(F_sample.estimate(fit, None))
+
+        recent_var = fr[half:].var(axis=0)
+        assert np.all(ewma_var > sample_var)
+        assert np.all(np.abs(ewma_var - recent_var) < np.abs(sample_var - recent_var))
+
+    def test_needs_no_daily_data(self):
+        fit = _toy_fit(np.random.RandomState(1).randn(60, 3))
+        est = build_factor_cov("ewma", FactorCovSpec(method="ewma"))
+        assert est.estimate(fit, None, None).shape == (3, 3)
+
+
+class TestFactorGarchCov:
+    """``ogarch`` and ``dcc``: small panels (K=3, T_d=300) keep this fast."""
+
+    @staticmethod
+    def _small():
+        return _make_data(n_tickers=20, t_weekly=80, t_daily=300, seed=2)
+
+    @staticmethod
+    def _spec_for(method):
+        return CovarianceSpec(
+            method="factor_model",
+            factor_model=FactorModelSpec(method="pca", n_factors=3),
+            factor_cov=FactorCovSpec(method=method),
+            idiosyncratic=IdiosyncraticSpec(method="sample"))
+
+    @pytest.mark.parametrize("method", ["ogarch", "dcc"])
+    def test_builds_a_valid_estimate(self, method):
+        small = self._small()
+        est = build_covariance_estimator(self._spec_for(method))
+        est.prepare_walk_forward(small)
+        tw, td, date = _window(small)
+        out = est.fit_window(tw, td, date, 0)
+        _assert_valid(out, 20, 3, 3, 80)
+        assert np.linalg.eigvalsh(out.F).min() > 0
+        assert np.all(np.diag(out.F) > 0)
+
+    @pytest.mark.parametrize("method", ["ewma", "ogarch", "dcc"])
+    def test_blocks_are_honoured(self, data, method):
+        """The FWL model's two blocks stay uncorrelated; the PCA block stays diagonal."""
+        est = build_covariance_estimator(_spec(
+            "hybrid_fwl", factor_model=FactorModelSpec(n_factors=3),
+            factor_cov=FactorCovSpec(method=method)))
+        est.prepare_walk_forward(data)
+        tw, td, date = _window(data)
+        F = est.fit_window(tw, td, date, 0).F
+
+        n_etf = data["etf_weekly_ret"].shape[1]
+        assert np.all(F[:n_etf, n_etf:] == 0)
+        assert np.all(F[n_etf:, :n_etf] == 0)
+        resid_block = F[n_etf:, n_etf:]
+        assert np.allclose(resid_block, np.diag(np.diag(resid_block)))
+
+    def test_dcc_and_ogarch_share_their_variances(self):
+        """DCC changes the correlations, not the GARCH variances."""
+        small = self._small()
+        tw, td, date = _window(small)
+        F = {}
+        for method in ("ogarch", "dcc"):
+            est = build_covariance_estimator(self._spec_for(method))
+            est.prepare_walk_forward(small)
+            F[method] = est.fit_window(tw, td, date, 0).F
+        assert np.allclose(np.diag(F["ogarch"]), np.diag(F["dcc"]))
+        assert not np.allclose(F["ogarch"], F["dcc"])
+
+    def test_one_step_ahead_matches_arch(self):
+        """The parameter layout ``forecast_next_variance`` assumes is arch's own."""
+        from arch import arch_model
+
+        rng = np.random.RandomState(3)
+        T, r, h = 400, np.zeros(400), np.zeros(400)
+        h[0] = 1e-4
+        for t in range(1, T):
+            h[t] = 2e-6 + 0.06 * r[t-1]**2 + 0.08 * r[t-1]**2 * (r[t-1] < 0) + 0.85 * h[t-1]
+            r[t] = np.sqrt(h[t]) * rng.randn()
+        daily = pd.DataFrame({"F1": r}, index=pd.date_range("2020-01-01", periods=T, freq="B"))
+
+        _, cond_var, params = fit_garch_single("F1", daily, p=1, o=1, q=1)
+        mine = forecast_next_variance(params,
+                                      daily["F1"].reindex(cond_var.index).values * 100,
+                                      cond_var.values * 100 ** 2, 1, 1, 1) / 100 ** 2
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            res = arch_model(daily["F1"] * 100, vol="GARCH", p=1, o=1, q=1,
+                             rescale=False).fit(disp="off", show_warning=False)
+        theirs = float(res.forecast(horizon=1, reindex=False).variance.iloc[-1, 0]) / 100 ** 2
+        assert mine == pytest.approx(theirs, rel=1e-8)
+
+    def test_fits_are_cached_and_refits_are_spaced(self):
+        """The shared cache is hit by a second estimator; refit_freq spaces the fits."""
+        from pipeline.estimation import factor_cov as fc
+
+        small = self._small()
+        tw, td, date = _window(small)
+        n_fits, real_fit = [], fc.fit_factor_garch
+
+        def counting_fit(*args, **kwargs):
+            n_fits.append(1)
+            return real_fit(*args, **kwargs)
+
+        fc.fit_factor_garch = counting_fit
+        try:
+            cache = {}
+            est_a = build_covariance_estimator(self._spec_for("ogarch"))
+            est_a.prepare_walk_forward(small, garch_cache=cache)
+            F0 = est_a.fit_window(tw, td, date, 0).F
+            assert len(cache) == 1 and len(n_fits) == 1
+
+            # Within refit_freq the stored fits are reused: no lookup, no fit.
+            est_a.fit_window(tw, td, date, 1)
+            assert len(n_fits) == 1
+
+            # A second estimator over the identical window reads the cache.
+            est_b = build_covariance_estimator(self._spec_for("ogarch"))
+            est_b.prepare_walk_forward(small, garch_cache=cache)
+            F1 = est_b.fit_window(tw, td, date, 1).F
+            assert len(cache) == 1 and len(n_fits) == 1
+            assert np.allclose(F0, F1)
+        finally:
+            fc.fit_factor_garch = real_fit
+
+    def test_cache_key_is_stable_and_name_sensitive(self):
+        from pipeline.estimation.factor_cov import OGarchFactorCov
+
+        index = pd.date_range("2020-01-01", periods=120, freq="B")
+        daily = pd.DataFrame(np.zeros((120, 2)), index=index, columns=["PC1", "PC2"])
+        key = OGarchFactorCov()._cache_key(daily)
+        assert key == OGarchFactorCov()._cache_key(daily.copy())
+        assert all(isinstance(part, (str, int, pd.Timestamp)) for part in key)
+        assert key != OGarchFactorCov()._cache_key(daily.rename(columns={"PC2": "PC9"}))
+
+    def test_short_daily_history_falls_back_to_ewma_variance(self):
+        """fit_garch_single needs >= 100 observations; below that, EWMA fills in."""
+        small = self._small()
+        tw, td, date = _window(small)
+        est = build_covariance_estimator(self._spec_for("ogarch"))
+        est.prepare_walk_forward(small)
+        with pytest.warns(UserWarning, match="GARCH fit failed"):
+            F = est.fit_window(tw, td.iloc[-50:], date, 0).F
+        assert np.all(np.diag(F) > 0)
+
+    def test_dcc_falls_back_to_ogarch_when_the_optimiser_fails(self, monkeypatch):
+        from pipeline.estimation import factor_cov as fc
+
+        small = self._small()
+        tw, td, date = _window(small)
+
+        ogarch = build_covariance_estimator(self._spec_for("ogarch"))
+        ogarch.prepare_walk_forward(small)
+        F_ogarch = ogarch.fit_window(tw, td, date, 0).F
+
+        def broken_minimize(*args, **kwargs):
+            raise RuntimeError("optimiser exploded")
+
+        monkeypatch.setattr(fc, "minimize", broken_minimize)
+        dcc = build_covariance_estimator(self._spec_for("dcc"))
+        dcc.prepare_walk_forward(small)
+        with pytest.warns(UserWarning, match="DCC correlation fit failed"):
+            F_dcc = dcc.fit_window(tw, td, date, 0).F
+        assert np.allclose(F_dcc, F_ogarch)
+
+
+# ---------------------------------------------------------------------------
+# (i) The daily projection lives on FactorFit
+# ---------------------------------------------------------------------------
+
+class TestDailyFactorReturns:
+    @pytest.mark.parametrize("method", ["pca_kalman", "hybrid_fwl"])
+    def test_fit_matches_the_estimate(self, data, method):
+        """``FactorFit.daily_factor_returns`` is the projection ``CovEstimate`` uses."""
+        est = build_covariance_estimator(
+            _spec(method, factor_model=FactorModelSpec(n_factors=4)))
+        est.prepare_walk_forward(data)
+        tw, td, date = _window(data)
+        out = est.fit_window(tw, td, date, 0)
+        fit = est.factor_model.fit(tw)
+        assert np.allclose(fit.daily_factor_returns(td), out.get_daily_factor_returns(td))
+
+    def test_defaults_to_loadings_projection(self, data):
+        tw, td, _ = _window(data)
+        fit = build_covariance_estimator(_spec("pca_kalman")).factor_model.fit(tw)
+        assert fit.universe == list(tw.columns)
+        expected = td[fit.universe].fillna(0).values @ fit.loadings
+        assert np.allclose(fit.daily_factor_returns(td), expected)
+
+
+# ---------------------------------------------------------------------------
+# (j) Ledoit-Wolf placement
+# ---------------------------------------------------------------------------
+
+class TestLedoitWolfPlacement:
+    def test_shrinks_inside_full_blocks_only(self, data):
+        """LW touches the ETF block; the diagonal-only block and the zero
+        off-blocks are left exactly as they were."""
+        tw, td, date = _window(data)
+        n_etf = data["etf_weekly_ret"].shape[1]
+
+        def F_for(ledoit_wolf):
+            est = build_covariance_estimator(_spec(
+                "hybrid_fwl", factor_model=FactorModelSpec(n_factors=3),
+                factor_cov=FactorCovSpec(method="sample", ledoit_wolf=ledoit_wolf)))
+            est.prepare_walk_forward(data)
+            return est.fit_window(tw, td, date, 0).F
+
+        plain, shrunk = F_for(False), F_for(True)
+        assert not np.allclose(plain[:n_etf, :n_etf], shrunk[:n_etf, :n_etf])
+        assert np.allclose(plain[n_etf:, n_etf:], shrunk[n_etf:, n_etf:])
+        assert np.all(shrunk[:n_etf, n_etf:] == 0)
+        assert np.all(shrunk[n_etf:, :n_etf] == 0)
+        resid_block = shrunk[n_etf:, n_etf:]
+        assert np.allclose(resid_block, np.diag(np.diag(resid_block)))
+
+    def test_without_blocks_shrinks_the_whole_matrix(self, data):
+        """No block structure: LW applies to F as a whole, as it always did."""
+        from pipeline.estimation.shrinkage import ledoit_wolf_from_returns
+
+        est = build_covariance_estimator(_spec(
+            "pca_kalman", factor_model=FactorModelSpec(n_factors=4),
+            factor_cov=FactorCovSpec(method="sample", ledoit_wolf=True)))
+        est.prepare_walk_forward(data)
+        tw, td, date = _window(data)
+        out = est.fit_window(tw, td, date, 0)
+        expected, _ = ledoit_wolf_from_returns(out.factor_returns, alpha=None)
+        assert np.allclose(out.F, expected)

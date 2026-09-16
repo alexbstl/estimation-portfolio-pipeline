@@ -63,15 +63,15 @@ Currently running N independent K-state Kalman filters to smooth PCA loadings wi
 
 #### Factor covariance (F_t)
 
-- [ ] **O-GARCH on factors** (quick win): univariate GARCH on each of the K factor returns. Already have GARCH infrastructure for D_t; reuse for factors. Assumes PCA factors are orthogonal (true by construction within each window).
-- [ ] **DCC-MGARCH on factors**: time-varying F_t via `arch.multivariate` on K factor returns. More relevant for named/economic factors whose correlations shift.
+- [x] **O-GARCH on factors**: `factor_cov: { method: ogarch }` — GJR-GARCH per factor on *daily* factor returns (104 weeks is too few observations), one-step-ahead variance x 5, EWMA correlations off-diagonal. Also `ewma` (exponentially weighted weekly F) as the cheap baseline.
+- [x] **DCC-MGARCH on factors**: `factor_cov: { method: dcc }` — `arch` 8.0 has no `arch.multivariate`, so DCC(1,1) with correlation targeting is implemented in `factor_cov.py`; same GARCH variances as `ogarch`, correlations from the standardized residuals.
 - [ ] **Multi-scale estimation (sequential Kalman)**: decompose factor returns into slow + medium components by running the existing robust Kalman twice with different timescales.
 - [ ] **Multi-scale estimation (block state-space)**: formal joint estimation via expanded state vector [x_slow, x_med].
 - [ ] **Multi-scale covariance (wavelets)**: full spectral decomposition via MODWT/Daubechies.
 - [ ] **Daily PCA**: run PCA on daily returns (shorter lookback, more adaptive to regime changes).
 - [ ] **Factor count sweep**: n_factors=10 is default; sweep 5-15 and measure impact on covariance accuracy and downstream portfolio.
 - [ ] **JSE eigenvector shrinkage**: turned off by default. Test with `shrink_all_pcs=True`.
-- [ ] **Fix Ledoit-Wolf placement**: currently applies LW to diagonal-by-construction F — meaningless. Should be applied to full Sigma or not at all.
+- [x] **Fix Ledoit-Wolf placement**: LW now applies inside each *full* block of F only — never to a diagonal-only block (diagonal by construction) and never across blocks. No spec sets `ledoit_wolf`, so the change is regression-neutral.
 - [ ] **Non-linear shrinkage** (Ledoit-Wolf 2020 analytical)
 
 ### Factor count / selection (K=10 is likely too many)

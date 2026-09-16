@@ -61,13 +61,27 @@ class CovEstimate:
     _daily_factor_fn: Optional[Callable] = None
 
     def get_daily_factor_returns(self, train_daily: pd.DataFrame) -> np.ndarray:
-        """Project daily asset returns -> (T_d, K) daily factor returns."""
+        """Project daily asset returns -> (T_d, K) daily factor returns.
+
+        Same projection as ``FactorFit.daily_factor_returns``, but through the
+        estimate's own ``loadings``, which a residual step (POET) may have
+        widened to K_total columns.
+        """
         if self._daily_factor_fn is not None:
             return self._daily_factor_fn(train_daily)
         if self.loadings is None:
             raise ValueError("CovEstimate has no loadings — cannot compute daily factor returns")
-        cols = self.universe if self.universe is not None else train_daily.columns
-        return train_daily[cols].fillna(0).values @ self.loadings
+        return project_daily(train_daily, self.universe, self.loadings)
+
+
+def project_daily(train_daily: pd.DataFrame, universe, loadings) -> np.ndarray:
+    """The default daily projection: ``train_daily[universe].fillna(0) @ loadings``.
+
+    ``universe`` may be None, in which case the frame's own columns are used in
+    their existing order.
+    """
+    cols = universe if universe is not None else train_daily.columns
+    return train_daily[cols].fillna(0).values @ loadings
 
 
 # ---------------------------------------------------------------------------

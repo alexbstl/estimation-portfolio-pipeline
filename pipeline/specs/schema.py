@@ -65,13 +65,24 @@ class ExposureSpec:
 
 @dataclass
 class FactorCovSpec:
-    """How to estimate the factor covariance F_t."""
-    method: str = "sample"        # sample | macro (macro-conditioned leading variances)
+    """How to estimate the factor covariance F_t.
+
+    Methods: ``sample`` (equal-weighted over the window), ``macro``
+    (macro-conditioned leading variances), ``ewma`` (exponentially weighted
+    weekly), ``ogarch`` (GJR-GARCH variances on daily factor returns, EWMA
+    correlations) and ``dcc`` (the same variances, DCC(1,1) correlations).
+    """
+    method: str = "sample"        # sample | macro | ewma | ogarch | dcc
     ledoit_wolf: bool = False
     lw_alpha: Optional[float] = None
     window: int = 63              # macro: rolling-variance window (weeks)
     n_factors: Optional[int] = None   # macro: how many leading PCs to condition (None = all)
     ridge_alpha: float = 0.0      # macro: ridge penalty on the variance regression
+    half_life: int = 26           # ewma/ogarch/dcc: EWMA half-life (weeks)
+    p: int = 1                    # ogarch/dcc: GARCH order
+    o: int = 1                    # ogarch/dcc: GJR leverage order
+    q: int = 1                    # ogarch/dcc: GARCH order
+    refit_freq: int = 13          # ogarch/dcc: refit interval (walk-forward steps)
 
     # Extra keyword arguments for custom implementations; built-in settings
     # have their own fields above.

@@ -1,0 +1,96 @@
+# Factor-covariance comparison: the four `factor_cov` methods scored on the
+# risk-forecast diagnostics, on two return models.
+#
+#   minvar <method>  risk_only + minimum variance — Sigma alone decides the
+#                    weights, so the risk table reads cleanly (watch Vol Bias
+#                    toward 1, MZ Slope toward 1, and Realized Vol).
+#   macro <method>   the champion-shaped mean-variance strategy (macro Kalman
+#                    mu, the regression suite's constraints), to see whether a
+#                    better F helps the portfolio and not just the forecast.
+#
+# Data and walk-forward settings match specs/regression_small.yaml so the runs
+# are comparable with the regression suite.
+experiment:
+  name: factor_cov_compare
+  output_subdir: factor_cov_compare
+
+  data:
+    source: sp500
+    start_date: "2010-01-01"
+    use_historical_constituents: true
+
+  evaluation:
+    benchmark: spy
+    rank_by: "Info Ratio"
+
+  defaults:
+    covariance:
+      method: data_factor_model
+      factors: { n_factors: 10 }
+      idiosyncratic: { refit_freq: 13 }
+
+    returns:
+      method: macro_kalman
+      frequency: daily
+      params:
+        q_scale: 1.0e-6
+        burn_in: 26
+        robust: true
+        df: 3.0
+        fit_a: true
+        lasso_alpha: 0.02
+        phi_window: 26
+        phi_decay: 0.05
+        refit_freq: 4
+
+    backtest:
+      strategy: meanvar
+      window_weeks: 104
+      rebalance_freq: 8
+      risk_aversion: 3.0
+      constraints:
+        long_only: false
+        min_position: -0.01
+        max_position: 0.02
+        gross_exposure: 1.25
+
+  strategies:
+    "minvar sample":
+      covariance: { factor_cov: { method: sample } }
+      returns: { method: risk_only, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, min_position: null, max_position: 0.05, gross_exposure: null }
+
+    "minvar ewma":
+      covariance: { factor_cov: { method: ewma } }
+      returns: { method: risk_only, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, min_position: null, max_position: 0.05, gross_exposure: null }
+
+    "minvar ogarch":
+      covariance: { factor_cov: { method: ogarch } }
+      returns: { method: risk_only, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, min_position: null, max_position: 0.05, gross_exposure: null }
+
+    "minvar dcc":
+      covariance: { factor_cov: { method: dcc } }
+      returns: { method: risk_only, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, min_position: null, max_position: 0.05, gross_exposure: null }
+
+    "macro sample":
+      covariance: { factor_cov: { method: sample } }
+
+    "macro ewma":
+      covariance: { factor_cov: { method: ewma } }
+
+    "macro ogarch":
+      covariance: { factor_cov: { method: ogarch } }
+
+    "macro dcc":
+      covariance: { factor_cov: { method: dcc } }

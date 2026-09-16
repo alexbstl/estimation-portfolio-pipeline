@@ -31,23 +31,31 @@ off-diagonal structure into extra stacked factors (see *Stacking* below).
 Most extensions replace one step. Subclass the component's ABC, decorate it, and select it by name.
 
 ```python
-# pipeline/estimation/ewma_factor_cov.py
+# pipeline/estimation/my_factor_cov.py
 import numpy as np
 from pipeline.estimation import FactorCovEstimator, register_factor_cov
 
 
-@register_factor_cov("ewma")
-class EWMAFactorCov(FactorCovEstimator):
-    """Exponentially weighted covariance of the window's factor returns."""
+@register_factor_cov("decay")
+class DecayFactorCov(FactorCovEstimator):
+    """Geometrically weighted covariance of the window's factor returns."""
 
     def __init__(self, lam: float = 0.97):
         self.lam = lam
 
-    def prepare(self, data: dict) -> None:
-        """Optional. Called once with the full data dict before the walk-forward loop."""
+    def prepare(self, data: dict, cache=None) -> None:
+        """Optional. Called once with the full data dict before the walk-forward loop.
 
-    def estimate(self, fit, date) -> np.ndarray:
-        """Return F (K, K). `fit` is the FactorFit the factor model produced."""
+        `cache` is the shared fit cache; ignore it unless the fits are expensive.
+        """
+
+    def estimate(self, fit, date, train_daily=None) -> np.ndarray:
+        """Return F (K, K). `fit` is the FactorFit the factor model produced.
+
+        `train_daily` is the window's daily returns, for dynamics that need more
+        than 104 observations: `fit.daily_factor_returns(train_daily)` projects
+        them onto the factors, and a weekly variance is 5 x a daily one.
+        """
         fr = fit.factor_returns.values                     # (T, K)
         w = self.lam ** np.arange(len(fr))[::-1]
         w /= w.sum()
@@ -63,13 +71,13 @@ covariance:
   method: factor_model            # fully explicit composition
   factor_model:  { method: pca, n_factors: 10 }
   exposure:      { method: kalman }
-  factor_cov:    { method: ewma }
+  factor_cov:    { method: decay }
   idiosyncratic: { method: garch }
 ```
 
 `method: factor_model` reads every component from the spec. Any preset works too — `pca_kalman` and
 `poet` fix only the factor model (and, for `poet`, the residual step), so
-`method: pca_kalman` with `factor_cov: { method: ewma }` is equally valid.
+`method: pca_kalman` with `factor_cov: { method: decay }` is equally valid.
 
 **Passing parameters from YAML.** A component is built from its sub-spec: every sub-spec field whose
 name matches an `__init__` keyword is passed through, and `method` is dropped. Keys the sub-spec
@@ -78,8 +86,8 @@ mapping, and `instantiate` flattens `params` back into the keyword arguments. So
 with no schema change, either way round:
 
 ```yaml
-factor_cov: { method: ewma, lam: 0.9 }               # undeclared key -> params
-factor_cov: { method: ewma, params: { lam: 0.9 } }   # or spell params out
+factor_cov: { method: decay, lam: 0.9 }              # undeclared key -> params
+factor_cov: { method: decay, params: { lam: 0.9 } }  # or spell params out
 ```
 
 A declared field wins over a `params` key of the same name — it is the explicit one. Declaring the
@@ -99,12 +107,12 @@ The other four components follow the same shape:
 | --- | --- |
 | `FactorModel` | `fit(train_weekly) -> FactorFit`, plus a `n_factors` property |
 | `ExposureEstimator` | `estimate(train_weekly, fit, obs_var_weekly) -> (B_t, exposures_or_None)` |
-| `FactorCovEstimator` | `estimate(fit, date) -> F` |
+| `FactorCovEstimator` | `estimate(fit, date, train_daily=None) -> F` |
 | `IdioVarEstimator` | `estimate(train_weekly, train_daily, fit, date, step) -> (D_diag, panel_or_None)` |
 | `ResidualStructure` | `absorb(fit, B, F) -> (B_aug, F_aug, factor_returns_aug, loadings_aug)` |
 
-`FactorModel` and `FactorCovEstimator` also get an optional `prepare(data)`; `IdioVarEstimator` gets
-`prepare(data, cache)`, where `cache` is the shared GARCH-style fit cache. Registering the same name
+`FactorModel` gets an optional `prepare(data)`; `FactorCovEstimator` and `IdioVarEstimator` get
+`prepare(data, cache=None)`, where `cache` is the shared GARCH-style fit cache. Registering the same name
 twice in any of these five registries raises `ValueError`.
 
 ---

@@ -126,6 +126,9 @@ class TestLegacyPriceSource:
         assert not hasattr(c.exposure, "burn_in")
         assert c.factor_cov.method == "sample"
         assert c.factor_cov.ledoit_wolf is False
+        assert c.factor_cov.half_life == 26
+        assert (c.factor_cov.p, c.factor_cov.o, c.factor_cov.q) == (1, 1, 1)
+        assert c.factor_cov.refit_freq == 13
         assert c.idiosyncratic.method == "garch"
         assert c.idiosyncratic.refit_freq == 13
         assert c.residual.method == "none"
