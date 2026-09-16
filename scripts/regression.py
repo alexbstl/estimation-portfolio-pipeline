@@ -20,6 +20,9 @@ spec path in ``baseline.json``.
 ``compare`` aligns each pair of frames on index and columns and reports the
 maximum absolute difference and how many entries exceed ``--tol``. A strategy
 present on one side only is a failure, as is any difference above ``--tol``.
+``metrics.parquet`` is the reporting layer rather than a pipeline output, so
+there a new column or a re-ordered set of rows is reported as information and
+only a moved value on a shared row/column fails.
 
 The baseline lives under ``output/``, which is gitignored — it is a local
 artefact, not a committed fixture, and is re-created by running the suite on a
@@ -104,6 +107,41 @@ def _normalize(df: pd.DataFrame, fname: str) -> pd.DataFrame:
     elif fname == "mu_diagnostics.parquet":
         df = df.select_dtypes(include=[np.number])
     return df
+
+
+def compare_metrics(baseline_path: Path, run_path: Path, tol: float) -> float:
+    """Diff the metrics table and return its max abs difference.
+
+    The metrics table is the reporting layer, not a numerical output of the
+    pipeline: a new column (``Excess Sharpe``) or a different row order (rows
+    sorted by ``rank_by``) is a deliberate change, so rows and columns present
+    on one side only are listed as information. Only a value that moved on a
+    row/column the two runs share counts as a difference, and the comparison is
+    aligned by label, never by position.
+    """
+    a = pd.read_parquet(baseline_path)
+    b = pd.read_parquet(run_path)
+
+    idx = a.index.intersection(b.index)
+    cols = a.columns.intersection(b.columns)
+    m, n, _ = compare_frames(a.loc[idx, cols], b.loc[idx, cols], tol)
+    print(f"{METRICS_FILE}: max|diff|={m:.3e}  n>{tol:g}={n}  "
+          f"on {len(idx)} rows x {len(cols)} shared columns")
+
+    for label, missing in (("columns added", [c for c in b.columns if c not in a.columns]),
+                           ("columns removed", [c for c in a.columns if c not in b.columns]),
+                           ("rows added", [i for i in b.index if i not in a.index]),
+                           ("rows removed", [i for i in a.index if i not in b.index])):
+        if missing:
+            print(f"  info: {label}: {list(missing)}")
+    if list(a.index) != list(b.index) and len(idx) == len(a.index) == len(b.index):
+        print("  info: same rows, different order (metrics are sorted by rank_by)")
+
+    diff = (a.loc[idx, cols].astype(float) - b.loc[idx, cols].astype(float)).abs()
+    if (diff > tol).any().any():
+        print("  non-matching metric cells:")
+        print(diff[diff > tol].stack().to_string())
+    return m
 
 
 # ---------------------------------------------------------------------------
@@ -220,17 +258,7 @@ def compare(src: Path, baseline: Path, tol: float) -> int:
     print()
     bm, nm = baseline / METRICS_FILE, src / METRICS_FILE
     if bm.exists() and nm.exists():
-        a, b = pd.read_parquet(bm), pd.read_parquet(nm)
-        m, n, note = compare_frames(a, b, tol)
-        worst = max(worst, m)
-        print(f"{METRICS_FILE}: max|diff|={m:.3e}  n>{tol:g}={n}  {note}")
-        common_idx = a.index.intersection(b.index)
-        common_cols = a.columns.intersection(b.columns)
-        diff = (a.loc[common_idx, common_cols].astype(float)
-                - b.loc[common_idx, common_cols].astype(float)).abs()
-        if (diff > tol).any().any():
-            print("  non-matching metric cells:")
-            print(diff[diff > tol].stack().to_string())
+        worst = max(worst, compare_metrics(bm, nm, tol))
     else:
         print(f"{METRICS_FILE}: MISSING on one side")
         failed = True

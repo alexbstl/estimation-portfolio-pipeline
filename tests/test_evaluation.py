@@ -1,0 +1,287 @@
+"""Tests for the benchmark-relative evaluation layer.
+
+Everything runs on synthetic weekly series whose answers are known by
+construction: a strategy that is the benchmark plus a constant has zero
+tracking error, one that is twice the benchmark has beta 2 and 200% capture in
+both directions.
+"""
+import warnings
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from pipeline.evaluation import (
+    benchmark_series,
+    evaluate,
+    relative_metrics,
+    risk_free_weekly,
+)
+from pipeline.metrics import performance_metrics
+from pipeline.specs import EvaluationSpec
+
+N_WEEKS = 160
+WEEKS = pd.date_range("2018-01-05", periods=N_WEEKS, freq="W-FRI")
+
+
+@pytest.fixture
+def bench_returns():
+    rng = np.random.RandomState(3)
+    return pd.Series(rng.randn(N_WEEKS) * 0.02 + 0.001, index=WEEKS, name="SPY")
+
+
+def _data(macro=None, benchmark_weekly=None):
+    """The subset of the data bundle the evaluation layer reads."""
+    return {"macro": macro if macro is not None else pd.DataFrame(),
+            "benchmark_weekly_ret": (benchmark_weekly if benchmark_weekly is not None
+                                     else pd.DataFrame())}
+
+
+# ---------------------------------------------------------------------------
+# risk_free_weekly
+# ---------------------------------------------------------------------------
+
+class TestRiskFreeWeekly:
+    def test_annualised_percent_becomes_weekly_return(self):
+        idx = pd.date_range("2020-01-01", periods=60, freq="B")
+        macro = pd.DataFrame({"treasury_3m": 5.2}, index=idx)
+        rf = risk_free_weekly(macro, "treasury_3m")
+        assert isinstance(rf.index, pd.DatetimeIndex)
+        assert set(rf.index.dayofweek) == {4}          # W-FRI
+        np.testing.assert_allclose(rf.values, 5.2 / 100 / 52)
+
+    def test_gaps_are_forward_filled(self):
+        idx = pd.DatetimeIndex(["2020-01-03", "2020-01-31"])   # three weeks missing
+        macro = pd.DataFrame({"treasury_3m": [2.0, 3.0]}, index=idx)
+        rf = risk_free_weekly(macro, "treasury_3m")
+        assert len(rf) == 5
+        np.testing.assert_allclose(rf.iloc[:4].values, 2.0 / 100 / 52)
+        np.testing.assert_allclose(rf.iloc[4], 3.0 / 100 / 52)
+
+    def test_non_numeric_entries_are_ignored(self):
+        idx = pd.date_range("2020-01-03", periods=15, freq="B")
+        values = [2.0] * 15
+        values[-1] = None                              # FRED sends "." for holidays
+        macro = pd.DataFrame({"treasury_3m": values}, index=idx, dtype=object)
+        rf = risk_free_weekly(macro, "treasury_3m")
+        np.testing.assert_allclose(rf.values, 2.0 / 100 / 52)
+
+    def test_empty_column_is_zero_without_warning(self):
+        idx = pd.date_range("2020-01-01", periods=20, freq="B")
+        macro = pd.DataFrame({"treasury_3m": 5.2}, index=idx)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            rf = risk_free_weekly(macro, "")
+        assert (rf == 0).all()
+
+    def test_missing_column_warns_and_is_zero(self):
+        idx = pd.date_range("2020-01-01", periods=20, freq="B")
+        macro = pd.DataFrame({"vix": 15.0}, index=idx)
+        with pytest.warns(UserWarning, match="treasury_3m"):
+            rf = risk_free_weekly(macro, "treasury_3m")
+        assert (rf == 0).all()
+
+    def test_all_null_column_warns_and_is_zero(self):
+        idx = pd.date_range("2020-01-01", periods=20, freq="B")
+        macro = pd.DataFrame({"treasury_3m": [None] * 20}, index=idx, dtype=object)
+        with pytest.warns(UserWarning, match="no numeric values"):
+            rf = risk_free_weekly(macro, "treasury_3m")
+        assert (rf == 0).all()
+
+    def test_no_macro_at_all(self):
+        assert len(risk_free_weekly(pd.DataFrame(), "")) == 0
+
+
+# ---------------------------------------------------------------------------
+# benchmark_series
+# ---------------------------------------------------------------------------
+
+class TestBenchmarkSeries:
+    @pytest.fixture
+    def all_returns(self):
+        return pd.DataFrame({"Alpha": 0.01, "EW Benchmark": 0.002,
+                             "RP Benchmark": 0.003}, index=WEEKS)
+
+    @pytest.fixture
+    def bench_frame(self):
+        return pd.DataFrame({"SPY": 0.004, "QQQ": 0.005}, index=WEEKS)
+
+    def test_spy_is_case_insensitive(self, all_returns, bench_frame):
+        s = benchmark_series("spy", all_returns, _data(benchmark_weekly=bench_frame))
+        assert s.name == "SPY"
+        np.testing.assert_allclose(s.values, 0.004)
+
+    def test_qqq(self, all_returns, bench_frame):
+        assert benchmark_series("QQQ", all_returns,
+                                _data(benchmark_weekly=bench_frame)).name == "QQQ"
+
+    def test_equal(self, all_returns, bench_frame):
+        s = benchmark_series("equal", all_returns, _data(benchmark_weekly=bench_frame))
+        assert s.name == "EW Benchmark"
+
+    def test_risk_parity(self, all_returns, bench_frame):
+        s = benchmark_series("risk_parity", all_returns,
+                             _data(benchmark_weekly=bench_frame))
+        assert s.name == "RP Benchmark"
+
+    def test_strategy_name(self, all_returns, bench_frame):
+        s = benchmark_series("Alpha", all_returns, _data(benchmark_weekly=bench_frame))
+        assert s.name == "Alpha"
+
+    def test_spy_without_benchmark_data_lists_tickers(self, all_returns):
+        with pytest.raises(KeyError, match="benchmark data"):
+            benchmark_series("spy", all_returns, _data())
+
+    def test_unknown_name_lists_strategies(self, all_returns, bench_frame):
+        with pytest.raises(KeyError, match="Alpha"):
+            benchmark_series("Nope", all_returns, _data(benchmark_weekly=bench_frame))
+
+    def test_equal_without_the_column(self, bench_frame):
+        only_strategy = pd.DataFrame({"Alpha": 0.01}, index=WEEKS)
+        with pytest.raises(KeyError, match="EW Benchmark"):
+            benchmark_series("equal", only_strategy,
+                             _data(benchmark_weekly=bench_frame))
+
+
+# ---------------------------------------------------------------------------
+# relative_metrics
+# ---------------------------------------------------------------------------
+
+class TestRelativeMetrics:
+    def test_constant_offset_has_no_tracking_error(self, bench_returns):
+        strategy = bench_returns + 0.001
+        m = relative_metrics(strategy, bench_returns)
+        assert m["Tracking Err"] == 0.0
+        assert np.isnan(m["Info Ratio"])          # 0/0, not infinitely good
+        assert m["Active Ret"] == round(0.001 * 52 * 100, 2)
+        assert m["Active Hit %"] == 100.0
+        assert m["Beta"] == 1.0
+        assert m["Corr"] == 1.0
+        assert m["Max Rel DD"] == 0.0
+
+    def test_double_the_benchmark(self, bench_returns):
+        m = relative_metrics(2 * bench_returns, bench_returns)
+        assert m["Beta"] == 2.0
+        assert m["Corr"] == 1.0
+        assert m["Up Capture"] == 200.0
+        assert m["Down Capture"] == 200.0
+
+    def test_alpha_matches_a_least_squares_fit(self, bench_returns):
+        rng = np.random.RandomState(11)
+        strategy = 0.8 * bench_returns + pd.Series(rng.randn(N_WEEKS) * 0.005,
+                                                   index=WEEKS)
+        m = relative_metrics(strategy, bench_returns)
+        beta, intercept = np.polyfit(bench_returns.values, strategy.values, 1)
+        assert m["Beta"] == round(beta, 3)
+        assert m["Alpha"] == round(intercept * 52 * 100, 2)
+
+    def test_risk_free_moves_alpha_not_active_return(self, bench_returns):
+        strategy = 0.5 * bench_returns + 0.002
+        rf = pd.Series(0.001, index=WEEKS)
+        plain = relative_metrics(strategy, bench_returns)
+        with_rf = relative_metrics(strategy, bench_returns, rf=rf)
+        assert with_rf["Active Ret"] == plain["Active Ret"]
+        assert with_rf["Tracking Err"] == plain["Tracking Err"]
+        assert with_rf["Beta"] == plain["Beta"]       # rf is constant: beta is unchanged
+        assert with_rf["Alpha"] != plain["Alpha"]
+
+    def test_only_the_shared_dates_count(self, bench_returns):
+        strategy = (bench_returns + 0.001).iloc[20:]
+        m = relative_metrics(strategy, bench_returns)
+        full = relative_metrics(strategy, bench_returns.iloc[20:])
+        assert m["Active Ret"] == full["Active Ret"]
+        assert m["Tracking Err"] == full["Tracking Err"]
+
+    def test_relative_drawdown_is_negative_when_the_strategy_lags(self, bench_returns):
+        strategy = bench_returns - 0.002
+        assert relative_metrics(strategy, bench_returns)["Max Rel DD"] < 0
+
+
+# ---------------------------------------------------------------------------
+# evaluate
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def experiment_returns():
+    """Three strategies whose information ratios are known to be ordered."""
+    rng = np.random.RandomState(5)
+    bench = pd.Series(rng.randn(N_WEEKS) * 0.02 + 0.001, index=WEEKS)
+    noise = rng.randn(N_WEEKS) * 0.004
+    return pd.DataFrame({
+        "Good": bench + 0.002 + noise,
+        "Flat": bench + noise,
+        "Bad": bench - 0.002 + noise,
+        "EW Benchmark": bench,
+    })
+
+
+@pytest.fixture
+def macro_frame():
+    idx = pd.date_range(WEEKS[0], WEEKS[-1], freq="B")
+    return pd.DataFrame({"treasury_3m": 2.0}, index=idx)
+
+
+class TestEvaluate:
+    def test_sorted_by_rank_by(self, experiment_returns):
+        spec = EvaluationSpec(benchmark="equal", rank_by="Info Ratio", risk_free="")
+        absolute, relative = evaluate(experiment_returns, spec, _data())
+
+        assert list(relative.index) == ["Good", "Flat", "Bad"]
+        assert relative["Info Ratio"].is_monotonic_decreasing
+        # The absolute table has no Info Ratio of its own; it follows the same order.
+        assert list(absolute.index) == ["Good", "Flat", "Bad", "EW Benchmark"]
+
+    def test_rank_by_an_absolute_column(self, experiment_returns):
+        spec = EvaluationSpec(benchmark="equal", rank_by="Ann. Return", risk_free="")
+        absolute, _ = evaluate(experiment_returns, spec, _data())
+        assert absolute["Ann. Return"].is_monotonic_decreasing
+
+    def test_unknown_rank_by_warns(self, experiment_returns):
+        spec = EvaluationSpec(benchmark="equal", rank_by="Nope", risk_free="")
+        with pytest.warns(UserWarning, match="rank_by"):
+            evaluate(experiment_returns, spec, _data())
+
+    def test_benchmark_row_dropped_and_named(self, experiment_returns):
+        spec = EvaluationSpec(benchmark="equal", rank_by="Info Ratio", risk_free="")
+        absolute, relative = evaluate(experiment_returns, spec, _data())
+        assert "EW Benchmark" not in relative.index
+        assert "EW Benchmark" in absolute.index       # still scored on its own
+        assert (relative["Benchmark"] == "EW Benchmark").all()
+
+    def test_absolute_columns_match_performance_metrics(self, experiment_returns):
+        spec = EvaluationSpec(benchmark="equal", rank_by="Info Ratio", risk_free="")
+        absolute, _ = evaluate(experiment_returns, spec, _data())
+
+        plain = performance_metrics(experiment_returns["Good"])
+        expected = list(plain.index)
+        expected.insert(expected.index("Sharpe") + 1, "Excess Sharpe")
+        assert list(absolute.columns) == expected
+        pd.testing.assert_series_equal(absolute.loc["Good", plain.index].astype(float),
+                                       plain.astype(float), check_names=False)
+
+    def test_risk_free_changes_excess_sharpe_only(self, experiment_returns, macro_frame):
+        zero_rf = EvaluationSpec(benchmark="equal", rank_by="Info Ratio", risk_free="")
+        with_rf = EvaluationSpec(benchmark="equal", rank_by="Info Ratio",
+                                 risk_free="treasury_3m")
+        flat, _ = evaluate(experiment_returns, zero_rf, _data(macro=macro_frame))
+        raised, _ = evaluate(experiment_returns, with_rf, _data(macro=macro_frame))
+
+        assert (flat["Sharpe"] == raised["Sharpe"]).all()
+        assert (flat["Excess Sharpe"] == flat["Sharpe"]).all()   # zero rate
+        assert (raised["Excess Sharpe"] < raised["Sharpe"]).all()
+
+    def test_external_benchmark_keeps_every_strategy_row(self, experiment_returns):
+        bench_frame = pd.DataFrame({"SPY": experiment_returns["EW Benchmark"]})
+        spec = EvaluationSpec(benchmark="spy", rank_by="Info Ratio", risk_free="")
+        _, relative = evaluate(experiment_returns, spec,
+                               _data(benchmark_weekly=bench_frame))
+        assert set(relative.index) == set(experiment_returns.columns)
+        assert (relative["Benchmark"] == "SPY").all()
+
+    def test_weights_reach_performance_metrics(self, experiment_returns):
+        spec = EvaluationSpec(benchmark="equal", rank_by="Info Ratio", risk_free="")
+        weights = pd.DataFrame({"A": 0.5, "B": 0.5}, index=WEEKS)
+        absolute, _ = evaluate(experiment_returns, spec, _data(),
+                               weights_by_strategy={"Good": weights})
+        assert absolute.loc["Good", "Avg Turnover"] == 0.0
+        assert np.isnan(absolute.loc["Flat", "Avg Turnover"])

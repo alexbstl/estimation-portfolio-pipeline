@@ -29,7 +29,7 @@ from pipeline.estimation import build_covariance_estimator
 from pipeline.backtest import run_walk_forward
 from pipeline.cache import DiskCache
 from pipeline.data import DataConfig, load_data, collect_data, update_data
-from pipeline.metrics import performance_metrics
+from pipeline.evaluation import evaluate
 
 
 OUTPUT_DIR = Path("output")
@@ -68,6 +68,34 @@ def _compare_dir(spec, output_dir: Path) -> Path:
     """Where the per-experiment comparison outputs live."""
     compare_dir = Path(output_dir) / "backtest_compare"
     return compare_dir / spec.output_subdir if spec.output_subdir else compare_dir
+
+
+def _print_metrics(absolute, relative):
+    """Print the absolute table, then the benchmark-relative one."""
+    print(f"\n{'='*60}")
+    print("OOS PERFORMANCE METRICS")
+    print("=" * 60)
+    print(absolute.to_string())
+
+    if relative is None or relative.empty:
+        return
+    benchmark = relative["Benchmark"].iloc[0]
+    print(f"\n{'='*60}")
+    print(f"RELATIVE TO {benchmark}")
+    print("=" * 60)
+    print(relative.drop(columns="Benchmark").to_string())
+
+
+def _backtest_frames(compare_dir: Path, labels):
+    """Per-strategy weights and holding stats, keyed by label; missing ones are absent."""
+    weights, holding_stats = {}, {}
+    for label in labels:
+        bt_dir = compare_dir / _label_to_dirname(label) / "backtest"
+        if (bt_dir / "oos_weights.parquet").exists():
+            weights[label] = pd.read_parquet(bt_dir / "oos_weights.parquet")
+        if (bt_dir / "holding_stats.parquet").exists():
+            holding_stats[label] = pd.read_parquet(bt_dir / "holding_stats.parquet")
+    return weights, holding_stats
 
 
 # ---------------------------------------------------------------------------
@@ -273,10 +301,9 @@ def run_experiment(spec_path: Path, force_redownload=False, force_backtest=False
         if all_fresh:
             print(f"All backtest parquets exist and <{MAX_BACKTEST_AGE_DAYS}d old — skipping.")
             metrics = pd.read_parquet(compare_dir / "metrics.parquet")
-            print(f"\n{'='*60}")
-            print(f"OOS PERFORMANCE METRICS")
-            print("=" * 60)
-            print(metrics.to_string())
+            relative_path = compare_dir / "relative_metrics.parquet"
+            relative = pd.read_parquet(relative_path) if relative_path.exists() else None
+            _print_metrics(metrics, relative)
             return compare_dir
 
     # Run backtests
@@ -317,23 +344,13 @@ def run_experiment(spec_path: Path, force_redownload=False, force_backtest=False
     all_series = pd.concat(to_concat, axis=1, sort=True)
     all_series.to_parquet(compare_dir / "all_oos_returns.parquet")
 
-    # Compute metrics
-    metrics_rows = {}
-    for label in all_series.columns:
-        ret = all_series[label].dropna()
-        dirname = _label_to_dirname(label)
-        bt_dir = compare_dir / dirname / "backtest"
-        weights = None
-        holding_stats = None
-        if (bt_dir / "oos_weights.parquet").exists():
-            weights = pd.read_parquet(bt_dir / "oos_weights.parquet")
-        if (bt_dir / "holding_stats.parquet").exists():
-            holding_stats = pd.read_parquet(bt_dir / "holding_stats.parquet")
-        metrics_rows[label] = performance_metrics(ret, weights=weights,
-                                                   holding_stats=holding_stats)
-    metrics = pd.DataFrame(metrics_rows).T
-    metrics.index.name = "Strategy"
+    # Metrics: absolute (performance_metrics + Excess Sharpe) and benchmark-relative
+    weights, holding_stats = _backtest_frames(compare_dir, all_series.columns)
+    metrics, relative = evaluate(all_series, spec.evaluation, data,
+                                 weights_by_strategy=weights,
+                                 holding_stats_by_strategy=holding_stats)
     metrics.to_parquet(compare_dir / "metrics.parquet")
+    relative.to_parquet(compare_dir / "relative_metrics.parquet")
 
     timings_df = pd.Series(timings, name="seconds")
     timings_df.to_frame().to_parquet(compare_dir / "timings.parquet")
@@ -352,10 +369,7 @@ def run_experiment(spec_path: Path, force_redownload=False, force_backtest=False
         print(f"  {label:30s} {t:6.1f}s")
     print(f"  {'TOTAL':30s} {t_total:6.1f}s")
 
-    print(f"\n{'='*60}")
-    print("OOS PERFORMANCE METRICS")
-    print("=" * 60)
-    print(metrics.to_string())
+    _print_metrics(metrics, relative)
 
     print(f"\nResults saved to {compare_dir}/")
     return compare_dir

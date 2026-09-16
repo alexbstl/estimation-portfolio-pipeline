@@ -1,0 +1,283 @@
+"""
+Benchmark-relative evaluation of the finished OOS return series.
+
+``performance_metrics`` scores a return series on its own. This module scores it
+against something: a benchmark ETF (SPY/QQQ, from ``benchmark_returns_weekly.parquet``),
+one of the backtest's own benchmarks (equal weight, risk parity), or another
+strategy in the same experiment.
+
+What it computes:
+
+  * ``risk_free_weekly``  — an annualised percent yield from the macro frame
+    (``treasury_3m`` by default) turned into a weekly return series on W-FRI.
+  * ``benchmark_series``  — resolves the spec's ``benchmark:`` name to a series.
+  * ``relative_metrics``  — active return, tracking error, information ratio,
+    beta/alpha, correlation, up/down capture, active hit rate and relative
+    drawdown, all on the dates the two series share.
+  * ``evaluate``          — the two tables ``run_experiment.py`` saves and prints:
+    the absolute table (``performance_metrics`` plus ``Excess Sharpe``) and the
+    relative table, both ordered by ``EvaluationSpec.rank_by``.
+
+Percentages are rounded the way ``performance_metrics`` rounds them: annualised
+return-like figures to two decimals, share-of-weeks figures to one, ratios to
+three.
+"""
+import warnings
+
+import numpy as np
+import pandas as pd
+
+from .metrics import performance_metrics
+
+# Benchmarks that come from the backtest itself rather than from price data.
+BACKTEST_BENCHMARKS = {"equal": "EW Benchmark", "risk_parity": "RP Benchmark"}
+
+# Benchmark names that must resolve against ``data["benchmark_weekly_ret"]``.
+# Any other ticker in that frame works too; these two are the documented ones,
+# and asking for them without the data is an error rather than a strategy lookup.
+BENCHMARK_TICKERS = ("spy", "qqq")
+
+WEEKLY_FREQ = 52
+
+# An annualised tracking error below this is floating-point noise, not risk:
+# a strategy that is the benchmark plus a constant lands here.
+ZERO_TRACKING_ERR = 1e-12
+
+
+# ---------------------------------------------------------------------------
+# Risk-free rate
+# ---------------------------------------------------------------------------
+
+def risk_free_weekly(macro, column) -> pd.Series:
+    """Weekly risk-free returns on a W-FRI index.
+
+    ``column`` names a macro column holding an *annualised yield in percent*
+    (``treasury_3m``), so the weekly return is ``y / 100 / 52``. The yield is
+    observed daily; the last observation of each week is carried forward, which
+    means a week with no observation reuses the previous week's yield.
+
+    An empty ``column`` means "no risk-free rate" and gives zeros. A column that
+    is not in the frame warns once and gives zeros too — ``evaluate`` resolves
+    the rate once for the whole experiment, so the warning is not repeated per
+    strategy.
+    """
+    macro = macro if isinstance(macro, pd.DataFrame) else pd.DataFrame()
+    weekly_index = (pd.date_range(macro.index.min(), macro.index.max(), freq="W-FRI")
+                    if len(macro) else pd.DatetimeIndex([]))
+    zeros = pd.Series(0.0, index=weekly_index, name="risk_free")
+
+    if not column:
+        return zeros
+    if column not in macro.columns:
+        warnings.warn(f"risk-free column {column!r} not in the macro data — "
+                      f"using a zero risk-free rate.")
+        return zeros
+
+    yield_pct = pd.to_numeric(macro[column], errors="coerce")
+    if not yield_pct.notna().any():
+        warnings.warn(f"risk-free column {column!r} holds no numeric values — "
+                      f"using a zero risk-free rate.")
+        return zeros
+    weekly = yield_pct.resample("W-FRI").last().ffill()
+    return (weekly / 100.0 / WEEKLY_FREQ).rename("risk_free")
+
+
+def _align_rf(rf, index) -> pd.Series:
+    """Put a risk-free series on ``index``; missing dates (and no rf at all) are zero."""
+    if rf is None or len(rf) == 0:
+        return pd.Series(0.0, index=index)
+    return rf.reindex(index, method="ffill").fillna(0.0)
+
+
+# ---------------------------------------------------------------------------
+# Benchmark resolution
+# ---------------------------------------------------------------------------
+
+def benchmark_series(name, all_returns, data) -> pd.Series:
+    """Resolve an ``EvaluationSpec.benchmark`` name to a weekly return series.
+
+    ``spy`` / ``qqq`` (any ticker in the benchmark data, case-insensitive) come
+    from ``data["benchmark_weekly_ret"]``; ``equal`` and ``risk_parity`` are the
+    backtest's own benchmark columns of ``all_returns``; anything else is a
+    strategy column of ``all_returns``. The returned series is named after what
+    it resolved to, which is what ``evaluate`` reports in the ``Benchmark``
+    column and drops from the relative table.
+    """
+    key = str(name).strip().lower()
+
+    if key in BACKTEST_BENCHMARKS:
+        column = BACKTEST_BENCHMARKS[key]
+        if column not in all_returns.columns:
+            raise KeyError(
+                f"benchmark {name!r} needs the {column!r} column, which this "
+                f"experiment did not produce. Available: {list(all_returns.columns)}")
+        return all_returns[column].dropna().rename(column)
+
+    bench = (data or {}).get("benchmark_weekly_ret")
+    bench = bench if isinstance(bench, pd.DataFrame) else pd.DataFrame()
+    tickers = {str(c).lower(): c for c in bench.columns}
+    if key in tickers:
+        column = tickers[key]
+        return bench[column].dropna().rename(column)
+    if key in BENCHMARK_TICKERS:
+        raise KeyError(
+            f"benchmark {name!r} is not in the benchmark data. Available tickers: "
+            f"{list(bench.columns)}. Add it to DataConfig.benchmark_tickers and "
+            f"re-run the data collection.")
+
+    if name in all_returns.columns:
+        return all_returns[name].dropna().rename(name)
+    raise KeyError(
+        f"benchmark {name!r} is neither a benchmark ticker nor a strategy in "
+        f"this experiment. Available strategies: {list(all_returns.columns)}")
+
+
+# ---------------------------------------------------------------------------
+# Relative metrics
+# ---------------------------------------------------------------------------
+
+def _capture(strategy, benchmark, up: bool) -> float:
+    """Mean strategy return over the weeks the benchmark rose (or fell), in percent
+    of the benchmark's own mean over those weeks."""
+    mask = benchmark > 0 if up else benchmark < 0
+    if not mask.any():
+        return np.nan
+    bench_mean = benchmark[mask].mean()
+    if bench_mean == 0:
+        return np.nan
+    return strategy[mask].mean() / bench_mean * 100
+
+
+def relative_metrics(returns, benchmark, rf=None, freq=WEEKLY_FREQ) -> pd.Series:
+    """Score ``returns`` against ``benchmark`` on the dates they share.
+
+    ``rf`` is a weekly risk-free series; it shifts beta's regression to excess
+    returns and therefore alpha, and nothing else. Dates outside ``rf`` are
+    treated as a zero rate.
+    """
+    r = returns.dropna()
+    b = benchmark.dropna()
+    idx = r.index.intersection(b.index)
+    r, b = r.loc[idx], b.loc[idx]
+    rf_aligned = _align_rf(rf, idx)
+
+    active = r - b
+    ann_active = active.mean() * freq
+    tracking_err = active.std() * np.sqrt(freq)
+    # A zero tracking error makes the ratio undefined rather than infinitely good.
+    info_ratio = (ann_active / tracking_err
+                  if tracking_err > ZERO_TRACKING_ERR else np.nan)
+
+    excess_r = r - rf_aligned
+    excess_b = b - rf_aligned
+    bench_var = excess_b.var()
+    if bench_var > 0:
+        beta = excess_r.cov(excess_b) / bench_var
+        alpha = (excess_r.mean() - beta * excess_b.mean()) * freq
+    else:
+        beta = np.nan
+        alpha = np.nan
+
+    # Relative drawdown: the drawdown of a portfolio long the strategy and
+    # short the benchmark, compounded week by week.
+    rel_cum = ((1 + r) / (1 + b)).cumprod()
+    max_rel_dd = (rel_cum / rel_cum.cummax() - 1).min()
+
+    return pd.Series({
+        "Active Ret": round(ann_active * 100, 2),
+        "Tracking Err": round(tracking_err * 100, 2),
+        "Info Ratio": round(info_ratio, 3),
+        "Beta": round(beta, 3),
+        "Alpha": round(alpha * 100, 2),
+        "Corr": round(r.corr(b), 3),
+        "Up Capture": round(_capture(r, b, up=True), 1),
+        "Down Capture": round(_capture(r, b, up=False), 1),
+        "Active Hit %": round((r > b).mean() * 100, 1),
+        "Max Rel DD": round(max_rel_dd * 100, 2),
+    })
+
+
+# ---------------------------------------------------------------------------
+# The two tables
+# ---------------------------------------------------------------------------
+
+def _excess_sharpe(returns, rf, freq=WEEKLY_FREQ) -> float:
+    """Sharpe of the return series net of the risk-free rate."""
+    excess = returns - _align_rf(rf, returns.index)
+    vol = excess.std() * np.sqrt(freq)
+    return round(excess.mean() * freq / vol, 3) if vol > 0 else 0.0
+
+
+def _insert_after(row: pd.Series, after: str, key: str, value) -> pd.Series:
+    """Return ``row`` with ``key`` inserted immediately after ``after``."""
+    out = {}
+    for k, v in row.items():
+        out[k] = v
+        if k == after:
+            out[key] = value
+    if key not in out:
+        out[key] = value
+    return pd.Series(out)
+
+
+def _follow(table: pd.DataFrame, order) -> pd.DataFrame:
+    """Put ``table``'s rows in ``order``; rows it does not mention keep the end."""
+    ranked = [name for name in order if name in table.index]
+    rest = [name for name in table.index if name not in ranked]
+    return table.loc[ranked + rest]
+
+
+def _rank(absolute: pd.DataFrame, relative: pd.DataFrame, rank_by: str):
+    """Order both tables by ``rank_by`` descending.
+
+    ``rank_by`` names a column of one table or the other — ``Info Ratio`` is
+    relative, ``Sharpe`` is absolute. Whichever table owns it is sorted, and the
+    other one follows that order so the two read top-to-bottom alike.
+    """
+    if rank_by in relative.columns:
+        relative = relative.sort_values(rank_by, ascending=False, kind="stable")
+        return _follow(absolute, relative.index), relative
+    if rank_by in absolute.columns:
+        absolute = absolute.sort_values(rank_by, ascending=False, kind="stable")
+        return absolute, _follow(relative, absolute.index)
+    warnings.warn(f"rank_by column {rank_by!r} is in neither metrics table — "
+                  f"leaving the row order alone.")
+    return absolute, relative
+
+
+def evaluate(all_returns, eval_spec, data, weights_by_strategy=None,
+             holding_stats_by_strategy=None):
+    """Score every column of ``all_returns``; return ``(absolute, relative)``.
+
+    ``absolute`` is ``performance_metrics`` per column with ``Excess Sharpe``
+    (the Sharpe of the return net of the risk-free rate) inserted after
+    ``Sharpe``. ``relative`` is ``relative_metrics`` per column against the
+    resolved benchmark, which does not get a row of its own.
+
+    Both tables are ordered by ``eval_spec.rank_by`` descending. That column
+    usually lives on the relative table only (``Info Ratio``); the absolute
+    table then follows the same order, so the two read top-to-bottom alike.
+    """
+    weights_by_strategy = weights_by_strategy or {}
+    holding_stats_by_strategy = holding_stats_by_strategy or {}
+    rf = risk_free_weekly((data or {}).get("macro"), eval_spec.risk_free)
+
+    absolute_rows = {}
+    for label in all_returns.columns:
+        series = all_returns[label].dropna()
+        row = performance_metrics(series,
+                                  weights=weights_by_strategy.get(label),
+                                  holding_stats=holding_stats_by_strategy.get(label))
+        absolute_rows[label] = _insert_after(row, "Sharpe", "Excess Sharpe",
+                                             _excess_sharpe(series, rf))
+    absolute = pd.DataFrame(absolute_rows).T
+    absolute.index.name = "Strategy"
+
+    bench = benchmark_series(eval_spec.benchmark, all_returns, data)
+    relative_rows = {label: relative_metrics(all_returns[label], bench, rf=rf)
+                     for label in all_returns.columns if label != bench.name}
+    relative = pd.DataFrame(relative_rows).T
+    relative.index.name = "Strategy"
+    relative["Benchmark"] = bench.name
+
+    return _rank(absolute, relative, eval_spec.rank_by)

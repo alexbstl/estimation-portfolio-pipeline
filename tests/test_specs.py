@@ -7,6 +7,7 @@ from pipeline.specs import (
     BacktestSpec,
     CovarianceSpec,
     DataSpec,
+    EvaluationSpec,
     ExperimentSpec,
     ReturnSpec,
     deep_merge,
@@ -52,6 +53,55 @@ class TestSchemaDefaults:
         assert d.min_price == 1.0
         assert d.price_source == "yfinance"
         assert not hasattr(d, "ibkr_base_url")
+
+
+    def test_evaluation_spec_defaults(self):
+        e = EvaluationSpec()
+        assert e.benchmark == "spy"
+        assert e.rank_by == "Info Ratio"
+        assert e.risk_free == "treasury_3m"
+
+    def test_experiment_spec_has_an_evaluation_block(self):
+        assert ExperimentSpec().evaluation == EvaluationSpec()
+
+
+# ---------------------------------------------------------------------------
+# Loader: the evaluation block
+# ---------------------------------------------------------------------------
+
+class TestEvaluationBlock:
+    def test_absent_block_gives_defaults(self, tmp_path):
+        p = tmp_path / "test.yaml"
+        p.write_text(SAMPLE_YAML)
+        assert load_spec(p).evaluation == EvaluationSpec()
+
+    def test_round_trip_from_yaml(self, tmp_path):
+        p = tmp_path / "eval.yaml"
+        p.write_text("""
+experiment:
+  name: eval_test
+  evaluation:
+    benchmark: qqq
+    rank_by: Sharpe
+    risk_free: ""
+  strategies:
+    Only: {}
+""")
+        evaluation = load_spec(p).evaluation
+        assert evaluation.benchmark == "qqq"
+        assert evaluation.rank_by == "Sharpe"
+        assert evaluation.risk_free == ""
+
+    def test_partial_block_keeps_the_other_defaults(self):
+        spec = load_spec_from_dict({"name": "t", "evaluation": {"benchmark": "equal"}})
+        assert spec.evaluation.benchmark == "equal"
+        assert spec.evaluation.rank_by == "Info Ratio"
+
+    def test_unknown_keys_are_dropped(self):
+        spec = load_spec_from_dict({"name": "t",
+                                    "evaluation": {"benchmark": "equal", "nope": 1}})
+        assert spec.evaluation.benchmark == "equal"
+        assert not hasattr(spec.evaluation, "nope")
 
 
 class TestLegacyPriceSource:

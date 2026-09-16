@@ -71,6 +71,13 @@ class DataConfig:
         "XLB",   # Materials
         "GLD",   # Gold (proxy — FRED series removed)
     ])
+    # Benchmark ETFs for the evaluation layer. Deliberately kept out of
+    # ``etf_tickers``: every column of the ETF weekly returns becomes a factor
+    # in the FWL factor model, and a benchmark is not a factor.
+    benchmark_tickers: list = field(default_factory=lambda: [
+        "SPY",   # S&P 500
+        "QQQ",   # Nasdaq 100
+    ])
     start_date: str = "2010-01-01"
     min_weeks: int = 156          # 3 * 52
     max_missing: float = 0.20

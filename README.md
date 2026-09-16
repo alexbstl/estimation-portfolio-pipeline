@@ -183,8 +183,9 @@ ExperimentSpec (YAML)  ->  resolve_strategy  ->  (CovarianceSpec, ReturnSpec, Ba
 
 ## Experiment specs
 
-A spec has three parts: `data` (shared by every strategy), `defaults` (the baseline
-covariance/returns/backtest configuration), and `strategies` (per-strategy overrides). Each strategy
+A spec has four parts: `data` (shared by every strategy), `evaluation` (how the finished return
+series are scored, also shared), `defaults` (the baseline covariance/returns/backtest
+configuration), and `strategies` (per-strategy overrides). Each strategy
 is **deep-merged** onto the defaults — nested dicts merge key by key, so a strategy that sets
 `backtest.constraints.gross_exposure` inherits every other constraint. `resolve_strategy` returns
 the three resolved dataclasses.
@@ -200,6 +201,11 @@ experiment:
   data:
     start_date: "2010-01-01"
     use_historical_constituents: true
+
+  evaluation:
+    benchmark: spy            # spy | qqq | equal | risk_parity | a strategy name
+    rank_by: "Info Ratio"     # metrics column the printed/saved tables sort on
+    risk_free: treasury_3m    # macro column, annualised percent; "" = zero
 
   defaults:
     covariance:
@@ -282,6 +288,7 @@ only what differs.
 | `backtest` | `strategy: "meanvar"`, `window_type: "rolling"`, `window_weeks: 260`, `rebalance_freq: 1`, `warmup_weeks: 104`, `risk_aversion: 3.0`, `tc_penalty: 0.0`, `l2_reg: 0.0`, `tax_multiplier: 1.0`, `holding_threshold_weeks: 52` |
 | `backtest.constraints` | `long_only: true`, `dollar_neutral: false`, `max_position: 0.05`, `min_position: null`, `gross_exposure: null`, `factor_exp_limit: 0.2`, `turnover_limit: 0.3` |
 | `backtest.dynamic_ra` | `enabled: false`, `gamma: 2.0`, `cap: 20.0`, `floor: 0.0` |
+| `evaluation` | `benchmark: "spy"`, `rank_by: "Info Ratio"`, `risk_free: "treasury_3m"` |
 
 `min_position: null` means `-max_position` when `long_only: false`. Four `DataSpec` fields exist in
 the schema but are not read by `run_experiment.py`: `source`, `path`, `fred_api_key` and
@@ -509,6 +516,10 @@ model, then scales the filtered state back up by 5. More responsive, noisier.
   reproducibility.
 - **ETFs** — 13 tickers (SPY, the 11 sector SPDRs, GLD) downloaded via yfinance as the observable
   factor block for `fwl`. GLD stands in for gold since the FRED London-fix series was withdrawn.
+- **Benchmarks** — `DataConfig.benchmark_tickers` (SPY, QQQ) is downloaded the same way into its
+  own `benchmark_*.parquet` files, for the evaluation layer only. It is deliberately separate from
+  `etf_tickers`: `FWLFactorModel.prepare` turns *every* column of the ETF weekly returns into a
+  factor, and a benchmark must not become one.
 - **Universe** — `get_clean_universe` keeps tickers with at least `min_weeks` (156) weekly
   observations and a median price at or above `min_price`. With
   `use_historical_constituents: true` the download covers the *superset* — everything ever in the
@@ -541,12 +552,16 @@ output/                                  (gitignored in full)
 │   ├── macro.parquet
 │   ├── etf_prices.parquet
 │   ├── etf_returns_daily.parquet
-│   └── etf_returns_weekly.parquet
+│   ├── etf_returns_weekly.parquet
+│   ├── benchmark_prices.parquet         # SPY/QQQ — evaluation only, never a factor
+│   ├── benchmark_returns_daily.parquet
+│   └── benchmark_returns_weekly.parquet
 ├── cache/garch/                         # one pickle per cached window fit
 ├── regression_baseline/<experiment>/    # frozen comparison target + baseline.json
 └── backtest_compare/<output_subdir>/
     ├── all_oos_returns.parquet          # weekly OOS returns, all strategies + benchmarks
-    ├── metrics.parquet                  # the metrics table below
+    ├── metrics.parquet                  # the absolute metrics table below
+    ├── relative_metrics.parquet         # the benchmark-relative table below
     ├── timings.parquet                  # per-strategy wall-clock seconds
     └── <Strategy_Name>/backtest/
         ├── oos_weights.parquet          # rebalance dates x full universe
@@ -562,6 +577,7 @@ Strategy directory names are the strategy label with spaces and punctuation repl
 | Metric | Method |
 | --- | --- |
 | Ann. Return, Ann. Vol, Sharpe | Annualised at 52 weeks; Sharpe is excess-of-zero |
+| Excess Sharpe | Sharpe of the return net of the risk-free rate (added by `evaluate`, not by `performance_metrics`) |
 | Max Drawdown | Peak-to-trough on the cumulative series |
 | Hist VaR / ES (5%) | Empirical quantile and tail mean |
 | CF VaR / ES (5%) | Cornish-Fisher quantile, adjusted for skew and excess kurtosis |
@@ -573,6 +589,28 @@ Strategy directory names are the strategy label with spaces and punctuation repl
 
 The last five are `NaN` unless `weights` / `holding_stats` are passed — `run_experiment.py` passes
 them, `run_walk_forward`'s own printed table does not.
+
+[`pipeline/evaluation.py`](pipeline/evaluation.py) adds the second table, `relative_metrics.parquet`,
+scoring every series against the benchmark named by `evaluation.benchmark` — `spy`/`qqq` from the
+benchmark parquets, `equal`/`risk_parity` from the backtest's own benchmark columns, or another
+strategy in the same experiment. Each row uses only the weeks the two series share, and the
+benchmark does not get a row of its own:
+
+| Metric | Method |
+| --- | --- |
+| Active Ret, Tracking Err | Annualised mean and std of `r - b` |
+| Info Ratio | Their ratio; `NaN` when the tracking error is zero |
+| Beta, Alpha | OLS of excess strategy on excess benchmark (excess = net of the risk-free rate); alpha annualised |
+| Corr | Correlation of the two return series |
+| Up / Down Capture | Mean strategy return as a percent of the mean benchmark return, over the weeks the benchmark rose / fell |
+| Active Hit % | Share of weeks with `r > b` |
+| Max Rel DD | Max drawdown of the compounded ratio `(1+r)/(1+b)` |
+
+`evaluation.risk_free` names a macro column holding an annualised yield in percent; it is resampled
+to W-FRI, forward-filled and divided by `100 * 52`. An empty string, a missing column or a column
+with no numeric values (the current `treasury_3m`) means a zero rate — the last two warn. Both
+tables are sorted by `evaluation.rank_by` descending: whichever table owns that column is sorted and
+the other follows the same order, so `metrics.parquet` ends up in `Info Ratio` order by default.
 
 ---
 

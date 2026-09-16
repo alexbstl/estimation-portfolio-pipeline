@@ -484,3 +484,47 @@ class TestUpdateDataNewTickers:
         (tmp_path / "data").mkdir()
         assert update_data(DataConfig(), tmp_path, verbose=False) == {}
         assert sentinel["called"]
+
+
+# ---------------------------------------------------------------------------
+# load_data — benchmark files
+# ---------------------------------------------------------------------------
+
+class TestLoadDataBenchmarks:
+    """The benchmark parquets are optional; load_data must work either way."""
+
+    def _seed_benchmarks(self, tmp_path):
+        idx = pd.bdate_range("2020-01-01", periods=40)
+        prices = pd.DataFrame({"SPY": np.linspace(300.0, 340.0, len(idx)),
+                               "QQQ": np.linspace(200.0, 260.0, len(idx))}, index=idx)
+        daily, weekly = compute_returns(prices)
+        data_dir = tmp_path / "data"
+        prices.to_parquet(data_dir / "benchmark_prices.parquet")
+        daily.to_parquet(data_dir / "benchmark_returns_daily.parquet")
+        weekly.to_parquet(data_dir / "benchmark_returns_weekly.parquet")
+        return prices, daily, weekly
+
+    def test_round_trip(self, tmp_path):
+        _seed_output_dir(tmp_path, pd.Timestamp("2024-01-05"))
+        prices, daily, weekly = self._seed_benchmarks(tmp_path)
+
+        data = load_data(tmp_path, DataConfig())
+        # freq is not preserved through parquet; the values are what matter.
+        pd.testing.assert_frame_equal(data["benchmark_prices"], prices, check_freq=False)
+        pd.testing.assert_frame_equal(data["benchmark_daily_ret"], daily, check_freq=False)
+        pd.testing.assert_frame_equal(data["benchmark_weekly_ret"], weekly,
+                                      check_freq=False)
+
+    def test_absent_files_give_empty_frames(self, tmp_path):
+        _seed_output_dir(tmp_path, pd.Timestamp("2024-01-05"))
+        data = load_data(tmp_path, DataConfig())
+        for key in ("benchmark_prices", "benchmark_daily_ret", "benchmark_weekly_ret"):
+            assert data[key].empty
+
+    def test_benchmarks_stay_out_of_the_etf_factor_block(self, tmp_path):
+        """FWL turns every etf_weekly_ret column into a factor — SPY as a
+        benchmark must not add one."""
+        _seed_output_dir(tmp_path, pd.Timestamp("2024-01-05"))
+        self._seed_benchmarks(tmp_path)
+        data = load_data(tmp_path, DataConfig())
+        assert data["etf_weekly_ret"].empty

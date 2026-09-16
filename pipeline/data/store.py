@@ -8,6 +8,8 @@ Everything lives under ``<output_dir>/data`` as parquet:
     returns_daily.parquet / returns_weekly.parquet
     macro.parquet                           FRED series
     etf_prices.parquet / etf_returns_daily.parquet / etf_returns_weekly.parquet
+    benchmark_prices.parquet / benchmark_returns_daily.parquet /
+        benchmark_returns_weekly.parquet
 """
 import warnings
 from pathlib import Path
@@ -31,9 +33,61 @@ from .prices import (
 from .universe import compute_returns, get_clean_universe
 
 
+# Files written for a group of tickers downloaded together: prices, daily
+# returns, weekly returns. ``etf_*`` feeds the FWL factor model, ``benchmark_*``
+# feeds the evaluation layer — they are kept apart because every column of the
+# ETF weekly returns becomes a factor and a benchmark must not be one.
+ETF_FILES = ("etf_prices.parquet", "etf_returns_daily.parquet",
+             "etf_returns_weekly.parquet")
+BENCHMARK_FILES = ("benchmark_prices.parquet", "benchmark_returns_daily.parquet",
+                   "benchmark_returns_weekly.parquet")
+
+
+def _empty_triple():
+    return pd.DataFrame(), pd.DataFrame(), pd.DataFrame()
+
+
+def _download_group(tickers, start, data_dir: Path, files, verbose=True, what="ETF"):
+    """Download ``tickers``, write the three parquet files, return the frames."""
+    if not tickers:
+        return _empty_triple()
+    if verbose:
+        print(f"Fetching {what} prices...")
+    prices = download_etf_prices(tickers, start, verbose=verbose)
+    if prices.empty:
+        return _empty_triple()
+    daily_ret, weekly_ret = compute_returns(prices)
+    for frame, fname in zip((prices, daily_ret, weekly_ret), files):
+        frame.to_parquet(data_dir / fname)
+    if verbose:
+        print(f"  {what} daily returns:  {daily_ret.shape}")
+        print(f"  {what} weekly returns: {weekly_ret.shape}")
+    return prices, daily_ret, weekly_ret
+
+
+def _load_group(data_dir: Path, files):
+    """Read back what ``_download_group`` wrote; empty frames when absent."""
+    prices, daily_ret, weekly_ret = _empty_triple()
+    price_path = data_dir / files[0]
+    if not price_path.exists():
+        return prices, daily_ret, weekly_ret
+    prices = pd.read_parquet(price_path)
+    if (data_dir / files[1]).exists():
+        daily_ret = pd.read_parquet(data_dir / files[1])
+    if (data_dir / files[2]).exists():
+        weekly_ret = pd.read_parquet(data_dir / files[2])
+    return prices, daily_ret, weekly_ret
+
+
 def _data_bundle(constituents, prices, daily_ret, weekly_ret, macro, universe,
-                 hist_constituents, etf_prices, etf_daily_ret, etf_weekly_ret):
-    """The dict every public entry point returns."""
+                 hist_constituents, etf_prices, etf_daily_ret, etf_weekly_ret,
+                 benchmarks=None):
+    """The dict every public entry point returns.
+
+    ``benchmarks`` is the ``(prices, daily_ret, weekly_ret)`` triple for the
+    benchmark ETFs; empty frames when they have not been downloaded.
+    """
+    bench_prices, bench_daily_ret, bench_weekly_ret = benchmarks or _empty_triple()
     return {
         "constituents": constituents,
         "prices": prices,
@@ -45,6 +99,9 @@ def _data_bundle(constituents, prices, daily_ret, weekly_ret, macro, universe,
         "etf_prices": etf_prices,
         "etf_daily_ret": etf_daily_ret,
         "etf_weekly_ret": etf_weekly_ret,
+        "benchmark_prices": bench_prices,
+        "benchmark_daily_ret": bench_daily_ret,
+        "benchmark_weekly_ret": bench_weekly_ret,
     }
 
 
@@ -159,21 +216,13 @@ def collect_data(cfg: DataConfig, output_dir: Path, verbose=True):
         print(f"  Macro data shape: {macro.shape}")
 
     # 5. ETF prices (for FWL hybrid covariance estimator)
-    etf_prices = pd.DataFrame()
-    etf_daily_ret = pd.DataFrame()
-    etf_weekly_ret = pd.DataFrame()
-    if cfg.etf_tickers:
-        if verbose:
-            print("Fetching ETF prices...")
-        etf_prices = download_etf_prices(cfg.etf_tickers, cfg.start_date, verbose=verbose)
-        if not etf_prices.empty:
-            etf_prices.to_parquet(data_dir / "etf_prices.parquet")
-            etf_daily_ret, etf_weekly_ret = compute_returns(etf_prices)
-            etf_daily_ret.to_parquet(data_dir / "etf_returns_daily.parquet")
-            etf_weekly_ret.to_parquet(data_dir / "etf_returns_weekly.parquet")
-            if verbose:
-                print(f"  ETF daily returns:  {etf_daily_ret.shape}")
-                print(f"  ETF weekly returns: {etf_weekly_ret.shape}")
+    etf_prices, etf_daily_ret, etf_weekly_ret = _download_group(
+        cfg.etf_tickers, cfg.start_date, data_dir, ETF_FILES, verbose=verbose, what="ETF")
+
+    # 5b. Benchmark prices (for the evaluation layer)
+    benchmarks = _download_group(
+        cfg.benchmark_tickers, cfg.start_date, data_dir, BENCHMARK_FILES,
+        verbose=verbose, what="benchmark")
 
     # 6. Universe
     universe = get_clean_universe(prices, weekly_ret, cfg.min_weeks, cfg.max_missing, cfg.min_price)
@@ -182,7 +231,7 @@ def collect_data(cfg: DataConfig, output_dir: Path, verbose=True):
 
     return _data_bundle(constituents, prices, daily_ret, weekly_ret, macro,
                         universe, hist_constituents, etf_prices,
-                        etf_daily_ret, etf_weekly_ret)
+                        etf_daily_ret, etf_weekly_ret, benchmarks)
 
 
 # ---------------------------------------------------------------------------
@@ -353,19 +402,13 @@ def update_data(cfg: DataConfig, output_dir: Path, verbose=True):
     macro = download_macro(cfg.fred_series, cfg.start_date, cfg.fred_api_key)
     macro.to_parquet(data_dir / "macro.parquet")
 
-    # Update ETF prices
-    etf_prices = pd.DataFrame()
-    etf_daily_ret = pd.DataFrame()
-    etf_weekly_ret = pd.DataFrame()
-    if cfg.etf_tickers:
-        if verbose:
-            print("  Updating ETF prices...")
-        etf_prices = download_etf_prices(cfg.etf_tickers, cfg.start_date, verbose=verbose)
-        if not etf_prices.empty:
-            etf_prices.to_parquet(data_dir / "etf_prices.parquet")
-            etf_daily_ret, etf_weekly_ret = compute_returns(etf_prices)
-            etf_daily_ret.to_parquet(data_dir / "etf_returns_daily.parquet")
-            etf_weekly_ret.to_parquet(data_dir / "etf_returns_weekly.parquet")
+    # Update ETF and benchmark prices (full re-download — they are a handful
+    # of tickers, so an incremental append is not worth the complexity)
+    etf_prices, etf_daily_ret, etf_weekly_ret = _download_group(
+        cfg.etf_tickers, cfg.start_date, data_dir, ETF_FILES, verbose=verbose, what="ETF")
+    benchmarks = _download_group(
+        cfg.benchmark_tickers, cfg.start_date, data_dir, BENCHMARK_FILES,
+        verbose=verbose, what="benchmark")
 
     universe = get_clean_universe(prices, weekly_ret, cfg.min_weeks, cfg.max_missing, cfg.min_price)
     if verbose:
@@ -373,7 +416,7 @@ def update_data(cfg: DataConfig, output_dir: Path, verbose=True):
 
     return _data_bundle(constituents, prices, daily_ret, weekly_ret, macro,
                         universe, hist_constituents, etf_prices,
-                        etf_daily_ret, etf_weekly_ret)
+                        etf_daily_ret, etf_weekly_ret, benchmarks)
 
 
 # ---------------------------------------------------------------------------
@@ -394,20 +437,10 @@ def load_data(output_dir: Path, cfg: DataConfig):
     hist_path = data_dir / "sp500_historical_constituents.parquet"
     hist_constituents = pd.read_parquet(hist_path) if hist_path.exists() else None
 
-    # Load ETF data if available
-    etf_prices = pd.DataFrame()
-    etf_daily_ret = pd.DataFrame()
-    etf_weekly_ret = pd.DataFrame()
-    etf_path = data_dir / "etf_prices.parquet"
-    if etf_path.exists():
-        etf_prices = pd.read_parquet(etf_path)
-        etf_dr = data_dir / "etf_returns_daily.parquet"
-        etf_wr = data_dir / "etf_returns_weekly.parquet"
-        if etf_dr.exists():
-            etf_daily_ret = pd.read_parquet(etf_dr)
-        if etf_wr.exists():
-            etf_weekly_ret = pd.read_parquet(etf_wr)
+    # Load ETF and benchmark data if available
+    etf_prices, etf_daily_ret, etf_weekly_ret = _load_group(data_dir, ETF_FILES)
+    benchmarks = _load_group(data_dir, BENCHMARK_FILES)
 
     return _data_bundle(constituents, prices, daily_ret, weekly_ret, macro,
                         universe, hist_constituents, etf_prices,
-                        etf_daily_ret, etf_weekly_ret)
+                        etf_daily_ret, etf_weekly_ret, benchmarks)

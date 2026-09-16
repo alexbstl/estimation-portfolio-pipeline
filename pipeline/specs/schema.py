@@ -1,11 +1,12 @@
 """
 Spec dataclasses for the pluggable pipeline.
 
-Four independent spec types compose into an ExperimentSpec:
+Five independent spec types compose into an ExperimentSpec:
   - DataSpec:       where to find prices/returns
   - CovarianceSpec: how to estimate Sigma_t (composed from components)
   - ReturnSpec:     how to estimate mu_t
   - BacktestSpec:   portfolio construction parameters
+  - EvaluationSpec: how the finished return series are scored (experiment-wide)
 """
 from dataclasses import dataclass, field
 from typing import Any, Dict, Literal, Optional
@@ -205,6 +206,18 @@ class BacktestSpec:
 
 
 # ---------------------------------------------------------------------------
+# Evaluation — experiment-level, not per strategy
+# ---------------------------------------------------------------------------
+
+@dataclass
+class EvaluationSpec:
+    """How the finished OOS return series are scored."""
+    benchmark: str = "spy"          # spy | qqq | equal | risk_parity | <name of a strategy in this experiment>
+    rank_by: str = "Info Ratio"     # metrics column used to order the printed/saved tables
+    risk_free: str = "treasury_3m"  # macro column with an annualised yield in percent; "" = zero
+
+
+# ---------------------------------------------------------------------------
 # Experiment (top-level)
 # ---------------------------------------------------------------------------
 
@@ -218,5 +231,6 @@ class ExperimentSpec:
     covariance: CovarianceSpec = field(default_factory=CovarianceSpec)
     returns: ReturnSpec = field(default_factory=ReturnSpec)
     backtest: BacktestSpec = field(default_factory=BacktestSpec)
+    evaluation: EvaluationSpec = field(default_factory=EvaluationSpec)
 
     strategies: Dict[str, Dict[str, Any]] = field(default_factory=dict)

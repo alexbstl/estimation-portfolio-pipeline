@@ -17,6 +17,7 @@ from .estimation import (
 )
 from .backtest import run_walk_forward
 from .metrics import performance_metrics
+from .evaluation import evaluate, relative_metrics
 from .data import DataConfig, collect_data, load_data, update_data
 
 __all__ = [
@@ -27,6 +28,8 @@ __all__ = [
     "list_covariance_estimators",
     "run_walk_forward",
     "performance_metrics",
+    "evaluate",
+    "relative_metrics",
     "DataConfig",
     "collect_data",
     "load_data",

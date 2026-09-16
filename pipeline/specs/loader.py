@@ -17,6 +17,7 @@ from .schema import (
     CovarianceSpec,
     DataSpec,
     DynamicRASpec,
+    EvaluationSpec,
     ExperimentSpec,
     ExposureSpec,
     FactorCovSpec,
@@ -206,6 +207,7 @@ def load_spec(path: Union[str, Path]) -> ExperimentSpec:
           name: "..."
           output_subdir: "..."
           data: { ... }
+          evaluation: { ... }
           defaults:
             covariance: { ... }
             returns: { ... }
@@ -239,6 +241,9 @@ def load_spec(path: Union[str, Path]) -> ExperimentSpec:
     returns = _build_return_spec(defaults.get("returns", {}))
     backtest = _build_backtest_spec(bt_dict)
 
+    # Evaluation: experiment-wide, not per strategy
+    evaluation = _filtered(EvaluationSpec, raw.get("evaluation", {}))
+
     # Strategies: raw dicts to be deep-merged at runtime
     strategies = raw.get("strategies", {})
 
@@ -249,6 +254,7 @@ def load_spec(path: Union[str, Path]) -> ExperimentSpec:
         covariance=covariance,
         returns=returns,
         backtest=backtest,
+        evaluation=evaluation,
         strategies=strategies,
     )
 
@@ -269,6 +275,7 @@ def load_spec_from_dict(d: dict) -> ExperimentSpec:
     covariance = _build_covariance_spec(cov_dict)
     returns = _build_return_spec(defaults.get("returns", {}))
     backtest = _build_backtest_spec(bt_dict)
+    evaluation = _filtered(EvaluationSpec, d.get("evaluation", {}))
     strategies = d.get("strategies", {})
 
     return ExperimentSpec(
@@ -278,6 +285,7 @@ def load_spec_from_dict(d: dict) -> ExperimentSpec:
         covariance=covariance,
         returns=returns,
         backtest=backtest,
+        evaluation=evaluation,
         strategies=strategies,
     )
 
