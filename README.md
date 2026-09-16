@@ -507,12 +507,12 @@ model, then scales the filtered state back up by 5. More responsive, noisier.
   `ALPACA_API_KEY` + `ALPACA_SECRET_KEY`, or the `ALPACA_PAPER_*` / `ALPACA_LIVE_*` variants). When
   Alpaca cannot reach `start_date`, yfinance supplies the older history and `merge_price_sources`
   overlays Alpaca wherever it has a value.
-- **Macro** — 32 FRED series (count them in `DataConfig.fred_series`): rates (10Y, 5Y, 2Y, 1Y, 30Y,
+- **Macro** — 31 FRED series (count them in `DataConfig.fred_series`): rates (10Y, 5Y, 2Y, 1Y, 30Y,
   3M, TIPS 10Y/5Y, Fed Funds), inflation (breakeven, 5y5y forward), curve spreads (10Y-2Y, 10Y-3M),
-  credit (HY/IG/BBB/BB/CCC OAS, TED), VIX, commodities (WTI, OVX, natural gas), FX (trade-weighted
+  credit (HY/IG/BBB/BB/CCC OAS), VIX, commodities (WTI, OVX, natural gas), FX (trade-weighted
   USD, JPY, EUR), funding and liquidity (SOFR, reverse repo, Fed balance sheet), activity (initial
   and continued jobless claims), and CPI. CPI is the only monthly series and macro-aware estimators
-  exclude it by default, leaving 31. Older specs pin `macro_cols` to a shorter list for
+  exclude it by default, leaving 30. Older specs pin `macro_cols` to a shorter list for
   reproducibility.
 - **ETFs** — 13 tickers (SPY, the 11 sector SPDRs, GLD) downloaded via yfinance as the observable
   factor block for `fwl`. GLD stands in for gold since the FRED London-fix series was withdrawn.

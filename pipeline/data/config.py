@@ -33,7 +33,7 @@ class DataConfig:
         "BAMLC0A0CM":    "ig_oas",
         "BAMLH0A1HYBB":  "bb_oas",
         "BAMLH0A3HYC":   "ccc_oas",
-        "TEDRATE":    "ted_spread",
+        # TEDRATE (ted_spread) discontinued by FRED 2022-01, removed 2026-09
         # DSWP10 (10Y Swap Rate) discontinued 2016 — omitted
         # Equity vol (daily)
         "VIXCLS":     "vix",

@@ -8,6 +8,7 @@ Everything here runs on synthetic frames — no network access. The
 import numpy as np
 import pandas as pd
 import pytest
+import requests
 
 from pipeline.data import (
     DataConfig,
@@ -15,10 +16,12 @@ from pipeline.data import (
     get_clean_universe,
     get_constituent_mask,
     load_data,
+    macro_health,
     merge_price_sources,
     update_data,
 )
 from pipeline.data import constituents as constituents_mod
+from pipeline.data import macro as macro_mod
 from pipeline.data import store as store_mod
 from pipeline.data.constituents import _build_superset_tickers
 
@@ -303,6 +306,87 @@ class TestMergePriceSources:
 
 
 # ---------------------------------------------------------------------------
+# download_macro — retry, validation, health
+# ---------------------------------------------------------------------------
+
+class _FakeResponse:
+    def __init__(self, status_code=200, json_data=None):
+        self.status_code = status_code
+        self._json = json_data or {}
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise requests.HTTPError(f"{self.status_code} error")
+
+    def json(self):
+        return self._json
+
+
+class TestDownloadMacro:
+    def test_retries_after_429_then_succeeds(self, monkeypatch):
+        calls = {"n": 0}
+
+        def fake_get(url, params=None, timeout=None):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return _FakeResponse(status_code=429)
+            return _FakeResponse(json_data={"observations": [
+                {"date": "2020-01-01", "value": "1.23"},
+                {"date": "2020-01-02", "value": "1.25"},
+            ]})
+
+        monkeypatch.setattr(macro_mod.requests, "get", fake_get)
+        monkeypatch.setattr(macro_mod.time, "sleep", lambda s: None)
+
+        macro = macro_mod.download_macro({"AAA": "series_a"}, "2020-01-01", "fake_key")
+
+        assert calls["n"] == 2
+        assert list(macro["series_a"].values) == [1.23, 1.25]
+
+    def test_series_always_fails_warns_and_leaves_others_intact(self, monkeypatch):
+        def fake_get(url, params=None, timeout=None):
+            if params["series_id"] == "BAD":
+                return _FakeResponse(status_code=500)
+            return _FakeResponse(json_data={"observations": [
+                {"date": "2020-01-01", "value": "1.0"},
+            ]})
+
+        monkeypatch.setattr(macro_mod.requests, "get", fake_get)
+        monkeypatch.setattr(macro_mod.time, "sleep", lambda s: None)
+
+        # two warnings: the per-series retry warning (names the FRED id) and
+        # the post-assembly all-null warning (names the column). Both say
+        # "no observations"; matching both keeps pytest from re-emitting one.
+        with pytest.warns(UserWarning, match="no observations") as rec:
+            macro = macro_mod.download_macro(
+                {"BAD": "bad_series", "OK": "ok_series"}, "2020-01-01", "fake_key")
+
+        messages = [str(w.message) for w in rec]
+        assert any("BAD" in m for m in messages)
+        assert any("bad_series" in m for m in messages)
+        assert "ok_series" in macro.columns
+        assert macro["ok_series"].notna().all()
+        assert macro["bad_series"].isna().all()
+        assert macro["bad_series"].dtype == float
+
+    def test_macro_health_flags_all_null_and_stale(self):
+        idx = pd.date_range("2024-01-01", periods=200, freq="D")
+        macro = pd.DataFrame({
+            "fresh": np.linspace(1, 2, len(idx)),
+            "stale": [1.0] * 50 + [np.nan] * (len(idx) - 50),
+            "dead": [np.nan] * len(idx),
+        }, index=idx)
+
+        health = macro_health(macro, stale_after_days=90)
+
+        assert not health.loc["fresh", "all_null"]
+        assert not health.loc["fresh", "stale"]
+        assert health.loc["dead", "all_null"]
+        assert not health.loc["stale", "all_null"]
+        assert health.loc["stale", "stale"]
+
+
+# ---------------------------------------------------------------------------
 # update_data — new-ticker backfill
 # ---------------------------------------------------------------------------
 
@@ -489,6 +573,79 @@ class TestUpdateDataNewTickers:
 # ---------------------------------------------------------------------------
 # load_data — benchmark files
 # ---------------------------------------------------------------------------
+
+class TestUpdateDataMacroFallback:
+    def test_keeps_cached_column_when_fresh_download_is_null(self, tmp_path, monkeypatch):
+        # prices must be stale so update_data takes the full path (which is
+        # the only one that re-downloads macro)
+        last_date = pd.Timestamp.now().normalize() - pd.Timedelta(days=10)
+        output_dir, _ = _seed_output_dir(tmp_path, last_date)
+        data_dir = output_dir / "data"
+        cached_idx = pd.date_range("2020-01-01", periods=5)
+        pd.DataFrame({
+            "vix": [20.0, 21.0, 22.0, 23.0, 24.0],
+            "treasury_3m": [1.0, 1.1, 1.2, 1.3, 1.4],
+        }, index=cached_idx).to_parquet(data_dir / "macro.parquet")
+
+        new_idx = pd.bdate_range(start=last_date + pd.Timedelta(days=1), periods=3)
+        new_rows = pd.DataFrame({t: [200.0, 201.0, 202.0] for t in EXISTING},
+                                index=new_idx)
+        calls = _patch_downloads(monkeypatch, tmp_path, new_rows=new_rows)
+
+        def fake_macro(series_dict, start, api_key):
+            calls["macro"] = calls.get("macro", 0) + 1
+            idx = pd.date_range("2020-01-01", periods=5)
+            return pd.DataFrame({
+                "vix": [25.0, 26.0, 27.0, 28.0, 29.0],
+                "treasury_3m": [np.nan] * 5,
+            }, index=idx)
+
+        monkeypatch.setattr(store_mod, "download_macro", fake_macro)
+        cfg = DataConfig(use_historical_constituents=True, min_weeks=1, min_price=0.0)
+
+        with pytest.warns(UserWarning, match="treasury_3m"):
+            out = update_data(cfg, output_dir, verbose=False)
+
+        on_disk = pd.read_parquet(data_dir / "macro.parquet")
+        np.testing.assert_allclose(on_disk["treasury_3m"].values,
+                                   [1.0, 1.1, 1.2, 1.3, 1.4])
+        np.testing.assert_allclose(on_disk["vix"].values,
+                                   [25.0, 26.0, 27.0, 28.0, 29.0])
+        assert "treasury_3m" in out["macro"].columns
+
+
+class TestMacroFallbackTruncatedHistory:
+    """FRED can stop serving old history (the ICE BofA OAS series were cut to a
+    rolling three-year window in 2026-09). The cached file must fill it back."""
+
+    def test_cached_history_survives_truncated_download(self, tmp_path):
+        macro_path = tmp_path / "macro.parquet"
+        cached_idx = pd.date_range("2020-01-01", periods=60)
+        hy_cached = np.linspace(5.0, 6.0, 60)
+        vix_cached = np.linspace(20.0, 30.0, 60)
+        pd.DataFrame({"hy_oas": hy_cached, "vix": vix_cached, "ted_spread": 0.3},
+                     index=cached_idx).to_parquet(macro_path)
+
+        # Fresh download: hy_oas only for the last two dates (truncated window),
+        # vix complete except one value FRED now reports missing, ted_spread gone.
+        hy_fresh = np.full(60, np.nan); hy_fresh[-2:] = [7.0, 7.1]
+        vix_fresh = vix_cached + 1.0; vix_fresh[10] = np.nan
+        fresh = pd.DataFrame({"hy_oas": hy_fresh, "vix": vix_fresh}, index=cached_idx)
+
+        with pytest.warns(UserWarning, match="truncated"):
+            merged = store_mod._apply_macro_fallback(fresh, macro_path)
+
+        expected_hy = hy_cached.copy(); expected_hy[-2:] = [7.0, 7.1]
+        expected_vix = vix_fresh.copy(); expected_vix[10] = vix_cached[10]
+        np.testing.assert_allclose(merged["hy_oas"].values, expected_hy)
+        np.testing.assert_allclose(merged["vix"].values, expected_vix)
+        assert list(merged.columns) == ["hy_oas", "vix"]
+
+    def test_no_cache_is_a_no_op(self, tmp_path):
+        fresh = pd.DataFrame({"vix": [1.0, 2.0]}, index=pd.date_range("2020-01-01", periods=2))
+        out = store_mod._apply_macro_fallback(fresh, tmp_path / "missing.parquet")
+        pd.testing.assert_frame_equal(out, fresh)
+
 
 class TestLoadDataBenchmarks:
     """The benchmark parquets are optional; load_data must work either way."""

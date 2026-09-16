@@ -24,7 +24,7 @@ from .constituents import (
     get_sp500_tickers,
 )
 from .etf import download_etf_prices
-from .macro import download_macro
+from .macro import download_macro, macro_health
 from .prices import (
     download_prices,
     download_prices_alpaca,
@@ -47,5 +47,6 @@ __all__ = [
     "download_prices_alpaca",
     "merge_price_sources",
     "download_macro",
+    "macro_health",
     "download_etf_prices",
 ]

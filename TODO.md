@@ -9,7 +9,7 @@ Organized by the **estimator vs strategy** separation: estimator quality (is the
 The covariance estimator relies entirely on returns data — macro state is ignored. This is the current focus.
 
 ### A. Macro Time Series Investigation (in `Notebooks/Macro_Data.ipynb`)
-- [ ] **Stationarity testing**: ADF + KPSS on all 32 FRED series (levels, diffs, log-diffs). Classify I(0) vs I(1) vs trend-stationary. Current `macro_weekly_diffs()` blindly first-differences everything.
+- [ ] **Stationarity testing**: ADF + KPSS on all 31 FRED series (levels, diffs, log-diffs). Classify I(0) vs I(1) vs trend-stationary. Current `macro_weekly_diffs()` blindly first-differences everything.
 - [ ] **Lag structure**: CCF between each macro series and weekly factor returns. Granger causality tests. Identify optimal lag per variable (currently Φ uses contemporaneous only).
 - [ ] **Transformation selection**: For each series, best transform (level, diff, log-diff, z-score, percentile rank, regime indicator). E.g., does VIX *level* or VIX *change* predict factor vol better?
 - [ ] **Cointegration**: Test rate pairs (10y/2y, 10y/3m) and spread pairs (HY OAS/BBB). Use error correction terms if cointegrated.

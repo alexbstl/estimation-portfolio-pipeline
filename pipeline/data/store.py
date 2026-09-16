@@ -211,6 +211,9 @@ def collect_data(cfg: DataConfig, output_dir: Path, verbose=True):
     if verbose:
         print("Fetching macro data from FRED...")
     macro = download_macro(cfg.fred_series, cfg.start_date, cfg.fred_api_key)
+    # Even on a full redownload, never let a truncated or failed FRED response
+    # discard history that only the cached file still holds.
+    macro = _apply_macro_fallback(macro, data_dir / "macro.parquet")
     macro.to_parquet(data_dir / "macro.parquet")
     if verbose:
         print(f"  Macro data shape: {macro.shape}")
@@ -316,6 +319,47 @@ def _write_returns(prices, data_dir: Path, verbose=True):
     return daily_ret, weekly_ret
 
 
+def _apply_macro_fallback(fresh: pd.DataFrame, macro_path: Path) -> pd.DataFrame:
+    """Merge a fresh macro download over the cached macro.parquet, cell by cell.
+
+    Fresh values win wherever FRED returned one. Cached values fill everything
+    else: a series that came back empty (transient failure), a date FRED now
+    reports as missing, and — the case that matters most — history FRED has
+    stopped serving. In 2026-09 the ICE BofA OAS series were cut to a rolling
+    three-year window; the 2010-2023 history survives only in this cache, so an
+    overwrite must never drop it. Columns absent from ``fresh`` (series removed
+    from ``DataConfig.fred_series``) are not resurrected.
+
+    A no-op when no cached file exists.
+    """
+    if not macro_path.exists():
+        return fresh
+    cached = pd.read_parquet(macro_path)
+    common = [c for c in fresh.columns if c in cached.columns]
+    if not common:
+        return fresh
+
+    merged = fresh.combine_first(cached[common].astype(float))
+    merged = merged.reindex(columns=fresh.columns).sort_index()
+
+    for col in common:
+        cached_first = cached[col].first_valid_index()
+        fresh_first = fresh[col].first_valid_index()
+        if fresh[col].isna().all():
+            warnings.warn(
+                f"Macro series {col!r} came back empty in this download; "
+                "keeping cached data from macro.parquet."
+            )
+        elif (cached_first is not None
+              and cached_first < fresh_first - pd.Timedelta(days=30)):
+            warnings.warn(
+                f"Macro series {col!r}: download starts {fresh_first.date()} but the "
+                f"cache goes back to {cached_first.date()}; keeping cached history "
+                "(FRED served a truncated window)."
+            )
+    return merged
+
+
 def update_data(cfg: DataConfig, output_dir: Path, verbose=True):
     """Incremental update: pull only new dates since last cached data.
 
@@ -400,6 +444,7 @@ def update_data(cfg: DataConfig, output_dir: Path, verbose=True):
     if verbose:
         print("  Updating macro data...")
     macro = download_macro(cfg.fred_series, cfg.start_date, cfg.fred_api_key)
+    macro = _apply_macro_fallback(macro, data_dir / "macro.parquet")
     macro.to_parquet(data_dir / "macro.parquet")
 
     # Update ETF and benchmark prices (full re-download — they are a handful
