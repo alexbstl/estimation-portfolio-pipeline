@@ -61,7 +61,6 @@ def ensure_data(data_spec, force_redownload: bool, force_update: bool = False) -
         min_price=data_spec.min_price,
         max_weekly_return=data_spec.max_weekly_return,
         price_source=data_spec.price_source,
-        ibkr_base_url=data_spec.ibkr_base_url,
         alpaca_paper=data_spec.alpaca_paper,
     )
     data_dir = OUTPUT_DIR / "data"

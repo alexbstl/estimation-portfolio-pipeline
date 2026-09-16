@@ -50,6 +50,21 @@ class TestSchemaDefaults:
         assert d.source == "sp500"
         assert d.start_date == "2010-01-01"
         assert d.min_price == 1.0
+        assert d.price_source == "yfinance"
+        assert not hasattr(d, "ibkr_base_url")
+
+
+class TestLegacyPriceSource:
+    def test_ibkr_maps_to_yfinance_with_warning(self):
+        with pytest.warns(UserWarning, match="ibkr"):
+            spec = load_spec_from_dict(
+                {"data": {"price_source": "ibkr",
+                          "ibkr_base_url": "https://localhost:5001/v1/api"}})
+        assert spec.data.price_source == "yfinance"
+
+    def test_alpaca_is_untouched(self):
+        spec = load_spec_from_dict({"data": {"price_source": "alpaca"}})
+        assert spec.data.price_source == "alpaca"
 
     def test_covariance_spec_defaults(self):
         c = CovarianceSpec()

@@ -82,7 +82,14 @@ pipeline/
   backtest.py                   # Walk-forward OOS engine
   portfolio.py                  # Factor-model Sigma + parametric cvxpy optimizer
   metrics.py                    # performance_metrics (Sharpe, drawdown, VaR/ES, turnover)
-  data.py                       # DataConfig + S&P 500 / macro / ETF data collection
+  data/                         # Data layer (S&P 500 / prices / macro / ETF)
+    config.py                   # DataConfig
+    constituents.py             # Wikipedia current + point-in-time historical membership
+    prices.py                   # yfinance / Alpaca daily closes + merge_price_sources()
+    macro.py                    # FRED series
+    etf.py                      # Sector/market ETF closes (observable factors)
+    universe.py                 # compute_returns + clean-universe filter
+    store.py                    # collect_data / update_data / load_data (parquet layout)
   sector_analysis.py            # Sector exposure reporting
 run_experiment.py               # Main entry point
 trading/                        # Live execution (Alpaca, IBKR)
@@ -438,14 +445,15 @@ See [`docs/poet_math.md`](docs/poet_math.md) for the full algorithm and [`EXTEND
 
 ## Pipeline Stages
 
-### 1. Data Collection (`pipeline/data.py`)
+### 1. Data Collection (`pipeline/data/`)
 
 - S&P 500 constituents from Wikipedia (503 tickers with GICS sector/industry)
 - **Historical constituents**: point-in-time membership from hanshof/sp500_constituents + riazarbi/sp500-scraper
-- Daily prices via IBKR Client Portal Gateway (default), Alpaca Data API, or yfinance (fallback). Set `price_source` in data config:
-  - `ibkr` (default): requires Gateway running + browser auth; falls back to yfinance if unavailable or if IBKR returns insufficient history (paper accounts limited to ~84 days)
-  - `alpaca`: REST API, requires `ALPACA_API_KEY` + `ALPACA_SECRET_KEY` env vars (or `ALPACA_PAPER_API_KEY`/`ALPACA_LIVE_API_KEY` variants). IEX feed provides split+dividend-adjusted daily bars back to ~2016; automatically backfills older history from yfinance
-  - `yfinance`: free, no auth, rate-limited
+- Daily prices via yfinance (default) or the Alpaca Data API. Set `price_source` in data config:
+  - `yfinance` (default): free, no auth, rate-limited
+  - `alpaca`: REST API, requires `ALPACA_API_KEY` + `ALPACA_SECRET_KEY` env vars (or `ALPACA_PAPER_API_KEY`/`ALPACA_LIVE_API_KEY` variants). IEX feed provides split+dividend-adjusted daily bars back to ~2016; older history is automatically backfilled from yfinance and merged (`merge_price_sources`)
+  - The IBKR price-download path has been removed; `price_source: ibkr` in an old spec is mapped to `yfinance` with a warning
+- **Incremental update** (`update_data`, `--update-data`): appends new bars for cached tickers, re-scrapes the current constituents, refreshes the historical snapshots (monthly cache gate), and backfills full history for any newly-added constituent before recomputing returns
 - Macro from FRED: 32 series covering rates (10Y, 5Y, 2Y, 1Y, 30Y, 3M, TIPS 10Y/5Y, Fed Funds), inflation (breakeven, 5y5y fwd), curve spreads (10Y-2Y, 10Y-3M), credit (HY/IG/BBB/BB/CCC OAS, TED), VIX, commodities (WTI, OVX, natgas), FX (USD index, JPY, EUR), funding/liquidity (SOFR, reverse repo, Fed balance sheet), activity (initial + continued jobless claims), CPI (monthly, excluded from high-freq models by default)
 - **Superset universe**: all tickers ever in S&P 500 (current + historical). With `use_historical_constituents: true`, downloads ~1000 tickers; ~700 have valid data. The walk-forward backtest dynamically selects the active sub-universe per step based on constituent membership and data availability.
 
@@ -619,7 +627,7 @@ python trading/trade_alpaca.py ... --execute   # submit orders
 - Same CLI interface as Alpaca script
 
 ### Alpaca as a Data Source
-Alpaca can also be used as a price data source for the pipeline itself (instead of IBKR or yfinance). Set `price_source: alpaca` in your experiment spec's `data:` section. The IEX feed provides split+dividend-adjusted daily bars back to ~2016; older history is automatically backfilled from yfinance. Useful on headless machines where running IBKR Gateway is impractical.
+Alpaca can also be used as a price data source for the pipeline itself, in place of the default yfinance. Set `price_source: alpaca` in your experiment spec's `data:` section. The IEX feed provides split+dividend-adjusted daily bars back to ~2016; older history is automatically backfilled from yfinance and the two are merged, with Alpaca trusted wherever it has a value. IBKR is execution-only — it is no longer available as a price source.
 
 ---
 

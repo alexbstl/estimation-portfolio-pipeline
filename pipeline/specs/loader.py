@@ -5,6 +5,7 @@ Handles deep merge of defaults + per-strategy overrides.
 """
 import copy
 import json
+import warnings
 from pathlib import Path
 from typing import Any, Dict, Union
 
@@ -63,6 +64,11 @@ def _filtered(cls, d: dict):
 
 
 def _build_data_spec(d: dict) -> DataSpec:
+    """Build a DataSpec; unknown keys (e.g. the removed ``ibkr_base_url``) are dropped."""
+    d = dict(d or {})
+    if d.get("price_source") == "ibkr":
+        warnings.warn("price_source 'ibkr' is no longer supported — using 'yfinance'.")
+        d["price_source"] = "yfinance"
     return _filtered(DataSpec, d)
 
 

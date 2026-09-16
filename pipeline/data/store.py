@@ -1,0 +1,413 @@
+"""On-disk data store: full collection, incremental update, and loading.
+
+Everything lives under ``<output_dir>/data`` as parquet:
+
+    constituents.parquet                    current S&P 500 members
+    sp500_historical_constituents.parquet   point-in-time membership snapshots
+    prices.parquet                          daily close prices
+    returns_daily.parquet / returns_weekly.parquet
+    macro.parquet                           FRED series
+    etf_prices.parquet / etf_returns_daily.parquet / etf_returns_weekly.parquet
+"""
+import warnings
+from pathlib import Path
+
+import pandas as pd
+
+from .config import DataConfig
+from .constituents import (
+    _build_superset_tickers,
+    download_historical_constituents,
+    get_sp500_tickers,
+)
+from .etf import download_etf_prices
+from .macro import download_macro
+from .prices import (
+    download_configured_prices,
+    download_prices,
+    download_prices_alpaca,
+    merge_price_sources,
+)
+from .universe import compute_returns, get_clean_universe
+
+
+def _data_bundle(constituents, prices, daily_ret, weekly_ret, macro, universe,
+                 hist_constituents, etf_prices, etf_daily_ret, etf_weekly_ret):
+    """The dict every public entry point returns."""
+    return {
+        "constituents": constituents,
+        "prices": prices,
+        "daily_ret": daily_ret,
+        "weekly_ret": weekly_ret,
+        "macro": macro,
+        "universe": universe,
+        "hist_constituents": hist_constituents,
+        "etf_prices": etf_prices,
+        "etf_daily_ret": etf_daily_ret,
+        "etf_weekly_ret": etf_weekly_ret,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Full collection
+# ---------------------------------------------------------------------------
+
+def collect_data(cfg: DataConfig, output_dir: Path, verbose=True):
+    """
+    Run full data collection pipeline.
+
+    Returns dict with keys: constituents, prices, daily_ret, weekly_ret,
+                            macro, universe, hist_constituents
+    """
+    data_dir = output_dir / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+
+    # 1. Constituents
+    if verbose:
+        print("Fetching S&P 500 constituents...")
+    constituents = get_sp500_tickers()
+    constituents.to_parquet(data_dir / "constituents.parquet")
+    if verbose:
+        print(f"  {len(constituents)} tickers saved")
+
+    # 1b. Historical constituents (optional)
+    hist_constituents = None
+    if cfg.use_historical_constituents:
+        hist_constituents = download_historical_constituents(data_dir, verbose=verbose)
+
+    # 2. Prices — superset if historical constituents available
+    tickers = constituents["ticker"].tolist()
+    if hist_constituents is not None:
+        tickers = _build_superset_tickers(tickers, hist_constituents, verbose=verbose)
+    if verbose:
+        print(f"Downloading prices for {len(tickers)} tickers "
+              f"(source: {cfg.price_source})...")
+
+    prices = pd.DataFrame()
+    source_used = cfg.price_source
+
+    if cfg.price_source == "alpaca":
+        try:
+            alpaca_prices = download_prices_alpaca(
+                tickers, start=cfg.start_date,
+                paper=cfg.alpaca_paper, verbose=verbose)
+        except RuntimeError as e:
+            warnings.warn(f"Alpaca download failed ({e}). Falling back to yfinance.")
+            alpaca_prices = pd.DataFrame()
+            source_used = "yfinance"
+
+        if not alpaca_prices.empty:
+            start_dt = pd.Timestamp(cfg.start_date)
+            alpaca_start = alpaca_prices.index.min()
+            # IEX feed typically starts ~2016; use yfinance only for pre-Alpaca gap
+            if alpaca_start > start_dt + pd.Timedelta(days=365):
+                if verbose:
+                    print(f"  Alpaca history starts {alpaca_start.date()} "
+                          f"(need {start_dt.date()}). "
+                          f"Using yfinance for pre-{alpaca_start.year} + Alpaca from there...")
+                yf_prices = download_prices(tickers, start=cfg.start_date)
+                if not yf_prices.empty:
+                    # Start from yfinance (full date index), overlay Alpaca
+                    # where available. Alpaca is trusted over yfinance for
+                    # its date range; yfinance fills pre-Alpaca + any gaps.
+                    prices = merge_price_sources(yf_prices, alpaca_prices)
+                    source_used = "yfinance+alpaca"
+                else:
+                    prices = alpaca_prices
+                    source_used = "alpaca (partial)"
+            else:
+                prices = alpaca_prices
+                source_used = "alpaca"
+
+    if prices.empty:
+        if verbose and cfg.price_source == "alpaca":
+            print(f"  {cfg.price_source.upper()} returned no data, falling back to yfinance...")
+        prices = download_prices(tickers, start=cfg.start_date)
+        source_used = "yfinance"
+
+    if prices.empty:
+        existing = data_dir / "prices.parquet"
+        if existing.exists():
+            warnings.warn("Download returned empty prices. Keeping existing cached data.")
+            prices = pd.read_parquet(existing)
+        else:
+            raise RuntimeError("Download returned empty prices and no cached data exists.")
+    prices.to_parquet(data_dir / "prices.parquet")
+    if verbose:
+        requested = set(tickers)
+        got = set(prices.columns[prices.notna().any()])
+        n_got = len(got)
+        n_failed = len(requested - got)
+        print(f"  Price data shape: {prices.shape} (via {source_used})")
+        print(f"  Downloaded: {n_got}/{len(requested)} tickers "
+              f"({n_failed} failed/delisted)")
+
+    # 3. Returns
+    daily_ret, weekly_ret = compute_returns(prices)
+    daily_ret.to_parquet(data_dir / "returns_daily.parquet")
+    weekly_ret.to_parquet(data_dir / "returns_weekly.parquet")
+    if verbose:
+        print(f"  Daily returns:  {daily_ret.shape}")
+        print(f"  Weekly returns: {weekly_ret.shape}")
+
+    # 4. Macro
+    if verbose:
+        print("Fetching macro data from FRED...")
+    macro = download_macro(cfg.fred_series, cfg.start_date, cfg.fred_api_key)
+    macro.to_parquet(data_dir / "macro.parquet")
+    if verbose:
+        print(f"  Macro data shape: {macro.shape}")
+
+    # 5. ETF prices (for FWL hybrid covariance estimator)
+    etf_prices = pd.DataFrame()
+    etf_daily_ret = pd.DataFrame()
+    etf_weekly_ret = pd.DataFrame()
+    if cfg.etf_tickers:
+        if verbose:
+            print("Fetching ETF prices...")
+        etf_prices = download_etf_prices(cfg.etf_tickers, cfg.start_date, verbose=verbose)
+        if not etf_prices.empty:
+            etf_prices.to_parquet(data_dir / "etf_prices.parquet")
+            etf_daily_ret, etf_weekly_ret = compute_returns(etf_prices)
+            etf_daily_ret.to_parquet(data_dir / "etf_returns_daily.parquet")
+            etf_weekly_ret.to_parquet(data_dir / "etf_returns_weekly.parquet")
+            if verbose:
+                print(f"  ETF daily returns:  {etf_daily_ret.shape}")
+                print(f"  ETF weekly returns: {etf_weekly_ret.shape}")
+
+    # 6. Universe
+    universe = get_clean_universe(prices, weekly_ret, cfg.min_weeks, cfg.max_missing, cfg.min_price)
+    if verbose:
+        print(f"  Clean universe: {len(universe)} tickers")
+
+    return _data_bundle(constituents, prices, daily_ret, weekly_ret, macro,
+                        universe, hist_constituents, etf_prices,
+                        etf_daily_ret, etf_weekly_ret)
+
+
+# ---------------------------------------------------------------------------
+# Incremental update
+# ---------------------------------------------------------------------------
+
+def _refresh_constituents(cfg: DataConfig, data_dir: Path, verbose=True):
+    """Re-fetch current + historical constituents during an incremental update.
+
+    Wikipedia is re-scraped every run; the historical snapshots go through the
+    usual 30-day cache gate so GitHub is only hit monthly. Returns
+    ``(constituents, hist_constituents)``; either may be read back from the
+    cached parquet if the fetch fails.
+    """
+    cons_path = data_dir / "constituents.parquet"
+    hist_path = data_dir / "sp500_historical_constituents.parquet"
+
+    if verbose:
+        print("  Refreshing S&P 500 constituents...")
+    try:
+        constituents = get_sp500_tickers()
+        constituents.to_parquet(cons_path)
+        if verbose:
+            print(f"    {len(constituents)} current constituents saved")
+    except Exception as e:
+        warnings.warn(f"Constituent refresh failed ({e}). Using cached constituents.")
+        constituents = pd.read_parquet(cons_path) if cons_path.exists() else pd.DataFrame()
+
+    hist_constituents = None
+    if cfg.use_historical_constituents:
+        hist_constituents = download_historical_constituents(
+            data_dir, verbose=verbose, max_age_days=30)
+    if hist_constituents is None and hist_path.exists():
+        hist_constituents = pd.read_parquet(hist_path)
+
+    return constituents, hist_constituents
+
+
+def _add_new_tickers(cfg: DataConfig, prices: pd.DataFrame, superset,
+                     prices_path: Path, verbose=True):
+    """Backfill full history for superset tickers missing from ``prices``.
+
+    New columns are aligned to the existing price index (no new dates) and the
+    frame is written back to disk. Returns ``(prices, added_tickers)``.
+    """
+    new_tickers = [t for t in superset if t not in prices.columns]
+    if not new_tickers:
+        return prices, []
+
+    if verbose:
+        print(f"  {len(new_tickers)} new constituent tickers "
+              f"(e.g. {new_tickers[:5]}) — downloading full history...")
+    new_prices = download_configured_prices(
+        cfg, new_tickers, start=cfg.start_date, verbose=verbose)
+    if new_prices.empty:
+        if verbose:
+            print("    No history returned for new tickers.")
+        return prices, []
+
+    new_prices = new_prices.reindex(index=prices.index)
+    added = [c for c in new_prices.columns if c not in prices.columns]
+    if not added:
+        if verbose:
+            print("    No usable new columns returned.")
+        return prices, []
+
+    prices = pd.concat([prices, new_prices[added]], axis=1)
+    prices.to_parquet(prices_path)
+    if verbose:
+        print(f"    Added {len(added)} ticker columns "
+              f"({prices.shape[1]} total)")
+    return prices, added
+
+
+def _write_returns(prices, data_dir: Path, verbose=True):
+    daily_ret, weekly_ret = compute_returns(prices)
+    daily_ret.to_parquet(data_dir / "returns_daily.parquet")
+    weekly_ret.to_parquet(data_dir / "returns_weekly.parquet")
+    if verbose:
+        print(f"  Daily returns:  {daily_ret.shape}")
+        print(f"  Weekly returns: {weekly_ret.shape}")
+    return daily_ret, weekly_ret
+
+
+def update_data(cfg: DataConfig, output_dir: Path, verbose=True):
+    """Incremental update: pull only new dates since last cached data.
+
+    Reads existing prices.parquet, refreshes the constituent lists, backfills
+    any newly-added constituent, fetches new bars from Alpaca (or yfinance),
+    appends, and recomputes returns. Much faster than full collect_data().
+    """
+    data_dir = output_dir / "data"
+    prices_path = data_dir / "prices.parquet"
+
+    if not prices_path.exists():
+        if verbose:
+            print("No cached prices — running full download...")
+        return collect_data(cfg, output_dir, verbose=verbose)
+
+    prices = pd.read_parquet(prices_path)
+    last_date = prices.index.max()
+    tickers = list(prices.columns)
+
+    if verbose:
+        print(f"Incremental update from {last_date.date()}...")
+        print(f"  Existing: {prices.shape[0]} days, {prices.shape[1]} tickers")
+
+    # Refresh membership first: new constituents need a full-history backfill,
+    # which happens once the new price rows have been appended below.
+    constituents, hist_constituents = _refresh_constituents(cfg, data_dir, verbose=verbose)
+    current_tickers = (constituents["ticker"].tolist()
+                       if "ticker" in constituents.columns else [])
+    superset = current_tickers
+    if hist_constituents is not None:
+        superset = _build_superset_tickers(current_tickers, hist_constituents,
+                                           verbose=verbose)
+
+    def _finish_early():
+        """Return the cached bundle, backfilling new tickers first if any."""
+        px, added = _add_new_tickers(cfg, prices, superset, prices_path, verbose=verbose)
+        if added:
+            _write_returns(px, data_dir, verbose=verbose)
+        return load_data(output_dir, cfg)
+
+    from_date = (last_date + pd.Timedelta(days=1)).strftime("%Y-%m-%d")
+    today = pd.Timestamp.now().normalize()
+
+    if last_date >= today - pd.Timedelta(days=1):
+        if verbose:
+            print("  Data is up to date — nothing to fetch.")
+        # Still reload and return
+        return _finish_early()
+
+    new_prices = download_configured_prices(cfg, tickers, start=from_date, verbose=verbose)
+
+    if new_prices.empty:
+        if verbose:
+            print("  No new data available.")
+        return _finish_early()
+
+    # Append new rows (only dates after existing data)
+    new_prices = new_prices.loc[new_prices.index > last_date]
+    if new_prices.empty:
+        if verbose:
+            print("  No new dates to add.")
+        return _finish_early()
+
+    # Align columns and append
+    new_prices = new_prices.reindex(columns=prices.columns)
+    prices = pd.concat([prices, new_prices], axis=0)
+    prices = prices[~prices.index.duplicated(keep="last")]
+    prices = prices.sort_index()
+    prices.to_parquet(prices_path)
+
+    if verbose:
+        print(f"  Updated: {prices.shape[0]} days "
+              f"(+{len(new_prices)} new, through {prices.index[-1].date()})")
+
+    # New constituents: full history from cfg.start_date, on the updated index
+    prices, _added = _add_new_tickers(cfg, prices, superset, prices_path, verbose=verbose)
+
+    # Recompute returns
+    daily_ret, weekly_ret = _write_returns(prices, data_dir, verbose=verbose)
+
+    # Update macro
+    if verbose:
+        print("  Updating macro data...")
+    macro = download_macro(cfg.fred_series, cfg.start_date, cfg.fred_api_key)
+    macro.to_parquet(data_dir / "macro.parquet")
+
+    # Update ETF prices
+    etf_prices = pd.DataFrame()
+    etf_daily_ret = pd.DataFrame()
+    etf_weekly_ret = pd.DataFrame()
+    if cfg.etf_tickers:
+        if verbose:
+            print("  Updating ETF prices...")
+        etf_prices = download_etf_prices(cfg.etf_tickers, cfg.start_date, verbose=verbose)
+        if not etf_prices.empty:
+            etf_prices.to_parquet(data_dir / "etf_prices.parquet")
+            etf_daily_ret, etf_weekly_ret = compute_returns(etf_prices)
+            etf_daily_ret.to_parquet(data_dir / "etf_returns_daily.parquet")
+            etf_weekly_ret.to_parquet(data_dir / "etf_returns_weekly.parquet")
+
+    universe = get_clean_universe(prices, weekly_ret, cfg.min_weeks, cfg.max_missing, cfg.min_price)
+    if verbose:
+        print(f"  Clean universe: {len(universe)} tickers")
+
+    return _data_bundle(constituents, prices, daily_ret, weekly_ret, macro,
+                        universe, hist_constituents, etf_prices,
+                        etf_daily_ret, etf_weekly_ret)
+
+
+# ---------------------------------------------------------------------------
+# Loading
+# ---------------------------------------------------------------------------
+
+def load_data(output_dir: Path, cfg: DataConfig):
+    """Load previously collected data from disk."""
+    data_dir = output_dir / "data"
+    constituents = pd.read_parquet(data_dir / "constituents.parquet")
+    prices = pd.read_parquet(data_dir / "prices.parquet")
+    daily_ret = pd.read_parquet(data_dir / "returns_daily.parquet")
+    weekly_ret = pd.read_parquet(data_dir / "returns_weekly.parquet")
+    macro = pd.read_parquet(data_dir / "macro.parquet")
+    universe = get_clean_universe(prices, weekly_ret, cfg.min_weeks, cfg.max_missing, cfg.min_price)
+
+    # Load historical constituents if available
+    hist_path = data_dir / "sp500_historical_constituents.parquet"
+    hist_constituents = pd.read_parquet(hist_path) if hist_path.exists() else None
+
+    # Load ETF data if available
+    etf_prices = pd.DataFrame()
+    etf_daily_ret = pd.DataFrame()
+    etf_weekly_ret = pd.DataFrame()
+    etf_path = data_dir / "etf_prices.parquet"
+    if etf_path.exists():
+        etf_prices = pd.read_parquet(etf_path)
+        etf_dr = data_dir / "etf_returns_daily.parquet"
+        etf_wr = data_dir / "etf_returns_weekly.parquet"
+        if etf_dr.exists():
+            etf_daily_ret = pd.read_parquet(etf_dr)
+        if etf_wr.exists():
+            etf_weekly_ret = pd.read_parquet(etf_wr)
+
+    return _data_bundle(constituents, prices, daily_ret, weekly_ret, macro,
+                        universe, hist_constituents, etf_prices,
+                        etf_daily_ret, etf_weekly_ret)

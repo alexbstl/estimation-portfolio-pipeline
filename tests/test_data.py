@@ -1,0 +1,451 @@
+"""Tests for the data layer: returns, universe filter, constituent masks,
+price-source merging, and the incremental update path.
+
+Everything here runs on synthetic frames — no network access. The
+``update_data`` tests monkeypatch every download function in
+``pipeline.data.store``.
+"""
+import numpy as np
+import pandas as pd
+import pytest
+
+from pipeline.data import (
+    DataConfig,
+    compute_returns,
+    get_clean_universe,
+    get_constituent_mask,
+    load_data,
+    merge_price_sources,
+    update_data,
+)
+from pipeline.data import constituents as constituents_mod
+from pipeline.data import store as store_mod
+from pipeline.data.constituents import _build_superset_tickers
+
+
+# ---------------------------------------------------------------------------
+# compute_returns
+# ---------------------------------------------------------------------------
+
+class TestComputeReturns:
+    def test_daily_shape_and_values(self):
+        idx = pd.date_range("2020-01-01", periods=4, freq="D")
+        prices = pd.DataFrame({"AAA": [100.0, 110.0, 99.0, 99.0],
+                               "BBB": [10.0, 10.0, 20.0, 10.0]}, index=idx)
+        daily, _ = compute_returns(prices)
+        # first row is dropped (all-NaN pct_change)
+        assert daily.shape == (3, 2)
+        assert list(daily.index) == list(idx[1:])
+        np.testing.assert_allclose(daily["AAA"].values, [0.1, -0.1, 0.0])
+        np.testing.assert_allclose(daily["BBB"].values, [0.0, 1.0, -0.5])
+
+    def test_weekly_is_wfri_last(self):
+        # 3 full weeks of business days starting Mon 2020-01-06
+        idx = pd.bdate_range("2020-01-06", periods=15)
+        prices = pd.DataFrame({"AAA": np.arange(1, 16, dtype=float)}, index=idx)
+        _, weekly = compute_returns(prices)
+        fridays = pd.date_range("2020-01-10", periods=3, freq="W-FRI")
+        # first Friday's pct_change is NaN and dropped
+        assert list(weekly.index) == list(fridays[1:])
+        # Friday closes are 5, 10, 15
+        np.testing.assert_allclose(weekly["AAA"].values, [10 / 5 - 1, 15 / 10 - 1])
+
+    def test_nan_columns_preserved(self):
+        idx = pd.date_range("2020-01-01", periods=3, freq="D")
+        prices = pd.DataFrame({"AAA": [1.0, 2.0, 3.0],
+                               "DEAD": [np.nan, np.nan, np.nan]}, index=idx)
+        daily, _ = compute_returns(prices)
+        assert "DEAD" in daily.columns
+        assert daily["DEAD"].isna().all()
+
+
+# ---------------------------------------------------------------------------
+# get_clean_universe
+# ---------------------------------------------------------------------------
+
+def _weekly_with_counts(counts, n_weeks=20):
+    """Weekly return frame where column i has `counts[i]` non-NaN values."""
+    idx = pd.date_range("2020-01-03", periods=n_weeks, freq="W-FRI")
+    data = {}
+    for name, c in counts.items():
+        col = np.full(n_weeks, np.nan)
+        col[:c] = 0.01
+        data[name] = col
+    return pd.DataFrame(data, index=idx)
+
+
+class TestGetCleanUniverse:
+    def test_min_weeks_filter(self):
+        weekly = _weekly_with_counts({"KEEP": 20, "SHORT": 5})
+        prices = pd.DataFrame({"KEEP": [50.0], "SHORT": [50.0]},
+                              index=pd.date_range("2020-01-03", periods=1))
+        universe = get_clean_universe(prices, weekly, min_weeks=10,
+                                      max_missing=0.2, min_price=1.0)
+        assert list(universe) == ["KEEP"]
+
+    def test_min_price_filter(self):
+        weekly = _weekly_with_counts({"RICH": 20, "PENNY": 20})
+        prices = pd.DataFrame({"RICH": [50.0, 60.0], "PENNY": [0.4, 0.6]},
+                              index=pd.date_range("2020-01-03", periods=2))
+        universe = get_clean_universe(prices, weekly, min_weeks=10,
+                                      max_missing=0.2, min_price=1.0)
+        assert list(universe) == ["RICH"]
+
+    def test_min_price_zero_disables_price_filter(self):
+        weekly = _weekly_with_counts({"RICH": 20, "PENNY": 20})
+        prices = pd.DataFrame({"RICH": [50.0], "PENNY": [0.4]},
+                              index=pd.date_range("2020-01-03", periods=1))
+        universe = get_clean_universe(prices, weekly, min_weeks=10,
+                                      max_missing=0.2, min_price=0.0)
+        assert list(universe) == ["PENNY", "RICH"]
+
+    def test_median_price_ignores_nans(self):
+        # late entrant: only two observed prices, both above the threshold
+        weekly = _weekly_with_counts({"LATE": 20})
+        prices = pd.DataFrame({"LATE": [np.nan, np.nan, 5.0, 7.0]},
+                              index=pd.date_range("2020-01-03", periods=4))
+        universe = get_clean_universe(prices, weekly, min_weeks=10,
+                                      max_missing=0.2, min_price=1.0)
+        assert list(universe) == ["LATE"]
+
+    def test_result_is_sorted(self):
+        weekly = _weekly_with_counts({"ZZZ": 20, "AAA": 20, "MMM": 20})
+        prices = pd.DataFrame({"ZZZ": [50.0], "AAA": [50.0], "MMM": [50.0]},
+                              index=pd.date_range("2020-01-03", periods=1))
+        universe = get_clean_universe(prices, weekly, min_weeks=10,
+                                      max_missing=0.2, min_price=1.0)
+        assert list(universe) == ["AAA", "MMM", "ZZZ"]
+
+    def test_max_missing_is_currently_inert(self):
+        """``max_missing`` is accepted but does not filter — pinned deliberately."""
+        weekly = _weekly_with_counts({"GAPPY": 12}, n_weeks=20)
+        prices = pd.DataFrame({"GAPPY": [50.0]},
+                              index=pd.date_range("2020-01-03", periods=1))
+        strict = get_clean_universe(prices, weekly, min_weeks=10,
+                                    max_missing=0.0, min_price=1.0)
+        loose = get_clean_universe(prices, weekly, min_weeks=10,
+                                   max_missing=0.99, min_price=1.0)
+        assert list(strict) == list(loose) == ["GAPPY"]
+
+
+# ---------------------------------------------------------------------------
+# get_constituent_mask
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def hist_constituents():
+    rows = [
+        ("2020-01-03", "AAA"), ("2020-01-03", "BBB"),
+        ("2020-02-07", "BBB"), ("2020-02-07", "CCC"),
+    ]
+    return pd.DataFrame({"date": pd.to_datetime([r[0] for r in rows]),
+                         "ticker": [r[1] for r in rows]})
+
+
+@pytest.fixture(autouse=True)
+def _reset_stale_warnings():
+    constituents_mod._stale_snapshot_warned.clear()
+    yield
+    constituents_mod._stale_snapshot_warned.clear()
+
+
+class TestGetConstituentMask:
+    universe = pd.Index(["AAA", "BBB", "CCC"])
+
+    def test_uses_most_recent_snapshot_at_or_before_date(self, hist_constituents):
+        mask = get_constituent_mask(pd.Timestamp("2020-01-10"), self.universe,
+                                    hist_constituents)
+        np.testing.assert_array_equal(mask, [True, True, False])
+
+    def test_membership_changes_over_time(self, hist_constituents):
+        mask = get_constituent_mask(pd.Timestamp("2020-02-14"), self.universe,
+                                    hist_constituents)
+        # AAA dropped out, CCC joined
+        np.testing.assert_array_equal(mask, [False, True, True])
+
+    def test_snapshot_date_itself_is_included(self, hist_constituents):
+        mask = get_constituent_mask(pd.Timestamp("2020-02-07"), self.universe,
+                                    hist_constituents)
+        np.testing.assert_array_equal(mask, [False, True, True])
+
+    def test_before_first_snapshot_is_all_true(self, hist_constituents):
+        mask = get_constituent_mask(pd.Timestamp("2019-06-01"), self.universe,
+                                    hist_constituents)
+        assert mask.all()
+
+    def test_none_hist_is_all_true(self):
+        mask = get_constituent_mask(pd.Timestamp("2020-01-10"), self.universe, None)
+        assert mask.all() and mask.shape == (3,)
+        assert mask.dtype == bool
+
+    def test_stale_snapshot_warns_but_uses_it(self, hist_constituents):
+        with pytest.warns(UserWarning, match="constituent snapshot"):
+            mask = get_constituent_mask(pd.Timestamp("2021-01-01"), self.universe,
+                                        hist_constituents)
+        np.testing.assert_array_equal(mask, [False, True, True])
+
+    def test_stale_fallback_returns_all_true(self, hist_constituents):
+        with pytest.warns(UserWarning, match="Falling back to all-True"):
+            mask = get_constituent_mask(pd.Timestamp("2021-01-01"), self.universe,
+                                        hist_constituents, stale_action="fallback")
+        assert mask.all()
+
+    def test_universe_ticker_not_in_any_snapshot(self, hist_constituents):
+        universe = pd.Index(["AAA", "ZZZ"])
+        mask = get_constituent_mask(pd.Timestamp("2020-01-10"), universe,
+                                    hist_constituents)
+        np.testing.assert_array_equal(mask, [True, False])
+
+
+# ---------------------------------------------------------------------------
+# _build_superset_tickers
+# ---------------------------------------------------------------------------
+
+class TestBuildSupersetTickers:
+    def test_union_sorted(self, hist_constituents):
+        out = _build_superset_tickers(["BBB", "ZZZ"], hist_constituents, verbose=False)
+        assert out == ["AAA", "BBB", "CCC", "ZZZ"]
+
+    def test_none_hist_returns_current_sorted(self):
+        out = _build_superset_tickers(["ZZZ", "AAA"], None, verbose=False)
+        assert out == ["AAA", "ZZZ"]
+
+    def test_deduplicates(self, hist_constituents):
+        out = _build_superset_tickers(["AAA", "AAA", "BBB"], hist_constituents,
+                                      verbose=False)
+        assert out == ["AAA", "BBB", "CCC"]
+
+
+# ---------------------------------------------------------------------------
+# merge_price_sources
+# ---------------------------------------------------------------------------
+
+class TestMergePriceSources:
+    def test_overlay_wins_where_present(self):
+        idx = pd.date_range("2020-01-01", periods=4, freq="D")
+        base = pd.DataFrame({"AAA": [1.0, 2.0, 3.0, 4.0]}, index=idx)
+        overlay = pd.DataFrame({"AAA": [30.0, 40.0]}, index=idx[2:])
+        out = merge_price_sources(base, overlay)
+        np.testing.assert_allclose(out["AAA"].values, [1.0, 2.0, 30.0, 40.0])
+
+    def test_base_fills_overlay_nan_gaps(self):
+        idx = pd.date_range("2020-01-01", periods=4, freq="D")
+        base = pd.DataFrame({"AAA": [1.0, 2.0, 3.0, 4.0]}, index=idx)
+        overlay = pd.DataFrame({"AAA": [np.nan, 20.0, np.nan, 40.0]}, index=idx)
+        out = merge_price_sources(base, overlay)
+        np.testing.assert_allclose(out["AAA"].values, [1.0, 20.0, 3.0, 40.0])
+
+    def test_column_union(self):
+        idx = pd.date_range("2020-01-01", periods=3, freq="D")
+        base = pd.DataFrame({"AAA": [1.0, 2.0, 3.0]}, index=idx)
+        overlay = pd.DataFrame({"BBB": [10.0, 20.0, 30.0]}, index=idx)
+        out = merge_price_sources(base, overlay)
+        assert list(out.columns) == ["AAA", "BBB"]
+        np.testing.assert_allclose(out["AAA"].values, [1.0, 2.0, 3.0])
+        np.testing.assert_allclose(out["BBB"].values, [10.0, 20.0, 30.0])
+
+    def test_index_comes_from_base(self):
+        base = pd.DataFrame({"AAA": [1.0, 2.0]},
+                            index=pd.date_range("2020-01-01", periods=2, freq="D"))
+        overlay = pd.DataFrame({"AAA": [9.0, 9.0]},
+                               index=pd.date_range("2020-01-02", periods=2, freq="D"))
+        out = merge_price_sources(base, overlay)
+        assert list(out.index) == list(base.index)
+        np.testing.assert_allclose(out["AAA"].values, [1.0, 9.0])
+
+    def test_empty_inputs(self):
+        idx = pd.date_range("2020-01-01", periods=2, freq="D")
+        base = pd.DataFrame({"AAA": [1.0, 2.0]}, index=idx)
+        pd.testing.assert_frame_equal(merge_price_sources(base, pd.DataFrame()), base)
+        pd.testing.assert_frame_equal(merge_price_sources(pd.DataFrame(), base), base)
+
+    def test_base_unmodified(self):
+        idx = pd.date_range("2020-01-01", periods=2, freq="D")
+        base = pd.DataFrame({"AAA": [1.0, 2.0]}, index=idx)
+        before = base.copy()
+        merge_price_sources(base, pd.DataFrame({"AAA": [9.0, 9.0]}, index=idx))
+        pd.testing.assert_frame_equal(base, before)
+
+
+# ---------------------------------------------------------------------------
+# update_data — new-ticker backfill
+# ---------------------------------------------------------------------------
+
+EXISTING = ["OLD1", "OLD2"]
+NEW_TICKER = "NEW1"
+
+
+def _seed_output_dir(tmp_path, last_date):
+    """Write a minimal parquet store and return (output_dir, prices)."""
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True)
+    idx = pd.bdate_range(end=last_date, periods=30)
+    prices = pd.DataFrame(
+        {t: np.linspace(100.0, 130.0, len(idx)) + i for i, t in enumerate(EXISTING)},
+        index=idx)
+    prices.index.name = "Date"
+    prices.to_parquet(data_dir / "prices.parquet")
+    daily, weekly = compute_returns(prices)
+    daily.to_parquet(data_dir / "returns_daily.parquet")
+    weekly.to_parquet(data_dir / "returns_weekly.parquet")
+    pd.DataFrame({"vix": [20.0, 21.0]},
+                 index=pd.date_range("2020-01-01", periods=2)).to_parquet(
+        data_dir / "macro.parquet")
+    pd.DataFrame({"ticker": EXISTING, "name": EXISTING,
+                  "sector": ["S"] * 2, "industry": ["I"] * 2}).to_parquet(
+        data_dir / "constituents.parquet")
+    return tmp_path, prices
+
+
+def _patch_downloads(monkeypatch, tmp_path, new_rows=None, calls=None):
+    """Patch every network call in pipeline.data.store.
+
+    ``new_rows`` is an optional frame of fresh bars for the existing tickers.
+    """
+    calls = calls if calls is not None else {}
+
+    def fake_sp500():
+        calls["sp500"] = calls.get("sp500", 0) + 1
+        tickers = EXISTING + [NEW_TICKER]
+        return pd.DataFrame({"ticker": tickers, "name": tickers,
+                             "sector": ["S"] * 3, "industry": ["I"] * 3})
+
+    def fake_hist(data_dir, verbose=True, max_age_days=30):
+        calls["hist"] = calls.get("hist", 0) + 1
+        calls["hist_max_age"] = max_age_days
+        return None
+
+    def fake_download(cfg, tickers, start, verbose=True):
+        calls.setdefault("downloads", []).append((sorted(tickers), start))
+        if NEW_TICKER in tickers:
+            idx = pd.bdate_range(end=pd.Timestamp.now().normalize(), periods=400)
+            return pd.DataFrame({NEW_TICKER: np.linspace(10.0, 50.0, len(idx))},
+                                index=idx)
+        if new_rows is None:
+            return pd.DataFrame()
+        return new_rows
+
+    def fake_macro(series_dict, start, api_key):
+        calls["macro"] = calls.get("macro", 0) + 1
+        return pd.DataFrame({"vix": [20.0, 21.0]},
+                            index=pd.date_range("2020-01-01", periods=2))
+
+    def fake_etf(tickers, start, verbose=True):
+        calls["etf"] = calls.get("etf", 0) + 1
+        return pd.DataFrame()
+
+    monkeypatch.setattr(store_mod, "get_sp500_tickers", fake_sp500)
+    monkeypatch.setattr(store_mod, "download_historical_constituents", fake_hist)
+    monkeypatch.setattr(store_mod, "download_configured_prices", fake_download)
+    monkeypatch.setattr(store_mod, "download_macro", fake_macro)
+    monkeypatch.setattr(store_mod, "download_etf_prices", fake_etf)
+    return calls
+
+
+class TestUpdateDataNewTickers:
+    def test_adds_new_ticker_when_prices_are_current(self, tmp_path, monkeypatch):
+        """Even with no new bars to fetch, a newly-added constituent backfills."""
+        output_dir, prices0 = _seed_output_dir(tmp_path, pd.Timestamp.now().normalize())
+        calls = _patch_downloads(monkeypatch, tmp_path)
+        cfg = DataConfig(use_historical_constituents=True, min_weeks=1, min_price=0.0)
+
+        out = update_data(cfg, output_dir, verbose=False)
+
+        on_disk = pd.read_parquet(output_dir / "data" / "prices.parquet")
+        assert NEW_TICKER in on_disk.columns
+        assert list(on_disk.columns) == EXISTING + [NEW_TICKER]
+        # existing columns untouched, index unchanged
+        pd.testing.assert_frame_equal(on_disk[EXISTING], prices0[EXISTING],
+                                      check_freq=False)
+        assert list(on_disk.index) == list(prices0.index)
+        assert on_disk[NEW_TICKER].notna().all()
+        # returns parquets were rewritten with the new column
+        daily = pd.read_parquet(output_dir / "data" / "returns_daily.parquet")
+        weekly = pd.read_parquet(output_dir / "data" / "returns_weekly.parquet")
+        assert NEW_TICKER in daily.columns and NEW_TICKER in weekly.columns
+        assert NEW_TICKER in out["prices"].columns
+        assert NEW_TICKER in out["daily_ret"].columns
+
+    def test_refreshes_constituents_parquet(self, tmp_path, monkeypatch):
+        output_dir, _ = _seed_output_dir(tmp_path, pd.Timestamp.now().normalize())
+        calls = _patch_downloads(monkeypatch, tmp_path)
+        cfg = DataConfig(use_historical_constituents=True, min_weeks=1, min_price=0.0)
+
+        out = update_data(cfg, output_dir, verbose=False)
+
+        cons = pd.read_parquet(output_dir / "data" / "constituents.parquet")
+        assert list(cons["ticker"]) == EXISTING + [NEW_TICKER]
+        assert calls["sp500"] == 1
+        # historical constituents refreshed through the 30-day cache gate
+        assert calls["hist"] == 1
+        assert calls["hist_max_age"] == 30
+        assert list(out["constituents"]["ticker"]) == EXISTING + [NEW_TICKER]
+
+    def test_hist_download_skipped_when_flag_off(self, tmp_path, monkeypatch):
+        output_dir, _ = _seed_output_dir(tmp_path, pd.Timestamp.now().normalize())
+        calls = _patch_downloads(monkeypatch, tmp_path)
+        cfg = DataConfig(use_historical_constituents=False, min_weeks=1, min_price=0.0)
+
+        update_data(cfg, output_dir, verbose=False)
+
+        assert "hist" not in calls
+
+    def test_appends_rows_and_new_ticker(self, tmp_path, monkeypatch):
+        last_date = pd.Timestamp.now().normalize() - pd.Timedelta(days=10)
+        output_dir, prices0 = _seed_output_dir(tmp_path, last_date)
+        new_idx = pd.bdate_range(start=last_date + pd.Timedelta(days=1), periods=3)
+        new_rows = pd.DataFrame({t: [200.0, 201.0, 202.0] for t in EXISTING},
+                                index=new_idx)
+        calls = _patch_downloads(monkeypatch, tmp_path, new_rows=new_rows)
+        cfg = DataConfig(use_historical_constituents=True, min_weeks=1, min_price=0.0)
+
+        out = update_data(cfg, output_dir, verbose=False)
+
+        on_disk = pd.read_parquet(output_dir / "data" / "prices.parquet")
+        assert len(on_disk) == len(prices0) + 3
+        assert NEW_TICKER in on_disk.columns
+        # old rows for old tickers unchanged
+        pd.testing.assert_frame_equal(on_disk.loc[prices0.index, EXISTING],
+                                      prices0[EXISTING], check_freq=False)
+        np.testing.assert_allclose(on_disk.loc[new_idx, "OLD1"].values,
+                                   [200.0, 201.0, 202.0])
+        # the new ticker is populated on the appended rows too, because the
+        # backfill happens after the append
+        assert on_disk.loc[new_idx, NEW_TICKER].notna().all()
+        # incremental fetch first, then the new-ticker backfill from start_date
+        assert len(calls["downloads"]) == 2
+        assert calls["downloads"][0][0] == sorted(EXISTING)
+        assert calls["downloads"][1][0] == [NEW_TICKER]
+        assert calls["downloads"][1][1] == cfg.start_date
+        assert calls["macro"] == 1
+        daily = pd.read_parquet(output_dir / "data" / "returns_daily.parquet")
+        assert NEW_TICKER in daily.columns
+        assert daily.index[-1] == new_idx[-1]
+        assert NEW_TICKER in out["universe"]
+
+    def test_no_new_tickers_leaves_prices_alone(self, tmp_path, monkeypatch):
+        output_dir, prices0 = _seed_output_dir(tmp_path, pd.Timestamp.now().normalize())
+        calls = _patch_downloads(monkeypatch, tmp_path)
+        monkeypatch.setattr(
+            store_mod, "get_sp500_tickers",
+            lambda: pd.DataFrame({"ticker": EXISTING, "name": EXISTING,
+                                  "sector": ["S"] * 2, "industry": ["I"] * 2}))
+        cfg = DataConfig(use_historical_constituents=True, min_weeks=1, min_price=0.0)
+
+        update_data(cfg, output_dir, verbose=False)
+
+        on_disk = pd.read_parquet(output_dir / "data" / "prices.parquet")
+        pd.testing.assert_frame_equal(on_disk, prices0, check_freq=False)
+        assert "downloads" not in calls
+
+    def test_missing_prices_falls_back_to_collect(self, tmp_path, monkeypatch):
+        sentinel = {"called": False}
+
+        def fake_collect(cfg, output_dir, verbose=True):
+            sentinel["called"] = True
+            return {}
+
+        monkeypatch.setattr(store_mod, "collect_data", fake_collect)
+        (tmp_path / "data").mkdir()
+        assert update_data(DataConfig(), tmp_path, verbose=False) == {}
+        assert sentinel["called"]

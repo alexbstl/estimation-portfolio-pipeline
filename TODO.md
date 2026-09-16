@@ -136,6 +136,25 @@ Currently the adaptive filter passes covariance corrections via `ReturnEstimate.
 
 ---
 
+## Live Trading Ops (deploys to external trading node, not dev machine)
+
+- [ ] **NEXT — Friday pre-trade weight recompute**: add a Friday 11:30am PT cron job that re-runs the backtest immediately before the 12:30pm PT biweekly trade. Currently the trade uses weights from Thursday 1:30pm PT's daily_update (data through Wednesday close ≈ 2 days stale); the new job uses data through Thursday close (1 day stale) and picks up one extra daily macro bar — meaningful since `macro_kalman` runs at `frequency: daily`. Does *not* fix the fundamental W-FRI incompleteness (any pre-close trade has an unfinished weekly bar); accepted to keep the late-Friday execution slot.
+  - Add separate cron entry rather than moving the 1:30pm PT Friday job — keeps the EOD-weights series continuous for monitoring/attribution, isolates failures.
+  - Consider a `--skip-data-redownload` style flag so the pre-trade run reuses cached data and isn't blocked on FRED/Alpaca/yfinance fetch retries inside the 60-min window before the trade.
+  - Crontab lives on the trading node (not in repo) — must `crontab -e` on the node after pulling code.
+
+---
+
+## Data Layer — known issues found during the 2026-09 rework (behaviour preserved, not yet fixed)
+
+- [ ] `get_clean_universe(max_missing=...)` is accepted but never used — every caller passes 0.20 believing it filters. Pinned by `tests/test_data.py::test_max_missing_is_currently_inert`. Fixing it moves the universe, so do it deliberately and re-baseline `specs/regression_small.yaml`.
+- [ ] `merge_price_sources` takes the date index from the yfinance frame, so Alpaca rows on dates yfinance lacks are dropped.
+- [ ] Alpaca bar dates are derived from the UTC timestamp, not exchange-local; works for 05:00Z daily bars but fragile.
+- [ ] yfinance batch download concatenates batches without sorting/deduping index or columns.
+- [ ] Silent failures: riazarbi snapshot parsing skips bad files; a failed historical-constituent download shrinks the universe to current members with only a warning; FRED download does no HTTP status check (a 401/429 yields an all-NaN column).
+
+---
+
 ## Infrastructure & Data
 
 - [ ] **Suppress DPP warnings**: restructure cvxpy problem to be DPP-compliant or suppress cleanly
