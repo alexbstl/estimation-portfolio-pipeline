@@ -1,0 +1,82 @@
+"""
+Composable factor-model covariance estimator.
+
+    factor model  ->  f_t, loadings, residuals
+    idiosyncratic ->  D_diag (+ weekly variance panel)      [sector stress rescales]
+    exposures     ->  B_t                                    (uses the panel as obs noise)
+    factor cov    ->  F_t
+    residual      ->  optional stacking of extra factors (POET)
+
+Any component can be swapped by name in the spec.
+"""
+from __future__ import annotations
+
+from typing import Optional
+
+import numpy as np
+import pandas as pd
+
+from .base import CovarianceEstimator, CovEstimate
+from .exposures import ExposureEstimator
+from .factor_cov import FactorCovEstimator
+from .factor_models import FactorModel
+from .idio import IdioVarEstimator, SectorStress
+from .residual import ResidualStructure
+
+
+class FactorCovarianceEstimator(CovarianceEstimator):
+    def __init__(self, factor_model: FactorModel, exposures: ExposureEstimator,
+                 factor_cov: FactorCovEstimator, idio: IdioVarEstimator,
+                 residual: Optional[ResidualStructure] = None,
+                 sector_stress: Optional[SectorStress] = None):
+        self.factor_model = factor_model
+        self.exposures = exposures
+        self.factor_cov = factor_cov
+        self.idio = idio
+        self.residual = residual
+        self.sector_stress = sector_stress
+
+    @property
+    def n_factors(self) -> int:
+        return self.factor_model.n_factors
+
+    def prepare_walk_forward(self, data: dict, garch_cache: dict = None) -> None:
+        self.factor_model.prepare(data)
+        self.factor_cov.prepare(data)
+        self.idio.prepare(data, garch_cache)
+        if self.sector_stress is not None:
+            self.sector_stress.prepare(data)
+
+    def fit_window(self, train_weekly: pd.DataFrame, train_daily: pd.DataFrame,
+                   date, step: int) -> CovEstimate:
+        universe = list(train_weekly.columns)
+
+        fit = self.factor_model.fit(train_weekly)
+        D_diag, idio_panel = self.idio.estimate(train_weekly, train_daily, fit, date, step)
+        if self.sector_stress is not None:
+            D_diag = self.sector_stress.apply(D_diag, universe, date)
+        B_t, exposures = self.exposures.estimate(train_weekly, fit, idio_panel)
+        F = self.factor_cov.estimate(fit, date)
+
+        factor_returns = fit.factor_returns.values
+        loadings = np.asarray(fit.loadings)
+        if self.residual is not None:
+            B_t, F, factor_returns, loadings = self.residual.absorb(fit, B_t, F)
+
+        return CovEstimate(
+            B=B_t, F=F, D_diag=D_diag,
+            factor_returns=factor_returns, loadings=loadings, exposures=exposures,
+            universe=universe, K_primary=fit.K_primary,
+            _daily_factor_fn=fit.daily_factor_fn,
+        )
+
+    def describe(self) -> str:
+        parts = [f"factor_model={type(self.factor_model).__name__}",
+                 f"exposures={type(self.exposures).__name__}",
+                 f"factor_cov={type(self.factor_cov).__name__}",
+                 f"idio={type(self.idio).__name__}"]
+        if self.residual is not None:
+            parts.append(f"residual={type(self.residual).__name__}")
+        if self.sector_stress is not None:
+            parts.append("sector_stress=on")
+        return ", ".join(parts)

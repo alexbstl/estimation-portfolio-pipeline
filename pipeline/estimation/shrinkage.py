@@ -1,26 +1,26 @@
-# %% [markdown]
-# # Shrinkage Estimators for Factor Model Covariance
-#
-# Three levels of shrinkage, independently configurable:
-#
-# 1. **JSE eigenvector shrinkage** (Goldberg-Kercheval 2023)
-#    Shrinks PC1 loading vector toward uniform (grand mean) direction.
-#    Only valid for the leading eigenvector; disabled for higher PCs by default.
-#
-# 2. **General eigenvector shrinkage**
-#    Shrinks all PC loading vectors toward a target (uniform by default).
-#    Uses the same JSE noise formula but applied to all PCs. Optional.
-#
-# 3. **Ledoit-Wolf covariance shrinkage**
-#    Shrinks the full covariance matrix Σ toward a structured target
-#    (scaled identity by default): Σ_shrunk = (1-α)Σ + α·μ·I
-#    α estimated analytically (Ledoit-Wolf 2004) or set manually.
+"""
+Shrinkage estimators for the factor model covariance.
 
-# %% Imports
+Three levels of shrinkage, independently configurable:
+
+1. **JSE eigenvector shrinkage** (Goldberg-Kercheval 2023)
+   Shrinks PC1 loading vector toward uniform (grand mean) direction.
+   Only valid for the leading eigenvector; disabled for higher PCs by default.
+
+2. **General eigenvector shrinkage**
+   Shrinks all PC loading vectors toward a target (uniform by default).
+   Uses the same JSE noise formula but applied to all PCs. Optional.
+
+3. **Ledoit-Wolf covariance shrinkage**
+   Shrinks the full covariance matrix Σ toward a structured target
+   (scaled identity by default): Σ_shrunk = (1-α)Σ + α·μ·I
+   α estimated analytically (Ledoit-Wolf 2004) or set manually.
+"""
+
 import numpy as np
 
 
-# %% --- Shrinkage Config ---
+# --- Shrinkage Config ---
 
 SHRINKAGE_CONFIG = {
     # JSE: PC1 only (Goldberg-Kercheval)
@@ -35,7 +35,7 @@ SHRINKAGE_CONFIG = {
 }
 
 
-# %% --- JSE Eigenvector Shrinkage ---
+# --- JSE Eigenvector Shrinkage ---
 
 def eigenvector_noise_variance(eigenvalues, k, T):
     """
@@ -154,7 +154,7 @@ def shrink_eigenvectors(components, eigenvalues, T, cfg=None, verbose=True):
     return shrunk, coeffs
 
 
-# %% --- Ledoit-Wolf Covariance Shrinkage ---
+# --- Ledoit-Wolf Covariance Shrinkage ---
 
 def ledoit_wolf_shrinkage(Sigma, T, alpha=None):
     """
@@ -246,7 +246,7 @@ def ledoit_wolf_from_returns(returns, alpha=None):
     return Sigma_shrunk, alpha_lw
 
 
-# %% --- Convenience: full shrinkage pipeline ---
+# --- Convenience: full shrinkage pipeline ---
 
 def shrink_and_project(ret_demeaned, pca, n_factors, cfg=None, verbose=True):
     """
@@ -315,82 +315,3 @@ def shrink_factor_covariance(F, factor_returns, cfg=None, verbose=True):
         print(f"  Ledoit-Wolf on factor covariance: α={alpha:.4f}")
 
     return F_shrunk, alpha
-
-
-# %% --- Standalone test ---
-if __name__ == "__main__":
-    from pathlib import Path
-    import pandas as pd
-    from sklearn.decomposition import PCA
-
-    DATA_DIR = Path("data")
-
-    weekly_ret = pd.read_parquet(DATA_DIR / "returns_weekly.parquet")
-    prices = pd.read_parquet(DATA_DIR / "prices.parquet")
-
-    # Clean universe
-    MIN_WEEKS = 3 * 52
-    MAX_MISSING = 0.20
-    missing = prices.isna().mean()
-    valid_history = weekly_ret.count()[weekly_ret.count() >= MIN_WEEKS].index
-    clean_missing = missing[missing <= MAX_MISSING].index
-    universe = valid_history.intersection(clean_missing)
-
-    ret = weekly_ret[universe].fillna(0)
-    ret = ret.dropna(thresh=int(0.95 * len(universe)))
-    ret_demeaned = ret - ret.mean(axis=0)
-
-    print(f"Returns: {ret_demeaned.shape}")
-
-    pca = PCA()
-    pca.fit(ret_demeaned)
-    K = 10
-
-    # --- Test 1: JSE PC1 only (default) ---
-    print(f"\n{'='*50}")
-    print("Test 1: JSE on PC1 only (default)")
-    print('='*50)
-    cfg1 = {"jse_pc1": True, "shrink_all_pcs": False, "ledoit_wolf": False}
-    scores1, shrunk1, coeffs1 = shrink_and_project(ret_demeaned, pca, K, cfg=cfg1)
-
-    raw_scores = pca.transform(ret_demeaned)[:, :K]
-    for k in range(K):
-        corr = np.corrcoef(raw_scores[:, k], scores1[:, k])[0, 1]
-        tag = " ← shrunk" if coeffs1[k] < 1.0 else ""
-        print(f"  PC{k+1}: corr={corr:.6f}  c={coeffs1[k]:.4f}{tag}")
-
-    # --- Test 2: JSE on all PCs ---
-    print(f"\n{'='*50}")
-    print("Test 2: JSE on all PCs")
-    print('='*50)
-    cfg2 = {"jse_pc1": True, "shrink_all_pcs": True, "ledoit_wolf": False}
-    scores2, shrunk2, coeffs2 = shrink_and_project(ret_demeaned, pca, K, cfg=cfg2)
-
-    # --- Test 3: No eigenvector shrinkage ---
-    print(f"\n{'='*50}")
-    print("Test 3: No eigenvector shrinkage")
-    print('='*50)
-    cfg3 = {"jse_pc1": False, "shrink_all_pcs": False, "ledoit_wolf": False}
-    scores3, shrunk3, coeffs3 = shrink_and_project(ret_demeaned, pca, K, cfg=cfg3)
-    print(f"  All coefficients = 1.0: {all(c == 1.0 for c in coeffs3)}")
-
-    # --- Test 4: Ledoit-Wolf on factor covariance ---
-    print(f"\n{'='*50}")
-    print("Test 4: Ledoit-Wolf on factor covariance")
-    print('='*50)
-    F_raw = np.cov(raw_scores.T)
-    cfg4 = {"jse_pc1": True, "shrink_all_pcs": False, "ledoit_wolf": True, "lw_alpha": None}
-    F_shrunk, alpha = shrink_factor_covariance(F_raw, raw_scores, cfg=cfg4)
-    print(f"  F_raw condition number:    {np.linalg.cond(F_raw):.2e}")
-    print(f"  F_shrunk condition number: {np.linalg.cond(F_shrunk):.2e}")
-    print(f"  F_raw diagonal:    {np.diag(F_raw)[:5].round(6)}")
-    print(f"  F_shrunk diagonal: {np.diag(F_shrunk)[:5].round(6)}")
-
-    # --- Test 5: Ledoit-Wolf with manual alpha ---
-    print(f"\n{'='*50}")
-    print("Test 5: Ledoit-Wolf with manual α=0.5")
-    print('='*50)
-    cfg5 = {"ledoit_wolf": True, "lw_alpha": 0.5}
-    F_manual, alpha_m = shrink_factor_covariance(F_raw, raw_scores, cfg=cfg5)
-    print(f"  α used: {alpha_m}")
-    print(f"  Condition number: {np.linalg.cond(F_manual):.2e}")

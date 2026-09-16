@@ -11,7 +11,9 @@ import os
 import re
 import time
 import warnings
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Literal
 
 import numpy as np
 import pandas as pd
@@ -20,7 +22,84 @@ import urllib3
 import yfinance as yf
 from tqdm import tqdm
 
-from .config import DataConfig
+
+@dataclass
+class DataConfig:
+    # The fallback is the legacy key that used to be committed in the old config module.
+    # It should be rotated; set FRED_API_KEY in the environment to override it.
+    fred_api_key: str = field(
+        default_factory=lambda: os.environ.get("FRED_API_KEY", "REDACTED")
+    )
+    fred_series: dict = field(default_factory=lambda: {
+        # Rates (daily)
+        "DGS10":      "treasury_10y",
+        "DGS2":       "treasury_2y",
+        "DGS30":      "treasury_30y",
+        "DGS3MO":     "treasury_3m",
+        "DGS5":       "treasury_5y",
+        "DGS1":       "treasury_1y",
+        "DFII10":     "tips_10y",
+        "DFII5":      "tips_5y",
+        "DFF":        "fed_funds",
+        "T10YIE":     "inflation_breakeven",
+        "T5YIFR":     "fwd_inflation_5y5y",
+        # Curve shape (daily)
+        "T10Y2Y":     "term_spread_10y2y",
+        "T10Y3M":     "term_spread_10y3m",
+        # Credit (daily)
+        "BAMLH0A0HYM2": "hy_oas",
+        "BAMLC0A4CBBB":  "bbb_spread",
+        "BAMLC0A0CM":    "ig_oas",
+        "BAMLH0A1HYBB":  "bb_oas",
+        "BAMLH0A3HYC":   "ccc_oas",
+        "TEDRATE":    "ted_spread",
+        # DSWP10 (10Y Swap Rate) discontinued 2016 — omitted
+        # Equity vol (daily)
+        "VIXCLS":     "vix",
+        # Commodities (daily)
+        "DCOILWTICO": "wti_oil",
+        "OVXCLS":     "ovx",
+        "DHHNGSP":    "natgas",
+        # Gold: London fix (GOLDAMGBD228NLBM) removed from FRED; use GLD ETF instead via etf_tickers
+        # FX (daily)
+        "DTWEXBGS":   "usd_index",
+        "DEXJPUS":    "jpyusd",
+        "DEXUSEU":    "usdeur",
+        # Funding / Liquidity (daily or weekly)
+        "SOFR":       "sofr",
+        "RRPONTSYD":  "reverse_repo",
+        "WALCL":      "fed_balance_sheet",
+        # Activity (weekly)
+        "ICSA":       "jobless_claims",
+        "CCSA":       "continued_claims",
+        # Monthly (kept for reference, excluded from high-freq models by default)
+        "CPIAUCSL":   "cpi",
+    })
+    etf_tickers: list = field(default_factory=lambda: [
+        "SPY",   # S&P 500 (market)
+        "XLE",   # Energy
+        "XLF",   # Financials
+        "XLK",   # Technology
+        "XLV",   # Health Care
+        "XLI",   # Industrials
+        "XLC",   # Communication Services (launched 2018-06)
+        "XLY",   # Consumer Discretionary
+        "XLP",   # Consumer Staples
+        "XLU",   # Utilities
+        "XLRE",  # Real Estate (launched 2015-10)
+        "XLB",   # Materials
+        "GLD",   # Gold (proxy — FRED series removed)
+    ])
+    start_date: str = "2010-01-01"
+    min_weeks: int = 156          # 3 * 52
+    max_missing: float = 0.20
+    min_price: float = 1.0        # exclude tickers with median price below this (penny stock filter)
+    max_weekly_return: float = 1.0  # clip weekly returns to [-x, +x] (1.0 = ±100%)
+    use_historical_constituents: bool = False  # point-in-time S&P 500 membership
+    price_source: Literal["yfinance", "ibkr", "alpaca"] = "ibkr"  # ibkr requires Gateway; alpaca needs API keys
+    ibkr_base_url: str = "https://localhost:5001/v1/api"
+    alpaca_paper: bool = True  # use paper API keys by default
+
 
 
 def get_sp500_tickers():

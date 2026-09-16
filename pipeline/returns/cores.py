@@ -1,7 +1,7 @@
 """
 Numba JIT cores and runner functions for return estimation.
 
-These are preserved exactly from covariance_estimation_methods.py.
+These are preserved exactly from the legacy covariance estimation module.
 Each core is a pure Numba function; each runner prepares arrays and calls the core.
 """
 import numpy as np

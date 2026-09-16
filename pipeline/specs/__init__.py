@@ -1,7 +1,7 @@
 """
 Experiment specification module.
 
-Provides dataclasses and loaders for spec-driven pipeline configuration.
+Provides dataclasses and loaders for spec-driven experiment configuration.
 """
 from .schema import (
     BacktestSpec,
@@ -11,11 +11,12 @@ from .schema import (
     DynamicRASpec,
     ExperimentSpec,
     ExposureSpec,
-    FactorSpec,
+    FactorCovSpec,
+    FactorModelSpec,
     IdiosyncraticSpec,
+    ResidualSpec,
     ReturnSpec,
-    ShrinkageSpec,
-    StrategyOverride,
+    SectorStressSpec,
 )
 from .loader import (
     deep_merge,
@@ -33,11 +34,12 @@ __all__ = [
     "DynamicRASpec",
     "ExperimentSpec",
     "ExposureSpec",
-    "FactorSpec",
+    "FactorCovSpec",
+    "FactorModelSpec",
     "IdiosyncraticSpec",
+    "ResidualSpec",
     "ReturnSpec",
-    "ShrinkageSpec",
-    "StrategyOverride",
+    "SectorStressSpec",
     # Loader
     "deep_merge",
     "load_spec",

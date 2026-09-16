@@ -26,6 +26,8 @@ class MockCovEstimate:
         self.loadings = rng.randn(N, K) * 0.1
         self.universe = [f"TICK{i}" for i in range(N)]
         self.exposures = rng.randn(T_w, N, K) * 0.1
+        # Covariance estimators that stack extra factors set this; None == K_total.
+        self.K_primary = None
 
     def get_daily_factor_returns(self, train_daily):
         daily_vals = train_daily[self.universe].fillna(0).values
@@ -50,9 +52,9 @@ def _make_train_data(N=50, T_w=100, T_d=500):
 class TestRegistry:
     def test_all_registered(self):
         names = list_return_estimators()
-        assert len(names) == 9
+        assert len(names) == 10
         expected = {"adaptive_filter", "bl", "dual_kalman", "factor_kalman",
-                    "l1_adaptive", "luenberger", "risk_only",
+                    "l1_adaptive", "luenberger", "macro_kalman", "risk_only",
                     "robust_dual_kalman", "robust_kalman"}
         assert set(names) == expected
 

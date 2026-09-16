@@ -1,10 +1,7 @@
-"""Tests for the specs module: schema + loader."""
+"""Tests for the specs module: schema + loader (including legacy key mapping)."""
 import json
-import tempfile
-from pathlib import Path
 
 import pytest
-import yaml
 
 from pipeline.specs import (
     BacktestSpec,
@@ -56,11 +53,23 @@ class TestSchemaDefaults:
 
     def test_covariance_spec_defaults(self):
         c = CovarianceSpec()
-        assert c.method == "data_factor_model"
-        assert c.factors.n_factors == 10
+        assert c.method == "pca_kalman"
+        assert c.factor_model.method == "pca"
+        assert c.factor_model.n_factors == 10
+        assert c.factor_model.jse_pc1 is False
         assert c.exposure.method == "kalman"
+        assert c.exposure.burn_in == 104
+        assert c.factor_cov.method == "sample"
+        assert c.factor_cov.ledoit_wolf is False
         assert c.idiosyncratic.method == "garch"
-        assert c.shrinkage.jse_pc1 is False
+        assert c.idiosyncratic.refit_freq == 13
+        assert c.residual.method == "none"
+        assert c.sector_stress.enabled is False
+
+    def test_covariance_sub_specs_are_independent(self):
+        a, b = CovarianceSpec(), CovarianceSpec()
+        a.factor_model.n_factors = 3
+        assert b.factor_model.n_factors == 10
 
     def test_return_spec_defaults(self):
         r = ReturnSpec()
@@ -92,13 +101,14 @@ experiment:
 
   defaults:
     covariance:
-      method: data_factor_model
-      factors:
+      method: pca_kalman
+      factor_model:
         n_factors: 10
-        var_threshold: 0.80
       exposure:
         method: kalman
         burn_in: 104
+      factor_cov:
+        method: sample
       idiosyncratic:
         method: garch
         p: 1
@@ -164,9 +174,10 @@ class TestLoadYAML:
 
     def test_covariance_defaults(self, spec_path):
         spec = load_spec(spec_path)
-        assert spec.covariance.method == "data_factor_model"
-        assert spec.covariance.factors.n_factors == 10
+        assert spec.covariance.method == "pca_kalman"
+        assert spec.covariance.factor_model.n_factors == 10
         assert spec.covariance.exposure.burn_in == 104
+        assert spec.covariance.factor_cov.method == "sample"
 
     def test_return_defaults(self, spec_path):
         spec = load_spec(spec_path)
@@ -219,8 +230,84 @@ class TestResolveStrategy:
         assert bt.window_weeks == 156
         # Defaults preserved
         assert cov.exposure.method == "kalman"
+        assert cov.factor_model.n_factors == 10
         assert ret.params["df"] == 3
         assert bt.risk_aversion == 15.0
+
+
+# ---------------------------------------------------------------------------
+# Legacy key mapping (old experiment YAMLs must keep working)
+# ---------------------------------------------------------------------------
+
+def _cov_from(d: dict) -> CovarianceSpec:
+    spec = load_spec_from_dict({"name": "t", "defaults": {"covariance": d},
+                                "strategies": {"A": {}}})
+    return spec.covariance
+
+
+class TestLegacyCovarianceKeys:
+    def test_factors_n_factors(self):
+        cov = _cov_from({"factors": {"n_factors": 5}})
+        assert cov.factor_model.n_factors == 5
+        assert cov.factor_model.method == "pca"
+
+    def test_shrinkage_split_across_sub_specs(self):
+        cov = _cov_from({"shrinkage": {"jse_pc1": True, "ledoit_wolf": True,
+                                       "shrink_all_pcs": True, "lw_alpha": 0.3}})
+        assert cov.factor_model.jse_pc1 is True
+        assert cov.factor_model.shrink_all_pcs is True
+        assert cov.factor_cov.ledoit_wolf is True
+        assert cov.factor_cov.lw_alpha == 0.3
+
+    def test_data_factor_model_alias(self):
+        assert _cov_from({"method": "data_factor_model"}).method == "pca_kalman"
+
+    def test_poet_flat_keys(self):
+        cov = _cov_from({"method": "poet", "poet_C": 0.25, "poet_n_resid_factors": 10})
+        assert cov.method == "poet"
+        assert cov.residual.C == 0.25
+        assert cov.residual.n_factors == 10
+
+    def test_exposure_pca_raw_alias(self):
+        assert _cov_from({"exposure": {"method": "pca_raw"}}).exposure.method == "raw"
+
+    def test_unknown_keys_go_to_params(self):
+        cov = _cov_from({"method": "my_custom", "widget_size": 7})
+        assert cov.method == "my_custom"
+        assert cov.params["widget_size"] == 7
+
+    def test_sector_stress_bare_true(self):
+        assert _cov_from({"sector_stress": True}).sector_stress.enabled is True
+
+    def test_legacy_override_deep_merged_over_new_defaults(self):
+        """A strategy override written with legacy keys must still resolve when the
+        defaults are written in the new sub-spec style."""
+        spec = load_spec_from_dict({
+            "name": "t",
+            "defaults": {
+                "covariance": {
+                    "method": "pca_kalman",
+                    "factor_model": {"n_factors": 10},
+                    "exposure": {"method": "kalman", "burn_in": 104},
+                },
+            },
+            "strategies": {
+                "legacy": {"covariance": {
+                    "method": "poet",
+                    "factors": {"n_factors": 4},
+                    "poet_C": 0.25,
+                    "exposure": {"method": "pca_raw"},
+                    "shrinkage": {"ledoit_wolf": True},
+                }},
+            },
+        })
+        cov, _, _ = resolve_strategy(spec, "legacy")
+        assert cov.method == "poet"
+        assert cov.factor_model.n_factors == 4     # legacy key wins over the default
+        assert cov.exposure.method == "raw"
+        assert cov.exposure.burn_in == 104         # default preserved
+        assert cov.residual.C == 0.25
+        assert cov.factor_cov.ledoit_wolf is True
 
 
 # ---------------------------------------------------------------------------

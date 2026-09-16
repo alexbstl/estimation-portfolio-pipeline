@@ -3,32 +3,28 @@ Walk-forward backtest: proper OOS evaluation with re-estimation at each rebalanc
 """
 from pathlib import Path
 
-import matplotlib
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from tqdm import tqdm
 
-from .config import PipelineConfig
-from .covariance import build_estimator
 from .data import get_constituent_mask
-from .portfolio import (factor_model_cov, get_equilibrium_weights, get_benchmark_weights,
-                        black_litterman_prior, make_parametric_problem,
-                        solve_optimization, run_lqr, performance_metrics)
+from .metrics import performance_metrics
+from .portfolio import factor_model_cov, make_parametric_problem, solve_optimization
+from .specs import BacktestSpec
 
 
-def _update_holding_stats(w_prev_series, w_opt_full, universe,
-                          holding_age, bc, pc, st_turnover_frac, st_weight_frac):
+def _update_holding_stats(w_prev_series, w_opt_full, universe, holding_age,
+                          rebalance_freq, holding_threshold_weeks,
+                          st_turnover_frac, st_weight_frac):
     """Update holding ages and short-term turnover/weight stats."""
     w_prev_arr = w_prev_series.values
     still_held = (np.abs(w_prev_arr) > 1e-10) & (np.abs(w_opt_full) > 1e-10)
     exited = np.abs(w_opt_full) <= 1e-10
-    holding_age[still_held] += bc.rebalance_freq
+    holding_age[still_held] += rebalance_freq
     holding_age[exited] = 0
     holding_age[~still_held & ~exited] = 0  # newly entered
 
-    threshold = pc.holding_threshold_weeks
+    threshold = holding_threshold_weeks
     dw = np.abs(w_opt_full - w_prev_arr)
     total_turnover = dw.sum()
     is_young = holding_age.values < threshold
@@ -43,21 +39,35 @@ def _update_holding_stats(w_prev_series, w_opt_full, universe,
         st_weight_frac.append(0.0)
 
 
-def run_walk_forward(cfg: PipelineConfig, data: dict, output_dir: Path,
-                     suppress_dpp_warning: bool = False, garch_cache: dict = None,
-                     ret_estimator=None, label: str = None):
+def run_walk_forward(bt: BacktestSpec, data: dict, output_dir: Path,
+                     cov_estimator, ret_estimator, *,
+                     warmup_weeks: int = 0, max_weekly_return: float = 1.0,
+                     garch_cache: dict = None, suppress_dpp_warning: bool = False,
+                     label: str = None, verbose: bool = True):
     """
     Run walk-forward OOS backtest.
 
-    Returns dict with keys: oos_weights, oos_weights_smoothed, oos_returns, metrics
+    Parameters
+    ----------
+    bt : BacktestSpec — portfolio construction / rebalance parameters
+    data : dict — output of ``pipeline.data.load_data``
+    output_dir : Path — results are written to ``output_dir/backtest/``
+    cov_estimator : CovarianceEstimator — produces (B, F, D_diag) per window
+    ret_estimator : ReturnEstimator — produces mu per window (required)
+    warmup_weeks : int — weeks skipped before the first rebalance (filter burn-in)
+    max_weekly_return : float — clip weekly/daily returns to +/- this (0 = off)
+    garch_cache : dict or None — shared across strategies for GARCH fit reuse
+    label : str or None — name used for the strategy return column
+
+    Returns dict with keys: oos_weights, oos_weights_smoothed, oos_returns,
+    metrics, holding_stats.
     """
+    if ret_estimator is None:
+        raise ValueError("run_walk_forward requires a return estimator (ret_estimator=None)")
+
     bt_dir = output_dir / "backtest"
     bt_dir.mkdir(parents=True, exist_ok=True)
-    verbose = cfg.verbose
-    bc = cfg.backtest
-    pc = cfg.portfolio
-    kc = cfg.filtering.exposure
-    constraints_dict = pc.constraints.to_dict()
+    constraints_dict = bt.constraints.to_dict()
 
     # Load and prepare data — keep full universe as superset for storage
     universe = data["universe"]
@@ -67,60 +77,54 @@ def run_walk_forward(cfg: PipelineConfig, data: dict, output_dir: Path,
     weekly_ret_full = weekly_ret_raw.fillna(0)
 
     # Clip extreme returns (penny stock artifacts, data errors)
-    max_ret = cfg.data.max_weekly_return
-    if max_ret > 0:
-        weekly_ret_full = weekly_ret_full.clip(-max_ret, max_ret)
-        daily_ret_full = daily_ret_full.clip(-max_ret, max_ret)
-    prices = data["prices"]
+    if max_weekly_return > 0:
+        weekly_ret_full = weekly_ret_full.clip(-max_weekly_return, max_weekly_return)
+        daily_ret_full = daily_ret_full.clip(-max_weekly_return, max_weekly_return)
     hist_constituents = data.get("hist_constituents")
 
     N_full = len(universe)
-    K = cfg.factors.n_factors
+    K = cov_estimator.n_factors
     # Minimum data coverage in a training window for a ticker to be active
     min_data_coverage = 0.5
 
     # Determine rebalance dates
-    min_start_idx = bc.window_weeks + kc.burn_in
+    min_start_idx = bt.window_weeks + warmup_weeks
     all_dates = weekly_ret_full.index
-    rebalance_dates = all_dates[min_start_idx::bc.rebalance_freq]
+    rebalance_dates = all_dates[min_start_idx::bt.rebalance_freq]
 
     if verbose:
         print(f"Walk-forward backtest:")
-        print(f"  Strategy:       {bc.strategy}  (mu_source={pc.mu_source})")
-        print(f"  Window:         {bc.window_type}, {bc.window_weeks}w")
-        print(f"  Rebalance freq: every {bc.rebalance_freq} week(s)")
+        print(f"  Strategy:       {bt.strategy}")
+        print(f"  Window:         {bt.window_type}, {bt.window_weeks}w")
+        print(f"  Rebalance freq: every {bt.rebalance_freq} week(s)")
         print(f"  Universe:        {N_full} tickers (superset, dynamic per step)")
         print(f"  Rebalance dates: {len(rebalance_dates)} "
               f"({rebalance_dates[0].date()} -> {rebalance_dates[-1].date()})")
-        mfv = cfg.filtering.macro_factor_var
-        if mfv.enabled:
-            print(f"  Macro factor variance F_t: {mfv.n_factors or K}/{K} PCs"
-                  + (f", ridge={mfv.ridge_alpha}" if mfv.ridge_alpha > 0 else ""))
 
     # CVXPY problem cache — rebuilt when (N_active, K_actual) changes
-    # K_actual may differ from cfg.factors.n_factors when the covariance estimator
-    # adds extra factors (e.g., POET absorbs residual structure into K+M factors).
-    opt_ra = pc.risk_aversion if pc.risk_aversion is not None else pc.lambda_ra
-    tax_aware = pc.tax_multiplier > 1.0 and pc.tc_penalty > 0
+    # K_actual may differ from cov_estimator.n_factors when the covariance
+    # estimator adds extra factors (e.g. POET absorbs residual structure).
+    opt_ra = bt.risk_aversion
+    tax_aware = bt.tax_multiplier > 1.0 and bt.tc_penalty > 0
     _problem_cache = {}  # keyed by (N_active, K_actual)
 
     def _get_problem(n_active, k_actual):
         key = (n_active, k_actual)
         if key not in _problem_cache:
             _problem_cache[key] = make_parametric_problem(
-                n_active, k_actual, constraints_dict, opt_ra, pc.tc_penalty,
-                tax_aware=tax_aware, l2_reg=pc.l2_reg)
+                n_active, k_actual, constraints_dict, opt_ra, bt.tc_penalty,
+                tax_aware=tax_aware, l2_reg=bt.l2_reg)
         return _problem_cache[key]
 
     if tax_aware and verbose:
-        print(f"  Tax-aware sell penalty: multiplier={pc.tax_multiplier}, "
-              f"threshold={pc.holding_threshold_weeks}w")
+        print(f"  Tax-aware sell penalty: multiplier={bt.tax_multiplier}, "
+              f"threshold={bt.holding_threshold_weeks}w")
 
     # Macro data (passed to return estimators that need it)
     macro = data.get("macro")
 
     # Dynamic risk aversion from VIX
-    dra = pc.dynamic_ra
+    dra = bt.dynamic_ra
     vix_weekly = None
     if dra.enabled:
         if macro is not None and "vix" in macro.columns:
@@ -129,16 +133,14 @@ def run_walk_forward(cfg: PipelineConfig, data: dict, output_dir: Path,
                 print(f"  Dynamic RA: gamma={dra.gamma}, floor={dra.floor}, "
                       f"cap={dra.cap}, base_ra={opt_ra}")
 
-    # Build covariance estimator
-    estimator = build_estimator(cfg)
-    estimator.prepare_walk_forward(data, cfg, garch_cache=garch_cache)
+    # Prepare the covariance estimator
+    cov_estimator.prepare_walk_forward(data, garch_cache=garch_cache)
 
     # Storage — w_prev and holding_age indexed by ticker for dynamic universe
     oos_weights = pd.DataFrame(index=rebalance_dates, columns=universe, dtype=float)
     rp_weights = pd.DataFrame(index=rebalance_dates, columns=universe, dtype=float)  # risk parity benchmark
     mu_diagnostics = []  # per-step mu summary for debugging
     w_prev_series = None  # pd.Series indexed by ticker, or None
-    sigma_accum = []
     holding_age = pd.Series(0, index=universe, dtype=int)
     # Per-step holding stats for tax analysis
     st_turnover_frac = []   # fraction of turnover from positions held < threshold
@@ -151,8 +153,8 @@ def run_walk_forward(cfg: PipelineConfig, data: dict, output_dir: Path,
         date_loc = all_dates.get_loc(date)
 
         # Training window
-        if bc.window_type == "rolling":
-            win_start = max(0, date_loc - bc.window_weeks + 1)
+        if bt.window_type == "rolling":
+            win_start = max(0, date_loc - bt.window_weeks + 1)
         else:
             win_start = 0
         win_end = date_loc + 1
@@ -181,8 +183,9 @@ def run_walk_forward(cfg: PipelineConfig, data: dict, output_dir: Path,
             oos_weights.loc[date] = w_opt_full
             rp_weights.loc[date] = w_opt_full
             if w_prev_series is not None:
-                _update_holding_stats(w_prev_series, w_opt_full, universe,
-                                      holding_age, bc, pc, st_turnover_frac, st_weight_frac)
+                _update_holding_stats(w_prev_series, w_opt_full, universe, holding_age,
+                                      bt.rebalance_freq, bt.holding_threshold_weeks,
+                                      st_turnover_frac, st_weight_frac)
             w_prev_series = pd.Series(w_opt_full, index=universe)
             continue
 
@@ -193,56 +196,35 @@ def run_walk_forward(cfg: PipelineConfig, data: dict, output_dir: Path,
         # Daily returns: pass full universe for GARCH cache sharing,
         # but estimator will use train_weekly.columns for PCA/loadings
         daily_mask = daily_ret_full.index <= date
-        if bc.window_type == "rolling":
+        if bt.window_type == "rolling":
             daily_start = daily_ret_full.index[daily_ret_full.index <= train_dates[0]]
             if len(daily_start) > 0:
                 daily_mask = (daily_ret_full.index >= daily_start[-1]) & (daily_ret_full.index <= date)
         train_daily = daily_ret_full.loc[daily_mask][active_tickers]
 
         # Equal-weight benchmark: skip covariance estimation and optimizer
-        if bc.strategy == "equal":
+        if bt.strategy == "equal":
             w_opt_full = np.zeros(N_full)
             idx = np.where(active_mask)[0]
             w_opt_full[idx] = 1.0 / N_active
         else:
             # Estimate covariance components on active sub-universe
-            est = estimator.fit_window(train_weekly, train_daily, date, step)
+            est = cov_estimator.fit_window(train_weekly, train_daily, date, step)
 
             # Expected returns
             Sigma_t = factor_model_cov(est.B, est.F, est.D_diag)
-            if bc.smooth_oos and pc.lqr_lambda > 0:
-                sigma_accum.append((Sigma_t, active_tickers))
-            prices_to_date = prices[active_tickers].loc[:date]
 
-            if ret_estimator is not None:
-                ret_est = ret_estimator.estimate(est, train_weekly, train_daily, date, step, macro=macro)
-                mu = ret_est.mu
+            ret_est = ret_estimator.estimate(est, train_weekly, train_daily, date, step,
+                                             macro=macro)
+            mu = ret_est.mu
 
-                # Covariance corrections from adaptive controllers
-                if ret_est.meta.get("F_correction") is not None:
-                    est.F = est.F + ret_est.meta["F_correction"]
-                if ret_est.meta.get("D_correction") is not None:
-                    est.D_diag = est.D_diag + ret_est.meta["D_correction"]
-                if ret_est.meta.get("F_correction") is not None or ret_est.meta.get("D_correction") is not None:
-                    Sigma_t = factor_model_cov(est.B, est.F, est.D_diag)
-            elif pc.mu_source == "risk_only":
-                mu = np.zeros(N_active)
-            elif pc.mu_source == "factor_kalman" and getattr(est, 'mu_factor', None) is not None:
-                mu = est.B @ est.mu_factor
-            elif pc.mu_source == "robust_kalman" and getattr(est, 'mu_factor_robust', None) is not None:
-                mu = est.B @ est.mu_factor_robust
-            elif pc.mu_source == "luenberger" and getattr(est, 'mu_asset', None) is not None:
-                mu = est.mu_asset
-            elif pc.mu_source == "dual_kalman" and getattr(est, 'mu_asset_dk', None) is not None:
-                mu = est.mu_asset_dk
-            elif pc.mu_source == "robust_dual_kalman" and getattr(est, 'mu_asset_robust_dk', None) is not None:
-                mu = est.mu_asset_robust_dk
-            else:
-                if bc.strategy == "tracking":
-                    w_eq = get_benchmark_weights(pc.benchmark, active_tickers, prices, date)
-                else:
-                    w_eq = get_equilibrium_weights(bc.strategy, active_tickers, prices_to_date, Sigma_t)
-                mu = pc.lambda_ra * Sigma_t @ w_eq
+            # Covariance corrections from adaptive controllers
+            if ret_est.meta.get("F_correction") is not None:
+                est.F = est.F + ret_est.meta["F_correction"]
+            if ret_est.meta.get("D_correction") is not None:
+                est.D_diag = est.D_diag + ret_est.meta["D_correction"]
+            if ret_est.meta.get("F_correction") is not None or ret_est.meta.get("D_correction") is not None:
+                Sigma_t = factor_model_cov(est.B, est.F, est.D_diag)
 
             # Map w_prev to active sub-universe
             if w_prev_series is not None:
@@ -254,8 +236,8 @@ def run_walk_forward(cfg: PipelineConfig, data: dict, output_dir: Path,
             sell_penalty_vec = None
             if tax_aware:
                 age_active = holding_age.reindex(active_tickers, fill_value=0).values
-                age_frac = np.clip(age_active / pc.holding_threshold_weeks, 0.0, 1.0)
-                sell_penalty_vec = pc.tc_penalty * (1.0 + (pc.tax_multiplier - 1.0) * (1.0 - age_frac))
+                age_frac = np.clip(age_active / bt.holding_threshold_weeks, 0.0, 1.0)
+                sell_penalty_vec = bt.tc_penalty * (1.0 + (bt.tax_multiplier - 1.0) * (1.0 - age_frac))
 
             # Dynamic risk aversion
             ra_t = None
@@ -270,7 +252,7 @@ def run_walk_forward(cfg: PipelineConfig, data: dict, output_dir: Path,
                         ra_t = opt_ra * multiplier
 
             # Adaptive RA from return estimator
-            if ret_estimator is not None and ret_est.meta.get("ra_multiplier") is not None:
+            if ret_est.meta.get("ra_multiplier") is not None:
                 ra_base = ra_t if ra_t is not None else opt_ra
                 ra_t = ra_base * ret_est.meta["ra_multiplier"]
 
@@ -288,7 +270,7 @@ def run_walk_forward(cfg: PipelineConfig, data: dict, output_dir: Path,
                 "sigma_mean": float(np.mean(diag_sigma)),
                 "ra_term_scale": float(opt_ra * np.mean(diag_sigma)**2),
             }
-            if ret_estimator is not None and ret_est.meta:
+            if ret_est.meta:
                 for mk in ("a_used", "phi_norm", "phi_nonzero"):
                     if mk in ret_est.meta:
                         diag_entry[mk] = ret_est.meta[mk]
@@ -300,8 +282,8 @@ def run_walk_forward(cfg: PipelineConfig, data: dict, output_dir: Path,
             w_opt_active = solve_optimization(
                 prob, params, mu, est.B, est.F, est.D_diag,
                 w_prev_active, N_active, K_actual,
-                max_position=pc.constraints.max_position,
-                min_position=pc.constraints.min_position,
+                max_position=bt.constraints.max_position,
+                min_position=bt.constraints.min_position,
                 constituent_mask=None,  # already filtered to active members
                 suppress_dpp_warning=suppress_dpp_warning,
                 sell_penalty_vec=sell_penalty_vec,
@@ -325,8 +307,9 @@ def run_walk_forward(cfg: PipelineConfig, data: dict, output_dir: Path,
         # Update holding ages
         w_opt_series = pd.Series(w_opt_full, index=universe)
         if w_prev_series is not None:
-            _update_holding_stats(w_prev_series, w_opt_full, universe,
-                                  holding_age, bc, pc, st_turnover_frac, st_weight_frac)
+            _update_holding_stats(w_prev_series, w_opt_full, universe, holding_age,
+                                  bt.rebalance_freq, bt.holding_threshold_weeks,
+                                  st_turnover_frac, st_weight_frac)
 
         w_prev_series = w_opt_series
 
@@ -357,7 +340,7 @@ def run_walk_forward(cfg: PipelineConfig, data: dict, output_dir: Path,
         print(f"  Active universe: {min(n_active_history)}-{max(n_active_history)} tickers "
               f"(mean {np.mean(n_active_history):.0f})")
 
-    strategy_col = f"{label}_OOS" if label else f"{pc.mu_source}_{bc.strategy.title()}_OOS"
+    strategy_col = f"{label}_OOS" if label else f"{bt.strategy}_OOS"
     ret_raw = _backtest_returns(oos_weights, weekly_ret_full)
     ew_bench = weekly_ret_full.loc[ret_raw.index].mean(axis=1)
 
@@ -367,15 +350,6 @@ def run_walk_forward(cfg: PipelineConfig, data: dict, output_dir: Path,
     if rp_weights.notna().any().any():
         rp_ret = _backtest_returns(rp_weights.dropna(how="all"), weekly_ret_full)
         results_dict["RP_Bench"] = rp_ret
-
-    # LQR smoothing — disabled for dynamic universe (requires fixed N)
-    oos_weights_smoothed = None
-    if bc.smooth_oos:
-        if verbose:
-            print("  LQR smoothing skipped (dynamic universe)")
-        # LQR requires fixed-dimensional state; with dynamic universe the
-        # Sigma_t matrices have different sizes across steps.
-        oos_weights_smoothed = None
 
     results = pd.DataFrame(results_dict).dropna()
     results.to_parquet(bt_dir / "oos_returns.parquet")
@@ -387,78 +361,10 @@ def run_walk_forward(cfg: PipelineConfig, data: dict, output_dir: Path,
         print("=" * 60)
         print(metrics.T.to_string())
 
-    # Plots
-    if cfg.save_plots:
-        _plot_backtest(results, oos_weights, oos_weights_smoothed, strategy_col, bt_dir)
-
     return {
         "oos_weights":          oos_weights,
-        "oos_weights_smoothed": oos_weights_smoothed,
+        "oos_weights_smoothed": None,
         "oos_returns":          results,
         "metrics":              metrics,
         "holding_stats":        holding_stats,
     }
-
-
-def _plot_backtest(results, oos_weights, oos_weights_smoothed, strategy_col, bt_dir):
-    bc_window = results.index  # used only for title context
-    # Cumulative returns
-    fig, ax = plt.subplots(figsize=(14, 6))
-    cum = (1 + results).cumprod()
-    for col in cum.columns:
-        is_bench = col in ("EW_Bench", "RP_Bench")
-        lw = 2.5 if is_bench else 1.5
-        ls = "--" if is_bench else "-"
-        ax.plot(cum.index, cum[col], label=col, linewidth=lw, linestyle=ls)
-    ax.set_title("OOS Cumulative Returns")
-    ax.set_ylabel("Cumulative Return")
-    ax.legend()
-    ax.grid(True, alpha=0.3)
-    plt.tight_layout()
-    plt.savefig(bt_dir / "oos_cumulative_returns.png", dpi=150)
-    plt.close()
-
-    # Drawdowns
-    fig, ax = plt.subplots(figsize=(14, 4))
-    for col in cum.columns:
-        dd = (cum[col] / cum[col].cummax() - 1) * 100
-        ax.plot(dd.index, dd.values, label=col, linewidth=0.8, alpha=0.8)
-    ax.set_title("OOS Drawdowns")
-    ax.set_ylabel("Drawdown (%)")
-    ax.legend()
-    ax.grid(True, alpha=0.3)
-    plt.tight_layout()
-    plt.savefig(bt_dir / "oos_drawdowns.png", dpi=150)
-    plt.close()
-
-    # Rolling Sharpe
-    fig, ax = plt.subplots(figsize=(14, 4))
-    for col in results.columns:
-        rolling_sharpe = (
-            results[col].rolling(52).mean() / results[col].rolling(52).std()
-        ) * np.sqrt(52)
-        ax.plot(rolling_sharpe.index, rolling_sharpe.values, label=col, linewidth=0.8)
-    ax.set_title("Rolling 52-Week Sharpe Ratio")
-    ax.set_ylabel("Sharpe Ratio")
-    ax.axhline(0, color="black", linewidth=0.5, linestyle="--")
-    ax.legend()
-    ax.grid(True, alpha=0.3)
-    plt.tight_layout()
-    plt.savefig(bt_dir / "oos_rolling_sharpe.png", dpi=150)
-    plt.close()
-
-    # Turnover
-    fig, ax = plt.subplots(figsize=(14, 4))
-    turnover_pairs = [(strategy_col, oos_weights)]
-    if oos_weights_smoothed is not None:
-        turnover_pairs.append(("Smoothed_OOS", oos_weights_smoothed))
-    for label, w_df in turnover_pairs:
-        turnover = w_df.diff().abs().sum(axis=1)
-        ax.plot(turnover.index, turnover.values, label=label, linewidth=0.8, alpha=0.8)
-    ax.set_title("Weekly Turnover (OOS)")
-    ax.set_ylabel("Turnover (L1 norm)")
-    ax.legend()
-    ax.grid(True, alpha=0.3)
-    plt.tight_layout()
-    plt.savefig(bt_dir / "oos_turnover.png", dpi=150)
-    plt.close()

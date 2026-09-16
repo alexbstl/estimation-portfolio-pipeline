@@ -1,14 +1,14 @@
 """
 Spec dataclasses for the pluggable pipeline.
 
-Four independent spec types that compose into an ExperimentSpec:
+Four independent spec types compose into an ExperimentSpec:
   - DataSpec:       where to find prices/returns
-  - CovarianceSpec: how to estimate Σ_t
-  - ReturnSpec:     how to estimate μ_t
+  - CovarianceSpec: how to estimate Sigma_t (composed from components)
+  - ReturnSpec:     how to estimate mu_t
   - BacktestSpec:   portfolio construction parameters
 """
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Dict, Literal, Optional
 
 
 # ---------------------------------------------------------------------------
@@ -19,7 +19,7 @@ from typing import Any, Dict, List, Literal, Optional
 class DataSpec:
     """Where to find prices/returns data."""
     source: Literal["sp500", "parquet_dir", "dict"] = "sp500"
-    path: Optional[str] = None          # parquet directory path (for parquet_dir source)
+    path: Optional[str] = None
     start_date: str = "2010-01-01"
     use_historical_constituents: bool = False
     min_price: float = 1.0
@@ -30,88 +30,88 @@ class DataSpec:
     ibkr_base_url: str = "https://localhost:5001/v1/api"
     alpaca_paper: bool = True
 
-    # S&P 500-specific (ignored for other sources)
     fred_api_key: Optional[str] = None
     fred_series: Optional[Dict[str, str]] = None
 
 
 # ---------------------------------------------------------------------------
-# Covariance
+# Covariance — one sub-spec per component
 # ---------------------------------------------------------------------------
+
+@dataclass
+class FactorModelSpec:
+    """Defines the factor space for each window."""
+    method: str = "pca"           # pca | fwl (ETF factors + PCA on residuals)
+    n_factors: int = 10           # PCA factors (for fwl: residual PCA factors)
+    jse_pc1: bool = False         # JSE shrinkage of the leading eigenvector
+    shrink_all_pcs: bool = False  # JSE shrinkage of every eigenvector
+
 
 @dataclass
 class ExposureSpec:
     """How to estimate factor exposures B_t."""
-    method: Literal["kalman", "ols", "pca_raw"] = "kalman"
+    method: str = "kalman"        # kalman | ols | raw
     q_scale: float = 1e-4
     a_diag: float = 1.0
-    burn_in: int = 104
+    burn_in: int = 104            # warm-up weeks before the first rebalance
+
+
+@dataclass
+class FactorCovSpec:
+    """How to estimate the factor covariance F_t."""
+    method: str = "sample"        # sample | macro (macro-conditioned leading variances)
+    ledoit_wolf: bool = False
+    lw_alpha: Optional[float] = None
+    window: int = 63              # macro: rolling-variance window (weeks)
+    n_factors: Optional[int] = None   # macro: how many leading PCs to condition (None = all)
+    ridge_alpha: float = 0.0      # macro: ridge penalty on the variance regression
 
 
 @dataclass
 class IdiosyncraticSpec:
     """How to estimate idiosyncratic variances D_t."""
-    method: Literal["garch", "sample"] = "garch"
+    method: str = "garch"         # garch | sample
     p: int = 1
-    o: int = 1          # GJR leverage order
+    o: int = 1                    # GJR leverage order
     q: int = 1
-    refit_freq: int = 13
+    refit_freq: int = 13          # GARCH refit interval (walk-forward steps)
 
 
 @dataclass
-class ShrinkageSpec:
-    """Eigenvector and covariance shrinkage."""
-    jse_pc1: bool = False
-    shrink_all_pcs: bool = False
-    ledoit_wolf: bool = False
-    lw_alpha: Optional[float] = None
-
-    def to_dict(self) -> dict:
-        return {
-            "jse_pc1": self.jse_pc1,
-            "shrink_all_pcs": self.shrink_all_pcs,
-            "ledoit_wolf": self.ledoit_wolf,
-            "lw_alpha": self.lw_alpha,
-        }
+class ResidualSpec:
+    """Optional residual-structure step stacked on top of the factor model."""
+    method: str = "none"          # none | poet
+    C: float = 0.5                # POET threshold constant
+    n_factors: Optional[int] = None   # POET residual factors (None = auto)
 
 
 @dataclass
-class FactorSpec:
-    """Factor selection parameters."""
-    n_factors: int = 10
-    var_threshold: float = 0.80
-    selection: Literal["fixed", "variance", "both"] = "both"
+class SectorStressSpec:
+    enabled: bool = False
+    lookback: int = 52
+    scale: float = 1.0
+    cap: float = 3.0
 
 
 @dataclass
 class CovarianceSpec:
-    """Full covariance estimation specification.
+    """Covariance estimation specification.
 
-    method controls which estimator class is used:
-      - "data_factor_model": PCA-based latent factors (current default)
-      - "structural_factor_model": named/economic factors (stub)
-      - "hybrid_factor_model": structural + PCA residuals (stub)
-      - "sample_covariance": model-free shrunk sample covariance (future)
+    ``method`` names a registered estimator. Built-in presets:
+      - "pca_kalman" (alias "data_factor_model"): components as specified below
+      - "poet":       pca_kalman + POET residual factors
+      - "hybrid_fwl": FWL factor model with raw exposures
+      - "factor_model": fully explicit composition from the sub-specs
     """
-    method: str = "data_factor_model"
-    factors: FactorSpec = field(default_factory=FactorSpec)
+    method: str = "pca_kalman"
+    factor_model: FactorModelSpec = field(default_factory=FactorModelSpec)
     exposure: ExposureSpec = field(default_factory=ExposureSpec)
+    factor_cov: FactorCovSpec = field(default_factory=FactorCovSpec)
     idiosyncratic: IdiosyncraticSpec = field(default_factory=IdiosyncraticSpec)
-    shrinkage: ShrinkageSpec = field(default_factory=ShrinkageSpec)
+    residual: ResidualSpec = field(default_factory=ResidualSpec)
+    sector_stress: SectorStressSpec = field(default_factory=SectorStressSpec)
 
-    # Sector stress on D_diag
-    sector_stress: Optional[dict] = None  # {enabled: true, lookback: 52, scale: 1.0}
-
-    # POET-specific (method="poet")
-    poet_C: float = 0.5                             # threshold constant
-    poet_n_resid_factors: Optional[int] = None       # residual factors (None = auto)
-
-    # For structural/hybrid models
-    structural_factors: Optional[List[str]] = None    # e.g. ["MKT", "SMB", "HML"]
-    structural_source: Optional[str] = None           # path to factor data
-    pca_residual_factors: Optional[int] = None        # for hybrid: PCA on residuals
-
-    # Any extra params passed through to the estimator
+    # Extra params passed through to custom (registered) estimators
     params: Dict[str, Any] = field(default_factory=dict)
 
 
@@ -121,23 +121,10 @@ class CovarianceSpec:
 
 @dataclass
 class ReturnSpec:
-    """Return estimation specification.
-
-    method selects the return estimator:
-      - "bl": Black-Litterman (asset-space, no factors needed)
-      - "risk_only": zero mu / minimum variance (asset-space)
-      - "factor_kalman": linear Kalman on factor returns
-      - "robust_kalman": Student-t Kalman on factor returns
-      - "dual_kalman": EKF with augmented state [μ, C]
-      - "robust_dual_kalman": dual EKF with Student-t
-      - "luenberger": Luenberger observer on factor returns
-    """
+    """Return estimation specification. ``method`` is a registered return estimator."""
     method: str = "bl"
     frequency: Literal["weekly", "daily"] = "weekly"
     params: Dict[str, Any] = field(default_factory=dict)
-
-    # Common Kalman-family defaults (overridden by params if present)
-    # These provide convenient top-level access; params takes precedence.
 
 
 # ---------------------------------------------------------------------------
@@ -149,7 +136,7 @@ class ConstraintsSpec:
     long_only: bool = True
     dollar_neutral: bool = False
     max_position: float = 0.05
-    min_position: float = None       # lower bound on weights; None = -max_position when not long_only
+    min_position: float = None       # None = -max_position when not long_only
     gross_exposure: float = None     # max sum(|w|); None = unconstrained
     factor_exp_limit: float = 0.20
     turnover_limit: float = 0.30
@@ -177,7 +164,7 @@ class DynamicRASpec:
 @dataclass
 class BacktestSpec:
     """Portfolio construction and backtest parameters."""
-    strategy: Literal["mktcap", "equal", "minvar", "meanvar", "tracking"] = "meanvar"
+    strategy: Literal["equal", "minvar", "meanvar"] = "meanvar"
     window_type: Literal["rolling", "expanding"] = "rolling"
     window_weeks: int = 260
     rebalance_freq: int = 1
@@ -191,37 +178,14 @@ class BacktestSpec:
     constraints: ConstraintsSpec = field(default_factory=ConstraintsSpec)
     dynamic_ra: DynamicRASpec = field(default_factory=DynamicRASpec)
 
-    # BL-specific
-    tau: float = 0.05
-    lambda_ra: float = 3.0
-
-    # LQR tracking
-    benchmark: str = "equal"
-    q_track: float = 1.0
-    r_trade: float = 10.0
-    lqr_lambda: float = 0.0
-
 
 # ---------------------------------------------------------------------------
 # Experiment (top-level)
 # ---------------------------------------------------------------------------
 
 @dataclass
-class StrategyOverride:
-    """Per-strategy overrides that deep-merge with defaults."""
-    name: str
-    covariance: Optional[Dict[str, Any]] = None
-    returns: Optional[Dict[str, Any]] = None
-    backtest: Optional[Dict[str, Any]] = None
-
-
-@dataclass
 class ExperimentSpec:
-    """Top-level experiment specification.
-
-    Contains data config, default specs for covariance/returns/backtest,
-    and a list of strategy overrides that deep-merge with defaults.
-    """
+    """Data config, default specs, and per-strategy overrides that deep-merge with them."""
     name: str = "experiment"
     output_subdir: Optional[str] = None
 

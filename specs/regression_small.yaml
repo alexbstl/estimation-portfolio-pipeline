@@ -1,0 +1,98 @@
+# Small, fast regression suite: exercises every covariance estimator, every
+# exposure method, POET, FWL, sector stress, and the adaptive-controller
+# correction path, with a coarse rebalance grid so it runs in minutes.
+# Used to check that refactors of the estimation pipeline are numerically
+# neutral: run before and after, then diff oos_weights.parquet per strategy.
+experiment:
+  name: regression_small
+  output_subdir: regression_small
+
+  data:
+    source: sp500
+    start_date: "2010-01-01"
+    use_historical_constituents: true
+
+  defaults:
+    covariance:
+      method: data_factor_model
+      factors: { n_factors: 10 }
+      idiosyncratic: { refit_freq: 13 }
+
+    returns:
+      method: macro_kalman
+      frequency: daily
+      params:
+        q_scale: 1.0e-6
+        burn_in: 26
+        robust: true
+        df: 3.0
+        fit_a: true
+        lasso_alpha: 0.02
+        phi_window: 26
+        phi_decay: 0.05
+        refit_freq: 4
+
+    backtest:
+      strategy: meanvar
+      window_weeks: 104
+      rebalance_freq: 8
+      risk_aversion: 3.0
+      constraints:
+        long_only: false
+        min_position: -0.01
+        max_position: 0.02
+        gross_exposure: 1.25
+
+  strategies:
+    "pk macro": {}
+
+    "pk ols bl":
+      covariance: { exposure: { method: ols } }
+      returns: { method: bl, frequency: weekly, params: {} }
+
+    "pk raw robust":
+      covariance: { exposure: { method: pca_raw } }
+      returns:
+        method: robust_kalman
+        frequency: weekly
+        params: { q_scale: 1.0e-6, a_diag: 0.99, burn_in: 26, df: 3 }
+
+    "poet robust":
+      covariance: { method: poet, poet_C: 0.5, poet_n_resid_factors: 10 }
+      returns:
+        method: robust_kalman
+        frequency: daily
+        params: { q_scale: 1.0e-6, a_diag: 0.99, burn_in: 26, df: 3 }
+
+    "fwl fk":
+      covariance: { method: hybrid_fwl, factors: { n_factors: 5 } }
+      returns:
+        method: factor_kalman
+        frequency: daily
+        params: { q_scale: 1.0e-6, a_diag: 0.99, burn_in: 26 }
+
+    "stress minvar":
+      covariance: { sector_stress: { enabled: true, lookback: 52, scale: 1.0 } }
+      returns: { method: risk_only, params: {} }
+      backtest: { strategy: minvar }
+
+    "l1 adaptive":
+      returns:
+        method: l1_adaptive
+        frequency: weekly
+        params:
+          inner_method: robust_dual_kalman
+          inner_params: { a_diag: 0.99, q_mu: 1.0e-6, q_C: 1.0e-8, r_scale: 1.0, df: 3.0, frequency: daily }
+          alpha: 0.95
+          adaptation_gain: 0.1
+          sigma_max: 0.15
+          burn_in: 26
+          lasso_alpha: 0.01
+          adaptive_lasso: false
+          cov_correction: true
+          cov_correction_scale: 1.0
+          adaptive_ra: true
+          macro_cols: ["treasury_10y", "treasury_2y", "inflation_breakeven", "vix", "wti_oil", "ovx"]
+      backtest:
+        risk_aversion: 18.0
+        constraints: { long_only: true, max_position: 0.03, min_position: null, gross_exposure: null, turnover_limit: 0.3 }

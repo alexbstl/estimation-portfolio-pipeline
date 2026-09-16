@@ -80,7 +80,7 @@ class AdaptiveFilterEstimator(ReturnEstimator):
     inner_params : dict or None
         Parameters forwarded to the inner estimator's constructor.
     alpha : float
-        Low-pass filter coefficient in [0, 1). Higher = more filtering.
+        Low-pass filter coefficient in [0, 1). Higher = more smoothing.
         Default 0.8 gives ~5-period half-life.
     adaptation_gain : float
         Step size for the adaptation law (Gamma). Default 0.1.

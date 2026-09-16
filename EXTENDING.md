@@ -1,11 +1,12 @@
 # Extending the Pipeline
 
-Two independent extension points, each with a decorator registry — no dispatch tables, no config changes needed.
+Independent extension points, each with a decorator registry — no dispatch tables, no config changes needed.
 
-| What you want to add | Interface | Register in |
+| What you want to add | Interface | Registry decorator |
 | --- | --- | --- |
-| New return estimator | `ReturnEstimator` ABC | `pipeline/returns/__init__.py` |
-| New covariance estimator | `CovarianceEstimator` ABC | `pipeline/covariance.py` |
+| New return estimator | `ReturnEstimator` ABC | `@register_return_estimator` (`pipeline.returns`) |
+| New covariance component | `FactorModel` / `ExposureEstimator` / `FactorCovEstimator` / `IdioVarEstimator` / `ResidualStructure` | `@register_factor_model`, `@register_exposure_estimator`, `@register_factor_cov`, `@register_idio_estimator`, `@register_residual_structure` (`pipeline.estimation`) |
+| New whole covariance estimator | `CovarianceEstimator` ABC | `@register_estimator` (`pipeline.estimation`) |
 
 ---
 
@@ -145,7 +146,7 @@ returns:
 
 ### Macro data
 
-The pipeline downloads 19 FRED series (rates, credit, vol, commodities, FX, activity, liquidity — see `pipeline/config.py`). Macro-aware estimators receive this via `kwargs.get("macro")`.
+The pipeline downloads 19 FRED series (rates, credit, vol, commodities, FX, activity, liquidity — see `DataConfig.fred_series` in `pipeline/data.py`). Macro-aware estimators receive this via `kwargs.get("macro")`.
 
 Pin `macro_cols` in specs for reproducibility:
 
@@ -175,104 +176,143 @@ K may be larger than `n_factors` from config — covariance estimators can add e
 
 ## Adding a Covariance Estimator
 
-### Step 1: Create the estimator
+Covariance estimation is built from five swappable components (see the
+Covariance Estimation section of `README.md`). There are two entry points:
+register a single **component** and select it from the spec, or register a
+whole **estimator** under a `method` name.
 
-Create a file (e.g., `pipeline/covariance_mymethod.py`):
+### Option A: register a component
+
+Most extensions only replace one step. Each component has its own registry:
+
+| Component | Registry decorator | Spec section that selects it |
+| --- | --- | --- |
+| `FactorModel` | `@register_factor_model("name")` | `covariance.factor_model.method` |
+| `ExposureEstimator` | `@register_exposure_estimator("name")` | `covariance.exposure.method` |
+| `FactorCovEstimator` | `@register_factor_cov("name")` | `covariance.factor_cov.method` |
+| `IdioVarEstimator` | `@register_idio_estimator("name")` | `covariance.idiosyncratic.method` |
+| `ResidualStructure` | `@register_residual_structure("name")` | `covariance.residual.method` |
+
+A component class is constructed from its sub-spec: every sub-spec field whose
+name matches an `__init__` keyword is passed through, `method` is dropped, and
+unknown keys are ignored (so a deep-merged spec can carry parameters meant for
+another implementation).
+
+```python
+# pipeline/estimation/my_factor_cov.py  (or any module you import)
+import numpy as np
+from pipeline.estimation import FactorCovEstimator, register_factor_cov
+
+
+@register_factor_cov("ewma")
+class EWMAFactorCov(FactorCovEstimator):
+    """Exponentially weighted factor covariance."""
+
+    # `lam` comes from covariance.factor_cov.lam in the spec; `window` and the
+    # other FactorCovSpec fields are available too.
+    def __init__(self, lam: float = 0.97):
+        self.lam = lam
+
+    def prepare(self, data: dict) -> None:
+        """Optional: called once with the full data dict before the walk-forward loop."""
+
+    def estimate(self, fit, date) -> np.ndarray:
+        """Return F (K, K) for this window. `fit` is the FactorFit from the factor model."""
+        fr = fit.factor_returns.values                      # (T, K)
+        w = self.lam ** np.arange(len(fr))[::-1]
+        w /= w.sum()
+        x = fr - np.average(fr, axis=0, weights=w)
+        return (x * w[:, None]).T @ x / (1 - (w ** 2).sum())
+```
+
+Select it in a spec — no other wiring needed:
+
+```yaml
+covariance:
+  method: factor_model          # fully explicit composition
+  factor_model:  { method: pca, n_factors: 10 }
+  exposure:      { method: kalman }
+  factor_cov:    { method: ewma, lam: 0.97 }
+  idiosyncratic: { method: garch }
+```
+
+The same shape applies to the other components: subclass the ABC
+(`FactorModel.fit(train_weekly) -> FactorFit`,
+`ExposureEstimator.estimate(train_weekly, fit, obs_var_weekly) -> (B_t, exposures)`,
+`IdioVarEstimator.estimate(train_weekly, train_daily, fit, date, step) -> (D_diag, panel)`,
+`ResidualStructure.absorb(fit, B, F) -> (B_aug, F_aug, factor_returns, loadings)`)
+and decorate it. Registering a name twice raises `ValueError`.
+
+### Option B: register a whole estimator
+
+When the estimate doesn't decompose into the five components, register a
+`CovarianceEstimator` directly. The decorated object is either a class whose
+`__init__` takes a `CovarianceSpec`, or a function `spec -> CovarianceEstimator`.
 
 ```python
 import numpy as np
-import pandas as pd
-from pipeline.covariance import register_estimator, CovarianceEstimator, CovEstimate
-from pipeline.config import PipelineConfig
+from pipeline.estimation import CovarianceEstimator, CovEstimate, register_estimator
 
 
 @register_estimator("my_cov_method")
 class MyCovEstimator(CovarianceEstimator):
     """Custom covariance estimator."""
 
-    def __init__(self, cfg: PipelineConfig):
-        self._cfg = cfg
-        self._K = cfg.factors.n_factors
+    def __init__(self, spec):
+        self._spec = spec
+        self._K = spec.factor_model.n_factors
+        # Anything not covered by the sub-specs arrives in spec.params
+        self._alpha = spec.params.get("alpha", 0.5)
 
     @property
     def n_factors(self) -> int:
+        """Nominal factor count — used for the minimum-universe check."""
         return self._K
 
-    def fit(self, cfg, data, factors, filtered):
-        """In-sample fit (called once). Store what you need for estimate()."""
-        pass
+    def prepare_walk_forward(self, data: dict, garch_cache: dict = None) -> None:
+        """Optional setup, called once with the full data dict.
 
-    def estimate(self, date) -> CovEstimate:
-        """In-sample estimate at a date. Used by run_portfolio (not walk-forward)."""
-        raise NotImplementedError("In-sample not implemented")
+        Use it to grab macro / ETF / constituent data, or to take the shared
+        GARCH cache so fits are reused across strategies.
+        """
 
     def fit_window(self, train_weekly, train_daily, date, step) -> CovEstimate:
         """Walk-forward estimate on a training window.
 
-        Parameters
-        ----------
         train_weekly : DataFrame (T_w, N) weekly returns
         train_daily  : DataFrame (T_d, N) daily returns
         date         : current rebalance date
         step         : walk-forward step index (0, 1, 2, ...)
-
-        Returns
-        -------
-        CovEstimate with B, F, D_diag at minimum.
-        Populate factor_returns, loadings, universe for return estimators.
         """
-        universe = train_weekly.columns
-        N = len(universe)
-        K = self._K
+        universe = list(train_weekly.columns)
+        N, K = len(universe), self._K
 
         # ... your estimation logic ...
 
         return CovEstimate(
-            B=B,          # (N, K) factor loadings
-            F=F,          # (K, K) factor covariance
-            D_diag=D_diag,  # (N,) idiosyncratic variances
+            B=B,                            # (N, K) factor exposures
+            F=F,                            # (K, K) factor covariance
+            D_diag=D_diag,                  # (N,) idiosyncratic variances
             factor_returns=factor_returns,  # (T_w, K) for return estimators
-            loadings=loadings,             # (N, K) for daily projection
-            exposures=None,                # (T, N, K) or None
-            universe=list(universe),
+            loadings=loadings,              # (N, K) for the daily projection
+            exposures=None,                 # (T_w, N, K) or None
+            universe=universe,
+            K_primary=K,                    # see "The K_primary pattern"
         )
-
-    def prepare_walk_forward(self, data, cfg, garch_cache=None):
-        """Optional setup before the walk-forward loop.
-
-        Called once with the full dataset. Use for:
-        - Caching macro data for conditional F_t
-        - Setting up GARCH cache for cross-strategy sharing
-        """
-        pass
 ```
 
-### Step 2: Register the covariance estimator
-
-Add one import at the bottom of `pipeline/covariance.py`:
-
-```python
-from .covariance_mymethod import MyCovEstimator  # noqa: E402
-```
-
-### Step 3: Wire config (if needed)
-
-If your estimator needs custom config fields:
-
-1. Add fields to `FilterConfig` in `pipeline/config.py`
-2. Add matching fields to `CovarianceSpec` in `pipeline/specs/schema.py`
-3. Forward them in `run_experiment.py` `_spec_to_pipeline_config()`
-
-For simple estimators that only use `n_factors` and standard fields, no config changes are needed.
-
-### Step 4: Use it in a spec
+Import the module once so the decorator runs (built-ins are imported by
+`pipeline/estimation/presets.py`), then select it in a spec:
 
 ```yaml
 covariance:
   method: my_cov_method
-  factors:
-    n_factors: 10
+  factor_model: { n_factors: 10 }
+  alpha: 0.7          # unrecognised keys land in spec.params
 ```
+
+No config plumbing is required: the estimator reads the `CovarianceSpec`
+directly, and `spec.params` carries anything the schema does not name.
 
 ### Compatibility with return estimators
 
@@ -340,27 +380,26 @@ return CovEstimate(
 
 Return estimators that model dynamics (Kalman, dual Kalman, macro) will use only the first `K_primary` factors for state estimation, zero-pad to `K_total`, and project through the full `B_aug`. Simple estimators (EMA, BL) can safely use all `K_total` factors.
 
-See `pipeline/poet.py` (`absorb_into_factors`) and `pipeline/covariance_poet.py` for a complete implementation of this pattern.
+See `pipeline/estimation/poet.py` (`absorb_into_factors`) and `pipeline/estimation/residual.py` (`POETResidual`) for a complete implementation of this pattern — as a `ResidualStructure` component, the stacking step is reusable with any factor model.
 
 ---
 
 ## Example: POET Covariance Estimator
 
-POET (Fan, Liao & Mincheva, 2013) is a concrete example of the stacking pattern. It:
+POET (Fan, Liao & Mincheva, 2013) is a concrete example of the stacking pattern, implemented as a `ResidualStructure` component. Per window it:
 
-1. Runs the standard PCA factor model (delegating to `FactorModelEstimator`)
-2. Computes residuals `e = r - loadings @ f`
-3. Soft-thresholds the residual *correlation* matrix (matching R CRAN POET defaults)
-4. Absorbs the thresholded off-diagonal structure into M additional factors
-5. Returns augmented `CovEstimate(B_aug, F_aug, D_diag_new)`
+1. Takes the factor model's residuals `e = r - f @ loadings'` from the `FactorFit`
+2. Soft-thresholds the residual *correlation* matrix (matching R CRAN POET defaults)
+3. Absorbs the thresholded off-diagonal structure into M additional factors
+4. Stacks them into `(B_aug, F_aug)` plus the matching factor returns and loadings
 
 ```yaml
 covariance:
-  method: poet
-  factors:
-    n_factors: 10
-  poet_C: 0.5                    # threshold constant (higher = sparser)
-  poet_n_resid_factors: null      # auto-select (or set e.g. 30)
+  method: poet                   # = pca_kalman + residual: { method: poet }
+  factor_model: { n_factors: 10 }
+  residual:
+    C: 0.5                       # threshold constant (higher = sparser)
+    n_factors: null              # auto-select (or set e.g. 30)
 ```
 
 The pipeline sees K_total = 10 + M factors. The optimizer, Kalman filters, and everything downstream is completely blind to the POET layer.
@@ -373,7 +412,7 @@ The pipeline sees K_total = 10 + M factors. The optimizer, Kalman filters, and e
 - **Numba cores**: For performance-critical inner loops, see `pipeline/returns/cores.py` for `@njit(cache=True)` Kalman implementations.
 - **Short-window adaptive parameters**: For time-varying relationships (e.g., macro to factor mappings), consider `phi_window` and `phi_decay` patterns from `macro_kalman.py`.
 - **Dynamic universe**: The backtest runs on a per-step active sub-universe. `N` may change between steps. Don't cache state arrays sized to a previous step's `N`.
-- **Composing estimators**: POET delegates to `FactorModelEstimator` internally. This is a clean pattern — your new covariance estimator can wrap an existing one and post-process its output.
+- **Composing estimators**: prefer a component (Option A) over a whole estimator — POET is just a `ResidualStructure`, so it composes with any factor model, exposure method, and F/D estimator rather than hard-coding one pipeline.
 
 ---
 

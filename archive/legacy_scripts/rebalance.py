@@ -5,8 +5,8 @@ Usage:
     # First time (no existing holdings), default strategy:
     python rebalance.py --cash 500
 
-    # Pick a strategy from run_comparison.py output:
-    python rebalance.py --cash 500 --strategy "Robust DK GJR RA=5"
+    # Pick a strategy from experiment output:
+    python rebalance.py --cash 500 --strategy "RA18"
 
     # List available strategies:
     python rebalance.py --list
@@ -17,8 +17,8 @@ Usage:
     # After adding more cash:
     python rebalance.py --cash 200
 
-    # Re-run comparison first, then rebalance:
-    python rebalance.py --cash 0 --refresh --config configs/top5_comparison.yaml
+    # Re-run experiment first, then rebalance:
+    python rebalance.py --cash 0 --refresh --spec specs/example_experiment.yaml
 
     # Show only positions > $5:
     python rebalance.py --cash 500 --min-trade 5
@@ -38,7 +38,7 @@ HOLDINGS_FILE = ROOT / "holdings.json"
 
 
 def _label_to_dirname(label: str) -> str:
-    """Match run_comparison.py naming convention."""
+    """Match run_experiment.py naming convention."""
     return (label.replace(" ", "_").replace("(", "").replace(")", "")
                  .replace("=", "").replace("\u2083", "3").replace("\u03bc", "mu"))
 
@@ -47,7 +47,7 @@ def list_strategies():
     """List available strategies from backtest_compare output."""
     if not COMPARE_DIR.exists():
         print(f"No results found at {COMPARE_DIR}/")
-        print("Run: python run_comparison.py --force-backtest")
+        print("Run: python run_experiment.py specs/example_experiment.yaml")
         return []
     strategies = []
     for d in sorted(COMPARE_DIR.iterdir()):
@@ -149,8 +149,10 @@ def compute_trades(target_weights, prices, current_shares, total_cash,
               f"{list(missing[:5])}...")
 
     target_weights = target_weights[common]
-    # Renormalize after dropping missing tickers
-    target_weights = target_weights / target_weights.sum()
+    # Renormalize after dropping missing tickers (preserves long/short ratio)
+    wt_sum = target_weights.sum()
+    if abs(wt_sum) > 1e-8:
+        target_weights = target_weights / wt_sum
 
     # Current portfolio value
     current_value = sum(
@@ -223,14 +225,23 @@ def compute_trades(target_weights, prices, current_shares, total_cash,
     # Summary
     total_buy = trades[trades["trade_value"] > 0]["trade_value"].sum()
     total_sell = trades[trades["trade_value"] < 0]["trade_value"].sum()
-    n_positions = (trades["tgt_shares"].abs() > 1e-8).sum()
+    n_long = (trades["tgt_shares"] > 1e-8).sum()
+    n_short = (trades["tgt_shares"] < -1e-8).sum()
+    long_exposure = trades[trades["tgt_value"] > 0]["tgt_value"].sum()
+    short_exposure = trades[trades["tgt_value"] < 0]["tgt_value"].sum()
+    gross_exposure = long_exposure - short_exposure
 
     summary = {
         "total_portfolio_value": round(total_portfolio, 2),
         "new_cash": round(total_cash, 2),
         "existing_value": round(current_value + liquidation_value, 2),
-        "n_target_positions": n_positions,
+        "n_long": n_long,
+        "n_short": n_short,
+        "n_target_positions": n_long + n_short,
         "n_trades": len(trades[trades["trade_value"].abs() > 0.01]),
+        "long_exposure": round(long_exposure, 2),
+        "short_exposure": round(short_exposure, 2),
+        "gross_exposure_pct": round(gross_exposure / total_portfolio * 100, 1) if total_portfolio > 0 else 0,
         "total_buys": round(total_buy, 2),
         "total_sells": round(total_sell, 2),
         "net_flow": round(total_buy + total_sell, 2),
@@ -245,13 +256,15 @@ def main():
     parser.add_argument("--cash", type=float, default=0.0,
                         help="New cash to add ($)")
     parser.add_argument("--strategy", type=str, default=None,
-                        help="Strategy name from run_comparison.py output (e.g. 'Robust DK GJR RA=5')")
+                        help="Strategy name from experiment output (e.g. 'RA18')")
+    parser.add_argument("--weights-dir", type=str, default=None,
+                        help="Path to directory containing backtest/oos_weights.parquet")
     parser.add_argument("--list", action="store_true",
                         help="List available strategies and exit")
     parser.add_argument("--refresh", action="store_true",
-                        help="Re-run run_comparison.py before rebalancing")
-    parser.add_argument("--config", type=str, default="configs/top5_comparison.yaml",
-                        help="Config file for --refresh (default: configs/top5_comparison.yaml)")
+                        help="Re-run experiment before rebalancing")
+    parser.add_argument("--spec", type=str, default="specs/example_experiment.yaml",
+                        help="Spec file for --refresh (default: specs/example_experiment.yaml)")
     parser.add_argument("--min-trade", type=float, default=0.0,
                         help="Skip trades below this $ amount")
     parser.add_argument("--whole-shares", action="store_true",
@@ -270,17 +283,28 @@ def main():
                 print(f"  {s}")
         return
 
-    # Optionally refresh via run_comparison.py
+    # Optionally refresh via run_experiment.py
     if args.refresh:
         import subprocess
-        cmd = [sys.executable, "run_comparison.py",
-               "--config", args.config, "--force-backtest"]
+        cmd = [sys.executable, "run_experiment.py",
+               args.spec, "--force-backtest"]
         print(f"Refreshing: {' '.join(cmd)}")
         subprocess.run(cmd, check=True)
         print()
 
     # Load data
-    target_weights, weight_date = load_target_weights(args.strategy)
+    if args.weights_dir:
+        wpath = Path(args.weights_dir) / "backtest" / "oos_weights.parquet"
+        if not wpath.exists():
+            wpath = Path(args.weights_dir) / "oos_weights.parquet"
+        if not wpath.exists():
+            print(f"No weights found at {args.weights_dir}")
+            sys.exit(1)
+        w = pd.read_parquet(wpath)
+        latest = w.iloc[-1]
+        target_weights, weight_date = latest[latest.abs() > 1e-8], w.index[-1]
+    else:
+        target_weights, weight_date = load_target_weights(args.strategy)
     prices, price_date = load_prices()
     current_shares, existing_cash = load_holdings()
 
@@ -305,12 +329,16 @@ def main():
 
     # Print summary
     print(f"── Summary ──")
-    print(f"  Portfolio value: ${summary['total_portfolio_value']:,.2f}")
-    print(f"  Positions:       {summary['n_target_positions']}")
-    print(f"  Trades:          {summary['n_trades']}")
-    print(f"  Total buys:      ${summary['total_buys']:,.2f}")
-    print(f"  Total sells:     ${summary['total_sells']:,.2f}")
-    print(f"  Residual cash:   ${summary['residual_cash']:,.2f}")
+    print(f"  Portfolio value:  ${summary['total_portfolio_value']:,.2f}")
+    print(f"  Positions:        {summary['n_long']} long, {summary['n_short']} short ({summary['n_target_positions']} total)")
+    if summary['n_short'] > 0:
+        print(f"  Long exposure:    ${summary['long_exposure']:,.2f}")
+        print(f"  Short exposure:   ${summary['short_exposure']:,.2f}")
+        print(f"  Gross exposure:   {summary['gross_exposure_pct']:.1f}%")
+    print(f"  Trades:           {summary['n_trades']}")
+    print(f"  Total buys:       ${summary['total_buys']:,.2f}")
+    print(f"  Total sells:      ${summary['total_sells']:,.2f}")
+    print(f"  Residual cash:    ${summary['residual_cash']:,.2f}")
     print()
 
     # Print trades
@@ -342,7 +370,7 @@ def main():
             fractional=not args.whole_shares, min_trade=0,
         )[0]
         for _, row in all_trades.iterrows():
-            if row["tgt_shares"] > 1e-8:
+            if abs(row["tgt_shares"]) > 1e-8:
                 new_shares[row["ticker"]] = row["tgt_shares"]
         residual = summary["residual_cash"]
         save_holdings(new_shares, residual, price_date)

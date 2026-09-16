@@ -15,34 +15,21 @@ python run_experiment.py specs/example_experiment.yaml
 # Force re-run
 python run_experiment.py specs/example_experiment.yaml --force-backtest
 
+# Fetch only new dates (incremental update, ignores the 7-day staleness gate)
+python run_experiment.py specs/example_experiment.yaml --update-data
+
 # Force data re-download
 python run_experiment.py specs/example_experiment.yaml --force-redownload
 ```
 
-All outputs (data, factors, filtered states, weights, plots) are saved to `./output/`. Strategy comparison results go to `output/backtest_compare/<experiment_name>/`.
+`--force-backtest` re-runs the backtests but never triggers a data download.
 
-### Rebalancing
+All outputs (data, weights, returns, metrics) are saved to `./output/`. Strategy comparison results go to `output/backtest_compare/<experiment_name>/`.
 
-After running an experiment, use `rebalance.py` to compute trades for a live portfolio:
+### Live trading
 
-```bash
-# Compute trades for $500 new cash (dry run)
-python rebalance.py --cash 500
-
-# Pick a specific strategy from the experiment
-python rebalance.py --cash 500 --strategy "RA18"
-
-# List available strategies
-python rebalance.py --list
-
-# Execute and save holdings to holdings.json
-python rebalance.py --cash 500 --strategy "RA18" --execute
-
-# Re-run experiment first, then rebalance
-python rebalance.py --cash 0 --refresh --spec specs/example_experiment.yaml
-```
-
-Supports fractional and whole shares, min trade filters, and persistent holdings tracking via `holdings.json`.
+Trade execution lives in `trading/` — see [Trading](#trading-trading) below. The
+old `rebalance.py` script is kept for reference in `archive/legacy_scripts/`.
 
 ---
 
@@ -79,23 +66,27 @@ pipeline/
     risk_only.py                # Zero mu (pure variance minimization)
     adaptive_filter.py          # EMA-filtered integral controller (L1-inspired)
     l1_adaptive.py              # L1 adaptive controller with macro state predictor
-  datasource/                   # Source-agnostic data interface
-    interface.py                # PipelineData container + factory methods
-    transforms.py               # Universe filtering, return computation
-  covariance.py                 # CovarianceEstimator ABC, CovEstimate, registry
-  covariance_estimation_methods.py  # FactorModelEstimator (PCA + Kalman + GARCH)
-  covariance_poet.py            # POETEstimator (PCA + thresholded residual cov)
-  poet.py                       # POET thresholding + factor absorption
+    macro_kalman.py             # Macro state predictor + Kalman on factor returns
+  estimation/                   # Pluggable covariance estimation (composable components)
+    base.py                     # CovarianceEstimator ABC, CovEstimate, registries
+    composite.py                # FactorCovarianceEstimator (chains the components)
+    factor_models.py            # FactorModel: pca, fwl (ETF factors + residual PCA)
+    exposures.py                # ExposureEstimator: kalman, ols, raw (+ numba Kalman core)
+    factor_cov.py               # FactorCovEstimator: sample, macro-conditioned F_t
+    idio.py                     # IdioVarEstimator: garch, sample (+ SectorStress)
+    residual.py                 # ResidualStructure: poet
+    poet.py                     # POET thresholding + factor absorption
+    shrinkage.py                # Goldberg-Kercheval eigenvector + Ledoit-Wolf shrinkage
+    presets.py                  # Registers pca_kalman / poet / hybrid_fwl / factor_model
+  covariance.py                 # Compatibility shim re-exporting pipeline.estimation
   backtest.py                   # Walk-forward OOS engine
-  portfolio.py                  # Optimizer, metrics, LQR
-  config.py                     # Legacy PipelineConfig (bridge to specs)
-  data.py                       # S&P 500 data collection
-  factors.py                    # PCA factor construction
-  filtering.py                  # GARCH, exposure Kalman, macro F_t
+  portfolio.py                  # Factor-model Sigma + parametric cvxpy optimizer
+  metrics.py                    # performance_metrics (Sharpe, drawdown, VaR/ES, turnover)
+  data.py                       # DataConfig + S&P 500 / macro / ETF data collection
+  sector_analysis.py            # Sector exposure reporting
 run_experiment.py               # Main entry point
-rebalance.py                    # Portfolio rebalancer (compute trades for live execution)
-jse_shrinkage.py                # Goldberg-Kercheval eigenvector shrinkage
-tests/                          # Unit tests for specs and return estimators
+trading/                        # Live execution (Alpaca, IBKR)
+tests/                          # Unit tests for specs, estimation, and return estimators
 archive/                        # Legacy scripts, configs, notebooks
 ```
 
@@ -160,9 +151,12 @@ experiment:
 
   defaults:
     covariance:
-      method: data_factor_model
-      factors: { n_factors: 10, selection: both }
-      idiosyncratic: { refit_freq: 13 }
+      method: pca_kalman
+      factor_model:  { method: pca, n_factors: 10 }
+      exposure:      { method: kalman, burn_in: 104 }
+      factor_cov:    { method: sample }
+      idiosyncratic: { method: garch, refit_freq: 13 }
+      residual:      { method: none }
 
     returns:
       method: robust_kalman
@@ -196,6 +190,20 @@ experiment:
       backtest:
         window_weeks: 156
 
+    "POET":
+      covariance:
+        method: poet
+        residual: { method: poet, C: 0.5, n_factors: 10 }
+
+    "FWL hybrid":
+      covariance:
+        method: hybrid_fwl
+        factor_model: { n_factors: 5 }   # residual PCA factors on top of the ETF block
+
+    "Sector stress":
+      covariance:
+        sector_stress: { enabled: true, lookback: 52, scale: 1.0, cap: 3.0 }
+
     "BL Minimum Variance":
       returns:
         method: bl
@@ -203,6 +211,13 @@ experiment:
       backtest:
         risk_aversion: 3.0
 ```
+
+Legacy covariance keys are still accepted and mapped onto the sub-specs:
+`factors.n_factors` -> `factor_model.n_factors`, `shrinkage.jse_pc1` /
+`shrinkage.shrink_all_pcs` -> `factor_model.*`, `shrinkage.ledoit_wolf` /
+`shrinkage.lw_alpha` -> `factor_cov.*`, `poet_C` / `poet_n_resid_factors` ->
+`residual.C` / `residual.n_factors`, `method: data_factor_model` ->
+`pca_kalman`, and `exposure.method: pca_raw` -> `raw`.
 
 Each strategy deep-merges with defaults. Covariance, returns, and backtest are independently overridable. You only need to specify values that differ from the schema defaults.
 
@@ -214,11 +229,15 @@ Only override what you need — everything below is applied automatically:
 
 | Section | Parameter | Default |
 | ------- | --------- | ------- |
-| **covariance** | `method` | `data_factor_model` (or `poet`) |
-| covariance.factors | `n_factors` / `var_threshold` / `selection` | `10` / `0.80` / `both` |
+| **covariance** | `method` | `pca_kalman` (also `poet`, `hybrid_fwl`, `factor_model`) |
+| covariance.factor_model | `method` / `n_factors` | `pca` / `10` |
+| covariance.factor_model | `jse_pc1` / `shrink_all_pcs` | `false` / `false` |
 | covariance.exposure | `method` / `q_scale` / `a_diag` / `burn_in` | `kalman` / `1e-4` / `1.0` / `104` |
+| covariance.factor_cov | `method` / `ledoit_wolf` / `lw_alpha` | `sample` / `false` / `null` |
+| covariance.factor_cov | `window` / `n_factors` / `ridge_alpha` (macro only) | `63` / `null` / `0.0` |
 | covariance.idiosyncratic | `method` / `p` / `o` / `q` / `refit_freq` | `garch` / `1` / `1` / `1` / `13` |
-| covariance.shrinkage | `jse_pc1` / `shrink_all_pcs` / `ledoit_wolf` | `false` / `false` / `false` |
+| covariance.residual | `method` / `C` / `n_factors` | `none` / `0.5` / `null` |
+| covariance.sector_stress | `enabled` / `lookback` / `scale` / `cap` | `false` / `52` / `1.0` / `3.0` |
 | **returns** | `method` / `frequency` | `bl` / `weekly` |
 | **backtest** | `strategy` / `window_type` / `window_weeks` / `rebalance_freq` | `meanvar` / `rolling` / `260` / `1` |
 | backtest | `risk_aversion` / `tc_penalty` | `3.0` / `0.0` |
@@ -299,7 +318,7 @@ Key design decisions:
 - **Fitted persistence** (`fit_a: true`): jointly estimates `a` and `Phi` per factor via `f_{k,t+1} = a_k * f_{k,t} + Phi_k @ z_t`. Empirically, fitted `a ≈ 0` — weekly factor returns have no persistence, and the macro driving term carries all predictive content.
 - **Signal scaling**: with `a ≈ 0`, mu dispersion is comparable to the risk penalty term, allowing the optimizer to meaningfully balance return vs risk. High `a` (e.g., 0.99) causes state accumulation and requires very high RA to compensate, which then kills the signal.
 
-**Macro data**: the pipeline pulls 19 FRED series covering rates, curve shape, credit, equity vol, commodities, FX, activity, and liquidity. Old experiment specs pin `macro_cols` to the original 6 series for reproducibility. New experiments use all 18 (excluding CPI) by default.
+**Macro data**: the pipeline pulls 32 FRED series covering rates, curve shape, credit, equity vol, commodities, FX, activity, and liquidity (canonical list in `DataConfig.fred_series`). Old experiment specs pin `macro_cols` to the original 6 series for reproducibility. New experiments use all 31 (excluding CPI, the only monthly series) by default.
 
 | Series Group | Variables |
 | --- | --- |
@@ -372,10 +391,44 @@ Covariance: `Sigma_t = B_t F_t B_t' + diag(D_diag)`.
 
 When a covariance estimator stacks extra factors (e.g., POET residual factors), `K > K_primary`. Return estimators that model dynamics use only the first `K_primary` factors for state estimation, zero-pad to K, and project through the full B. The optimizer always sees all K factors.
 
-| Name | Registry key | Description |
+### Component model
+
+`pipeline/estimation/` breaks the estimate into five independently swappable
+components, each with its own registry. `FactorCovarianceEstimator` chains them
+for one training window:
+
+```
+factor model  ->  f_t, loadings, residuals        (factor_models.py)
+idiosyncratic ->  D_diag (+ weekly variance panel) (idio.py; sector stress rescales)
+exposures     ->  B_t                             (exposures.py; the panel is obs. noise)
+factor cov    ->  F_t                             (factor_cov.py)
+residual      ->  optional extra stacked factors  (residual.py)
+```
+
+| Component | Spec section | Registered methods |
 | --- | --- | --- |
-| `FactorModelEstimator` | `pca_kalman` | PCA + Kalman-filtered loadings + GARCH idiosyncratic variance + optional macro-conditioned F_t |
-| `POETEstimator` | `poet` | PCA + POET-thresholded residual covariance. Absorbs off-diagonal residual structure into additional factors via eigendecomposition, preserving the (B, F, D_diag) contract. |
+| `FactorModel` | `factor_model` | `pca` (optional JSE eigenvector shrinkage), `fwl` (observable ETF factors + PCA on the residuals) |
+| `ExposureEstimator` | `exposure` | `kalman` (per-asset numba Kalman on loadings), `ols`, `raw` (use the factor model's loadings directly) |
+| `FactorCovEstimator` | `factor_cov` | `sample` (block-aware, optional Ledoit-Wolf), `macro` (leading factor variances regressed on weekly macro diffs) |
+| `IdioVarEstimator` | `idiosyncratic` | `garch` (per-asset GJR-GARCH, periodic refit with a shared cache), `sample` (residual variance) |
+| `ResidualStructure` | `residual` | `none`, `poet` |
+
+`sector_stress` is a post-processor on `D_diag`: it inflates the idiosyncratic
+variance of each GICS sector by `1 + scale * max(z, 0)` (capped), where `z` is
+the rolling z-score of that sector's macro stress indicator.
+
+### Presets
+
+`method` names a registered whole estimator. The built-ins assemble the
+components above; everything not fixed by the preset is still read from the
+sub-specs.
+
+| Registry key | Composition |
+| --- | --- |
+| `pca_kalman` (alias `data_factor_model`) | `factor_model=pca`, everything else as specified (Kalman exposures + GARCH D by default) |
+| `poet` | `pca_kalman` + `residual=poet` |
+| `hybrid_fwl` | `factor_model=fwl`, `exposure=raw` (the FWL loadings are the exposures) |
+| `factor_model` | Fully explicit: every component taken from the spec |
 
 POET addresses the diagonal-D assumption: with K=10 PCA factors on ~660 S&P 500 names, 41% of residual pairs have |correlation| > 0.1 — structure that cannot be removed by adding more PCA components. POET soft-thresholds the residual correlation matrix and absorbs the surviving structure into M extra "residual factors" stacked into B and F. The optimizer sees K+M factors. Return estimators that model dynamics (Kalman, dual Kalman, macro) use `K_primary=K` to estimate only on the real PCA factors, zero-padding residual factors to mu=0. Simple estimators (BL, risk_only) are blind to the distinction.
 
@@ -393,22 +446,20 @@ See [`docs/poet_math.md`](docs/poet_math.md) for the full algorithm and [`EXTEND
   - `ibkr` (default): requires Gateway running + browser auth; falls back to yfinance if unavailable or if IBKR returns insufficient history (paper accounts limited to ~84 days)
   - `alpaca`: REST API, requires `ALPACA_API_KEY` + `ALPACA_SECRET_KEY` env vars (or `ALPACA_PAPER_API_KEY`/`ALPACA_LIVE_API_KEY` variants). IEX feed provides split+dividend-adjusted daily bars back to ~2016; automatically backfills older history from yfinance
   - `yfinance`: free, no auth, rate-limited
-- Macro from FRED: 19 series covering rates (10Y, 2Y, 30Y, 3M, TIPS, Fed Funds), inflation breakeven, curve spreads (10Y-2Y, 10Y-3M), credit (HY OAS, BBB, TED), VIX, oil (WTI, OVX), USD index, jobless claims, Fed balance sheet, CPI
+- Macro from FRED: 32 series covering rates (10Y, 5Y, 2Y, 1Y, 30Y, 3M, TIPS 10Y/5Y, Fed Funds), inflation (breakeven, 5y5y fwd), curve spreads (10Y-2Y, 10Y-3M), credit (HY/IG/BBB/BB/CCC OAS, TED), VIX, commodities (WTI, OVX, natgas), FX (USD index, JPY, EUR), funding/liquidity (SOFR, reverse repo, Fed balance sheet), activity (initial + continued jobless claims), CPI (monthly, excluded from high-freq models by default)
 - **Superset universe**: all tickers ever in S&P 500 (current + historical). With `use_historical_constituents: true`, downloads ~1000 tickers; ~700 have valid data. The walk-forward backtest dynamically selects the active sub-universe per step based on constituent membership and data availability.
 
-### 2. Factor Construction (`pipeline/factors.py`)
+### 2. Covariance Estimation (`pipeline/estimation/`)
 
-- **PCA factors**: with optional JSE eigenvector shrinkage (Goldberg-Kercheval 2023)
-- **Sector factors**: equal-weighted mean return per 11 GICS sectors
-- Selection modes: `fixed` (k=10), `variance` (cumulative >= threshold), `both`
+Per training window, on the active sub-universe:
 
-### 3. Filtering (`pipeline/filtering.py`)
+- **Factor model**: PCA (optional JSE eigenvector shrinkage) or the FWL hybrid (ETF regression + PCA on the residuals)
+- **GARCH / GJR-GARCH**: per-asset conditional variance, parallel fitting with joblib, refit every `refit_freq` steps and memoised in a cache shared across strategies
+- **Exposure estimation**: pluggable B_t — Kalman (default), OLS, or raw loadings
+- **Factor covariance**: sample (block-aware, optional Ledoit-Wolf) or macro-conditioned via rolling regression of PC variances on macro diffs
+- **Residual structure**: optional POET stacking of extra factors
 
-- **GARCH / GJR-GARCH**: per-asset conditional variance, parallel fitting with joblib
-- **Exposure estimation**: pluggable B_t — Kalman (default), OLS, or raw PCA
-- **Macro-conditioned F_t**: rolling regression of PC variances on macro diffs
-
-### 4. Portfolio Construction (`pipeline/portfolio.py`)
+### 3. Portfolio Construction (`pipeline/portfolio.py`, `pipeline/metrics.py`)
 
 - Constrained mean-variance via parametric cvxpy (CLARABEL solver)
 - Transaction cost penalty: L1 `tc_penalty * ||w - w_prev||`
@@ -416,7 +467,7 @@ See [`docs/poet_math.md`](docs/poet_math.md) for the full algorithm and [`EXTEND
 - Dynamic risk aversion: VIX-conditioned `RA_t = base_ra * (VIX/VIX_med)^gamma`
 - Risk metrics: Sharpe, max DD, Hist/CF/Student-t/FHS VaR and ES, turnover
 
-### 5. Walk-Forward Backtest (`pipeline/backtest.py`)
+### 4. Walk-Forward Backtest (`pipeline/backtest.py`)
 
 **Dynamic universe**: the active ticker set changes at each rebalance step based on S&P 500 constituent membership (point-in-time) and data availability in the training window (>=50% coverage). PCA, covariance, return estimation, and optimization all run on the active sub-universe. The CVXPY problem is cached by active count and rebuilt when it changes. Weights are scattered back to a full-universe DataFrame for return computation.
 
@@ -465,6 +516,7 @@ output/
             └── backtest/
                 ├── oos_weights.parquet
                 ├── oos_returns.parquet
+                ├── mu_diagnostics.parquet
                 └── holding_stats.parquet
 ```
 

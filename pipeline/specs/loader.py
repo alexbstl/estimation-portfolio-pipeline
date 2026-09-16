@@ -18,10 +18,12 @@ from .schema import (
     DynamicRASpec,
     ExperimentSpec,
     ExposureSpec,
-    FactorSpec,
+    FactorCovSpec,
+    FactorModelSpec,
     IdiosyncraticSpec,
+    ResidualSpec,
     ReturnSpec,
-    ShrinkageSpec,
+    SectorStressSpec,
 )
 
 
@@ -56,49 +58,75 @@ def _load_raw(path: Union[str, Path]) -> dict:
 # Dict → dataclass builders
 # ---------------------------------------------------------------------------
 
+def _filtered(cls, d: dict):
+    return cls(**{k: v for k, v in (d or {}).items() if k in cls.__dataclass_fields__})
+
+
 def _build_data_spec(d: dict) -> DataSpec:
-    return DataSpec(**{k: v for k, v in d.items() if k in DataSpec.__dataclass_fields__})
+    return _filtered(DataSpec, d)
 
 
-def _build_exposure_spec(d: dict) -> ExposureSpec:
-    return ExposureSpec(**{k: v for k, v in d.items() if k in ExposureSpec.__dataclass_fields__})
-
-
-def _build_idiosyncratic_spec(d: dict) -> IdiosyncraticSpec:
-    return IdiosyncraticSpec(**{k: v for k, v in d.items() if k in IdiosyncraticSpec.__dataclass_fields__})
-
-
-def _build_shrinkage_spec(d: dict) -> ShrinkageSpec:
-    return ShrinkageSpec(**{k: v for k, v in d.items() if k in ShrinkageSpec.__dataclass_fields__})
-
-
-def _build_factor_spec(d: dict) -> FactorSpec:
-    return FactorSpec(**{k: v for k, v in d.items() if k in FactorSpec.__dataclass_fields__})
+_COV_METHOD_ALIASES = {"data_factor_model": "pca_kalman"}
+_EXPOSURE_ALIASES = {"pca_raw": "raw"}
 
 
 def _build_covariance_spec(d: dict) -> CovarianceSpec:
-    d = dict(d)  # shallow copy
-    factors = _build_factor_spec(d.pop("factors", {}))
-    exposure = _build_exposure_spec(d.pop("exposure", {}))
-    idiosyncratic = _build_idiosyncratic_spec(d.pop("idiosyncratic", {}))
-    shrinkage = _build_shrinkage_spec(d.pop("shrinkage", {}))
+    """Build a CovarianceSpec, translating legacy flat keys into component sub-specs.
 
-    known = {k for k in CovarianceSpec.__dataclass_fields__
-             if k not in ("factors", "exposure", "idiosyncratic", "shrinkage", "params")}
-    top_level = {k: v for k, v in d.items() if k in known}
-    params = d.pop("params", {})
-    # Anything else goes into params
-    for k in list(d.keys()):
-        if k not in known and k != "params":
-            params[k] = d[k]
+    Legacy keys (still accepted so old experiment YAMLs keep working):
+      factors.n_factors               -> factor_model.n_factors
+      shrinkage.jse_pc1/shrink_all_pcs -> factor_model.*
+      shrinkage.ledoit_wolf/lw_alpha  -> factor_cov.*
+      poet_C / poet_n_resid_factors   -> residual.C / residual.n_factors
+      exposure.method: pca_raw        -> raw
+      method: data_factor_model       -> pca_kalman
+    """
+    d = dict(d or {})
+    legacy_factors = d.pop("factors", None) or {}
+    legacy_shrink = d.pop("shrinkage", None) or {}
+
+    fm = dict(d.pop("factor_model", None) or {})
+    if "n_factors" in legacy_factors:
+        fm["n_factors"] = legacy_factors["n_factors"]
+    for k in ("jse_pc1", "shrink_all_pcs"):
+        if k in legacy_shrink:
+            fm[k] = legacy_shrink[k]
+
+    fc = dict(d.pop("factor_cov", None) or {})
+    for k in ("ledoit_wolf", "lw_alpha"):
+        if k in legacy_shrink:
+            fc[k] = legacy_shrink[k]
+
+    res = dict(d.pop("residual", None) or {})
+    if "poet_C" in d:
+        res["C"] = d.pop("poet_C")
+    if "poet_n_resid_factors" in d:
+        res["n_factors"] = d.pop("poet_n_resid_factors")
+
+    exp = dict(d.pop("exposure", None) or {})
+    if "method" in exp:
+        exp["method"] = _EXPOSURE_ALIASES.get(exp["method"], exp["method"])
+
+    idio = d.pop("idiosyncratic", None) or {}
+    stress = d.pop("sector_stress", None) or {}
+    if stress is True:
+        stress = {"enabled": True}
+
+    method = d.pop("method", CovarianceSpec.method)
+    method = _COV_METHOD_ALIASES.get(method, method)
+
+    params = dict(d.pop("params", None) or {})
+    params.update(d)  # anything unrecognised is passed through to custom estimators
 
     return CovarianceSpec(
-        factors=factors,
-        exposure=exposure,
-        idiosyncratic=idiosyncratic,
-        shrinkage=shrinkage,
+        method=method,
+        factor_model=_filtered(FactorModelSpec, fm),
+        exposure=_filtered(ExposureSpec, exp),
+        factor_cov=_filtered(FactorCovSpec, fc),
+        idiosyncratic=_filtered(IdiosyncraticSpec, idio),
+        residual=_filtered(ResidualSpec, res),
+        sector_stress=_filtered(SectorStressSpec, stress),
         params=params,
-        **top_level,
     )
 
 
@@ -113,22 +141,13 @@ def _build_return_spec(d: dict) -> ReturnSpec:
     return ReturnSpec(**top)
 
 
-def _build_constraints_spec(d: dict) -> ConstraintsSpec:
-    return ConstraintsSpec(**{k: v for k, v in d.items() if k in ConstraintsSpec.__dataclass_fields__})
-
-
-def _build_dynamic_ra_spec(d: dict) -> DynamicRASpec:
-    return DynamicRASpec(**{k: v for k, v in d.items() if k in DynamicRASpec.__dataclass_fields__})
-
-
 def _build_backtest_spec(d: dict) -> BacktestSpec:
-    d = dict(d)
-    constraints = _build_constraints_spec(d.pop("constraints", {}))
-    dynamic_ra = _build_dynamic_ra_spec(d.pop("dynamic_ra", {}))
-    known = {k for k in BacktestSpec.__dataclass_fields__
-             if k not in ("constraints", "dynamic_ra")}
-    top = {k: v for k, v in d.items() if k in known}
-    return BacktestSpec(constraints=constraints, dynamic_ra=dynamic_ra, **top)
+    d = dict(d or {})
+    constraints = _filtered(ConstraintsSpec, d.pop("constraints", {}))
+    dynamic_ra = _filtered(DynamicRASpec, d.pop("dynamic_ra", {}))
+    known = {k for k in BacktestSpec.__dataclass_fields__ if k not in ("constraints", "dynamic_ra")}
+    return BacktestSpec(constraints=constraints, dynamic_ra=dynamic_ra,
+                        **{k: v for k, v in d.items() if k in known})
 
 
 # ---------------------------------------------------------------------------
