@@ -97,7 +97,8 @@ class TestWalkForward:
         bt_dir = tmp_path / "backtest"
 
         expected = {"oos_weights.parquet", "oos_returns.parquet",
-                    "mu_diagnostics.parquet", "holding_stats.parquet"}
+                    "mu_diagnostics.parquet", "risk_diagnostics.parquet",
+                    "holding_stats.parquet"}
         assert expected <= {p.name for p in bt_dir.iterdir()}
 
         saved = pd.read_parquet(bt_dir / "oos_weights.parquet")
@@ -108,6 +109,42 @@ class TestWalkForward:
         assert mu_diag.index.name == "date"
         assert len(mu_diag) == len(result["oos_weights"])
         assert {"mu_mean", "mu_std", "n_active", "sigma_mean"} <= set(mu_diag.columns)
+
+    def test_risk_diagnostics_written(self, data, cov_estimator, tmp_path):
+        """One row per non-degenerate step, with the predicted and realized pieces."""
+        bt = _backtest_spec()
+        result = _run(bt, data, cov_estimator, tmp_path, "bl")
+        risk = pd.read_parquet(tmp_path / "backtest" / "risk_diagnostics.parquet")
+
+        assert risk.index.name == "date"
+        assert len(risk) == len(result["oos_weights"])   # no degenerate steps here
+        k = cov_estimator.n_factors
+        expected = ({"step", "n_active", "pred_var_port", "pred_var_ew"}
+                    | {f"pred_var_factor_{i}" for i in range(1, k + 1)}
+                    | {f"realized_var_factor_{i}" for i in range(1, k + 1)})
+        assert set(risk.columns) == expected
+
+        assert (risk["pred_var_port"] > 0).all()
+        assert (risk["pred_var_ew"] > 0).all()
+        assert (risk["n_active"] == N_TICKERS).all()
+        assert list(risk["step"]) == list(range(len(risk)))
+
+        # Every rebalance date in this fixture is followed by a week, so every
+        # realized factor variance is there.
+        realized = risk[[c for c in risk.columns if c.startswith("realized_var_")]]
+        assert realized.notna().all().all()
+        assert (realized >= 0).all().all()
+
+    def test_realized_factor_variance_is_nan_without_a_following_week(
+            self, data, cov_estimator, tmp_path):
+        """A 51-week window puts the last rebalance on the last weekly date."""
+        _run(_backtest_spec(window_weeks=51), data, cov_estimator, tmp_path, "bl")
+        risk = pd.read_parquet(tmp_path / "backtest" / "risk_diagnostics.parquet")
+
+        realized = risk[[c for c in risk.columns if c.startswith("realized_var_")]]
+        assert risk.index[-1] == data["weekly_ret"].index[-1]
+        assert realized.iloc[-1].isna().all()
+        assert realized.iloc[:-1].notna().all().all()
 
     def test_equal_weight_strategy(self, data, cov_estimator, tmp_path):
         result = _run(_backtest_spec(strategy="equal"), data, cov_estimator,

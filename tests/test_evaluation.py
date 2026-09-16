@@ -224,7 +224,7 @@ def macro_frame():
 class TestEvaluate:
     def test_sorted_by_rank_by(self, experiment_returns):
         spec = EvaluationSpec(benchmark="equal", rank_by="Info Ratio", risk_free="")
-        absolute, relative = evaluate(experiment_returns, spec, _data())
+        absolute, relative, _ = evaluate(experiment_returns, spec, _data())
 
         assert list(relative.index) == ["Good", "Flat", "Bad"]
         assert relative["Info Ratio"].is_monotonic_decreasing
@@ -233,7 +233,7 @@ class TestEvaluate:
 
     def test_rank_by_an_absolute_column(self, experiment_returns):
         spec = EvaluationSpec(benchmark="equal", rank_by="Ann. Return", risk_free="")
-        absolute, _ = evaluate(experiment_returns, spec, _data())
+        absolute, _, _ = evaluate(experiment_returns, spec, _data())
         assert absolute["Ann. Return"].is_monotonic_decreasing
 
     def test_unknown_rank_by_warns(self, experiment_returns):
@@ -243,14 +243,14 @@ class TestEvaluate:
 
     def test_benchmark_row_dropped_and_named(self, experiment_returns):
         spec = EvaluationSpec(benchmark="equal", rank_by="Info Ratio", risk_free="")
-        absolute, relative = evaluate(experiment_returns, spec, _data())
+        absolute, relative, _ = evaluate(experiment_returns, spec, _data())
         assert "EW Benchmark" not in relative.index
         assert "EW Benchmark" in absolute.index       # still scored on its own
         assert (relative["Benchmark"] == "EW Benchmark").all()
 
     def test_absolute_columns_match_performance_metrics(self, experiment_returns):
         spec = EvaluationSpec(benchmark="equal", rank_by="Info Ratio", risk_free="")
-        absolute, _ = evaluate(experiment_returns, spec, _data())
+        absolute, _, _ = evaluate(experiment_returns, spec, _data())
 
         plain = performance_metrics(experiment_returns["Good"])
         expected = list(plain.index)
@@ -263,8 +263,8 @@ class TestEvaluate:
         zero_rf = EvaluationSpec(benchmark="equal", rank_by="Info Ratio", risk_free="")
         with_rf = EvaluationSpec(benchmark="equal", rank_by="Info Ratio",
                                  risk_free="treasury_3m")
-        flat, _ = evaluate(experiment_returns, zero_rf, _data(macro=macro_frame))
-        raised, _ = evaluate(experiment_returns, with_rf, _data(macro=macro_frame))
+        flat, _, _ = evaluate(experiment_returns, zero_rf, _data(macro=macro_frame))
+        raised, _, _ = evaluate(experiment_returns, with_rf, _data(macro=macro_frame))
 
         assert (flat["Sharpe"] == raised["Sharpe"]).all()
         assert (flat["Excess Sharpe"] == flat["Sharpe"]).all()   # zero rate
@@ -273,15 +273,71 @@ class TestEvaluate:
     def test_external_benchmark_keeps_every_strategy_row(self, experiment_returns):
         bench_frame = pd.DataFrame({"SPY": experiment_returns["EW Benchmark"]})
         spec = EvaluationSpec(benchmark="spy", rank_by="Info Ratio", risk_free="")
-        _, relative = evaluate(experiment_returns, spec,
-                               _data(benchmark_weekly=bench_frame))
+        _, relative, _ = evaluate(experiment_returns, spec,
+                                  _data(benchmark_weekly=bench_frame))
         assert set(relative.index) == set(experiment_returns.columns)
         assert (relative["Benchmark"] == "SPY").all()
 
     def test_weights_reach_performance_metrics(self, experiment_returns):
         spec = EvaluationSpec(benchmark="equal", rank_by="Info Ratio", risk_free="")
         weights = pd.DataFrame({"A": 0.5, "B": 0.5}, index=WEEKS)
-        absolute, _ = evaluate(experiment_returns, spec, _data(),
-                               weights_by_strategy={"Good": weights})
+        absolute, _, _ = evaluate(experiment_returns, spec, _data(),
+                                  weights_by_strategy={"Good": weights})
         assert absolute.loc["Good", "Avg Turnover"] == 0.0
         assert np.isnan(absolute.loc["Flat", "Avg Turnover"])
+
+
+# ---------------------------------------------------------------------------
+# The risk-forecast table
+# ---------------------------------------------------------------------------
+
+def _risk_diag(rebalance_freq=4, pred_var=0.0004, n_factors=2):
+    """Per-step risk diagnostics on every ``rebalance_freq``-th week of WEEKS."""
+    dates = WEEKS[::rebalance_freq]
+    frame = pd.DataFrame({"step": np.arange(len(dates)),
+                          "n_active": 40,
+                          "pred_var_port": pred_var,
+                          "pred_var_ew": pred_var}, index=dates)
+    frame.index.name = "date"
+    for k in range(1, n_factors + 1):
+        frame[f"pred_var_factor_{k}"] = pred_var
+        frame[f"realized_var_factor_{k}"] = pred_var
+    return frame
+
+
+class TestEvaluateRiskTable:
+    def test_empty_without_risk_diagnostics(self, experiment_returns):
+        spec = EvaluationSpec(benchmark="equal", rank_by="Info Ratio", risk_free="")
+        _, _, risk = evaluate(experiment_returns, spec, _data())
+        assert risk.empty
+
+    def test_only_strategies_with_diagnostics_get_a_row(self, experiment_returns):
+        spec = EvaluationSpec(benchmark="equal", rank_by="Info Ratio", risk_free="")
+        _, _, risk = evaluate(experiment_returns, spec, _data(),
+                              risk_diag_by_strategy={"Good": _risk_diag(),
+                                                     "Bad": _risk_diag()},
+                              rebalance_freq_by_strategy={"Good": 4, "Bad": 4})
+        assert list(risk.index) == ["Good", "Bad"]        # rank_by order, not dict order
+        assert list(risk.columns) == ["Vol Bias", "Log Var Ratio", "MZ Slope",
+                                      "MZ Intercept", "Pred Vol", "Realized Vol", "n",
+                                      "Factor Bias Min", "Factor Bias Max",
+                                      "Factor Bias Median"]
+        # every rebalance date here is followed by at least one week
+        assert risk.loc["Good", "n"] == len(WEEKS[::4])
+        assert risk.loc["Good", "Factor Bias Median"] == 1.0
+
+    def test_rows_follow_the_absolute_table_order(self, experiment_returns):
+        spec = EvaluationSpec(benchmark="equal", rank_by="Ann. Return", risk_free="")
+        absolute, _, risk = evaluate(
+            experiment_returns, spec, _data(),
+            risk_diag_by_strategy={label: _risk_diag()
+                                   for label in ("Bad", "Good", "Flat")},
+            rebalance_freq_by_strategy={label: 4 for label in ("Bad", "Good", "Flat")})
+        assert list(risk.index) == [i for i in absolute.index if i in set(risk.index)]
+
+    def test_predicted_vol_is_annualised_from_the_weekly_variance(self, experiment_returns):
+        spec = EvaluationSpec(benchmark="equal", rank_by="Info Ratio", risk_free="")
+        _, _, risk = evaluate(experiment_returns, spec, _data(),
+                              risk_diag_by_strategy={"Good": _risk_diag(pred_var=0.0004)},
+                              rebalance_freq_by_strategy={"Good": 4})
+        assert risk.loc["Good", "Pred Vol"] == round(0.02 * np.sqrt(52) * 100, 2)

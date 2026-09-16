@@ -70,32 +70,53 @@ def _compare_dir(spec, output_dir: Path) -> Path:
     return compare_dir / spec.output_subdir if spec.output_subdir else compare_dir
 
 
-def _print_metrics(absolute, relative):
-    """Print the absolute table, then the benchmark-relative one."""
+def _print_metrics(absolute, relative, risk=None):
+    """Print the absolute table, then the benchmark-relative one, then the risk one."""
     print(f"\n{'='*60}")
     print("OOS PERFORMANCE METRICS")
     print("=" * 60)
     print(absolute.to_string())
 
-    if relative is None or relative.empty:
-        return
-    benchmark = relative["Benchmark"].iloc[0]
-    print(f"\n{'='*60}")
-    print(f"RELATIVE TO {benchmark}")
-    print("=" * 60)
-    print(relative.drop(columns="Benchmark").to_string())
+    if relative is not None and not relative.empty:
+        benchmark = relative["Benchmark"].iloc[0]
+        print(f"\n{'='*60}")
+        print(f"RELATIVE TO {benchmark}")
+        print("=" * 60)
+        print(relative.drop(columns="Benchmark").to_string())
+
+    if risk is not None and not risk.empty:
+        print(f"\n{'='*60}")
+        print("RISK FORECAST (Sigma_t vs the first held week; bias 1.0 = unbiased)")
+        print("=" * 60)
+        print(risk.to_string())
 
 
 def _backtest_frames(compare_dir: Path, labels):
-    """Per-strategy weights and holding stats, keyed by label; missing ones are absent."""
-    weights, holding_stats = {}, {}
+    """Per-strategy weights, holding stats and risk diagnostics, keyed by label.
+
+    Frames a strategy did not write (benchmark columns write none at all) are
+    simply absent from the dicts.
+    """
+    weights, holding_stats, risk_diag = {}, {}, {}
     for label in labels:
         bt_dir = compare_dir / _label_to_dirname(label) / "backtest"
         if (bt_dir / "oos_weights.parquet").exists():
             weights[label] = pd.read_parquet(bt_dir / "oos_weights.parquet")
         if (bt_dir / "holding_stats.parquet").exists():
             holding_stats[label] = pd.read_parquet(bt_dir / "holding_stats.parquet")
-    return weights, holding_stats
+        if (bt_dir / "risk_diagnostics.parquet").exists():
+            risk_diag[label] = pd.read_parquet(bt_dir / "risk_diagnostics.parquet")
+    return weights, holding_stats, risk_diag
+
+
+def _rebalance_freqs(spec, strategy_names) -> dict:
+    """Each strategy's resolved ``backtest.rebalance_freq``.
+
+    The risk diagnostics need it to know how long the weights behind one
+    prediction were held.
+    """
+    return {name: resolve_strategy(spec, name)[2].rebalance_freq
+            for name in strategy_names}
 
 
 # ---------------------------------------------------------------------------
@@ -303,7 +324,9 @@ def run_experiment(spec_path: Path, force_redownload=False, force_backtest=False
             metrics = pd.read_parquet(compare_dir / "metrics.parquet")
             relative_path = compare_dir / "relative_metrics.parquet"
             relative = pd.read_parquet(relative_path) if relative_path.exists() else None
-            _print_metrics(metrics, relative)
+            risk_path = compare_dir / "risk_metrics.parquet"
+            risk = pd.read_parquet(risk_path) if risk_path.exists() else None
+            _print_metrics(metrics, relative, risk)
             return compare_dir
 
     # Run backtests
@@ -344,13 +367,18 @@ def run_experiment(spec_path: Path, force_redownload=False, force_backtest=False
     all_series = pd.concat(to_concat, axis=1, sort=True)
     all_series.to_parquet(compare_dir / "all_oos_returns.parquet")
 
-    # Metrics: absolute (performance_metrics + Excess Sharpe) and benchmark-relative
-    weights, holding_stats = _backtest_frames(compare_dir, all_series.columns)
-    metrics, relative = evaluate(all_series, spec.evaluation, data,
-                                 weights_by_strategy=weights,
-                                 holding_stats_by_strategy=holding_stats)
+    # Metrics: absolute (performance_metrics + Excess Sharpe), benchmark-relative,
+    # and the risk-forecast table built from the per-step risk diagnostics.
+    weights, holding_stats, risk_diag = _backtest_frames(compare_dir, all_series.columns)
+    metrics, relative, risk = evaluate(
+        all_series, spec.evaluation, data,
+        weights_by_strategy=weights,
+        holding_stats_by_strategy=holding_stats,
+        risk_diag_by_strategy=risk_diag,
+        rebalance_freq_by_strategy=_rebalance_freqs(spec, strategy_names))
     metrics.to_parquet(compare_dir / "metrics.parquet")
     relative.to_parquet(compare_dir / "relative_metrics.parquet")
+    risk.to_parquet(compare_dir / "risk_metrics.parquet")
 
     timings_df = pd.Series(timings, name="seconds")
     timings_df.to_frame().to_parquet(compare_dir / "timings.parquet")
@@ -369,7 +397,7 @@ def run_experiment(spec_path: Path, force_redownload=False, force_backtest=False
         print(f"  {label:30s} {t:6.1f}s")
     print(f"  {'TOTAL':30s} {t_total:6.1f}s")
 
-    _print_metrics(metrics, relative)
+    _print_metrics(metrics, relative, risk)
 
     print(f"\nResults saved to {compare_dir}/")
     return compare_dir

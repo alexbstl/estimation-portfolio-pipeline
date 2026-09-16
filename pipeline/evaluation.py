@@ -14,9 +14,11 @@ What it computes:
   * ``relative_metrics``  — active return, tracking error, information ratio,
     beta/alpha, correlation, up/down capture, active hit rate and relative
     drawdown, all on the dates the two series share.
-  * ``evaluate``          — the two tables ``run_experiment.py`` saves and prints:
-    the absolute table (``performance_metrics`` plus ``Excess Sharpe``) and the
-    relative table, both ordered by ``EvaluationSpec.rank_by``.
+  * ``evaluate``          — the three tables ``run_experiment.py`` saves and
+    prints: the absolute table (``performance_metrics`` plus ``Excess Sharpe``),
+    the relative table, and the risk-forecast table
+    (``pipeline/risk_diagnostics.py`` applied to each strategy's per-step
+    predictions), all ordered by ``EvaluationSpec.rank_by``.
 
 Percentages are rounded the way ``performance_metrics`` rounds them: annualised
 return-like figures to two decimals, share-of-weeks figures to one, ratios to
@@ -28,6 +30,11 @@ import numpy as np
 import pandas as pd
 
 from .metrics import performance_metrics
+from .risk_diagnostics import (
+    factor_bias_summary,
+    factor_risk_metrics,
+    portfolio_risk_metrics,
+)
 
 # Benchmarks that come from the backtest itself rather than from price data.
 BACKTEST_BENCHMARKS = {"equal": "EW Benchmark", "risk_parity": "RP Benchmark"}
@@ -245,21 +252,48 @@ def _rank(absolute: pd.DataFrame, relative: pd.DataFrame, rank_by: str):
     return absolute, relative
 
 
+def risk_table(all_returns, risk_diag_by_strategy, rebalance_freq_by_strategy):
+    """One risk-forecast row per strategy that has per-step risk diagnostics.
+
+    The columns are ``portfolio_risk_metrics`` (how well ``w' Sigma_t w``
+    predicted the first held week's realized return) followed by the three
+    factor-bias summary columns. Benchmark columns of ``all_returns`` have no
+    risk diagnostics and so get no row.
+    """
+    rows = {}
+    for label in all_returns.columns:
+        risk_diag = risk_diag_by_strategy.get(label)
+        if risk_diag is None or len(risk_diag) == 0:
+            continue
+        freq = int(rebalance_freq_by_strategy.get(label, 1))
+        row = portfolio_risk_metrics(all_returns[label], risk_diag, freq)
+        rows[label] = pd.concat([row, factor_bias_summary(factor_risk_metrics(risk_diag))])
+    table = pd.DataFrame(rows).T
+    table.index.name = "Strategy"
+    return table
+
+
 def evaluate(all_returns, eval_spec, data, weights_by_strategy=None,
-             holding_stats_by_strategy=None):
-    """Score every column of ``all_returns``; return ``(absolute, relative)``.
+             holding_stats_by_strategy=None, risk_diag_by_strategy=None,
+             rebalance_freq_by_strategy=None):
+    """Score every column of ``all_returns``; return ``(absolute, relative, risk)``.
 
     ``absolute`` is ``performance_metrics`` per column with ``Excess Sharpe``
     (the Sharpe of the return net of the risk-free rate) inserted after
     ``Sharpe``. ``relative`` is ``relative_metrics`` per column against the
-    resolved benchmark, which does not get a row of its own.
+    resolved benchmark, which does not get a row of its own. ``risk`` scores how
+    well each strategy's covariance predicted its own realized risk; only
+    strategies with a ``risk_diagnostics`` frame appear in it, so it is empty
+    when none is passed.
 
-    Both tables are ordered by ``eval_spec.rank_by`` descending. That column
-    usually lives on the relative table only (``Info Ratio``); the absolute
-    table then follows the same order, so the two read top-to-bottom alike.
+    All three tables are ordered by ``eval_spec.rank_by`` descending. That column
+    usually lives on the relative table only (``Info Ratio``); the absolute and
+    risk tables then follow the same order, so they read top-to-bottom alike.
     """
     weights_by_strategy = weights_by_strategy or {}
     holding_stats_by_strategy = holding_stats_by_strategy or {}
+    risk_diag_by_strategy = risk_diag_by_strategy or {}
+    rebalance_freq_by_strategy = rebalance_freq_by_strategy or {}
     rf = risk_free_weekly((data or {}).get("macro"), eval_spec.risk_free)
 
     absolute_rows = {}
@@ -280,4 +314,7 @@ def evaluate(all_returns, eval_spec, data, weights_by_strategy=None,
     relative.index.name = "Strategy"
     relative["Benchmark"] = bench.name
 
-    return _rank(absolute, relative, eval_spec.rank_by)
+    risk = risk_table(all_returns, risk_diag_by_strategy, rebalance_freq_by_strategy)
+
+    absolute, relative = _rank(absolute, relative, eval_spec.rank_by)
+    return absolute, relative, _follow(risk, absolute.index)

@@ -1,0 +1,197 @@
+"""Tests for the risk-forecast diagnostics.
+
+Every case has an answer known by construction: realized returns are drawn from
+``N(0, sigma^2)`` and the *predicted* variance is deliberately right, four times
+too small, or four times too large, so the bias statistic must come out near 1,
+2 and 0.5 respectively.
+"""
+import numpy as np
+import pandas as pd
+import pytest
+
+from pipeline.risk_diagnostics import (
+    bias_statistic,
+    factor_bias_summary,
+    factor_risk_metrics,
+    first_held_week,
+    log_variance_ratio,
+    mincer_zarnowitz,
+    portfolio_risk_metrics,
+    rolling_bias,
+)
+
+N = 2000
+SIGMA = 0.02
+DATES = pd.date_range("2000-01-07", periods=N, freq="W-FRI")
+
+
+@pytest.fixture
+def realized():
+    """N(0, SIGMA^2) weekly returns."""
+    rng = np.random.RandomState(7)
+    return pd.Series(rng.randn(N) * SIGMA, index=DATES)
+
+
+def _pred(scale):
+    """A constant predicted variance of ``scale * SIGMA^2``."""
+    return pd.Series(scale * SIGMA ** 2, index=DATES)
+
+
+class TestBiasStatistic:
+    def test_correct_variance_is_unbiased(self, realized):
+        assert bias_statistic(realized, _pred(1.0)) == pytest.approx(1.0, abs=0.1)
+
+    def test_variance_four_times_too_small_doubles_the_bias(self, realized):
+        assert bias_statistic(realized, _pred(0.25)) == pytest.approx(2.0, abs=0.2)
+
+    def test_variance_four_times_too_large_halves_the_bias(self, realized):
+        assert bias_statistic(realized, _pred(4.0)) == pytest.approx(0.5, abs=0.05)
+
+    def test_too_few_points_is_nan(self):
+        one = pd.Series([0.01], index=DATES[:1])
+        assert np.isnan(bias_statistic(one, pd.Series([1e-4], index=DATES[:1])))
+
+    def test_only_the_shared_dates_count(self, realized):
+        half = bias_statistic(realized.iloc[:1000], _pred(1.0))
+        assert half == pytest.approx(bias_statistic(realized.iloc[:1000],
+                                                    _pred(1.0).iloc[:1000]))
+
+
+class TestLogVarianceRatio:
+    def test_correct_variance_is_near_the_chi_square_offset(self, realized):
+        # E[log(z^2)] for a standard normal z is -1.27, not 0 — the log ratio is
+        # a relative measure, so what matters is how it moves with the scale.
+        assert log_variance_ratio(realized, _pred(1.0)) == pytest.approx(-1.27, abs=0.1)
+
+    def test_over_forecasting_by_four_subtracts_log_four(self, realized):
+        base = log_variance_ratio(realized, _pred(1.0))
+        assert log_variance_ratio(realized, _pred(4.0)) == pytest.approx(
+            base - np.log(4), abs=1e-9)
+
+    def test_a_zero_return_does_not_produce_minus_infinity(self):
+        realized = pd.Series([0.0, 0.01, -0.01], index=DATES[:3])
+        assert np.isfinite(log_variance_ratio(realized, _pred(1.0).iloc[:3]))
+
+
+class TestMincerZarnowitz:
+    def test_perfect_forecast_has_unit_slope_and_zero_intercept(self):
+        rng = np.random.RandomState(3)
+        pred_var = pd.Series(rng.uniform(1e-4, 1e-3, N), index=DATES)
+        realized = pd.Series(np.sqrt(pred_var.values) * rng.randn(N), index=DATES)
+        slope, intercept = mincer_zarnowitz(realized, pred_var)
+        assert slope == pytest.approx(1.0, abs=0.25)
+        assert intercept == pytest.approx(0.0, abs=1e-4)
+
+    def test_a_scaled_forecast_scales_the_slope(self):
+        rng = np.random.RandomState(4)
+        pred_var = pd.Series(rng.uniform(1e-4, 1e-3, N), index=DATES)
+        realized = pd.Series(np.sqrt(pred_var.values) * rng.randn(N), index=DATES)
+        slope, _ = mincer_zarnowitz(realized, pred_var)
+        doubled, _ = mincer_zarnowitz(realized, pred_var * 2)
+        assert doubled == pytest.approx(slope / 2, rel=1e-6)
+
+    def test_a_constant_prediction_has_no_slope(self, realized):
+        slope, intercept = mincer_zarnowitz(realized, _pred(1.0))
+        assert np.isnan(slope) and np.isnan(intercept)
+
+
+class TestRollingBias:
+    def test_shape_and_nan_head(self, realized):
+        rolling = rolling_bias(realized, _pred(1.0), window=52)
+        assert len(rolling) == N
+        assert rolling.iloc[:51].isna().all()
+        assert rolling.iloc[51:].notna().all()
+        assert rolling.iloc[51:].mean() == pytest.approx(1.0, abs=0.1)
+
+
+class TestFactorRiskMetrics:
+    @pytest.fixture
+    def risk_diag(self):
+        """Two factors: the first unbiased, the second over-forecast by 4x."""
+        rng = np.random.RandomState(1)
+        n = 500
+        idx = DATES[:n]
+        realized_1 = (rng.randn(n) * SIGMA) ** 2
+        realized_2 = (rng.randn(n) * SIGMA) ** 2
+        return pd.DataFrame({
+            "pred_var_port": SIGMA ** 2,
+            "pred_var_factor_1": SIGMA ** 2,
+            "realized_var_factor_1": realized_1,
+            "pred_var_factor_2": 4 * SIGMA ** 2,
+            "realized_var_factor_2": realized_2,
+        }, index=idx)
+
+    def test_one_row_per_factor(self, risk_diag):
+        table = factor_risk_metrics(risk_diag)
+        assert list(table.index) == ["Factor 1", "Factor 2"]
+        assert list(table.columns) == ["Bias", "Log Var Ratio", "n"]
+        assert (table["n"] == 500).all()
+
+    def test_bias_is_one_for_the_unbiased_factor(self, risk_diag):
+        table = factor_risk_metrics(risk_diag)
+        assert table.loc["Factor 1", "Bias"] == pytest.approx(1.0, abs=0.15)
+
+    def test_bias_is_a_half_for_the_factor_over_forecast_by_four(self, risk_diag):
+        table = factor_risk_metrics(risk_diag)
+        assert table.loc["Factor 2", "Bias"] == pytest.approx(0.5, abs=0.08)
+        assert table.loc["Factor 2", "Log Var Ratio"] == pytest.approx(
+            table.loc["Factor 1", "Log Var Ratio"] - np.log(4), abs=0.3)
+
+    def test_summary_spans_the_two_factors(self, risk_diag):
+        table = factor_risk_metrics(risk_diag)
+        summary = factor_bias_summary(table)
+        assert summary["Factor Bias Min"] == table["Bias"].min()
+        assert summary["Factor Bias Max"] == table["Bias"].max()
+        assert summary["Factor Bias Median"] == pytest.approx(table["Bias"].mean(),
+                                                              abs=5e-4)
+
+    def test_a_factor_with_no_realized_column_is_skipped(self, risk_diag):
+        table = factor_risk_metrics(risk_diag.drop(columns="realized_var_factor_2"))
+        assert list(table.index) == ["Factor 1"]
+
+    def test_no_factor_columns_at_all(self):
+        table = factor_risk_metrics(pd.DataFrame({"pred_var_port": [1e-4]},
+                                                 index=DATES[:1]))
+        assert table.empty
+        assert factor_bias_summary(table).isna().all()
+
+
+class TestPortfolioRiskMetrics:
+    @pytest.fixture
+    def weekly(self):
+        # 201 weeks so that weekly.index[::4] ends on the very last week, which
+        # therefore has no week after it to be scored against.
+        rng = np.random.RandomState(9)
+        return pd.Series(rng.randn(201) * SIGMA, index=DATES[:201])
+
+    def _risk_diag(self, weekly, rebalance_freq, scale=1.0):
+        dates = weekly.index[::rebalance_freq]
+        return pd.DataFrame({"pred_var_port": scale * SIGMA ** 2,
+                             "pred_var_ew": scale * SIGMA ** 2}, index=dates)
+
+    def test_first_held_week_is_the_week_after_the_rebalance(self, weekly):
+        risk_diag = self._risk_diag(weekly, 4)
+        held = first_held_week(weekly, risk_diag, 4)
+        # The prediction at weekly.index[0] is scored on weekly.index[1].
+        assert held.iloc[0] == weekly.iloc[1]
+        assert held.iloc[1] == weekly.iloc[5]
+        assert np.isnan(held.iloc[-1])            # nothing follows the last date
+
+    def test_unbiased_prediction_scores_near_one(self, weekly):
+        row = portfolio_risk_metrics(weekly, self._risk_diag(weekly, 4), 4)
+        assert row["Vol Bias"] == pytest.approx(1.0, abs=0.25)
+        assert row["n"] == len(weekly.index[::4]) - 1
+
+    def test_over_forecast_by_four_halves_the_bias(self, weekly):
+        plain = portfolio_risk_metrics(weekly, self._risk_diag(weekly, 4), 4)
+        wide = portfolio_risk_metrics(weekly, self._risk_diag(weekly, 4, scale=4.0), 4)
+        assert wide["Vol Bias"] == pytest.approx(plain["Vol Bias"] / 2, abs=1e-3)
+        assert wide["Log Var Ratio"] == pytest.approx(
+            plain["Log Var Ratio"] - np.log(4), abs=1e-3)
+        assert wide["Pred Vol"] == pytest.approx(2 * plain["Pred Vol"], abs=0.01)
+        assert wide["Realized Vol"] == plain["Realized Vol"]
+
+    def test_predicted_and_realized_vol_are_annualised_percentages(self, weekly):
+        row = portfolio_risk_metrics(weekly, self._risk_diag(weekly, 4), 4)
+        assert row["Pred Vol"] == round(SIGMA * np.sqrt(52) * 100, 2)
+        assert row["Realized Vol"] == pytest.approx(row["Pred Vol"], rel=0.25)

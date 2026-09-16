@@ -19,7 +19,8 @@ One step of ``run_walk_forward``, in the order the loop reads:
    ra_multiplier on top.
 7. ``solve_step`` maps last step's weights onto the active names, builds the
    tax-aware sell penalty, and solves the cached CVXPY problem.
-8. The step records weights, the risk-parity benchmark, a mu diagnostic row, and
+8. The step records weights, the risk-parity benchmark, a mu diagnostic row, a
+   risk diagnostic row (predicted variances now, realized ones next week), and
    holding-age statistics.
 
 After the loop, weights are forward-filled to weekly and multiplied by realized
@@ -233,6 +234,57 @@ def mu_diagnostics_row(date, step, n_active, ret_est, Sigma_t, base_ra) -> dict:
     return row
 
 
+def risk_diagnostics_row(date, step, n_active, est, Sigma_t, w_opt_active,
+                         r_next_active) -> dict:
+    """One row of the per-step risk summary written to risk_diagnostics.parquet.
+
+    What the risk model predicted at ``date``, and what the next week delivered:
+
+      * ``pred_var_port``       w' Sigma_t w for the chosen active weights
+      * ``pred_var_ew``         the same for 1/N over the active names
+      * ``pred_var_factor_k``   diag(F)[k-1], the predicted weekly variance of
+                                primary factor k
+      * ``realized_var_factor_k``  (r_next' loadings[:, k-1])^2, the squared
+                                realized return of factor k over the week after
+                                ``date`` (NaN on the last step, which has no
+                                next week)
+
+    ``Sigma_t`` and ``est.F`` are the *corrected* ones (after
+    ``apply_cov_corrections``), so the row scores what the optimizer actually
+    saw. Only the primary factors are recorded: extra factors stacked by a
+    residual step (POET) have no loadings a return can be projected onto in the
+    same sense.
+
+    The factor projection ``r_next @ loadings[:, k-1]`` is exact only for
+    orthonormal PCA loadings. For the FWL model, whose loadings are
+    ``[B_etf | residual PCA]``, it is an approximation — the ETF block is not
+    orthonormal — and the factor rows there are indicative rather than exact.
+
+    Predicted variances are weekly, in squared decimal return units. The
+    realized *portfolio* variance is not computed here: it comes from the saved
+    OOS return series in ``pipeline/risk_diagnostics.py``.
+    """
+    K_primary = est.K_primary or est.F.shape[0]
+    w_ew = np.full(len(w_opt_active), 1.0 / len(w_opt_active))
+    row = {
+        "date": date, "step": step,
+        "n_active": n_active,
+        "pred_var_port": float(w_opt_active @ Sigma_t @ w_opt_active),
+        "pred_var_ew": float(w_ew @ Sigma_t @ w_ew),
+    }
+    F_diag = np.diag(est.F)
+    loadings = est.loadings
+    for k in range(1, K_primary + 1):
+        row[f"pred_var_factor_{k}"] = float(F_diag[k - 1])
+    for k in range(1, K_primary + 1):
+        if r_next_active is None or loadings is None:
+            row[f"realized_var_factor_{k}"] = np.nan
+        else:
+            row[f"realized_var_factor_{k}"] = float(
+                (r_next_active @ loadings[:, k - 1]) ** 2)
+    return row
+
+
 def update_holding_stats(w_prev_series, w_opt_full, holding_age, rebalance_freq,
                          holding_threshold_weeks, st_turnover_frac, st_weight_frac):
     """Age surviving positions, reset the rest, and record short-term turnover."""
@@ -251,6 +303,20 @@ def update_holding_stats(w_prev_series, w_opt_full, holding_age, rebalance_freq,
     total_weight = np.abs(w_opt_full).sum()
     st_weight_frac.append(np.abs(w_opt_full[is_young]).sum() / total_weight
                           if total_weight > 1e-12 else 0.0)
+
+
+def next_week_returns(weekly_ret_full, date, active_tickers):
+    """The active names' returns over the week after ``date``, or None if there is none.
+
+    The risk diagnostics score a prediction made at ``date`` against the week
+    immediately following it — the first week the chosen weights are held. The
+    last rebalance date has no such week and gets None.
+    """
+    all_dates = weekly_ret_full.index
+    next_loc = all_dates.get_loc(date) + 1
+    if next_loc >= len(all_dates):
+        return None
+    return weekly_ret_full.iloc[next_loc].reindex(active_tickers).values
 
 
 def backtest_returns(weights_df, returns_df) -> pd.Series:
@@ -344,6 +410,7 @@ def run_walk_forward(bt: BacktestSpec, data: dict, output_dir: Path,
     oos_weights = pd.DataFrame(index=rebalance_dates, columns=universe, dtype=float)
     rp_weights = pd.DataFrame(index=rebalance_dates, columns=universe, dtype=float)
     mu_diagnostics = []
+    risk_diagnostics = []
     holding_age = pd.Series(0, index=universe, dtype=int)
     st_turnover_frac = []   # fraction of turnover from positions held < threshold
     st_weight_frac = []     # fraction of |portfolio weight| in positions held < threshold
@@ -378,6 +445,9 @@ def run_walk_forward(bt: BacktestSpec, data: dict, output_dir: Path,
             w_opt_active = solve_step(problems, bt, est, ret_est.mu, window,
                                       w_prev_series, holding_age, ra_t,
                                       tax_aware, suppress_dpp_warning)
+            risk_diagnostics.append(risk_diagnostics_row(
+                date, step, window.n_active, est, Sigma_t, w_opt_active,
+                next_week_returns(weekly_ret_full, date, window.active_tickers)))
             w_opt_full = scatter_to_universe(w_opt_active, window.active_mask, N_full)
             rp_weights.loc[date] = scatter_to_universe(
                 risk_parity_weights(Sigma_t), window.active_mask, N_full)
@@ -395,6 +465,10 @@ def run_walk_forward(bt: BacktestSpec, data: dict, output_dir: Path,
     if mu_diagnostics:
         pd.DataFrame(mu_diagnostics).set_index("date").to_parquet(
             bt_dir / "mu_diagnostics.parquet")
+
+    if risk_diagnostics:
+        pd.DataFrame(risk_diagnostics).set_index("date").to_parquet(
+            bt_dir / "risk_diagnostics.parquet")
 
     # Holding stats skip the first rebalance — there is no w_prev to compare to.
     holding_stats = pd.DataFrame({

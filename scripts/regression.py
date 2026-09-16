@@ -13,15 +13,19 @@ workflow is:
     python scripts/regression.py compare        # -> RESULT: PASS / FAIL
 
 ``save`` copies the per-strategy ``backtest/{oos_weights,oos_returns,
-mu_diagnostics}.parquet`` plus the top-level ``metrics.parquet`` into the
-baseline directory (overwriting) and records the git commit, the date and the
-spec path in ``baseline.json``.
+mu_diagnostics,risk_diagnostics}.parquet`` plus the top-level
+``metrics.parquet`` and ``risk_metrics.parquet`` into the baseline directory
+(overwriting) and records the git commit, the date and the spec path in
+``baseline.json``.
 
 ``compare`` aligns each pair of frames on index and columns and reports the
 maximum absolute difference and how many entries exceed ``--tol``. A strategy
-present on one side only is a failure, as is any difference above ``--tol``.
-``metrics.parquet`` is the reporting layer rather than a pipeline output, so
-there a new column or a re-ordered set of rows is reported as information and
+present on one side only is a failure, as is any difference above ``--tol``. A
+frame the baseline does not have yet is reported as *added* — that is what a
+baseline saved before a new output file looks like, and the next ``save`` makes
+it required. The reporting tables (``metrics.parquet``,
+``risk_metrics.parquet``) are the reporting layer rather than a pipeline output,
+so there a new column or a re-ordered set of rows is reported as information and
 only a moved value on a shared row/column fails.
 
 The baseline lives under ``output/``, which is gitignored — it is a local
@@ -49,8 +53,13 @@ DEFAULT_SPEC = "specs/regression_small.yaml"
 
 # The per-strategy frames that are compared. holding_stats is derived from
 # oos_weights, so it adds nothing a weights diff would not already catch.
-STRATEGY_FILES = ("oos_weights.parquet", "oos_returns.parquet", "mu_diagnostics.parquet")
+STRATEGY_FILES = ("oos_weights.parquet", "oos_returns.parquet",
+                  "mu_diagnostics.parquet", "risk_diagnostics.parquet")
+
+# The top-level reporting tables, compared by shared rows and columns only.
 METRICS_FILE = "metrics.parquet"
+RISK_METRICS_FILE = "risk_metrics.parquet"
+METRICS_FILES = (METRICS_FILE, RISK_METRICS_FILE)
 
 
 # ---------------------------------------------------------------------------
@@ -104,15 +113,16 @@ def _normalize(df: pd.DataFrame, fname: str) -> pd.DataFrame:
         # so a renamed strategy still diffs against its baseline directory.
         df = df.copy()
         df.columns = [c if c in ("EW_Bench", "RP_Bench") else "STRAT" for c in df.columns]
-    elif fname == "mu_diagnostics.parquet":
+    elif fname in ("mu_diagnostics.parquet", "risk_diagnostics.parquet"):
         df = df.select_dtypes(include=[np.number])
     return df
 
 
-def compare_metrics(baseline_path: Path, run_path: Path, tol: float) -> float:
-    """Diff the metrics table and return its max abs difference.
+def compare_metrics(baseline_path: Path, run_path: Path, tol: float,
+                    name: str = METRICS_FILE) -> float:
+    """Diff a reporting table and return its max abs difference.
 
-    The metrics table is the reporting layer, not a numerical output of the
+    A metrics table is the reporting layer, not a numerical output of the
     pipeline: a new column (``Excess Sharpe``) or a different row order (rows
     sorted by ``rank_by``) is a deliberate change, so rows and columns present
     on one side only are listed as information. Only a value that moved on a
@@ -125,7 +135,7 @@ def compare_metrics(baseline_path: Path, run_path: Path, tol: float) -> float:
     idx = a.index.intersection(b.index)
     cols = a.columns.intersection(b.columns)
     m, n, _ = compare_frames(a.loc[idx, cols], b.loc[idx, cols], tol)
-    print(f"{METRICS_FILE}: max|diff|={m:.3e}  n>{tol:g}={n}  "
+    print(f"{name}: max|diff|={m:.3e}  n>{tol:g}={n}  "
           f"on {len(idx)} rows x {len(cols)} shared columns")
 
     for label, missing in (("columns added", [c for c in b.columns if c not in a.columns]),
@@ -171,12 +181,13 @@ def save(src: Path, dst: Path, spec: str, commit: str = None, note: str = None) 
             n_files += 1
         print(f"  {name}: {len(list(out_dir.glob('*.parquet')))} frames")
 
-    metrics_src = src / METRICS_FILE
-    if metrics_src.exists():
-        shutil.copy2(metrics_src, dst / METRICS_FILE)
-        n_files += 1
-    else:
-        print(f"  WARNING: {METRICS_FILE} missing in source")
+    for fname in METRICS_FILES:
+        metrics_src = src / fname
+        if metrics_src.exists():
+            shutil.copy2(metrics_src, dst / fname)
+            n_files += 1
+        else:
+            print(f"  WARNING: {fname} missing in source")
 
     meta = {
         "commit": commit or git_commit(),
@@ -233,10 +244,16 @@ def compare(src: Path, baseline: Path, tol: float) -> int:
         for fname in STRATEGY_FILES:
             bp = baseline / name / "backtest" / fname
             np_ = src / name / "backtest" / fname
-            if not bp.exists() or not np_.exists():
-                where = "baseline" if not bp.exists() else "run output"
+            if not bp.exists():
+                # A frame the baseline predates: information, not a failure —
+                # the next ``save`` freezes it and then it is required.
+                rows.append((name, fname.replace(".parquet", ""),
+                             "NEW" if np_.exists() else "ABSENT", "",
+                             "not in baseline"))
+                continue
+            if not np_.exists():
                 rows.append((name, fname.replace(".parquet", ""), "MISSING", "",
-                             f"absent from {where}"))
+                             "absent from run output"))
                 failed = True
                 continue
             a = _normalize(pd.read_parquet(bp), fname)
@@ -256,12 +273,15 @@ def compare(src: Path, baseline: Path, tol: float) -> int:
         print(f"{r[0]:<{width}}  {r[1]:<16} {r[2]:>11}  {r[3]:>9}  {r[4]}")
 
     print()
-    bm, nm = baseline / METRICS_FILE, src / METRICS_FILE
-    if bm.exists() and nm.exists():
-        worst = max(worst, compare_metrics(bm, nm, tol))
-    else:
-        print(f"{METRICS_FILE}: MISSING on one side")
-        failed = True
+    for fname in METRICS_FILES:
+        bm, nm = baseline / fname, src / fname
+        if bm.exists() and nm.exists():
+            worst = max(worst, compare_metrics(bm, nm, tol, name=fname))
+        elif not bm.exists():
+            print(f"{fname}: {'added' if nm.exists() else 'absent'} — not in baseline")
+        else:
+            print(f"{fname}: MISSING from the run output")
+            failed = True
 
     print(f"\nWORST max|diff| across all frames: {worst:.3e}")
     ok = (not failed) and worst <= tol

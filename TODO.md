@@ -44,6 +44,7 @@ Part A's stationarity/lag/transform findings apply directly here — the return 
 - [ ] **IC decay**: how quickly does the signal lose predictive power? Measure IC at 1w, 2w, 4w horizons
 - [ ] **Signal-to-noise decomposition**: what fraction of mu variation is persistent vs noise?
 - [ ] **Compare return estimators head-to-head**: robust_kalman vs dual_kalman vs bl vs luenberger on IC/hit rate, independent of any portfolio
+- The risk side already has its own yardstick: `risk_metrics.parquet` (`pipeline/risk_diagnostics.py`) scores Sigma_t alone — bias statistic, log variance ratio, Mincer-Zarnowitz slope, per-factor bias. The IC work above is the mu-side counterpart.
 
 ## Estimator Improvements
 

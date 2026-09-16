@@ -151,8 +151,10 @@ is a `cp.Parameter`, updated per step. Solver order is CLARABEL warm-started, CL
 if all three fail the step falls back to the previous weights (1/N on the first step).
 
 **8. Record** — the step stores the optimal weights, an inverse-volatility (risk-parity) benchmark
-computed from the same `Sigma_t`, one row of mu diagnostics, and holding-age statistics (how much of
-the turnover and of the portfolio weight sits in positions younger than `holding_threshold_weeks`).
+computed from the same `Sigma_t`, one row of mu diagnostics, a risk-diagnostics row (what `Sigma_t`
+predicted for the chosen weights, for equal weight and per factor, plus the realized factor moves of
+the following week), and holding-age statistics (how much of the turnover and of the portfolio weight
+sits in positions younger than `holding_threshold_weeks`).
 
 After the loop, weights are forward-filled from rebalance dates to every week and multiplied by the
 following week's realized returns; the equal-weight and risk-parity benchmark series are built the
@@ -562,11 +564,13 @@ output/                                  (gitignored in full)
     ├── all_oos_returns.parquet          # weekly OOS returns, all strategies + benchmarks
     ├── metrics.parquet                  # the absolute metrics table below
     ├── relative_metrics.parquet         # the benchmark-relative table below
+    ├── risk_metrics.parquet             # the risk-forecast table below
     ├── timings.parquet                  # per-strategy wall-clock seconds
     └── <Strategy_Name>/backtest/
         ├── oos_weights.parquet          # rebalance dates x full universe
         ├── oos_returns.parquet          # strategy + EW_Bench + RP_Bench
         ├── mu_diagnostics.parquet       # one row per step
+        ├── risk_diagnostics.parquet     # one row per step: predicted vs realized risk
         └── holding_stats.parquet        # ST turnover / weight fractions
 ```
 
@@ -608,9 +612,45 @@ benchmark does not get a row of its own:
 
 `evaluation.risk_free` names a macro column holding an annualised yield in percent; it is resampled
 to W-FRI, forward-filled and divided by `100 * 52`. An empty string, a missing column or a column
-with no numeric values (the current `treasury_3m`) means a zero rate — the last two warn. Both
+with no numeric values (the current `treasury_3m`) means a zero rate — the last two warn. All three
 tables are sorted by `evaluation.rank_by` descending: whichever table owns that column is sorted and
-the other follows the same order, so `metrics.parquet` ends up in `Info Ratio` order by default.
+the others follow the same order, so `metrics.parquet` ends up in `Info Ratio` order by default.
+
+### Risk-forecast diagnostics
+
+Sharpe scores mu and Sigma together. `risk_metrics.parquet`
+([`pipeline/risk_diagnostics.py`](pipeline/risk_diagnostics.py)) scores Sigma on its own: how well
+the covariance the optimizer saw at each rebalance predicted the risk that actually turned up. Its
+input is the per-step `risk_diagnostics.parquet` the walk-forward loop writes — `w' Sigma_t w` for
+the chosen weights, the same for equal weight over the active names, `diag(F)` per primary factor,
+and the squared realized factor return of the following week.
+
+**Bias statistic** (`Vol Bias`, Barra's B). Divide each realized return by the volatility that was
+predicted for it and take the standard deviation of the result. A risk model that is right produces
+a standardised series with unit variance, so 1.0 is unbiased. Above 1 the model under-forecast risk
+— realized moves were larger than it expected — and below 1 it over-forecast. `Factor Bias
+Min/Max/Median` are the same statistic per primary factor, computed as `sqrt(mean(realized /
+predicted))` because the realized factor variance is already squared.
+
+**Mincer-Zarnowitz slope** (`MZ Slope`, with `MZ Intercept`). Regress realized squared returns on
+the predicted variance with an intercept. Slope 1 and intercept 0 is ideal: the forecast is not only
+right on average but moves one-for-one with realized variance as conditions change. A slope well
+below 1 means the model's variation over time is mostly noise — its level may be fine while its
+timing is not. `Log Var Ratio`, the mean of `log(realized^2 / predicted)`, is the same average bias
+in log space, where over- and under-forecasts weigh symmetrically.
+
+**Horizon convention.** `pred_var_port` is a *one-week* variance formed at a rebalance date, but the
+weights are held for `rebalance_freq` weeks. It is scored against the first held week — the week
+immediately following the rebalance date — which is the only week it was a forecast for; the later
+held weeks are ignored. `Pred Vol` and `Realized Vol` are annualised percentages over exactly those
+weeks, so they are directly comparable.
+
+Two caveats. The per-factor rows project the next week's asset returns onto `CovEstimate.loadings`,
+which is exact only for orthonormal PCA loadings; under the FWL model, whose loadings are
+`[B_etf | residual PCA]`, the ETF block is not orthonormal and its factor bias figures are not
+meaningful (they come out in the hundreds). And the diagnostics measure the corrected `Sigma_t`,
+after an adaptive controller's `F_correction` / `D_correction` — deliberately, since that is what
+the optimizer used.
 
 ---
 
