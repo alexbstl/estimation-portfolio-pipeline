@@ -40,7 +40,7 @@ class FactorCovarianceEstimator(CovarianceEstimator):
     def n_factors(self) -> int:
         return self.factor_model.n_factors
 
-    def prepare_walk_forward(self, data: dict, garch_cache: dict = None) -> None:
+    def prepare_walk_forward(self, data: dict, garch_cache=None) -> None:
         self.factor_model.prepare(data)
         self.factor_cov.prepare(data)
         self.idio.prepare(data, garch_cache)

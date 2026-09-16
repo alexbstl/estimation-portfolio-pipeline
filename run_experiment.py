@@ -2,30 +2,38 @@
 Spec-driven experiment runner.
 
 Loads an ExperimentSpec (YAML/JSON), builds a covariance estimator and a return
-estimator per strategy, and runs a walk-forward backtest for each.
+estimator per strategy, and runs a walk-forward backtest for each. Strategies
+are independent, so they can be run across processes with ``--jobs``.
 
 Usage:
     python run_experiment.py specs/example_experiment.yaml
     python run_experiment.py specs/my_experiment.yaml --force-redownload
     python run_experiment.py specs/my_experiment.yaml --force-backtest
     python run_experiment.py specs/my_experiment.yaml --update-data
+    python run_experiment.py specs/my_experiment.yaml --jobs 4
+    python run_experiment.py specs/my_experiment.yaml --no-cache
 """
 import argparse
+import os
 import time
+from dataclasses import replace
 from pathlib import Path
-from tqdm import tqdm
 
 import pandas as pd
+from joblib import Parallel, delayed
+from tqdm import tqdm
 
 from pipeline.specs import load_spec, resolve_strategy
 from pipeline.returns import build_return_estimator
 from pipeline.estimation import build_covariance_estimator
 from pipeline.backtest import run_walk_forward
+from pipeline.cache import DiskCache
 from pipeline.data import DataConfig, load_data, collect_data, update_data
 from pipeline.metrics import performance_metrics
 
 
 OUTPUT_DIR = Path("output")
+GARCH_CACHE_SUBDIR = Path("cache/garch")   # relative to the output dir
 SUPPRESS_DPP_WARNING = True
 MAX_DATA_AGE_DAYS = 7
 MAX_BACKTEST_AGE_DAYS = 1
@@ -39,23 +47,8 @@ def _build_ret_estimator(ret_spec):
     return build_return_estimator(ret_spec.method, params)
 
 
-# ---------------------------------------------------------------------------
-# Data management
-# ---------------------------------------------------------------------------
-
-def _label_to_dirname(label: str) -> str:
-    return (label.replace(" ", "_").replace("(", "").replace(")", "")
-                 .replace("/", "-").replace("=", "")
-                 .replace("\u2083", "3").replace("\u03bc", "mu"))
-
-
-def ensure_data(data_spec, force_redownload: bool, force_update: bool = False) -> dict:
-    """Download or load data.
-
-    ``force_redownload`` re-fetches everything; ``force_update`` runs the
-    incremental update regardless of the staleness gate.
-    """
-    data_cfg = DataConfig(
+def _data_config(data_spec) -> DataConfig:
+    return DataConfig(
         start_date=data_spec.start_date,
         use_historical_constituents=data_spec.use_historical_constituents,
         min_price=data_spec.min_price,
@@ -63,21 +56,49 @@ def ensure_data(data_spec, force_redownload: bool, force_update: bool = False) -
         price_source=data_spec.price_source,
         alpaca_paper=data_spec.alpaca_paper,
     )
-    data_dir = OUTPUT_DIR / "data"
+
+
+def _label_to_dirname(label: str) -> str:
+    return (label.replace(" ", "_").replace("(", "").replace(")", "")
+                 .replace("/", "-").replace("=", "")
+                 .replace("\u2083", "3").replace("\u03bc", "mu"))
+
+
+def _compare_dir(spec, output_dir: Path) -> Path:
+    """Where the per-experiment comparison outputs live."""
+    compare_dir = Path(output_dir) / "backtest_compare"
+    return compare_dir / spec.output_subdir if spec.output_subdir else compare_dir
+
+
+# ---------------------------------------------------------------------------
+# Data management
+# ---------------------------------------------------------------------------
+
+def ensure_data(data_spec, force_redownload: bool, force_update: bool = False,
+                output_dir: Path = OUTPUT_DIR) -> dict:
+    """Download or load data.
+
+    ``force_redownload`` re-fetches everything; ``force_update`` runs the
+    incremental update regardless of the staleness gate. Always called by the
+    parent process, never by a worker — workers only ever read the parquet.
+    """
+    output_dir = Path(output_dir)
+    data_cfg = _data_config(data_spec)
+    data_dir = output_dir / "data"
     required = ["prices.parquet", "returns_weekly.parquet",
                 "returns_daily.parquet", "macro.parquet"]
 
     if force_redownload:
         print("FORCE_REDOWNLOAD — re-downloading all data...")
-        collect_data(data_cfg, OUTPUT_DIR, verbose=True)
+        collect_data(data_cfg, output_dir, verbose=True)
     elif force_update:
         all_exist = all((data_dir / f).exists() for f in required)
         if not all_exist:
             print("Data not found — downloading...")
-            collect_data(data_cfg, OUTPUT_DIR, verbose=True)
+            collect_data(data_cfg, output_dir, verbose=True)
         else:
             print("UPDATE_DATA — incremental update...")
-            update_data(data_cfg, OUTPUT_DIR, verbose=True)
+            update_data(data_cfg, output_dir, verbose=True)
     else:
         all_exist = all((data_dir / f).exists() for f in required)
         stale = False
@@ -89,14 +110,120 @@ def ensure_data(data_spec, force_redownload: bool, force_update: bool = False) -
 
         if not all_exist:
             print(f"Data not found — downloading...")
-            collect_data(data_cfg, OUTPUT_DIR, verbose=True)
+            collect_data(data_cfg, output_dir, verbose=True)
         elif stale:
             print(f"Data stale ({age_days:.1f}d old) — incremental update...")
-            update_data(data_cfg, OUTPUT_DIR, verbose=True)
+            update_data(data_cfg, output_dir, verbose=True)
         else:
             print(f"Data cached ({age_days:.1f}d old) — skipping download.")
 
-    return load_data(OUTPUT_DIR, data_cfg)
+    return load_data(output_dir, data_cfg)
+
+
+# ---------------------------------------------------------------------------
+# One strategy — the unit of work, sequential and parallel alike
+# ---------------------------------------------------------------------------
+
+def run_strategy(spec_path, strategy_name: str, output_dir: Path, flags: dict,
+                 data: dict = None) -> dict:
+    """Run one strategy's walk-forward backtest; return only its return series.
+
+    Self-contained so that it can run in a joblib worker process: it reloads the
+    spec and the parquet data itself. The sequential path hands its already
+    loaded ``data`` dict in — in a worker ``data`` is None and the few seconds of
+    parquet reading are paid per process, which is much cheaper than pickling a
+    multi-hundred-megabyte data dict across the process boundary.
+
+    The per-strategy parquets are written by ``run_walk_forward``; what comes
+    back here is only what the parent needs to assemble the summary files.
+
+    ``flags`` carries: ``cache_dir`` (Path or None), ``garch_jobs`` (int),
+    ``verbose`` (bool).
+    """
+    output_dir = Path(output_dir)
+    spec = load_spec(spec_path)
+    if not spec.strategies:
+        spec.strategies = {"Baseline": {}}
+    cov_spec, ret_spec, bt_spec = resolve_strategy(spec, strategy_name)
+
+    if data is None:
+        data = load_data(output_dir, _data_config(spec.data))
+
+    # Nested parallelism: GarchIdioVar fits assets in parallel too. When the
+    # runner is already spreading strategies over processes, each strategy gets
+    # its fair share of the cores instead of all of them asking for all cores.
+    cov_spec = replace(cov_spec,
+                       idiosyncratic=replace(cov_spec.idiosyncratic,
+                                             n_jobs=flags["garch_jobs"]))
+    cov_estimator = build_covariance_estimator(cov_spec)
+    ret_estimator = _build_ret_estimator(ret_spec)
+
+    # Each process opens its own handle on the shared on-disk cache.
+    garch_cache = DiskCache(flags["cache_dir"]) if flags["cache_dir"] else None
+
+    verbose = flags["verbose"]
+    if verbose:
+        tqdm.write(f"\n{'='*60}")
+        tqdm.write(f"Running: {strategy_name}  "
+                   f"(ret={ret_spec.method}, window={bt_spec.window_weeks}w)")
+        if hasattr(cov_estimator, "describe"):
+            tqdm.write(f"  cov: {cov_spec.method} [{cov_estimator.describe()}]")
+        else:
+            tqdm.write(f"  cov: {cov_spec.method}")
+        tqdm.write("=" * 60)
+
+    t_start = time.perf_counter()
+    result = run_walk_forward(
+        bt_spec, data, _compare_dir(spec, output_dir) / _label_to_dirname(strategy_name),
+        cov_estimator, ret_estimator,
+        warmup_weeks=cov_spec.exposure.burn_in,
+        max_weekly_return=spec.data.max_weekly_return,
+        garch_cache=garch_cache,
+        suppress_dpp_warning=SUPPRESS_DPP_WARNING,
+        label=strategy_name,
+        verbose=verbose,
+    )
+    elapsed = time.perf_counter() - t_start
+
+    oos = result["oos_returns"]
+    strategy_col = [c for c in oos.columns
+                    if c not in ("EW_Bench", "RP_Bench", "Smoothed_OOS")][0]
+    return {
+        "name": strategy_name,
+        "returns": oos[strategy_col].rename(strategy_name),
+        "ew_bench": oos["EW_Bench"].rename("EW Benchmark"),
+        "rp_bench": (oos["RP_Bench"].rename("RP Benchmark")
+                     if "RP_Bench" in oos.columns else None),
+        "elapsed": elapsed,
+    }
+
+
+def run_strategies(spec_path, strategy_names, output_dir: Path, flags: dict,
+                   data: dict, jobs: int) -> list:
+    """Run every strategy, sequentially or across ``jobs`` processes.
+
+    Results come back in ``strategy_names`` order either way, so the assembled
+    summary files do not depend on the number of jobs.
+    """
+    if jobs <= 1:
+        results = []
+        for name in tqdm(strategy_names, desc="Strategies", unit="strat"):
+            result = run_strategy(spec_path, name, output_dir, flags, data=data)
+            print(f"  {result['name']}: {result['elapsed']:.1f}s")
+            results.append(result)
+        return results
+
+    # Parallel: no nested progress bars, one line per strategy as it finishes.
+    # Workers reload the data themselves (data=None) rather than being sent it.
+    finished = Parallel(n_jobs=jobs, backend="loky", return_as="generator")(
+        delayed(run_strategy)(spec_path, name, output_dir, flags)
+        for name in strategy_names
+    )
+    results = []
+    for result in finished:
+        print(f"  {result['name']}: {result['elapsed']:.1f}s", flush=True)
+        results.append(result)
+    return results
 
 
 # ---------------------------------------------------------------------------
@@ -104,8 +231,10 @@ def ensure_data(data_spec, force_redownload: bool, force_update: bool = False) -
 # ---------------------------------------------------------------------------
 
 def run_experiment(spec_path: Path, force_redownload=False, force_backtest=False,
-                   update=False):
-    """Load experiment spec, run all strategies, return results."""
+                   update=False, jobs: int = 1, use_cache: bool = True,
+                   output_dir: Path = OUTPUT_DIR):
+    """Load experiment spec, run all strategies, return the comparison directory."""
+    output_dir = Path(output_dir)
     spec = load_spec(spec_path)
     print(f"Experiment: {spec.name}")
     print(f"  Strategies: {len(spec.strategies)}")
@@ -119,15 +248,12 @@ def run_experiment(spec_path: Path, force_redownload=False, force_backtest=False
         cov, ret, bt = resolve_strategy(spec, name)
         print(f"  {name:30s}  ret={ret.method:<20s} window={bt.window_weeks}w  RA={bt.risk_aversion}")
 
-    # Data
-    data = ensure_data(spec.data, force_redownload, update)
+    # Data — downloaded/updated once here, never inside a worker.
+    data = ensure_data(spec.data, force_redownload, update, output_dir=output_dir)
     print(f"\nUniverse: {len(data['universe'])} tickers, "
           f"{data['weekly_ret'].index[0].date()} -> {data['weekly_ret'].index[-1].date()}")
 
-    # Output directory
-    compare_dir = OUTPUT_DIR / "backtest_compare"
-    if spec.output_subdir:
-        compare_dir = compare_dir / spec.output_subdir
+    compare_dir = _compare_dir(spec, output_dir)
 
     # Check staleness
     if not force_backtest:
@@ -151,57 +277,33 @@ def run_experiment(spec_path: Path, force_redownload=False, force_backtest=False
             return compare_dir
 
     # Run backtests
-    print(f"\nRunning {len(strategy_names)} strategy backtests...")
-    garch_cache = {}
+    cache_dir = output_dir / GARCH_CACHE_SUBDIR if use_cache else None
+    flags = {
+        "cache_dir": cache_dir,
+        # One strategy per process still leaves the GARCH fits all the cores.
+        "garch_jobs": -1 if jobs <= 1 else max(1, (os.cpu_count() or 1) // jobs),
+        "verbose": jobs <= 1,
+    }
+    print(f"\nRunning {len(strategy_names)} strategy backtests"
+          f"{f' across {jobs} processes' if jobs > 1 else ''}...")
+
+    t_total_start = time.perf_counter()
+    results = run_strategies(spec_path, strategy_names, output_dir, flags, data, jobs)
+    t_total = time.perf_counter() - t_total_start
+
+    # Collect the return series in strategy order
     oos_returns = {}
     ew_bench = None
     rp_bench = None
     timings = {}
-
-    t_total_start = time.perf_counter()
-
-    for name in tqdm(strategy_names, desc="Strategies", unit="strat"):
-        cov_spec, ret_spec, bt_spec = resolve_strategy(spec, name)
-
-        cov_estimator = build_covariance_estimator(cov_spec)
-
-        tqdm.write(f"\n{'='*60}")
-        tqdm.write(f"Running: {name}  (ret={ret_spec.method}, window={bt_spec.window_weeks}w)")
-        if hasattr(cov_estimator, "describe"):
-            tqdm.write(f"  cov: {cov_spec.method} [{cov_estimator.describe()}]")
-        else:
-            tqdm.write(f"  cov: {cov_spec.method}")
-        tqdm.write("=" * 60)
-
-        t_start = time.perf_counter()
-        ret_estimator = _build_ret_estimator(ret_spec)
-
-        out_dir = compare_dir / _label_to_dirname(name)
-        result = run_walk_forward(
-            bt_spec, data, out_dir, cov_estimator, ret_estimator,
-            warmup_weeks=cov_spec.exposure.burn_in,
-            max_weekly_return=spec.data.max_weekly_return,
-            garch_cache=garch_cache,
-            suppress_dpp_warning=SUPPRESS_DPP_WARNING,
-            label=name,
-        )
-
-        t_elapsed = time.perf_counter() - t_start
-        timings[name] = t_elapsed
-
-        oos = result["oos_returns"]
-        strategy_col = [c for c in oos.columns if c not in ("EW_Bench", "RP_Bench", "Smoothed_OOS")][0]
-        oos_returns[name] = oos[strategy_col].rename(name)
-
-        has_ew = any(k.startswith("EW") for k in strategy_names)
+    has_ew = any(k.startswith("EW") for k in strategy_names)
+    for result in results:
+        oos_returns[result["name"]] = result["returns"]
+        timings[result["name"]] = result["elapsed"]
         if ew_bench is None and not has_ew:
-            ew_bench = oos["EW_Bench"].rename("EW Benchmark")
-        if rp_bench is None and "RP_Bench" in oos.columns:
-            rp_bench = oos["RP_Bench"].rename("RP Benchmark")
-
-        print(f"  {name}: {t_elapsed:.1f}s")
-
-    t_total = time.perf_counter() - t_total_start
+            ew_bench = result["ew_bench"]
+        if rp_bench is None and result["rp_bench"] is not None:
+            rp_bench = result["rp_bench"]
 
     # Save combined results
     to_concat = list(oos_returns.values())
@@ -236,7 +338,10 @@ def run_experiment(spec_path: Path, force_redownload=False, force_backtest=False
     # Summary
     print(f"\n{'='*60}")
     print(f"All {len(strategy_names)} backtests complete in {t_total:.1f}s ({t_total/60:.1f}min)")
-    print(f"GARCH cache: {len(garch_cache)} cached window fits")
+    if cache_dir is not None:
+        print(f"GARCH cache: {len(DiskCache(cache_dir))} cached window fits in {cache_dir}")
+    else:
+        print("GARCH cache: disabled (--no-cache)")
     print("=" * 60)
 
     print(f"\nPer-strategy timings:")
@@ -269,11 +374,18 @@ def main():
     parser.add_argument("--update-data", action="store_true",
                         help="Force an incremental data fetch, ignoring the "
                              f"{MAX_DATA_AGE_DAYS}-day staleness gate")
+    parser.add_argument("--jobs", type=int, default=1,
+                        help="Run this many strategies in parallel processes "
+                             "(default 1 = sequential)")
+    parser.add_argument("--no-cache", action="store_true",
+                        help="Do not read or write the on-disk GARCH fit cache "
+                             f"({OUTPUT_DIR / GARCH_CACHE_SUBDIR})")
     args = parser.parse_args()
 
     run_experiment(args.spec, args.force_redownload,
                    args.force_backtest or args.force_redownload,
-                   update=args.update_data)
+                   update=args.update_data, jobs=args.jobs,
+                   use_cache=not args.no_cache)
 
 
 if __name__ == "__main__":

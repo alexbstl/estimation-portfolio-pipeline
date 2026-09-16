@@ -74,8 +74,12 @@ class CovEstimate:
 class CovarianceEstimator(ABC):
     """Walk-forward covariance estimator."""
 
-    def prepare_walk_forward(self, data: dict, garch_cache: dict = None) -> None:
-        """Called once before the walk-forward loop with the full data dict."""
+    def prepare_walk_forward(self, data: dict, garch_cache=None) -> None:
+        """Called once before the walk-forward loop with the full data dict.
+
+        ``garch_cache`` is a dict-like fit cache (a dict, or
+        ``pipeline.cache.DiskCache``) or None for no caching.
+        """
 
     @abstractmethod
     def fit_window(self, train_weekly: pd.DataFrame, train_daily: pd.DataFrame,

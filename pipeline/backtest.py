@@ -269,7 +269,7 @@ def backtest_returns(weights_df, returns_df) -> pd.Series:
 def run_walk_forward(bt: BacktestSpec, data: dict, output_dir: Path,
                      cov_estimator, ret_estimator, *,
                      warmup_weeks: int = 0, max_weekly_return: float = 1.0,
-                     garch_cache: dict = None, suppress_dpp_warning: bool = False,
+                     garch_cache=None, suppress_dpp_warning: bool = False,
                      label: str = None, verbose: bool = True):
     """
     Run walk-forward OOS backtest.
@@ -283,7 +283,8 @@ def run_walk_forward(bt: BacktestSpec, data: dict, output_dir: Path,
     ret_estimator : ReturnEstimator — produces mu per window (required)
     warmup_weeks : int — weeks skipped before the first rebalance (filter burn-in)
     max_weekly_return : float — clip weekly/daily returns to +/- this (0 = off)
-    garch_cache : dict or None — shared across strategies for GARCH fit reuse
+    garch_cache : dict-like or None — shared GARCH fit cache (a dict, or
+        ``pipeline.cache.DiskCache`` to share fits across processes/runs)
     label : str or None — name used for the strategy return column
 
     Returns dict with keys: oos_weights, oos_weights_smoothed, oos_returns,

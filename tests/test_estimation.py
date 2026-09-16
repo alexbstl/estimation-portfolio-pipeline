@@ -364,6 +364,56 @@ class TestGarchIdio:
         _assert_valid(out0, 6, 2, 2, 60)
         assert panel_first.shape[0] == 60
 
+    def test_disk_cache_is_shared_across_instances(self, tmp_path, monkeypatch):
+        """A DiskCache key must survive a new estimator instance (and a new process)."""
+        from pipeline.cache import DiskCache
+        from pipeline.estimation import idio as idio_module
+
+        small = _make_data(n_tickers=6, t_weekly=60, t_daily=400, seed=1)
+        tw, td, date = _window(small)
+
+        n_fits = []
+        real_fit = idio_module.fit_garch_parallel
+
+        def counting_fit(*args, **kwargs):
+            n_fits.append(1)
+            return real_fit(*args, **kwargs)
+
+        monkeypatch.setattr(idio_module, "fit_garch_parallel", counting_fit)
+
+        spec = CovarianceSpec(method="pca_kalman",
+                              factor_model=FactorModelSpec(n_factors=2),
+                              idiosyncratic=IdiosyncraticSpec(method="garch", refit_freq=1))
+        cache = DiskCache(tmp_path)
+
+        est_a = build_covariance_estimator(spec)
+        est_a.prepare_walk_forward(small, garch_cache=cache)
+        out0 = est_a.fit_window(tw, td, date, 0)
+        assert len(cache) == 1
+        assert len(n_fits) == 1
+
+        # A second estimator — and, in a parallel run, a second process — sees
+        # the same key and reads the fit back off disk instead of refitting.
+        est_b = build_covariance_estimator(spec)
+        est_b.prepare_walk_forward(small, garch_cache=DiskCache(tmp_path))
+        out1 = est_b.fit_window(tw, td, date, 1)
+        assert len(cache) == 1
+        assert len(n_fits) == 1                        # no second fit
+        assert np.allclose(out0.D_diag, out1.D_diag)   # identical to a fresh fit
+        pd.testing.assert_frame_equal(est_a.idio._weekly, est_b.idio._weekly)
+
+    def test_cache_key_is_stable_and_universe_sensitive(self):
+        from pipeline.estimation.idio import GarchIdioVar
+
+        small = _make_data(n_tickers=6, t_weekly=60, t_daily=400, seed=1)
+        tw, td, _ = _window(small)
+        universe = list(tw.columns)
+
+        key = GarchIdioVar()._cache_key(td, universe)
+        assert key == GarchIdioVar()._cache_key(td, list(universe))
+        assert all(isinstance(part, (str, int, pd.Timestamp)) for part in key)
+        assert key != GarchIdioVar()._cache_key(td, universe[::-1])
+
     def test_no_refit_between_intervals(self):
         small = _make_data(n_tickers=6, t_weekly=60, t_daily=400, seed=1)
         tw, td, date = _window(small)

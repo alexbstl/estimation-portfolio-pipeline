@@ -4,6 +4,7 @@ post-processors that rescale it (sector stress).
 """
 from __future__ import annotations
 
+import hashlib
 import warnings
 from abc import ABC, abstractmethod
 from typing import Optional
@@ -18,8 +19,12 @@ from .factor_models import FactorFit
 
 
 class IdioVarEstimator(ABC):
-    def prepare(self, data: dict, cache: Optional[dict] = None) -> None:
-        """Called once before the walk-forward loop. ``cache`` may be shared across strategies."""
+    def prepare(self, data: dict, cache=None) -> None:
+        """Called once before the walk-forward loop.
+
+        ``cache`` is a dict-like fit cache (dict or ``pipeline.cache.DiskCache``)
+        that may be shared across strategies and processes.
+        """
 
     @abstractmethod
     def estimate(self, train_weekly: pd.DataFrame, train_daily: pd.DataFrame,
@@ -79,7 +84,9 @@ class GarchIdioVar(IdioVarEstimator):
     Refit every ``refit_freq`` walk-forward steps; between refits the last
     fitted panel is reused. Fits are memoised in a cache keyed by the GARCH
     order and the exact training window (dates + universe) so strategies that
-    share a window share the fits.
+    share a window share the fits. The cache is any dict-like object — a plain
+    dict, or ``pipeline.cache.DiskCache`` to share fits across processes and
+    across runs.
     """
 
     def __init__(self, p: int = 1, o: int = 1, q: int = 1, refit_freq: int = 13, n_jobs: int = -1):
@@ -98,8 +105,14 @@ class GarchIdioVar(IdioVarEstimator):
         self._last_refit = -self.refit_freq
 
     def _cache_key(self, train_daily, universe):
+        """Key for one window's fits — every part stable across processes.
+
+        ``hash()`` of the universe is not: Python randomises string hashing per
+        interpreter, so a disk cache written by one worker would miss in the next.
+        """
+        universe_digest = hashlib.sha1("|".join(universe).encode("utf-8")).hexdigest()
         return ("garch", self.p, self.o, self.q,
-                train_daily.index[0], train_daily.index[-1], hash(tuple(universe)))
+                train_daily.index[0], train_daily.index[-1], universe_digest)
 
     def estimate(self, train_weekly, train_daily, fit, date, step):
         universe = list(train_weekly.columns)

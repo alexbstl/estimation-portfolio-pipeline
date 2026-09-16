@@ -20,9 +20,19 @@ python run_experiment.py specs/example_experiment.yaml --update-data
 
 # Force data re-download
 python run_experiment.py specs/example_experiment.yaml --force-redownload
+
+# Run 4 strategies at a time in separate processes (default 1 = sequential)
+python run_experiment.py specs/example_experiment.yaml --jobs 4
+
+# Ignore the on-disk GARCH fit cache (neither read nor written)
+python run_experiment.py specs/example_experiment.yaml --no-cache
 ```
 
 `--force-backtest` re-runs the backtests but never triggers a data download.
+
+GARCH fits are cached on disk in `output/cache/garch/` (one file per fitted
+window), so strategies that share a training window reuse them — across
+processes with `--jobs`, and across runs.
 
 All outputs (data, weights, returns, metrics) are saved to `./output/`. Strategy comparison results go to `output/backtest_compare/<experiment_name>/`.
 
@@ -82,6 +92,7 @@ pipeline/
     presets.py                  # Registers pca_kalman / poet / hybrid_fwl / factor_model
   covariance.py                 # Compatibility shim re-exporting pipeline.estimation
   backtest.py                   # Walk-forward OOS engine
+  cache.py                      # DiskCache: on-disk GARCH fit cache shared across processes
   portfolio.py                  # Factor-model Sigma + parametric cvxpy optimizer
   metrics.py                    # performance_metrics (Sharpe, drawdown, VaR/ES, turnover)
   data/                         # Data layer (S&P 500 / prices / macro / ETF)

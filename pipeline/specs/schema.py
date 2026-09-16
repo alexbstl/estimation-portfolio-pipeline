@@ -74,6 +74,9 @@ class IdiosyncraticSpec:
     o: int = 1                    # GJR leverage order
     q: int = 1
     refit_freq: int = 13          # GARCH refit interval (walk-forward steps)
+    # Cores for the GARCH fits (-1 = all). The runner lowers it when it is
+    # already running strategies in parallel, so the two levels do not fight.
+    n_jobs: int = -1
 
 
 @dataclass
