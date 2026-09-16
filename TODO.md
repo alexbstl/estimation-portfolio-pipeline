@@ -155,7 +155,7 @@ semantics to emit an F/D correction at all.
 
 ## Data Layer — known issues found during the 2026-09 rework (behaviour preserved, not yet fixed)
 
-- [ ] `get_clean_universe(max_missing=...)` is accepted but never used — every caller passes 0.20 believing it filters. Pinned by `tests/test_data.py::test_max_missing_is_currently_inert`. Fixing it moves the universe, so do it deliberately and re-baseline `specs/regression_small.yaml`.
+- [x] `get_clean_universe(max_missing=...)` now filters: it drops tickers whose missing-daily-price fraction *within their own first-to-last valid price span* exceeds the threshold (span-relative so late listings and delistings aren't penalised; a full-history measure would have dropped 111 names instead of 5). Universe 677 → 672 at `max_missing=0.20` (dropped LTR, QCI, HPC, NTH, PBG); `specs/regression_small.yaml` re-baselined, worst Sharpe move 0.011.
 - [ ] `merge_price_sources` takes the date index from the yfinance frame, so Alpaca rows on dates yfinance lacks are dropped.
 - [ ] Alpaca bar dates are derived from the UTC timestamp, not exchange-local; works for 05:00Z daily bars but fragile.
 - [ ] yfinance batch download concatenates batches without sorting/deduping index or columns.

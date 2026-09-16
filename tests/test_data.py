@@ -116,16 +116,51 @@ class TestGetCleanUniverse:
                                       max_missing=0.2, min_price=1.0)
         assert list(universe) == ["AAA", "MMM", "ZZZ"]
 
-    def test_max_missing_is_currently_inert(self):
-        """``max_missing`` is accepted but does not filter — pinned deliberately."""
-        weekly = _weekly_with_counts({"GAPPY": 12}, n_weeks=20)
-        prices = pd.DataFrame({"GAPPY": [50.0]},
-                              index=pd.date_range("2020-01-03", periods=1))
-        strict = get_clean_universe(prices, weekly, min_weeks=10,
-                                    max_missing=0.0, min_price=1.0)
-        loose = get_clean_universe(prices, weekly, min_weeks=10,
-                                   max_missing=0.99, min_price=1.0)
-        assert list(strict) == list(loose) == ["GAPPY"]
+    def test_max_missing_drops_ticker_with_internal_gaps(self):
+        """Gaps inside the listed span count against ``max_missing``."""
+        weekly = _weekly_with_counts({"GAPPY": 20, "CLEAN": 20})
+        idx = pd.date_range("2020-01-03", periods=10)
+        gappy = [50.0, np.nan, np.nan, np.nan, 50.0, 50.0, 50.0, 50.0, 50.0, 50.0]
+        prices = pd.DataFrame({"GAPPY": gappy, "CLEAN": [50.0] * 10}, index=idx)
+        # GAPPY spans all 10 rows with 3 missing -> 0.30 > 0.20
+        universe = get_clean_universe(prices, weekly, min_weeks=10,
+                                      max_missing=0.2, min_price=1.0)
+        assert list(universe) == ["CLEAN"]
+        # a looser threshold keeps it
+        universe = get_clean_universe(prices, weekly, min_weeks=10,
+                                      max_missing=0.4, min_price=1.0)
+        assert list(universe) == ["CLEAN", "GAPPY"]
+
+    def test_max_missing_keeps_late_listing_ticker(self):
+        """NaNs before a ticker's first price are outside its span, so ignored."""
+        weekly = _weekly_with_counts({"LATE": 20})
+        idx = pd.date_range("2020-01-03", periods=10)
+        # listed halfway through: 5 leading NaNs, no internal gaps
+        prices = pd.DataFrame({"LATE": [np.nan] * 5 + [50.0] * 5}, index=idx)
+        universe = get_clean_universe(prices, weekly, min_weeks=10,
+                                      max_missing=0.2, min_price=1.0)
+        assert list(universe) == ["LATE"]
+
+    def test_max_missing_ignores_post_delisting_nans(self):
+        """NaNs after a ticker's last price are outside its span too."""
+        weekly = _weekly_with_counts({"DELISTED": 20})
+        idx = pd.date_range("2020-01-03", periods=10)
+        prices = pd.DataFrame({"DELISTED": [50.0] * 4 + [np.nan] * 6}, index=idx)
+        universe = get_clean_universe(prices, weekly, min_weeks=10,
+                                      max_missing=0.2, min_price=1.0)
+        assert list(universe) == ["DELISTED"]
+
+    def test_max_missing_one_keeps_everything(self):
+        """``max_missing=1.0`` disables the gap filter."""
+        weekly = _weekly_with_counts({"GAPPY": 20, "WORSE": 20})
+        idx = pd.date_range("2020-01-03", periods=10)
+        prices = pd.DataFrame(
+            {"GAPPY": [50.0, np.nan, np.nan, np.nan, 50.0, 50.0, 50.0, 50.0, 50.0, 50.0],
+             "WORSE": [50.0] + [np.nan] * 8 + [50.0]},
+            index=idx)
+        universe = get_clean_universe(prices, weekly, min_weeks=10,
+                                      max_missing=1.0, min_price=1.0)
+        assert list(universe) == ["GAPPY", "WORSE"]
 
 
 # ---------------------------------------------------------------------------
