@@ -146,6 +146,17 @@ K    VarExpl  MeanCorr  >0.1    >0.2   EffRank
 
 Mean |residual correlation| is flat at ~0.10 across K. The residual structure is non-factorial — it cannot be removed by adding more PCA components. POET targets exactly this regime.
 
+## Implementation
+
+- Thresholding and factor absorption: [`pipeline/estimation/poet.py`](../pipeline/estimation/poet.py)
+  (`poet_threshold`, `absorb_into_factors`)
+- The `ResidualStructure` component that wires them into the composite estimator:
+  [`pipeline/estimation/residual.py`](../pipeline/estimation/residual.py) (`POETResidual`)
+- Spec keys: `covariance.residual.method: poet`, `covariance.residual.C`,
+  `covariance.residual.n_factors` (`null` = auto-select M). The `poet` preset is
+  `pca_kalman` with that residual step switched on.
+- Experiment spec: [`specs/poet_sweep.yaml`](../specs/poet_sweep.yaml)
+
 ## References
 
 - Fan, Liao & Mincheva (2013). "Large covariance estimation by thresholding principal orthogonal complements." *JRSSB* 75(4), 603-680.

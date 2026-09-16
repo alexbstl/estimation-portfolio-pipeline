@@ -228,6 +228,7 @@ where $T$ is the last observation in the training window. This $\mu_t \in \mathb
 | `refit_freq` | — | 26 | Refit $\Phi$ (and $a$) every $n$ steps. 0 = only at burn-in. |
 | `phi_window` | — | None (full) | Fit $\Phi$ on last $n$ weeks only. None = full training window. |
 | `phi_decay` | $\lambda$ | None | Exponential decay rate for observation weighting. Half-life = $\ln 2 / \lambda$ weeks. |
+| `l1_ratio` | — | 1.0 | 1.0 = pure Lasso, 0.0 = pure Ridge, in between = elastic net. |
 
 ---
 

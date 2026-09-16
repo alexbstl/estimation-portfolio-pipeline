@@ -1,171 +1,203 @@
 # Factor Model Portfolio Pipeline
 
-A quantitative portfolio construction pipeline for S&P 500 equities. Implements PCA-based factor models with pluggable covariance estimation, pluggable return estimation, constrained mean-variance optimization, and a walk-forward out-of-sample backtest engine.
+A spec-driven walk-forward backtester for S&P 500 factor portfolios. One YAML file describes an
+experiment; the runner turns each strategy in it into a covariance estimator, a return estimator and
+a set of backtest settings, then walks forward through history re-estimating everything at every
+rebalance date and solving a constrained mean-variance problem. Covariance is always the factor form
+`Sigma = B F B' + diag(D)`, assembled from five swappable components; expected returns come from a
+separate registry of estimators that never learn how the covariance was made.
 
-The pipeline is spec-driven: experiments are defined in YAML/JSON files that specify covariance, return estimation, and backtest parameters. Strategies within an experiment inherit shared defaults and override only what differs.
-
----
-
-## Quick Start
-
-```bash
-# Run an experiment (downloads data on first run, ~5-10 min per strategy)
-python run_experiment.py specs/example_experiment.yaml
-
-# Force re-run
-python run_experiment.py specs/example_experiment.yaml --force-backtest
-
-# Fetch only new dates (incremental update, ignores the 7-day staleness gate)
-python run_experiment.py specs/example_experiment.yaml --update-data
-
-# Force data re-download
-python run_experiment.py specs/example_experiment.yaml --force-redownload
-
-# Run 4 strategies at a time in separate processes (default 1 = sequential)
-python run_experiment.py specs/example_experiment.yaml --jobs 4
-
-# Ignore the on-disk GARCH fit cache (neither read nor written)
-python run_experiment.py specs/example_experiment.yaml --no-cache
-```
-
-`--force-backtest` re-runs the backtests but never triggers a data download.
-
-GARCH fits are cached on disk in `output/cache/garch/` (one file per fitted
-window), so strategies that share a training window reuse them — across
-processes with `--jobs`, and across runs.
-
-All outputs (data, weights, returns, metrics) are saved to `./output/`. Strategy comparison results go to `output/backtest_compare/<experiment_name>/`.
-
-### Live trading
-
-Trade execution lives in `trading/` — see [Trading](#trading-trading) below. The
-old `rebalance.py` script is kept for reference in `archive/legacy_scripts/`.
+Live execution is a thin layer on top: `trading/` reads the weights the backtest wrote and submits
+orders through Alpaca. That directory is excluded from git (it carries deployment details), so this
+repository is the research side only. Everything below is checked against the code as of the
+`rework/estimation-abstraction` branch.
 
 ---
 
-## Setup
+## Quick start
 
 ```bash
-./setup.sh                    # creates .venv, installs from requirements.txt
+./setup.sh                      # creates .venv, installs requirements.txt
 source .venv/bin/activate
 ```
 
-- **Python**: 3.13 (3.11+ should work)
-- **Key packages**: `cvxpy`, `clarabel`, `arch`, `scipy`, `joblib`, `yfinance`, `numba`
-- **Solver**: CLARABEL (primary), SCS (fallback)
+Python 3.13 (3.11+ should work). Key packages: `cvxpy` + `clarabel` (solver, with `scs` as
+fallback), `arch` (GARCH), `numba` (filter cores), `scikit-learn` (PCA, Lasso), `yfinance`,
+`joblib`, `pyarrow`.
+
+```bash
+python run_experiment.py specs/regression_small.yaml   # first run downloads ~15 years of prices
+```
+
+| Flag | Effect |
+| --- | --- |
+| `--force-backtest` | Re-run every backtest regardless of age. Never triggers a download. |
+| `--update-data` | Incremental fetch now, ignoring the 7-day staleness gate. |
+| `--force-redownload` | Re-download everything from scratch (also forces the backtests). |
+| `--jobs N` | Run N strategies at a time in separate processes. |
+| `--no-cache` | Neither read nor write the on-disk GARCH fit cache. |
+
+Data is refreshed automatically when the cached parquet is more than 7 days old, and backtest
+results younger than 1 day are reused unless `--force-backtest` is given.
+
+Everything lands under `output/` (gitignored): market data in `output/data/`, results in
+`output/backtest_compare/<output_subdir>/`, GARCH fits in `output/cache/garch/`.
+
+### Tests and the regression gate
+
+```bash
+.venv/bin/python -m pytest tests -q            # 124 tests, no network
+```
+
+The pipeline has no analytic ground truth, so the guard against an accidental behaviour change is a
+frozen set of backtest outputs:
+
+```bash
+python run_experiment.py specs/regression_small.yaml --force-backtest --jobs 4
+python scripts/regression.py compare           # -> RESULT: PASS / FAIL, exit 0/1
+```
+
+`specs/regression_small.yaml` runs seven strategies on a coarse rebalance grid (minutes, not hours)
+and touches every covariance preset, every exposure method, POET, FWL, sector stress and the
+adaptive-controller correction path. `scripts/regression.py save` freezes the current run as the new
+baseline. The baseline lives in `output/regression_baseline/` and so is **not** committed — it is a
+local artefact, re-created by running the suite on a commit whose behaviour you trust.
 
 ---
 
-## Architecture
+## How one rebalance step works
+
+This is the centre of the repo. The loop lives in [`pipeline/backtest.py`](pipeline/backtest.py) and
+its module docstring is the canonical short version; what follows is the same thing at more length.
+
+Before the loop, `run_walk_forward` takes the full universe (the superset of everything ever in the
+index), fills missing returns with zero, optionally clips extreme weekly returns, and picks the
+rebalance dates as `all_dates[window_weeks + warmup_weeks :: rebalance_freq]`. `warmup_weeks` is
+passed by the runner as `covariance.exposure.burn_in`, so the exposure filter's burn-in also decides
+how much history is skipped before trading starts. `cov_estimator.prepare_walk_forward(data, ...)`
+runs once, giving components a chance to grab macro, ETF or constituent data and the shared GARCH
+cache.
+
+**1. Window and active universe** — `select_window` cuts the training window at the rebalance date
+(`window_weeks` back for a rolling window, everything for an expanding one) and works out which
+tickers are *active*: an index member at that date under point-in-time membership, **and** with at
+least 50% non-missing weekly returns inside the window (`MIN_DATA_COVERAGE`). Coverage is measured
+on the raw returns, before NaNs are filled. Everything downstream runs in that sub-universe; weights
+are scattered back into a full-universe vector only for storage.
+
+**2. Degenerate cases short-circuit** — fewer active names than factors, or the `equal` benchmark
+strategy, get 1/N over the actives and skip the rest.
+
+**3. `CovEstimate`** — `cov_estimator.fit_window(train_weekly, train_daily, date, step)` produces
+`B`, `F`, `D_diag` plus the factor returns the mu estimators need. Under the composite estimator
+([`pipeline/estimation/composite.py`](pipeline/estimation/composite.py)) that is five components run
+in this order:
+
+1. [`FactorModel`](pipeline/estimation/factor_models.py) -> a `FactorFit`: factor returns (T, K),
+   loadings (N, K), residuals (T, N), `K_primary`.
+2. [`IdioVarEstimator`](pipeline/estimation/idio.py) -> `D_diag` (N,) and a weekly variance panel
+   (T, N), which an optional `SectorStress` then rescales per GICS sector.
+3. [`ExposureEstimator`](pipeline/estimation/exposures.py) -> `B_t` (N, K), and the (T, N, K) path
+   when it has one.
+4. [`FactorCovEstimator`](pipeline/estimation/factor_cov.py) -> `F` (K, K).
+5. An optional [`ResidualStructure`](pipeline/estimation/residual.py) stacks M extra factors into
+   `B` and `F`.
+
+The idiosyncratic step runs before exposures on purpose: its variance panel is the per-period
+observation noise for the Kalman exposure filter.
+
+**4. `ReturnEstimate`** — `ret_estimator.estimate(cov_est, train_weekly, train_daily, date, step,
+macro=...)` produces `mu` (N,), always in asset space. It sees only the `CovEstimate`, so it is
+blind to which factor model, exposure filter or variance model produced it. Besides `mu` the
+estimate may carry `F_correction` (K, K), `D_correction` (N,) and `ra_multiplier` (scalar) — the
+three ways a return estimator is allowed to steer the rest of the objective. `meta` is diagnostics
+only; nothing in the pipeline changes behaviour based on it.
+
+**5. Sigma** — `apply_cov_corrections` adds `F_correction` to `F` and `D_correction` to `D_diag`
+when present, then returns `Sigma_t = B F B' + diag(D)` with a small ridge if the smallest eigenvalue
+falls below 1e-8. Doing it here, in the loop, is what keeps the two estimators ignorant of each
+other.
+
+**6. Risk aversion** — `risk_aversion_for_step` applies two multiplicative channels on top of the
+configured `risk_aversion`: VIX relative to its in-window median raised to `dynamic_ra.gamma` and
+clipped to `[floor, cap]`, and the return estimator's own `ra_multiplier`. With both off it returns
+`None` and the optimizer keeps its default.
+
+**7. Solve** — `solve_step` reindexes the previous step's weights onto the current active names,
+builds the per-asset sell penalty when the strategy is tax-aware, and solves the cached CVXPY
+problem ([`pipeline/portfolio.py`](pipeline/portfolio.py)). Problems are cached by
+`(n_active, k_actual)` and rebuilt only when those change — `k_actual` can exceed the nominal factor
+count when a residual step has stacked extra factors. The problem is
 
 ```
-specs/                          # Experiment definitions (YAML/JSON)
-pipeline/
-  specs/                        # Spec dataclasses + loader
-    schema.py                   # DataSpec, CovarianceSpec, ReturnSpec, BacktestSpec, ExperimentSpec
-    loader.py                   # YAML/JSON parsing, deep merge, strategy resolution
-  returns/                      # Pluggable return estimators
-    __init__.py                 # ReturnEstimator ABC, registry, build_return_estimator()
-    cores.py                    # Numba JIT Kalman cores (preserved from original)
-    factor_state.py             # FactorStateEstimator base for the Kalman family
-    factor_kalman.py            # Standard Kalman on factor returns
-    robust_kalman.py            # Student-t robust Kalman
-    dual_kalman.py              # EKF with augmented state [mu, vec(C)]
-    robust_dual_kalman.py       # Dual EKF + Student-t VB gain
-    luenberger.py               # Fixed-gain observer
-    black_litterman.py          # Equilibrium prior (no views)
-    risk_only.py                # Zero mu (pure variance minimization)
-    adaptive_channels.py        # Return / covariance / RA channels shared by the controllers
-    adaptive_filter.py          # EMA-filtered integral controller (L1-inspired)
-    l1_adaptive.py              # L1 adaptive controller with macro state predictor
-    macro_kalman.py             # Macro state predictor + Kalman on factor returns
-  estimation/                   # Pluggable covariance estimation (composable components)
-    base.py                     # CovarianceEstimator ABC, CovEstimate, registries
-    composite.py                # FactorCovarianceEstimator (chains the components)
-    factor_models.py            # FactorModel: pca, fwl (ETF factors + residual PCA)
-    exposures.py                # ExposureEstimator: kalman, ols, raw (+ numba Kalman core)
-    factor_cov.py               # FactorCovEstimator: sample, macro-conditioned F_t
-    idio.py                     # IdioVarEstimator: garch, sample (+ SectorStress)
-    residual.py                 # ResidualStructure: poet
-    poet.py                     # POET thresholding + factor absorption
-    shrinkage.py                # Goldberg-Kercheval eigenvector + Ledoit-Wolf shrinkage
-    presets.py                  # Registers pca_kalman / poet / hybrid_fwl / factor_model
-  covariance.py                 # Compatibility shim re-exporting pipeline.estimation
-  backtest.py                   # Walk-forward OOS engine
-  cache.py                      # DiskCache: on-disk GARCH fit cache shared across processes
-  portfolio.py                  # Factor-model Sigma + parametric cvxpy optimizer
-  metrics.py                    # performance_metrics (Sharpe, drawdown, VaR/ES, turnover)
-  data/                         # Data layer (S&P 500 / prices / macro / ETF)
-    config.py                   # DataConfig
-    constituents.py             # Wikipedia current + point-in-time historical membership
-    prices.py                   # yfinance / Alpaca daily closes + merge_price_sources()
-    macro.py                    # FRED series
-    etf.py                      # Sector/market ETF closes (observable factors)
-    universe.py                 # compute_returns + clean-universe filter
-    store.py                    # collect_data / update_data / load_data (parquet layout)
-  sector_analysis.py            # Sector exposure reporting
-run_experiment.py               # Main entry point
-trading/                        # Live execution (Alpaca, IBKR)
-tests/                          # Unit tests for specs, estimation, and return estimators
-archive/                        # Legacy scripts, configs, notebooks
+max   mu'w  -  (ra/2) * ( ||F_chol B' w||^2 + ||sqrt(D) * w||^2 )
+              -  l2_reg * ||w - 1/N||^2                      (when l2_reg > 0)
+              -  transaction-cost term                        (when tc_penalty > 0)
+s.t.  sum(w) = 1
+      w <= max_position           (per-asset upper bound, a Parameter)
+      w >= 0                      (long_only) or w >= min_position
+      ||B'w||_inf <= factor_exp_limit
+      ||w||_1 <= gross_exposure
+      ||w - w_prev||_1 <= turnover_limit
+      sum(w) = 0                  (dollar_neutral)
 ```
 
-### Data Flow
+The quadratic form is written as two `sum_squares` terms rather than a `quad_form`, which is exactly
+why the contract is `(B, F, D_diag)` with `D_diag` a vector. The transaction-cost term is
+`tc_penalty * ||w - w_prev||_1`, or, when `tax_multiplier > 1`, an asymmetric version: a flat buy
+penalty plus a per-asset sell penalty that decays linearly from `tc_penalty * tax_multiplier` at
+age 0 to plain `tc_penalty` once a position has been held `holding_threshold_weeks`. Risk aversion
+is a `cp.Parameter`, updated per step. Solver order is CLARABEL warm-started, CLARABEL cold, SCS;
+if all three fail the step falls back to the previous weights (1/N on the first step).
+
+**8. Record** — the step stores the optimal weights, an inverse-volatility (risk-parity) benchmark
+computed from the same `Sigma_t`, one row of mu diagnostics, and holding-age statistics (how much of
+the turnover and of the portfolio weight sits in positions younger than `holding_threshold_weeks`).
+
+After the loop, weights are forward-filled from rebalance dates to every week and multiplied by the
+following week's realized returns; the equal-weight and risk-parity benchmark series are built the
+same way, and [`pipeline/metrics.py`](pipeline/metrics.py) turns each series into the metrics table.
+
+### Data flow
 
 ```
-ExperimentSpec (YAML)
+ExperimentSpec (YAML)  ->  resolve_strategy  ->  (CovarianceSpec, ReturnSpec, BacktestSpec)
   |
   +--> CovarianceEstimator.fit_window(train_weekly, train_daily, date, step)
-  |      |
-  |      +--> CovEstimate(B, F, D_diag, factor_returns, loadings, exposures, universe)
+  |      -> CovEstimate(B, F, D_diag, factor_returns, loadings, exposures, universe, K_primary)
   |
   +--> ReturnEstimator.estimate(cov_est, train_weekly, train_daily, date, step, macro=...)
-  |      |
-  |      +--> ReturnEstimate(mu, meta, F_correction, D_correction, ra_multiplier)
-  |             the last three are optional correction channels (meta is diagnostics only)
+  |      -> ReturnEstimate(mu, meta, F_correction, D_correction, ra_multiplier)
+  |             mu is required; the three corrections are optional named fields;
+  |             meta is diagnostics only
   |
-  +--> Apply corrections: F += F_correction, D += D_correction, RA *= ra_multiplier
+  +--> apply_cov_corrections:  F += F_correction,  D_diag += D_correction  ->  Sigma_t
+  +--> risk_aversion_for_step: RA = base_ra * vix_channel * ra_multiplier
   |
-  +--> solve_optimization(mu, B, F, D_diag, RA, ...) --> weights
+  +--> solve_step -> weights on the active sub-universe -> scattered to the full universe
          |
-         +--> OOS returns + metrics
+         +--> forward-filled weights x realized returns -> OOS series -> performance_metrics
 ```
-
-The covariance estimator and return estimator are **completely decoupled**. The return estimator receives a `CovEstimate` and training data — it is blind to which covariance method produced them. The backtest loop has zero dispatch logic.
-
-### Optimizer Objective
-
-At each rebalance, the optimizer solves:
-
-```
-max  mu'w - (RA/2) w'Sigma w
-s.t. 1'w = 1, min_pos <= w_i <= max_pos, + additional constraints
-```
-
-where `Sigma = B F B' + diag(D)`. The pipeline provides four adaptable inputs to this objective:
-
-| Input | Source | Adaptable by |
-| --- | --- | --- |
-| `mu` (expected returns) | Return estimator | All return estimators; adaptive controllers correct via `B @ c_t` |
-| `F` (factor covariance) | Covariance estimator (PCA) | Controllers via the `F_correction` field |
-| `D` (idiosyncratic variance) | Covariance estimator (GJR-GARCH) | Controllers via the `D_correction` field |
-| `RA` (risk aversion) | Config + dynamic | VIX-based scaling, controllers via the `ra_multiplier` field |
-
-**Constraints**: `long_only: true` (default) enforces `w >= 0`. When `long_only: false`, weights are bounded by `min_position` (default: `-max_position`). Set `min_position` to a small negative value (e.g., `-0.01`) to allow limited short-selling without mirroring the long cap.
 
 ---
 
-## Experiment Spec Format
+## Experiment specs
 
-Specs live in `specs/`. Each spec has `data`, `defaults`, and `strategies` sections:
+A spec has three parts: `data` (shared by every strategy), `defaults` (the baseline
+covariance/returns/backtest configuration), and `strategies` (per-strategy overrides). Each strategy
+is **deep-merged** onto the defaults — nested dicts merge key by key, so a strategy that sets
+`backtest.constraints.gross_exposure` inherits every other constraint. `resolve_strategy` returns
+the three resolved dataclasses.
+
+`specs/champions.yaml` is the spec the live deployment trades. Its defaults, written in current
+keys:
 
 ```yaml
 experiment:
-  name: my_experiment
-  output_subdir: my_output
+  name: champions
+  output_subdir: champions
 
   data:
-    source: sp500
     start_date: "2010-01-01"
     use_historical_constituents: true
 
@@ -179,482 +211,407 @@ experiment:
       residual:      { method: none }
 
     returns:
-      method: robust_kalman
+      method: macro_kalman
       frequency: daily
       params:
         q_scale: 1.0e-6
-        a_diag: 0.99
         burn_in: 26
-        df: 3
+        robust: true
+        df: 3.0
+        fit_a: true
+        lasso_alpha: 0.02
+        phi_window: 26
+        phi_decay: 0.05
+        refit_freq: 4
 
     backtest:
       strategy: meanvar
       window_weeks: 104
-      risk_aversion: 15.0
+      rebalance_freq: 2
+      risk_aversion: 2.0
       constraints:
-        max_position: 0.03
+        long_only: false
+        min_position: -0.01
+        max_position: 0.02
+        gross_exposure: 1.25
 
   strategies:
-    "Baseline":
-      {}    # inherits all defaults
-
-    "RA18":
+    "GE 1.25 RA2": {}                                # inherits every default
+    "GE 1.25 RA3":
+      backtest: { risk_aversion: 3.0 }               # one key differs
+    "LO minvar unconstrained":                       # a different estimator entirely
+      returns:  { method: risk_only }
       backtest:
-        risk_aversion: 18.0
-
-    "3yr window":
-      covariance:
-        exposure: { burn_in: 78 }
-      returns:
-        params: { burn_in: 39 }
-      backtest:
-        window_weeks: 156
-
-    "POET":
-      covariance:
-        method: poet
-        residual: { method: poet, C: 0.5, n_factors: 10 }
-
-    "FWL hybrid":
-      covariance:
-        method: hybrid_fwl
-        factor_model: { n_factors: 5 }   # residual PCA factors on top of the ETF block
-
-    "Sector stress":
-      covariance:
-        sector_stress: { enabled: true, lookback: 52, scale: 1.0, cap: 3.0 }
-
-    "BL Minimum Variance":
-      returns:
-        method: bl
-        params: {}
-      backtest:
-        risk_aversion: 3.0
+        strategy: minvar
+        constraints: { long_only: true, max_position: null, gross_exposure: null,
+                       turnover_limit: null, factor_exp_limit: null }
 ```
 
-Legacy covariance keys are still accepted and mapped onto the sub-specs:
-`factors.n_factors` -> `factor_model.n_factors`, `shrinkage.jse_pc1` /
-`shrinkage.shrink_all_pcs` -> `factor_model.*`, `shrinkage.ledoit_wolf` /
-`shrinkage.lw_alpha` -> `factor_cov.*`, `poet_C` / `poet_n_resid_factors` ->
-`residual.C` / `residual.n_factors`, `method: data_factor_model` ->
-`pca_kalman`, and `exposure.method: pca_raw` -> `raw`.
+The file on disk still uses the pre-rework spelling (`method: data_factor_model`,
+`factors: { n_factors: 10 }`); the loader maps it. The legacy keys it still accepts are
+`method: data_factor_model` -> `pca_kalman`, `factors.n_factors` -> `factor_model.n_factors`,
+`shrinkage.jse_pc1` / `shrinkage.shrink_all_pcs` -> `factor_model.*`, `shrinkage.ledoit_wolf` /
+`shrinkage.lw_alpha` -> `factor_cov.*`, `poet_C` / `poet_n_resid_factors` -> `residual.C` /
+`residual.n_factors`, `exposure.method: pca_raw` -> `raw`, and `price_source: ibkr` -> `yfinance`
+with a warning. Unrecognised keys under `covariance:` are collected into `covariance.params` and
+handed to custom estimators; unrecognised keys under `returns:` are folded into `returns.params`;
+unrecognised keys anywhere else are dropped silently (`factors.selection` in `champions.yaml`, for
+instance, does nothing).
 
-Each strategy deep-merges with defaults. Covariance, returns, and backtest are independently overridable. You only need to specify values that differ from the schema defaults.
+### Schema defaults
 
-See `specs/example_experiment.yaml` for a complete example.
+Generated from the dataclasses in [`pipeline/specs/schema.py`](pipeline/specs/schema.py). Override
+only what differs.
 
-### Schema Defaults
+| Section | Keys and defaults |
+| --- | --- |
+| `data` | `source: "sp500"`, `path: null`, `start_date: "2010-01-01"`, `use_historical_constituents: false`, `min_price: 1.0`, `max_weekly_return: 1.0`, `price_source: "yfinance"`, `alpaca_paper: true`, `fred_api_key: null`, `fred_series: null` |
+| `covariance` | `method: "pca_kalman"`, `params: {}` |
+| `covariance.factor_model` | `method: "pca"`, `n_factors: 10`, `jse_pc1: false`, `shrink_all_pcs: false` |
+| `covariance.exposure` | `method: "kalman"`, `q_scale: 0.0001`, `a_diag: 1.0`, `burn_in: 104` |
+| `covariance.factor_cov` | `method: "sample"`, `ledoit_wolf: false`, `lw_alpha: null`, `window: 63`, `n_factors: null`, `ridge_alpha: 0.0` |
+| `covariance.idiosyncratic` | `method: "garch"`, `p: 1`, `o: 1`, `q: 1`, `refit_freq: 13`, `n_jobs: -1` |
+| `covariance.residual` | `method: "none"`, `C: 0.5`, `n_factors: null` |
+| `covariance.sector_stress` | `enabled: false`, `lookback: 52`, `scale: 1.0`, `cap: 3.0` |
+| `returns` | `method: "bl"`, `frequency: "weekly"`, `params: {}` |
+| `backtest` | `strategy: "meanvar"`, `window_type: "rolling"`, `window_weeks: 260`, `rebalance_freq: 1`, `risk_aversion: 3.0`, `tc_penalty: 0.0`, `l2_reg: 0.0`, `tax_multiplier: 1.0`, `holding_threshold_weeks: 52` |
+| `backtest.constraints` | `long_only: true`, `dollar_neutral: false`, `max_position: 0.05`, `min_position: null`, `gross_exposure: null`, `factor_exp_limit: 0.2`, `turnover_limit: 0.3` |
+| `backtest.dynamic_ra` | `enabled: false`, `gamma: 2.0`, `cap: 20.0`, `floor: 0.0` |
 
-Only override what you need — everything below is applied automatically:
-
-| Section | Parameter | Default |
-| ------- | --------- | ------- |
-| **covariance** | `method` | `pca_kalman` (also `poet`, `hybrid_fwl`, `factor_model`) |
-| covariance.factor_model | `method` / `n_factors` | `pca` / `10` |
-| covariance.factor_model | `jse_pc1` / `shrink_all_pcs` | `false` / `false` |
-| covariance.exposure | `method` / `q_scale` / `a_diag` / `burn_in` | `kalman` / `1e-4` / `1.0` / `104` |
-| covariance.factor_cov | `method` / `ledoit_wolf` / `lw_alpha` | `sample` / `false` / `null` |
-| covariance.factor_cov | `window` / `n_factors` / `ridge_alpha` (macro only) | `63` / `null` / `0.0` |
-| covariance.idiosyncratic | `method` / `p` / `o` / `q` / `refit_freq` | `garch` / `1` / `1` / `1` / `13` |
-| covariance.residual | `method` / `C` / `n_factors` | `none` / `0.5` / `null` |
-| covariance.sector_stress | `enabled` / `lookback` / `scale` / `cap` | `false` / `52` / `1.0` / `3.0` |
-| **returns** | `method` / `frequency` | `bl` / `weekly` |
-| **backtest** | `strategy` / `window_type` / `window_weeks` / `rebalance_freq` | `meanvar` / `rolling` / `260` / `1` |
-| backtest | `risk_aversion` / `tc_penalty` | `3.0` / `0.0` |
-| backtest.constraints | `long_only` / `max_position` / `min_position` / `turnover_limit` | `true` / `0.05` / `null` / `0.30` |
-| backtest.constraints | `dollar_neutral` / `factor_exp_limit` | `false` / `0.20` |
+`min_position: null` means `-max_position` when `long_only: false`. Four `DataSpec` fields exist in
+the schema but are not read by `run_experiment.py`: `source`, `path`, `fred_api_key` and
+`fred_series` — the FRED key and series list come from `DataConfig`
+([`pipeline/data/config.py`](pipeline/data/config.py)) instead.
 
 ---
 
-## Return Estimators
+## Covariance estimation
 
-All return estimators implement the `ReturnEstimator` ABC and register via `@register_return_estimator("name")`.
+`Sigma_t = B_t F_t B_t' + diag(D_t)`, produced per window as a `CovEstimate`
+([`pipeline/estimation/base.py`](pipeline/estimation/base.py)):
 
-| Name | Method | Requires Factors | Description |
-|------|--------|:---:|-------------|
-| `bl` | Black-Litterman | No | Implied equilibrium: `mu = lambda_ra * Sigma @ w_eq` |
-| `risk_only` | Zero returns | No | `mu = 0`, pure risk minimization |
-| `factor_kalman` | Kalman filter | Yes | AR(1) state-space on factor returns |
-| `robust_kalman` | Student-t Kalman | Yes | Kalman with VB outlier-robust gain scaling |
-| `luenberger` | Luenberger observer | Yes | Fixed-gain observer, momentum-like signal |
-| `dual_kalman` | Dual EKF | Yes | Augmented `[mu; vec(C)]` state, jointly estimates returns + observation matrix |
-| `robust_dual_kalman` | Robust dual EKF | Yes | Dual EKF with Student-t VB gain scaling |
-| `adaptive_filter` | Adaptive filter | * | EMA-filtered integral controller (L1-inspired): corrects any inner estimator via cross-sectional prediction error feedback. Also emits covariance and RA corrections. |
-| `l1_adaptive` | L1 adaptive (macro) | * | True L1 architecture with FRED macro state predictor (AR(1) reference model), macro innovations mapped to factor space via Lasso-regularized regression. Champion config: Sharpe 0.937, DD -38.36% (vs baseline 0.833, -46.32%). |
-| `macro_kalman` | Macro-driven Kalman | Yes | Kalman filter on factor returns with exogenous macro driving term: `mu_{f,t+1} = a * mu_f,t + Phi @ z_t + eta`. Phi is Lasso-regularized (macro→factor mapping), `a` can be fitted from data (`fit_a: true`). Short-window adaptive Phi (`phi_window`, `phi_decay`) captures regime-dependent relationships. Champion config: W26/d0.03/rf4 Sharpe 0.863 at RA=2 with dynamic universe (vs EW 0.810). |
+| Field | Shape | Meaning |
+| --- | --- | --- |
+| `B` | (N, K) | factor exposures at the window end |
+| `F` | (K, K) | factor covariance |
+| `D_diag` | (N,) | idiosyncratic variances |
+| `factor_returns` | (T, K) | weekly factor returns over the window |
+| `loadings` | (N, K) | asset -> factor projection, used for the daily projection |
+| `exposures` | (T, N, K) or None | the full path of loadings |
+| `universe` | list | tickers, in the row order of `B` |
+| `K_primary` | int | how many factors have modelled return dynamics |
 
-\* Inherits `requires_factors` from the inner estimator.
+`get_daily_factor_returns(train_daily)` projects daily asset returns to (T_d, K), either through
+`loadings` or through a model-supplied function (the FWL model uses its own).
 
-### Adaptive Filter
+### The five components
 
-Wraps any inner return estimator with an EMA-filtered integral controller inspired by L1 adaptive control. Uses cross-sectional demeaned prediction error (relative ranking accuracy, not factor levels):
+Each has its own registry and its own block in `CovarianceSpec`.
+
+| Component | Spec section | Registered names | What it does |
+| --- | --- | --- | --- |
+| `FactorModel` | `factor_model` | `pca`, `fwl` | Defines the factor space for the window: factor returns, loadings, residuals |
+| `ExposureEstimator` | `exposure` | `kalman`, `ols`, `raw` | Turns those factor returns into `B_t` |
+| `FactorCovEstimator` | `factor_cov` | `sample`, `macro` | Estimates `F` |
+| `IdioVarEstimator` | `idiosyncratic` | `garch`, `sample` | Estimates `D_diag` and the weekly variance panel |
+| `ResidualStructure` | `residual` | `none`, `poet` | Optionally absorbs residual structure into extra stacked factors |
+
+- **`pca`** runs PCA on demeaned weekly returns and keeps `n_factors` components, optionally with
+  James-Stein eigenvector shrinkage (`jse_pc1`, `shrink_all_pcs`). Following Goldberg & Kercheval
+  (2023), the leading eigenvector is shrunk toward uniform by `c = max(0, 1 - nu^2 / s^2(h))`; off by
+  default. See [`shrinkage.py`](pipeline/estimation/shrinkage.py).
+- **`fwl`** is the Frisch-Waugh-Lovell hybrid: regress asset returns on the ETF block (OLS), then
+  PCA the residuals, so the two factor blocks are orthogonal by construction. `n_factors` counts the
+  *residual* PCA factors; the ETF count is however many ETF series have data in the window. It also
+  reports a block structure that `sample` uses to keep the blocks uncorrelated.
+- **`kalman`** exposures run one K-state Kalman filter per asset over the window (a numba core,
+  parallel over assets) with the idiosyncratic variance panel as observation noise; `ols` is a plain
+  per-asset regression; `raw` uses the factor model's own loadings.
+- **`sample`** is the sample covariance of the window's factor returns, block-aware, with optional
+  Ledoit-Wolf shrinkage toward scaled identity. **`macro`** starts there and rescales the leading
+  factor *variances* by a rolling regression of factor variances on weekly macro first differences,
+  keeping the correlations fixed.
+- **`garch`** fits a per-asset (GJR-)GARCH on daily returns — `sigma^2_t = omega + alpha e^2_{t-1} +
+  gamma e^2_{t-1} I[e<0] + beta sigma^2_{t-1}`, with `o: 1` enabling the leverage term — aggregates
+  to weekly, and refits every `refit_freq` steps. Fits are memoised by (GARCH order, window dates,
+  universe). **`sample`** is the variance of the factor model's weekly residuals.
+- **`poet`** soft-thresholds the residual *correlation* matrix (Fan, Liao & Mincheva 2013, matching
+  the R CRAN POET defaults) and absorbs the surviving structure into M extra factors. See
+  [`docs/poet_math.md`](docs/poet_math.md).
+
+`sector_stress` is a post-processor on `D_diag`, not a component: it multiplies each GICS sector's
+idiosyncratic variance by `1 + scale * max(z, 0)` capped at `cap`, where `z` is the rolling z-score
+of that sector's macro stress indicator (Energy -> OVX, Financials -> CCC OAS, and so on; the map is
+`DEFAULT_SECTOR_MACRO_MAP` in [`idio.py`](pipeline/estimation/idio.py)).
+
+### Presets
+
+`covariance.method` names a registered whole estimator. The built-ins in
+[`presets.py`](pipeline/estimation/presets.py) fix one or two components and read the rest from the
+sub-specs.
+
+| Registry key | Composition |
+| --- | --- |
+| `pca_kalman` (alias `data_factor_model`) | `factor_model=pca`; everything else as specified — Kalman exposures + GARCH D by default |
+| `poet` | `pca_kalman` + `residual=poet` |
+| `hybrid_fwl` | `factor_model=fwl`, `exposure=raw` (the FWL loadings *are* the exposures) |
+| `factor_model` | Fully explicit: every component read from the spec |
+
+### Stacked factors and `K_primary`
+
+A residual step increases K without adding anything with return dynamics. `K_primary` records how
+many of the K factors are "real": the optimizer always sees all K, but return estimators that filter
+a state model only over the first `K_primary`, zero-pad the result to K, and project through the
+full `B`. Estimators that do not model dynamics (`bl`, `risk_only`) are blind to the distinction.
+
+POET is the reason this exists. With K=10 PCA factors on roughly 660 names, about 41% of residual
+pairs still have `|correlation| > 0.1` — structure that does not go away by adding more principal
+components, so the diagonal-`D` assumption is wrong. POET thresholds it and stacks what survives, and
+everything downstream keeps the same `(B, F, D_diag)` contract.
+
+---
+
+## Return estimation
+
+Every estimator subclasses `ReturnEstimator` and registers with
+`@register_return_estimator("name")` ([`pipeline/returns/__init__.py`](pipeline/returns/__init__.py)).
+`list_return_estimators()` is the authoritative list:
+
+| Name | Needs factors | What it does |
+| --- | :---: | --- |
+| `bl` | No | Black-Litterman equilibrium prior, no views: `mu = lambda_ra * Sigma @ w_eq` |
+| `risk_only` | No | `mu = 0` — pure variance minimisation |
+| `factor_kalman` | Yes | Linear Kalman filter on factor returns |
+| `robust_kalman` | Yes | Same, with a Student-t variational-Bayes gain that shrinks on outliers |
+| `dual_kalman` | Yes | EKF on the augmented state `[mu; vec(C)]`; output is `C_T @ mu_T` |
+| `robust_dual_kalman` | Yes | `dual_kalman` with the Student-t gain |
+| `luenberger` | Yes | Fixed-gain observer on asset returns; needs `cov_est.exposures` |
+| `macro_kalman` | Yes | Kalman on factor returns with a macro driving term |
+| `adaptive_filter` | inherited | Controller wrapping any inner estimator, driven by its own forecast error |
+| `l1_adaptive` | inherited | Controller wrapping any inner estimator, driven by macro surprises |
+
+### The `FactorStateEstimator` boilerplate rule
+
+`factor_kalman`, `robust_kalman`, `dual_kalman` and `robust_dual_kalman` differ only in which filter
+they run. Everything around the filter lives once in
+[`factor_state.py`](pipeline/returns/factor_state.py): pick weekly or daily observations
+(`frequency`), slice to `K_primary`, take `diag(F)` as observation noise divided by the frequency
+scale (a daily observation carries 1/5 of a week's variance), run the filter, rescale to weekly,
+zero-pad to K, and project `mu = B @ mu_factor`. A subclass is an `__init__` plus a three-line
+`_filter_factor_state` hook and nothing else. The numba filter cores are in
+[`cores.py`](pipeline/returns/cores.py).
+
+The state-space model behind the first two is
 
 ```
-e_asset_t = demean(mu_prev) - demean(r_realized)  # cross-sectional error
-e_factor_t = B+ @ e_asset_t                        # project to factor space
-sigma_hat_t = clip(sigma_hat_{t-1} - Gamma*e_factor_t)  # adaptation law
-correction_t = alpha * correction_{t-1} + (1-alpha) * sigma_hat_t  # low-pass filter
-mu_corrected = mu_base + B @ correction_t           # corrected output
+State:    mu_{t+1} = a * mu_t + eta_t,   eta ~ N(0, q_scale * I)
+Observed: f_t      = mu_t + eps_t,       eps ~ N(0, diag(F))
 ```
 
-Three feedback channels: (1) return correction via adaptation + low-pass filter, (2) covariance correction via EMA of error outer product (the `F_correction`, `D_correction` fields), (3) adaptive risk aversion via error norm ratio (the `ra_multiplier` field).
+and the robust variant scales the gain by `nu_t = (df + K) / (df + maha^2_t)`, so an outlier week
+barely moves the state. `dual_kalman` makes the observation map `C_t` part of the state
+(`f_t = C_t mu_t`, linearised by an EKF), giving a state of dimension `K + K^2`.
 
-Key parameters: `alpha` (filter bandwidth, 0.98 recommended), `adaptation_gain` (step size), `inner_method`/`inner_params` (wrapped estimator), `cov_correction_scale` (estimation risk scaling), `adaptive_ra` (enable RA feedback).
+### Adaptive controllers
 
-See [`docs/adaptive_filter_math.md`](docs/adaptive_filter_math.md) for full mathematical description.
+`adaptive_filter` and `l1_adaptive` wrap an inner estimator and correct it. They differ only in how
+they measure the error:
 
-### L1 Adaptive Controller (Macro)
+- **`adaptive_filter`** compares last step's mu against what actually happened, cross-sectionally
+  demeaned: `e_asset = demean(mu_{t-1}) - demean(r_realized)`, then `e_factor = lstsq(B_primary,
+  e_asset)`. Demeaning is the point — the level of a PCA factor return is a rotation artifact, the
+  relative ranking is not, so the error reads like an information coefficient.
+  [`docs/adaptive_filter_math.md`](docs/adaptive_filter_math.md).
+- **`l1_adaptive`** compares the standardized macro state against a diagonal AR(1) reference model
+  and maps the innovation into factor space: `e_macro = z_t - A_m z_{t-1}`, `e_factor = Phi e_macro`.
+  `A_m` and `Phi` are fit on the burn-in window and refit every `burn_in` steps.
+  [`docs/l1_adaptive_math.md`](docs/l1_adaptive_math.md).
 
-True L1 adaptive control architecture using observable macro state from FRED. Unlike the adaptive filter (which uses cross-sectional return error), this has a real state predictor:
+From `e_factor` onward they are the same controller,
+[`AdaptiveChannels`](pipeline/returns/adaptive_channels.py), with three channels off one state:
 
-```
-z_t = standardize(macro_t)                      # standardized macro state (M,)
-e_macro_t = z_t - A_m * z_{t-1}                 # state predictor error (macro innovation)
-e_factor_t = Phi @ e_macro_t                     # map to factor space (K,)
-sigma_hat_t = clip(sigma_hat_{t-1} - Gamma*e_factor_t)  # adaptation law
-correction_t = alpha * correction_{t-1} + (1-alpha) * sigma_hat_t  # low-pass filter
-mu_corrected = mu_base + B @ correction_t        # corrected output
-```
+1. **Return** — an integral adaptation law with projection bounds, smoothed by a first-order
+   low-pass filter: `sigma_hat_t = clip(sigma_hat_{t-1} - Gamma e_factor_t, +/- sigma_max)`,
+   `c_t = alpha c_{t-1} + (1 - alpha) sigma_hat_t`. The caller adds `B_primary @ c_t` to the inner
+   mu. `alpha` is the bandwidth knob; stability wants `Gamma * (1 - alpha)` below roughly 0.1.
+2. **Covariance** — an EMA of the error outer product is estimation risk, so it inflates the factor
+   covariance and its asset-space image inflates the idiosyncratic variances: `F += scale * Sigma_e`,
+   `D += diag(B scale Sigma_e B')`. Emitted as `F_correction` / `D_correction`.
+3. **Risk aversion** — current error energy against its own EMA baseline:
+   `ra_multiplier = clip((||e_factor||^2 / baseline)^ra_sensitivity, ra_floor, ra_cap)`, so risk
+   aversion rises exactly when the model has started getting things wrong.
 
-Where `A_m` is a diagonal AR(1) model fit on macro state during burn-in, and `Phi` is a Lasso-regularized regression mapping from macro innovations to factor returns (`lasso_alpha=0.01` zeros out ~80% of entries). Same three feedback channels as adaptive_filter (return, covariance, RA). `A_m` and `Phi` are refit every `burn_in` steps to track PCA rotation and incorporate late-starting macro series.
+All three switch on only after `burn_in` steps (and, for `l1_adaptive`, once the reference model is
+fitted).
 
-Key parameters: `lasso_alpha` (L1 penalty for Phi, 0.01 recommended), `alpha` (filter bandwidth, 0.95), `adaptation_gain` (step size, 0.1), `inner_method`/`inner_params` (wrapped estimator).
+*Historical (pre-rework spec)*: the `l1_adaptive` configuration recorded in
+[`docs/l1_adaptive_math.md`](docs/l1_adaptive_math.md) — plain Lasso 0.01, `alpha=0.95`, `Gamma=0.1`,
+all three channels on, RA=18, inner `robust_dual_kalman` (daily) — reported Sharpe 0.937 and max
+drawdown -38.36%, against 0.833 / -46.32% for the same inner estimator with no controller.
 
-See [`docs/l1_adaptive_math.md`](docs/l1_adaptive_math.md) for full mathematical description.
+### Macro Kalman
 
-### Macro-Driven Kalman Filter
-
-Single Kalman filter on factor returns with macro state as an exogenous driving term:
+A single Kalman filter on factor returns with the macro state as an exogenous input
+([`macro_kalman.py`](pipeline/returns/macro_kalman.py)):
 
 ```
 State:    mu_{f,t+1} = a * mu_{f,t} + Phi @ z_t + eta_t
 Observed: f_t        = mu_{f,t} + eps_t
 ```
 
-Where `z_t` is the standardized macro state from FRED (rates, credit spreads, VIX, oil, USD, jobless claims, etc.), `Phi` is a Lasso-regularized mapping from macro space to factor space, and `a` is the AR(1) persistence parameter.
+`z_t` is the standardized FRED macro state, `Phi` is a Lasso (or elastic-net) regression from macro
+space to factor space, and `a` is the AR(1) persistence — `fit_a: true` estimates it jointly with
+`Phi` per factor, and empirically it comes out near zero, which is to say weekly factor returns carry
+no persistence and the macro term does the forecasting. `Phi` is fit on the *lagged* relation
+(`f_{t+1} ~ z_t`); fitting it contemporaneously makes the state echo current returns instead of
+predicting. `phi_window` and `phi_decay` restrict the fit to a short exponentially weighted window,
+which is what keeps the cross-sectional ranking from freezing. `refit_freq` controls how often it is
+refit. Full description in [`docs/macro_kalman_math.md`](docs/macro_kalman_math.md).
 
-Key design decisions:
-- **Predictive lag**: `Phi` is fit on `f_{t+1} ~ z_t` (lagged macro predicts next-period returns), not contemporaneous. Fitting without the lag causes the Kalman state to echo current returns instead of forecasting, creating a lock-in feedback loop.
-- **Fitted persistence** (`fit_a: true`): jointly estimates `a` and `Phi` per factor via `f_{k,t+1} = a_k * f_{k,t} + Phi_k @ z_t`. Empirically, fitted `a ≈ 0` — weekly factor returns have no persistence, and the macro driving term carries all predictive content.
-- **Signal scaling**: with `a ≈ 0`, mu dispersion is comparable to the risk penalty term, allowing the optimizer to meaningfully balance return vs risk. High `a` (e.g., 0.99) causes state accumulation and requires very high RA to compensate, which then kills the signal.
+*Historical (pre-rework spec)*: the configuration `phi_window=26`, `phi_decay=0.03`, `refit_freq=4`,
+`fit_a=true`, daily frequency, RA=2 on the dynamic universe reported Sharpe 0.863 against 0.810 for
+the equal-weight benchmark; the same estimator with a full-window `Phi` reported 0.529. Numbers from
+[`docs/macro_kalman_math.md`](docs/macro_kalman_math.md).
 
-**Macro data**: the pipeline pulls 32 FRED series covering rates, curve shape, credit, equity vol, commodities, FX, activity, and liquidity (canonical list in `DataConfig.fred_series`). Old experiment specs pin `macro_cols` to the original 6 series for reproducibility. New experiments use all 31 (excluding CPI, the only monthly series) by default.
+### Daily vs weekly
 
-| Series Group | Variables |
-| --- | --- |
-| Rates | 10Y, 2Y, 30Y, 3M Treasury, 10Y TIPS, Fed Funds, Breakeven Inflation |
-| Curve | 10Y-2Y spread, 10Y-3M spread |
-| Credit | HY OAS, BBB spread, TED spread |
-| Equity vol | VIX |
-| Commodities | WTI oil, OVX |
-| FX | Trade-weighted USD |
-| Activity | Initial jobless claims |
-| Liquidity | Fed balance sheet |
-
-**Short-window adaptive Phi**: The full-window Phi captures the *average* macro→factor relationship, which washes out regime-dependent effects and produces a static cross-sectional ranking that freezes the portfolio. Two parameters make Phi locally adaptive:
-
-- `phi_window` (int): fit Phi on only the last N weeks of data (e.g., 26)
-- `phi_decay` (float): exponential decay weighting — recent observations count more (half-life = ln2/decay weeks)
-
-Combined with frequent refitting (`refit_freq: 4`), this captures regime-dependent macro→factor relationships without explicit regime identification.
-
-Key parameters: `fit_a` (estimate AR persistence from data), `lasso_alpha` (L1 penalty for Phi, 0.01), `macro_cols` (which FRED series to use, default all non-CPI), `refit_freq` (refit Phi every n steps), `phi_window` (short window for Phi fit), `phi_decay` (exponential decay rate).
-
-See [`docs/macro_kalman_math.md`](docs/macro_kalman_math.md) for full mathematical description.
-
-### Factor Return Kalman Filter
-
-State-space model (`factor_kalman` / `robust_kalman`):
-
-```
-State:    mu_{t+1} = a * mu_t + eta_t,   eta_t ~ N(0, Q),  Q = q_scale * I_K
-Observed: f_t      = mu_t + eps_t,        eps_t ~ N(0, R),  R = diag(F)
-```
-
-The robust variant scales the Kalman gain by `nu_t = (df + K) / (df + z_t^2)` where `z_t^2` is the Mahalanobis distance. Outlier weeks get `nu_t -> 0`, shrinking the gain toward zero.
-
-### Dual Kalman (EKF)
-
-Augmented state `z = [mu_t; vec(C_t)]` (dimension K + K^2):
-
-```
-mu_{t+1} = a * mu_t + eta,    C_{t+1} = C_t + xi
-f_t = C_t @ mu_t + eps        (nonlinear -> EKF linearization)
-```
-
-Asset-level expected returns: `mu_asset = B_pca @ C_t @ mu_t`.
-
-### Daily vs Weekly Estimation
-
-Set `frequency: daily` in the return spec to estimate mu on daily factor returns (projected through weekly PCA loadings). The daily estimate is scaled by 5x for weekly portfolio construction. This provides more responsive signal at the cost of higher noise.
+`returns.frequency: daily` estimates mu on daily factor returns projected through the weekly factor
+model, then scales the filtered state back up by 5. More responsive, noisier.
 
 ---
 
-## Covariance Estimation
+## Data
 
-All covariance estimators implement the `CovarianceEstimator` ABC and produce `CovEstimate`:
+[`pipeline/data/`](pipeline/data/) collects everything into parquet under `output/data/`.
 
-```python
-@dataclass
-class CovEstimate:
-    B: np.ndarray           # (N, K) factor loadings
-    F: np.ndarray           # (K, K) factor covariance
-    D_diag: np.ndarray      # (N,) idiosyncratic variances
-    factor_returns: np.ndarray  # (T_w, K) weekly factor returns
-    loadings: np.ndarray    # (N, K) PCA loadings
-    exposures: np.ndarray   # (T, N, K) time-varying exposures
-    universe: list          # ticker list
-    K_primary: int          # number of "real" factors (None = all K)
-```
+- **Constituents** — the current S&P 500 list is scraped from Wikipedia (ticker, name, GICS sector
+  and sub-industry). Point-in-time membership comes from two public mirrors,
+  hanshof/sp500_constituents (daily snapshots from 1996, resampled to Fridays) and
+  riazarbi/sp500-scraper (monthly iShares IVV holdings from 2006), merged and cached for 30 days.
+  `get_constituent_mask(date, ...)` finds the latest snapshot at or before a date; a snapshot older
+  than 90 days warns.
+- **Prices** — daily closes. `price_source: yfinance` (default, free, rate-limited, downloaded in
+  small batches with retries) or `price_source: alpaca` (IEX daily bars back to about 2016, needs
+  `ALPACA_API_KEY` + `ALPACA_SECRET_KEY`, or the `ALPACA_PAPER_*` / `ALPACA_LIVE_*` variants). When
+  Alpaca cannot reach `start_date`, yfinance supplies the older history and `merge_price_sources`
+  overlays Alpaca wherever it has a value.
+- **Macro** — 32 FRED series (count them in `DataConfig.fred_series`): rates (10Y, 5Y, 2Y, 1Y, 30Y,
+  3M, TIPS 10Y/5Y, Fed Funds), inflation (breakeven, 5y5y forward), curve spreads (10Y-2Y, 10Y-3M),
+  credit (HY/IG/BBB/BB/CCC OAS, TED), VIX, commodities (WTI, OVX, natural gas), FX (trade-weighted
+  USD, JPY, EUR), funding and liquidity (SOFR, reverse repo, Fed balance sheet), activity (initial
+  and continued jobless claims), and CPI. CPI is the only monthly series and macro-aware estimators
+  exclude it by default, leaving 31. Older specs pin `macro_cols` to a shorter list for
+  reproducibility.
+- **ETFs** — 13 tickers (SPY, the 11 sector SPDRs, GLD) downloaded via yfinance as the observable
+  factor block for `fwl`. GLD stands in for gold since the FRED London-fix series was withdrawn.
+- **Universe** — `get_clean_universe` keeps tickers with at least `min_weeks` (156) weekly
+  observations and a median price at or above `min_price`. With
+  `use_historical_constituents: true` the download covers the *superset* — everything ever in the
+  index — and the walk-forward loop picks the active subset per step, which is how index additions
+  and removals stay point-in-time.
+- **Incremental update** (`update_data`, `--update-data`) appends only new bars for the tickers
+  already cached, re-scrapes the current constituents every run, refreshes the historical snapshots
+  on their monthly gate, backfills full history for any ticker that has newly entered the superset,
+  then recomputes returns and re-fetches macro and ETF data.
+- **GARCH cache** — [`pipeline/cache.py`](pipeline/cache.py) is a dict-like on-disk cache under
+  `output/cache/garch/`. Values are written to a temp file and moved into place with `os.replace`,
+  so a reader never sees a half-written entry, and the file name is a sha1 of a canonical key string
+  (never `hash()`, which Python randomises per process). That makes fits shared across `--jobs`
+  workers and reused on later runs. `--no-cache` turns it off.
 
-Covariance: `Sigma_t = B_t F_t B_t' + diag(D_diag)`.
-
-When a covariance estimator stacks extra factors (e.g., POET residual factors), `K > K_primary`. Return estimators that model dynamics use only the first `K_primary` factors for state estimation, zero-pad to K, and project through the full B. The optimizer always sees all K factors.
-
-### Component model
-
-`pipeline/estimation/` breaks the estimate into five independently swappable
-components, each with its own registry. `FactorCovarianceEstimator` chains them
-for one training window:
-
-```
-factor model  ->  f_t, loadings, residuals        (factor_models.py)
-idiosyncratic ->  D_diag (+ weekly variance panel) (idio.py; sector stress rescales)
-exposures     ->  B_t                             (exposures.py; the panel is obs. noise)
-factor cov    ->  F_t                             (factor_cov.py)
-residual      ->  optional extra stacked factors  (residual.py)
-```
-
-| Component | Spec section | Registered methods |
-| --- | --- | --- |
-| `FactorModel` | `factor_model` | `pca` (optional JSE eigenvector shrinkage), `fwl` (observable ETF factors + PCA on the residuals) |
-| `ExposureEstimator` | `exposure` | `kalman` (per-asset numba Kalman on loadings), `ols`, `raw` (use the factor model's loadings directly) |
-| `FactorCovEstimator` | `factor_cov` | `sample` (block-aware, optional Ledoit-Wolf), `macro` (leading factor variances regressed on weekly macro diffs) |
-| `IdioVarEstimator` | `idiosyncratic` | `garch` (per-asset GJR-GARCH, periodic refit with a shared cache), `sample` (residual variance) |
-| `ResidualStructure` | `residual` | `none`, `poet` |
-
-`sector_stress` is a post-processor on `D_diag`: it inflates the idiosyncratic
-variance of each GICS sector by `1 + scale * max(z, 0)` (capped), where `z` is
-the rolling z-score of that sector's macro stress indicator.
-
-### Presets
-
-`method` names a registered whole estimator. The built-ins assemble the
-components above; everything not fixed by the preset is still read from the
-sub-specs.
-
-| Registry key | Composition |
-| --- | --- |
-| `pca_kalman` (alias `data_factor_model`) | `factor_model=pca`, everything else as specified (Kalman exposures + GARCH D by default) |
-| `poet` | `pca_kalman` + `residual=poet` |
-| `hybrid_fwl` | `factor_model=fwl`, `exposure=raw` (the FWL loadings are the exposures) |
-| `factor_model` | Fully explicit: every component taken from the spec |
-
-POET addresses the diagonal-D assumption: with K=10 PCA factors on ~660 S&P 500 names, 41% of residual pairs have |correlation| > 0.1 — structure that cannot be removed by adding more PCA components. POET soft-thresholds the residual correlation matrix and absorbs the surviving structure into M extra "residual factors" stacked into B and F. The optimizer sees K+M factors. Return estimators that model dynamics (Kalman, dual Kalman, macro) use `K_primary=K` to estimate only on the real PCA factors, zero-padding residual factors to mu=0. Simple estimators (BL, risk_only) are blind to the distinction.
-
-See [`docs/poet_math.md`](docs/poet_math.md) for the full algorithm and [`EXTENDING.md`](EXTENDING.md) for how to add custom covariance and return estimators.
-
----
-
-## Pipeline Stages
-
-### 1. Data Collection (`pipeline/data/`)
-
-- S&P 500 constituents from Wikipedia (503 tickers with GICS sector/industry)
-- **Historical constituents**: point-in-time membership from hanshof/sp500_constituents + riazarbi/sp500-scraper
-- Daily prices via yfinance (default) or the Alpaca Data API. Set `price_source` in data config:
-  - `yfinance` (default): free, no auth, rate-limited
-  - `alpaca`: REST API, requires `ALPACA_API_KEY` + `ALPACA_SECRET_KEY` env vars (or `ALPACA_PAPER_API_KEY`/`ALPACA_LIVE_API_KEY` variants). IEX feed provides split+dividend-adjusted daily bars back to ~2016; older history is automatically backfilled from yfinance and merged (`merge_price_sources`)
-  - The IBKR price-download path has been removed; `price_source: ibkr` in an old spec is mapped to `yfinance` with a warning
-- **Incremental update** (`update_data`, `--update-data`): appends new bars for cached tickers, re-scrapes the current constituents, refreshes the historical snapshots (monthly cache gate), and backfills full history for any newly-added constituent before recomputing returns
-- Macro from FRED: 32 series covering rates (10Y, 5Y, 2Y, 1Y, 30Y, 3M, TIPS 10Y/5Y, Fed Funds), inflation (breakeven, 5y5y fwd), curve spreads (10Y-2Y, 10Y-3M), credit (HY/IG/BBB/BB/CCC OAS, TED), VIX, commodities (WTI, OVX, natgas), FX (USD index, JPY, EUR), funding/liquidity (SOFR, reverse repo, Fed balance sheet), activity (initial + continued jobless claims), CPI (monthly, excluded from high-freq models by default)
-- **Superset universe**: all tickers ever in S&P 500 (current + historical). With `use_historical_constituents: true`, downloads ~1000 tickers; ~700 have valid data. The walk-forward backtest dynamically selects the active sub-universe per step based on constituent membership and data availability.
-
-### 2. Covariance Estimation (`pipeline/estimation/`)
-
-Per training window, on the active sub-universe:
-
-- **Factor model**: PCA (optional JSE eigenvector shrinkage) or the FWL hybrid (ETF regression + PCA on the residuals)
-- **GARCH / GJR-GARCH**: per-asset conditional variance, parallel fitting with joblib, refit every `refit_freq` steps and memoised in a cache shared across strategies
-- **Exposure estimation**: pluggable B_t — Kalman (default), OLS, or raw loadings
-- **Factor covariance**: sample (block-aware, optional Ledoit-Wolf) or macro-conditioned via rolling regression of PC variances on macro diffs
-- **Residual structure**: optional POET stacking of extra factors
-
-### 3. Portfolio Construction (`pipeline/portfolio.py`, `pipeline/metrics.py`)
-
-- Constrained mean-variance via parametric cvxpy (CLARABEL solver)
-- Transaction cost penalty: L1 `tc_penalty * ||w - w_prev||`
-- Tax-aware sell penalty: young positions pay higher turnover cost
-- Dynamic risk aversion: VIX-conditioned `RA_t = base_ra * (VIX/VIX_med)^gamma`
-- Risk metrics: Sharpe, max DD, Hist/CF/Student-t/FHS VaR and ES, turnover
-
-### 4. Walk-Forward Backtest (`pipeline/backtest.py`)
-
-**Dynamic universe**: the active ticker set changes at each rebalance step based on S&P 500 constituent membership (point-in-time) and data availability in the training window (>=50% coverage). PCA, covariance, return estimation, and optimization all run on the active sub-universe. The CVXPY problem is cached by active count and rebuilt when it changes. Weights are scattered back to a full-universe DataFrame for return computation.
-
-At each rebalance date:
-
-1. Determine active tickers (constituent mask + data coverage)
-2. PCA on active training window (with JSE shrinkage)
-3. GARCH refit (periodic, every `refit_freq` steps)
-4. Exposure estimation (Kalman / OLS / raw PCA)
-5. Covariance reconstruction -> `CovEstimate`
-6. Return estimation via pluggable `ReturnEstimator`
-7. Constrained optimization on active sub-universe -> weights
-
----
-
-## Risk Metrics
-
-| Metric | Method |
-|--------|--------|
-| Ann. Return, Ann. Vol, Sharpe | Standard annualized (freq=52) |
-| Max Drawdown | Peak-to-trough on cumulative returns |
-| Hist VaR/ES (5%) | Empirical quantile and tail mean |
-| CF VaR/ES (5%) | Cornish-Fisher adjusted (skew/kurtosis) |
-| t VaR/ES (5%) | Parametric Student-t (MLE fit) |
-| FHS VaR/ES (5%) | Filtered Historical Simulation (GARCH-standardized) |
-| Avg/Med Turnover | Weekly L1 turnover |
-| ST Turnover/Weight % | Fraction from positions held < 52 weeks |
+Known data-layer issues that are documented rather than fixed are listed in [`TODO.md`](TODO.md).
 
 ---
 
 ## Outputs
 
 ```
-output/
-├── data/                       # downloaded market data
+output/                                  (gitignored in full)
+├── data/
+│   ├── constituents.parquet
+│   ├── sp500_historical_constituents.parquet
 │   ├── prices.parquet
 │   ├── returns_daily.parquet
 │   ├── returns_weekly.parquet
-│   └── macro.parquet
-└── backtest_compare/
-    └── <experiment_name>/
-        ├── all_oos_returns.parquet   # weekly OOS returns, all strategies
-        ├── metrics.parquet           # performance metrics table
-        ├── timings.parquet           # per-strategy wall-clock times
-        └── <Strategy_Name>/
-            └── backtest/
-                ├── oos_weights.parquet
-                ├── oos_returns.parquet
-                ├── mu_diagnostics.parquet
-                └── holding_stats.parquet
+│   ├── macro.parquet
+│   ├── etf_prices.parquet
+│   ├── etf_returns_daily.parquet
+│   └── etf_returns_weekly.parquet
+├── cache/garch/                         # one pickle per cached window fit
+├── regression_baseline/<experiment>/    # frozen comparison target + baseline.json
+└── backtest_compare/<output_subdir>/
+    ├── all_oos_returns.parquet          # weekly OOS returns, all strategies + benchmarks
+    ├── metrics.parquet                  # the metrics table below
+    ├── timings.parquet                  # per-strategy wall-clock seconds
+    └── <Strategy_Name>/backtest/
+        ├── oos_weights.parquet          # rebalance dates x full universe
+        ├── oos_returns.parquet          # strategy + EW_Bench + RP_Bench
+        ├── mu_diagnostics.parquet       # one row per step
+        └── holding_stats.parquet        # ST turnover / weight fractions
 ```
 
----
+Strategy directory names are the strategy label with spaces and punctuation replaced.
 
-## Mathematical Details
+`performance_metrics` ([`pipeline/metrics.py`](pipeline/metrics.py)) reports, per return series:
 
-### Covariance Decomposition
+| Metric | Method |
+| --- | --- |
+| Ann. Return, Ann. Vol, Sharpe | Annualised at 52 weeks; Sharpe is excess-of-zero |
+| Max Drawdown | Peak-to-trough on the cumulative series |
+| Hist VaR / ES (5%) | Empirical quantile and tail mean |
+| CF VaR / ES (5%) | Cornish-Fisher quantile, adjusted for skew and excess kurtosis |
+| t VaR / ES (5%) | Parametric Student-t, MLE fit |
+| FHS VaR / ES (5%) | Filtered historical simulation: GARCH(1,1) standardised residuals rescaled by current vol |
+| Avg / Med Turnover | Weekly L1 turnover (needs the weights frame) |
+| ST Turnover %, ST Weight % | Share of turnover and of weight in positions younger than the holding threshold |
+| Avg HHI, Avg Gini, Eff N | Concentration of the weight vector |
 
-```
-Sigma_t = B_t F_t B_t' + D_t
-```
-
-- `B_t` (N x K) — factor exposures (Kalman-filtered, OLS, or raw PCA)
-- `F_t` (K x K) — factor covariance (static or macro-conditioned)
-- `D_t` (N x N diagonal) — GARCH conditional variances
-
-### JSE Eigenvector Shrinkage
-
-Following Goldberg-Kercheval (2023), the leading eigenvector is shrunk toward uniform:
-
-```
-h_shrunk = m(h) * 1  +  c * (h - m(h) * 1)
-c = max(0, 1 - nu^2 / s^2(h))
-```
-
-Currently off by default (`jse_pc1: false`).
-
-### GJR-GARCH
-
-```
-sigma^2_t = omega + alpha * eps^2_{t-1} + gamma * eps^2_{t-1} * I[eps < 0] + beta * sigma^2_{t-1}
-```
-
-`gamma > 0` means negative shocks increase variance more. Set `o: 1` in the idiosyncratic spec to enable.
-
-### cvxpy Optimization
-
-```
-max  mu' w  -  (ra / 2) * (||F_chol B' w||^2 + ||sqrt(D) w||^2)  -  tc * ||w - w_prev||_1
-s.t. sum(w) = 1,  w <= max_pos,  ||B'w||_inf <= factor_limit,  ||w - w_prev||_1 <= turnover
-```
-
-Risk aversion is a `cp.Parameter` updated per-step for dynamic RA.
-
-### Black-Litterman (No Views)
-
-```
-pi = lambda_ra * Sigma @ w_eq
-```
-
-### Dual Kalman EKF Jacobian
-
-The observation `f_t = C_t @ mu_t` is bilinear. EKF linearization:
-
-```
-H = [C_t | (mu_t^T kron I_K)]    (K x K(1+K))
-```
-
-State dimension: K + K^2 = 110 for K=10 factors.
+The last five are `NaN` unless `weights` / `holding_stats` are passed — `run_experiment.py` passes
+them, `run_walk_forward`'s own printed table does not.
 
 ---
 
 ## Caveats
 
-- **Survivorship bias (mitigated)**: point-in-time constituent data from hanshof/riazarbi. Non-members masked to w=0. Residual bias from delisted tickers with missing yfinance data.
-- **Transaction costs in objective only**: tc_penalty penalizes turnover but costs are not deducted from OOS returns.
-- **Market cap proxy**: latest price used instead of shares outstanding x price.
-- **Gross of fees and slippage**.
+- **Survivorship bias is mitigated, not eliminated.** Point-in-time membership masks non-members to
+  zero weight, but delisted tickers whose price history yfinance no longer serves simply never enter
+  the universe.
+- **Transaction costs live in the objective only.** `tc_penalty` discourages turnover; nothing is
+  deducted from the reported OOS returns.
+- **Gross of fees, slippage and market impact.** No capacity model.
+- **Returns are simple weekly returns on Friday closes.** A rebalance dated Friday uses that week's
+  completed bar; live trading before the close necessarily works off an unfinished one.
 
 ---
 
-## Trading (`trading/`)
+## Live trading
 
-Broker-agnostic rebalance logic in `trading/common.py`, with broker-specific execution scripts:
+`trading/` holds the execution layer and is excluded from git, so it is not part of this repository's
+history. `trading/common.py` is broker-agnostic: find the latest weights a backtest wrote, turn a
+target weight vector plus an account value into an order list (sells first, then buys by value), and
+print the summaries. `trading/trade_alpaca.py` submits those orders through the Alpaca REST API,
+paper by default and live behind a `--live` flag and a confirmation prompt, with an `--offline` mode
+for previewing. `trading/trade_ibkr.py` is the same interface against the IBKR Client Portal Gateway;
+IBKR is execution-only and is no longer a price source for the pipeline.
 
-### Shared (`trading/common.py`)
-
-- `find_latest_weights(base_dir, strategy)` — load most recent OOS weights from pipeline output
-- `compute_orders(target_weights, account_value, current_positions, prices)` — compute order list (sells-first, then buys by value)
-- `print_target_summary()`, `print_orders()`, `list_strategies()` — display helpers
-
-### Alpaca (`trading/trade_alpaca.py`)
-
-- REST API — no local gateway needed, just env vars
-- Supports paper and live trading (`--live` flag, with confirmation prompt)
-- Fractional shares for buys; short sells rounded to whole shares (Alpaca restriction)
-- `--offline` mode for portfolio preview without connecting
-
-```bash
-export ALPACA_PAPER_API_KEY=...
-export ALPACA_PAPER_SECRET_KEY=...
-python trading/trade_alpaca.py --weights-dir output/backtest_compare/champions --strategy "GE 1.25 RA2"
-python trading/trade_alpaca.py ... --execute   # submit orders
-```
-
-### IBKR (`trading/trade_ibkr.py`)
-
-- Client Portal Gateway REST API (requires Gateway running + browser auth)
-- Same CLI interface as Alpaca script
-
-### Alpaca as a Data Source
-Alpaca can also be used as a price data source for the pipeline itself, in place of the default yfinance. Set `price_source: alpaca` in your experiment spec's `data:` section. The IEX feed provides split+dividend-adjusted daily bars back to ~2016; older history is automatically backfilled from yfinance and the two are merged, with Alpaca trusted wherever it has a value. IBKR is execution-only — it is no longer available as a price source.
+The directory also carries the cron scripts that run the daily data refresh and the biweekly trade.
+They run on a separate trading node, not on the development machine, and the crontab lives on that
+node rather than in this repo.
 
 ---
 
 ## References
 
-### Factor Model & Covariance
+### Factor model and covariance
 - **Connor & Korajczyk** (1986). Asymptotic PCA for factor extraction.
 - **Bai & Ng** (2002). Determining the number of factors.
 - **Fan, Fan & Lv** (2008). Factor model covariance estimation.
-- **Fan, Liao & Mincheva** (2013). POET: large covariance estimation by thresholding principal orthogonal complements.
+- **Fan, Liao & Mincheva** (2013). POET: large covariance estimation by thresholding principal
+  orthogonal complements.
 - **Goldberg & Kercheval** (2023). James-Stein for the leading eigenvector.
 - **Menchero, Orr & Wang** (2011). The Barra US Equity Model (USE4).
 
-### Robust Kalman Filtering
+### Robust Kalman filtering
 - **Roth, Ozkan & Gustafsson** (2013). Student's t filter for heavy-tailed noise.
 - **Agamennoni, Nieto & Nebot** (2012). Approximate inference with heavy-tailed noise.
 
@@ -662,11 +619,18 @@ Alpaca can also be used as a price data source for the pipeline itself, in place
 - **Bollerslev** (1986). GARCH(p,q).
 - **Glosten, Jagannathan & Runkle** (1993). GJR-GARCH with leverage.
 
-### Portfolio Optimization
+### Portfolio optimization
 - **Black & Litterman** (1992). Bayesian equilibrium returns.
 - **Jagannathan & Ma** (2003). Constraints as implicit shrinkage.
 - **DeMiguel, Garlappi & Uppal** (2009). 1/N portfolio benchmarking.
+- **Garlappi, Uppal & Wang** (2007). Portfolio selection with parameter and model uncertainty.
 
-### Risk Measurement
+### Risk measurement
 - **Cornish & Fisher** (1938). Non-Gaussian quantile expansion.
-- **Barone-Adesi, Giannopoulos & Vosper** (1999). Filtered Historical Simulation.
+- **Barone-Adesi, Giannopoulos & Vosper** (1999). Filtered historical simulation.
+
+---
+
+See [`EXTENDING.md`](EXTENDING.md) for how to add a component, an estimator or a preset, and
+[`Notebooks/Tutorial.ipynb`](Notebooks/Tutorial.ipynb) for an executable walkthrough of one
+rebalance step.

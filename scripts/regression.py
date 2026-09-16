@@ -1,0 +1,281 @@
+#!/usr/bin/env python
+"""Numerical regression gate for the walk-forward pipeline.
+
+The pipeline has no analytic ground truth, so the guard against an accidental
+behaviour change during a refactor is a *frozen* set of backtest outputs. The
+workflow is:
+
+    # once, on code whose behaviour you trust
+    python scripts/regression.py save
+
+    # after any refactor
+    python run_experiment.py specs/regression_small.yaml --force-backtest --jobs 4
+    python scripts/regression.py compare        # -> RESULT: PASS / FAIL
+
+``save`` copies the per-strategy ``backtest/{oos_weights,oos_returns,
+mu_diagnostics}.parquet`` plus the top-level ``metrics.parquet`` into the
+baseline directory (overwriting) and records the git commit, the date and the
+spec path in ``baseline.json``.
+
+``compare`` aligns each pair of frames on index and columns and reports the
+maximum absolute difference and how many entries exceed ``--tol``. A strategy
+present on one side only is a failure, as is any difference above ``--tol``.
+
+The baseline lives under ``output/``, which is gitignored — it is a local
+artefact, not a committed fixture, and is re-created by running the suite on a
+known-good commit.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import shutil
+import subprocess
+import sys
+from datetime import datetime
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+DEFAULT_SRC = REPO_ROOT / "output" / "backtest_compare" / "regression_small"
+DEFAULT_BASELINE = REPO_ROOT / "output" / "regression_baseline" / "regression_small"
+DEFAULT_SPEC = "specs/regression_small.yaml"
+
+# The per-strategy frames that are compared. holding_stats is derived from
+# oos_weights, so it adds nothing a weights diff would not already catch.
+STRATEGY_FILES = ("oos_weights.parquet", "oos_returns.parquet", "mu_diagnostics.parquet")
+METRICS_FILE = "metrics.parquet"
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+def git_commit() -> str:
+    """Current HEAD short hash, or "unknown" outside a git checkout."""
+    try:
+        out = subprocess.run(["git", "rev-parse", "--short", "HEAD"],
+                             cwd=REPO_ROOT, capture_output=True, text=True, check=True)
+        return out.stdout.strip()
+    except Exception:
+        return "unknown"
+
+
+def strategy_dirs(root: Path) -> list[str]:
+    """Names of the per-strategy subdirectories that hold a backtest/ folder."""
+    if not root.is_dir():
+        return []
+    return sorted(p.name for p in root.iterdir()
+                  if p.is_dir() and (p / "backtest").is_dir())
+
+
+def compare_frames(a: pd.DataFrame, b: pd.DataFrame, tol: float):
+    """Align on index/columns and return (max_abs_diff, n_over_tol, note).
+
+    A NaN on one side and a number on the other counts as an infinite
+    difference, so a silently dropped value cannot pass.
+    """
+    notes = []
+    if not a.index.equals(b.index):
+        notes.append(f"index differs ({len(a.index)} vs {len(b.index)})")
+    if list(a.columns) != list(b.columns):
+        notes.append(f"columns differ ({len(a.columns)} vs {len(b.columns)})")
+    idx = a.index.intersection(b.index)
+    cols = a.columns.intersection(b.columns)
+    aa = a.loc[idx, cols].astype(float)
+    bb = b.loc[idx, cols].astype(float)
+    d = (aa - bb).abs().values
+    d = np.where(np.isnan(d), np.where(aa.isna().values == bb.isna().values, 0.0, np.inf), d)
+    if d.size == 0:
+        return 0.0, 0, "; ".join(notes)
+    return float(np.nanmax(d)), int((d > tol).sum()), "; ".join(notes)
+
+
+def _normalize(df: pd.DataFrame, fname: str) -> pd.DataFrame:
+    """Make one frame comparable across runs."""
+    if fname == "oos_returns.parquet":
+        # The strategy column is named after the label; compare it positionally
+        # so a renamed strategy still diffs against its baseline directory.
+        df = df.copy()
+        df.columns = [c if c in ("EW_Bench", "RP_Bench") else "STRAT" for c in df.columns]
+    elif fname == "mu_diagnostics.parquet":
+        df = df.select_dtypes(include=[np.number])
+    return df
+
+
+# ---------------------------------------------------------------------------
+# save
+# ---------------------------------------------------------------------------
+
+def save(src: Path, dst: Path, spec: str, commit: str = None, note: str = None) -> int:
+    if not src.is_dir():
+        print(f"ERROR: source directory not found: {src}")
+        return 1
+    names = strategy_dirs(src)
+    if not names:
+        print(f"ERROR: no strategy directories under {src}")
+        return 1
+
+    dst.mkdir(parents=True, exist_ok=True)
+    n_files = 0
+    for name in names:
+        out_dir = dst / name / "backtest"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        for fname in STRATEGY_FILES:
+            source = src / name / "backtest" / fname
+            if not source.exists():
+                print(f"  {name}/{fname}: missing in source — skipped")
+                continue
+            shutil.copy2(source, out_dir / fname)
+            n_files += 1
+        print(f"  {name}: {len(list(out_dir.glob('*.parquet')))} frames")
+
+    metrics_src = src / METRICS_FILE
+    if metrics_src.exists():
+        shutil.copy2(metrics_src, dst / METRICS_FILE)
+        n_files += 1
+    else:
+        print(f"  WARNING: {METRICS_FILE} missing in source")
+
+    meta = {
+        "commit": commit or git_commit(),
+        "date": datetime.now().isoformat(timespec="seconds"),
+        "spec": spec,
+        "source": str(src),
+        "strategies": names,
+    }
+    if note:
+        meta["note"] = note
+    (dst / "baseline.json").write_text(json.dumps(meta, indent=2) + "\n")
+
+    print(f"\nSaved {n_files} parquet files for {len(names)} strategies to {dst}")
+    print(f"baseline.json: commit={meta['commit']} spec={meta['spec']}")
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# compare
+# ---------------------------------------------------------------------------
+
+def compare(src: Path, baseline: Path, tol: float) -> int:
+    if not baseline.is_dir():
+        print(f"ERROR: baseline not found: {baseline}\n"
+              f"Seed it with: python scripts/regression.py save")
+        return 1
+    if not src.is_dir():
+        print(f"ERROR: run output not found: {src}\n"
+              f"Run: python run_experiment.py {DEFAULT_SPEC} --force-backtest")
+        return 1
+
+    meta_path = baseline / "baseline.json"
+    if meta_path.exists():
+        meta = json.loads(meta_path.read_text())
+        print(f"Baseline: commit {meta.get('commit')}  saved {meta.get('date')}  "
+              f"spec {meta.get('spec')}")
+        if meta.get("note"):
+            print(f"          note: {meta['note']}")
+    print(f"Comparing {src}\n      vs {baseline}\n      tol {tol:g}\n")
+
+    base_names = strategy_dirs(baseline)
+    new_names = strategy_dirs(src)
+    missing_in_new = [n for n in base_names if n not in new_names]
+    missing_in_base = [n for n in new_names if n not in base_names]
+
+    rows = []
+    worst = 0.0
+    failed = bool(missing_in_new or missing_in_base)
+
+    for name in base_names:
+        if name in missing_in_new:
+            rows.append((name, "(all)", "MISSING", "", "not in run output"))
+            continue
+        for fname in STRATEGY_FILES:
+            bp = baseline / name / "backtest" / fname
+            np_ = src / name / "backtest" / fname
+            if not bp.exists() or not np_.exists():
+                where = "baseline" if not bp.exists() else "run output"
+                rows.append((name, fname.replace(".parquet", ""), "MISSING", "",
+                             f"absent from {where}"))
+                failed = True
+                continue
+            a = _normalize(pd.read_parquet(bp), fname)
+            b = _normalize(pd.read_parquet(np_), fname)
+            m, n, note = compare_frames(a, b, tol)
+            worst = max(worst, m)
+            rows.append((name, fname.replace(".parquet", ""), f"{m:.3e}", str(n), note))
+
+    for name in missing_in_base:
+        rows.append((name, "(all)", "NEW", "", "not in baseline"))
+
+    width = max(len(r[0]) for r in rows) if rows else 8
+    tol_label = f"n>{tol:g}"
+    print(f"{'strategy':<{width}}  {'file':<16} {'max|diff|':>11}  {tol_label:>9}  note")
+    print("-" * (width + 52))
+    for r in rows:
+        print(f"{r[0]:<{width}}  {r[1]:<16} {r[2]:>11}  {r[3]:>9}  {r[4]}")
+
+    print()
+    bm, nm = baseline / METRICS_FILE, src / METRICS_FILE
+    if bm.exists() and nm.exists():
+        a, b = pd.read_parquet(bm), pd.read_parquet(nm)
+        m, n, note = compare_frames(a, b, tol)
+        worst = max(worst, m)
+        print(f"{METRICS_FILE}: max|diff|={m:.3e}  n>{tol:g}={n}  {note}")
+        common_idx = a.index.intersection(b.index)
+        common_cols = a.columns.intersection(b.columns)
+        diff = (a.loc[common_idx, common_cols].astype(float)
+                - b.loc[common_idx, common_cols].astype(float)).abs()
+        if (diff > tol).any().any():
+            print("  non-matching metric cells:")
+            print(diff[diff > tol].stack().to_string())
+    else:
+        print(f"{METRICS_FILE}: MISSING on one side")
+        failed = True
+
+    print(f"\nWORST max|diff| across all frames: {worst:.3e}")
+    ok = (not failed) and worst <= tol
+    print("RESULT:", "PASS" if ok else "FAIL")
+    return 0 if ok else 1
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Save or compare a frozen backtest baseline.")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_save = sub.add_parser("save", help="freeze the current run as the baseline")
+    p_save.add_argument("--src", type=Path, default=DEFAULT_SRC,
+                        help=f"run output to freeze (default: {DEFAULT_SRC})")
+    p_save.add_argument("--dst", type=Path, default=DEFAULT_BASELINE,
+                        help=f"baseline directory (default: {DEFAULT_BASELINE})")
+    p_save.add_argument("--spec", default=DEFAULT_SPEC,
+                        help="spec path recorded in baseline.json")
+    p_save.add_argument("--commit", default=None,
+                        help="commit to record instead of current HEAD (use when "
+                             "freezing output produced by a different commit)")
+    p_save.add_argument("--note", default=None,
+                        help="free-text note recorded in baseline.json")
+
+    p_cmp = sub.add_parser("compare", help="diff the current run against the baseline")
+    p_cmp.add_argument("--src", type=Path, default=DEFAULT_SRC,
+                       help=f"run output to check (default: {DEFAULT_SRC})")
+    p_cmp.add_argument("--baseline", type=Path, default=DEFAULT_BASELINE,
+                       help=f"baseline directory (default: {DEFAULT_BASELINE})")
+    p_cmp.add_argument("--tol", type=float, default=1e-6,
+                       help="absolute tolerance (default: 1e-6)")
+
+    args = parser.parse_args()
+    if args.command == "save":
+        return save(args.src, args.dst, args.spec, args.commit, args.note)
+    return compare(args.src, args.baseline, args.tol)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

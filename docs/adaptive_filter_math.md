@@ -205,5 +205,6 @@ The covariance correction and adaptive RA extend beyond standard L1: they feed e
 ## Implementation
 
 - Adaptive filter estimator (all three channels): [`pipeline/returns/adaptive_filter.py`](../pipeline/returns/adaptive_filter.py)
-- Backtest applies F/D/RA corrections from meta: [`pipeline/backtest.py`](../pipeline/backtest.py)
+- Shared controller channels (return / covariance / RA): [`pipeline/returns/adaptive_channels.py`](../pipeline/returns/adaptive_channels.py)
+- Backtest applies the `F_correction` / `D_correction` / `ra_multiplier` fields of `ReturnEstimate`: [`pipeline/backtest.py`](../pipeline/backtest.py)
 - Experiment spec: [`specs/adaptive_filter_experiment.yaml`](../specs/adaptive_filter_experiment.yaml)

@@ -9,7 +9,7 @@ Organized by the **estimator vs strategy** separation: estimator quality (is the
 The covariance estimator relies entirely on returns data — macro state is ignored. This is the current focus.
 
 ### A. Macro Time Series Investigation (in `Notebooks/Macro_Data.ipynb`)
-- [ ] **Stationarity testing**: ADF + KPSS on all 19 FRED series (levels, diffs, log-diffs). Classify I(0) vs I(1) vs trend-stationary. Current `macro_weekly_diffs()` blindly first-differences everything.
+- [ ] **Stationarity testing**: ADF + KPSS on all 32 FRED series (levels, diffs, log-diffs). Classify I(0) vs I(1) vs trend-stationary. Current `macro_weekly_diffs()` blindly first-differences everything.
 - [ ] **Lag structure**: CCF between each macro series and weekly factor returns. Granger causality tests. Identify optimal lag per variable (currently Φ uses contemporaneous only).
 - [ ] **Transformation selection**: For each series, best transform (level, diff, log-diff, z-score, percentile rank, regime indicator). E.g., does VIX *level* or VIX *change* predict factor vol better?
 - [ ] **Cointegration**: Test rate pairs (10y/2y, 10y/3m) and spread pairs (HY OAS/BBB). Use error correction terms if cointegrated.
@@ -19,11 +19,13 @@ The covariance estimator relies entirely on returns data — macro state is igno
 
 **Multicollinearity problem**: Adding ETF factors alongside PCA factors introduces massive redundancy (PCA factor 1 ≈ SPY, higher PCs correlate with sector ETFs). Correlated factors inflate the apparent factor space rank, causing the model to **underestimate risk** — the covariance matrix looks more diversified than it really is. We need to remove this redundancy. FWL is the current approach: regress out ETF factors first, PCA on residuals, so the two blocks are orthogonal by construction. Open question: is FWL sufficient, or do we also need to address multicollinearity *within* the ETF block itself (sector ETFs are correlated with each other and with SPY)? May need to consider the return estimator side too — if Φ maps correlated macro variables to correlated factors, same problem.
 
-- [ ] **B1: ETF data**: Download SPY + 11 sector ETFs (XLE, XLF, XLK, XLV, XLI, XLC, XLY, XLP, XLU, XLRE, XLB). Add to DataConfig, store as `etf_prices.parquet`.
-- [ ] **B2: FWL hybrid estimator** (`hybrid_fwl`): (1) Regress returns on ETF factors, (2) PCA on residuals — orthogonal to ETF block by construction, (3) Stack B = [B_etf | B_pca_resid], F = block_diag. Addresses cross-block multicollinearity but within-ETF redundancy may still need attention (e.g., market-neutralize sector ETFs before using as factors).
+- [x] **B1: ETF data**: Download SPY + 11 sector ETFs (XLE, XLF, XLK, XLV, XLI, XLC, XLY, XLP, XLU, XLRE, XLB). Add to DataConfig, store as `etf_prices.parquet`.
+- [x] **B2: FWL hybrid estimator** (`hybrid_fwl`): (1) Regress returns on ETF factors, (2) PCA on residuals — orthogonal to ETF block by construction, (3) Stack B = [B_etf | B_pca_resid], F = block_diag. Addresses cross-block multicollinearity but within-ETF redundancy may still need attention (e.g., market-neutralize sector ETFs before using as factors).
 - [ ] **B3: Macro-conditioned F_t**: Improve existing `macro_factor_var` with proper transforms from Part A.
-- [ ] **B4: Per-sector stress on D_diag**: Sector-specific macro indicators (Energy→OVX, Financials→HY_OAS, etc.) scale idiosyncratic variance. Uniform scalar tested and confirmed useless — must be per-sector.
-- [ ] **B5: Spec integration**: Wire `hybrid_fwl`, ETF tickers, sector stress into YAML schema.
+- [x] **B4: Per-sector stress on D_diag** (built, shelved — no impact without leading indicators): Sector-specific macro indicators (Energy→OVX, Financials→CCC OAS, etc. — the map is `DEFAULT_SECTOR_MACRO_MAP` in `pipeline/estimation/idio.py`) scale idiosyncratic variance. Uniform scalar tested and confirmed useless — must be per-sector.
+- [x] **B5: Spec integration**: `hybrid_fwl`, ETF tickers and `sector_stress` are in the schema; the
+  covariance block is now five component sub-specs (`factor_model` / `exposure` / `factor_cov` /
+  `idiosyncratic` / `residual`) and legacy flat keys are mapped by the loader.
 
 ### C. Improve Return Estimator's Macro Usage (benefits from Part A)
 
@@ -49,7 +51,7 @@ Part A's stationarity/lag/transform findings apply directly here — the return 
 
 #### Exposure estimation (B_t)
 
-Currently running N independent K-state Kalman filters to smooth PCA loadings within each window. Config: `covariance.exposure.method` (`kalman`, `ols`, `pca_raw`).
+Currently running N independent K-state Kalman filters to smooth PCA loadings within each window. Config: `covariance.exposure.method` (`kalman`, `ols`, `raw`; `pca_raw` still accepted as a legacy alias for `raw`).
 
 - [x] **OLS baseline for B_t**: Sharpe 0.828 vs Kalman 0.855 — small gap, 2.3x faster.
 - [x] **PCA raw baseline**: Sharpe 0.840 — middle ground.
@@ -92,10 +94,16 @@ Currently running N independent K-state Kalman filters to smooth PCA loadings wi
 
 ### Controller abstraction (return + covariance feedback)
 
-Currently the adaptive filter passes covariance corrections via `ReturnEstimate.meta` (F_correction, D_correction) which the backtest loop applies if present. This works but couples the return estimator to covariance semantics via a dict.
+- [x] **Named correction fields**: the meta-dict channel is gone. `ReturnEstimate` now carries
+  `F_correction`, `D_correction` and `ra_multiplier` as declared fields, `meta` is diagnostics only,
+  and `pipeline/backtest.py::apply_cov_corrections` applies them in the loop. Both controllers share
+  `pipeline/returns/adaptive_channels.py::AdaptiveChannels`.
 
-- [ ] **Controller ABC**: new abstraction that wraps both covariance and return estimation, returning a unified `ControlOutput(mu, B, F, D_diag)`. The backtest loop would call `controller.step()` instead of separate estimator calls. This cleanly supports any feedback between return and covariance estimation without meta-dict hacks.
-- [ ] **Migrate adaptive_filter**: reimplement as a Controller once the abstraction exists, removing the meta-dict covariance correction path from backtest.py.
+The remaining coupling is conceptual, not structural: a return estimator still has to know covariance
+semantics to emit an F/D correction at all.
+
+- [ ] **Controller ABC**: new abstraction that wraps both covariance and return estimation, returning a unified `ControlOutput(mu, B, F, D_diag)`. The backtest loop would call `controller.step()` instead of separate estimator calls. This cleanly supports any feedback between return and covariance estimation in one object rather than as corrections passed between two.
+- [ ] **Migrate adaptive_filter**: reimplement as a Controller once the abstraction exists, replacing the correction-field path in backtest.py.
 - [ ] **Model-predictive control (MPC)**: multi-step lookahead controller that jointly optimizes current weights and anticipated future rebalances. Natural fit for the Controller interface.
 
 ### New covariance estimators
@@ -158,7 +166,8 @@ Currently the adaptive filter passes covariance corrections via `ReturnEstimate.
 ## Infrastructure & Data
 
 - [ ] **Suppress DPP warnings**: restructure cvxpy problem to be DPP-compliant or suppress cleanly
-- [ ] **Parallel backtests**: strategies are independent — run on multiple cores
+- [x] **Parallel backtests**: `run_experiment.py --jobs N` runs strategies in loky processes;
+  GARCH fits are shared through the on-disk cache in `output/cache/garch/` (`--no-cache` disables).
 - [ ] **Live constituent data**: hanshof repo last updated 7+ months ago; need a more reliable source
 - [ ] **International extension**: apply pipeline to non-US universes (STOXX 600, Nikkei 225)
 
@@ -166,6 +175,24 @@ Currently the adaptive filter passes covariance corrections via `ReturnEstimate.
 
 ## Completed
 
+- [x] **Estimation rework (2026-09)**: covariance is `pipeline/estimation/` — a `FactorModel`,
+      `ExposureEstimator`, `FactorCovEstimator`, `IdioVarEstimator` and optional `ResidualStructure`,
+      each with its own registry, chained by `FactorCovarianceEstimator`. `pca_kalman` / `poet` /
+      `hybrid_fwl` / `factor_model` are presets over those components.
+- [x] **Deleted the legacy in-sample layer**: `run_pipeline`, `factors.py`, `filtering.py`,
+      `run_portfolio`, LQR smoothing, `PipelineConfig`, `pipeline/datasource/`, the `mu_source`
+      dispatch in the backtest loop, and the manual `rebalance.py` holdings rebalancer (archived).
+      `performance_metrics` moved to `pipeline/metrics.py`; `portfolio.py` is the optimizer only.
+- [x] **Readable walk-forward loop**: the per-step body is ~40 lines in the order of the
+      `pipeline/backtest.py` module docstring, each concern a module-level helper.
+- [x] **FactorStateEstimator base**: `factor_kalman` / `robust_kalman` / `dual_kalman` /
+      `robust_dual_kalman` are now an `__init__` plus a three-line `_filter_factor_state` hook.
+- [x] **Data-layer split**: `pipeline/data.py` became `pipeline/data/` (config, constituents,
+      prices, macro, etf, universe, store). yfinance is the default price source; the IBKR download
+      path is gone. `update_data` / `--update-data` refreshes constituents and backfills newly-added
+      tickers, bypassing the 7-day staleness gate.
+- [x] **Regression gate**: `specs/regression_small.yaml` + `scripts/regression.py save|compare`
+      diff seven strategies against a frozen baseline.
 - [x] Pipeline refactor: pluggable covariance + return estimators with decorator registry
 - [x] Spec-driven experiments (YAML/JSON) with deep merge of defaults + strategy overrides
 - [x] `run_experiment.py` entry point replacing legacy run scripts

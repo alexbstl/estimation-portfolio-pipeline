@@ -14,8 +14,10 @@ Two ways to plug in:
   by choosing ``factor_model`` / ``exposure`` / ``factor_cov`` / ``idiosyncratic``
   / ``residual`` methods in the spec.
 * Register a whole estimator with ``@register_estimator("name")``. The decorated
-  object is either a ``CovarianceEstimator`` subclass whose ``__init__`` takes a
-  ``CovarianceSpec``, or a plain function ``spec -> CovarianceEstimator``.
+  object is either a plain function ``spec -> CovarianceEstimator`` (what the
+  built-in presets do), or a ``CovarianceEstimator`` subclass, in which case it
+  is instantiated with the ``CovarianceSpec``'s *fields* as keyword arguments,
+  filtered to its ``__init__`` signature (see ``instantiate``).
 """
 from __future__ import annotations
 
