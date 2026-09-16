@@ -1,0 +1,136 @@
+"""End-to-end tests for the walk-forward loop on synthetic data.
+
+No network, no cached parquet: the data dict is built here and every strategy
+runs in a couple of seconds with a sample-variance idiosyncratic model.
+"""
+import numpy as np
+import pandas as pd
+import pytest
+
+from pipeline.backtest import run_walk_forward
+from pipeline.estimation import build_covariance_estimator
+from pipeline.returns import build_return_estimator
+from pipeline.specs.schema import (
+    BacktestSpec, ConstraintsSpec, CovarianceSpec, DynamicRASpec, IdiosyncraticSpec,
+)
+
+N_TICKERS = 40
+N_WEEKS = 200
+MAX_POSITION = 0.10
+
+
+@pytest.fixture(scope="module")
+def data():
+    """A three-factor synthetic market: weekly + matching daily returns, macro."""
+    rng = np.random.RandomState(0)
+    tickers = [f"T{i:02d}" for i in range(N_TICKERS)]
+    weekly_idx = pd.date_range("2016-01-01", periods=N_WEEKS, freq="W-FRI")
+    daily_idx = pd.date_range("2016-01-01", periods=N_WEEKS * 5, freq="B")
+
+    beta = rng.randn(N_TICKERS, 3) * 0.8
+    weekly = pd.DataFrame(rng.randn(N_WEEKS, 3) * 0.02 @ beta.T
+                          + rng.randn(N_WEEKS, N_TICKERS) * 0.01,
+                          index=weekly_idx, columns=tickers)
+    daily = pd.DataFrame(rng.randn(len(daily_idx), 3) * 0.009 @ beta.T
+                         + rng.randn(len(daily_idx), N_TICKERS) * 0.005,
+                         index=daily_idx, columns=tickers)
+    macro = pd.DataFrame(
+        {"vix": 15 + 5 * np.abs(np.cumsum(rng.randn(len(daily_idx)) * 0.05)),
+         "treasury_10y": 2 + np.cumsum(rng.randn(len(daily_idx)) * 0.01)},
+        index=daily_idx)
+
+    return {"universe": pd.Index(tickers), "weekly_ret": weekly, "daily_ret": daily,
+            "macro": macro, "hist_constituents": None}
+
+
+@pytest.fixture
+def cov_estimator():
+    """Sample idiosyncratic variance — GARCH would dominate the test runtime."""
+    return build_covariance_estimator(
+        CovarianceSpec(idiosyncratic=IdiosyncraticSpec(method="sample")))
+
+
+def _backtest_spec(**overrides):
+    spec = BacktestSpec(window_weeks=52, rebalance_freq=4, risk_aversion=5.0,
+                        constraints=ConstraintsSpec(max_position=MAX_POSITION))
+    for key, value in overrides.items():
+        setattr(spec, key, value)
+    return spec
+
+
+def _run(bt, data, cov_estimator, tmp_path, method, params=None, label="test"):
+    return run_walk_forward(bt, data, tmp_path, cov_estimator,
+                            build_return_estimator(method, params or {}),
+                            warmup_weeks=0, suppress_dpp_warning=True,
+                            label=label, verbose=False)
+
+
+class TestWalkForward:
+    def test_bl_end_to_end(self, data, cov_estimator, tmp_path):
+        bt = _backtest_spec()
+        result = _run(bt, data, cov_estimator, tmp_path, "bl", {"lambda_ra": 3.0},
+                      label="BL")
+
+        n_steps = len(range(bt.window_weeks, N_WEEKS, bt.rebalance_freq))
+        weights = result["oos_weights"]
+        assert weights.shape == (n_steps, N_TICKERS)
+        assert list(weights.columns) == list(data["universe"])
+        assert result["holding_stats"].shape == (n_steps - 1, 2)
+
+        returns = result["oos_returns"]
+        assert list(returns.columns) == ["BL_OOS", "EW_Bench", "RP_Bench"]
+        assert len(returns) > 0
+        assert result["metrics"].shape[1] == 3
+        assert result["oos_weights_smoothed"] is None
+
+    def test_weights_sum_to_one_and_respect_bounds(self, data, cov_estimator, tmp_path):
+        result = _run(_backtest_spec(), data, cov_estimator, tmp_path, "bl")
+        weights = result["oos_weights"]
+
+        assert not weights.isna().any().any()
+        assert np.allclose(weights.sum(axis=1).values, 1.0, atol=1e-6)
+        assert weights.values.max() <= MAX_POSITION + 1e-6
+        assert weights.values.min() >= -1e-6   # long_only by default
+
+    def test_parquet_files_written(self, data, cov_estimator, tmp_path):
+        result = _run(_backtest_spec(), data, cov_estimator, tmp_path, "bl")
+        bt_dir = tmp_path / "backtest"
+
+        expected = {"oos_weights.parquet", "oos_returns.parquet",
+                    "mu_diagnostics.parquet", "holding_stats.parquet"}
+        assert expected <= {p.name for p in bt_dir.iterdir()}
+
+        saved = pd.read_parquet(bt_dir / "oos_weights.parquet")
+        # parquet does not carry the index frequency back
+        pd.testing.assert_frame_equal(saved, result["oos_weights"], check_freq=False)
+
+        mu_diag = pd.read_parquet(bt_dir / "mu_diagnostics.parquet")
+        assert mu_diag.index.name == "date"
+        assert len(mu_diag) == len(result["oos_weights"])
+        assert {"mu_mean", "mu_std", "n_active", "sigma_mean"} <= set(mu_diag.columns)
+
+    def test_equal_weight_strategy(self, data, cov_estimator, tmp_path):
+        result = _run(_backtest_spec(strategy="equal"), data, cov_estimator,
+                      tmp_path, "risk_only")
+        weights = result["oos_weights"]
+        assert np.allclose(weights.values, 1.0 / N_TICKERS)
+        # the equal benchmark never produces risk-parity weights
+        assert "RP_Bench" not in result["oos_returns"].columns
+
+    def test_adaptive_filter_with_corrections(self, data, cov_estimator, tmp_path):
+        """The correction channels run through the loop: F/D inflation and RA."""
+        bt = _backtest_spec(dynamic_ra=DynamicRASpec(enabled=True))
+        result = _run(bt, data, cov_estimator, tmp_path, "adaptive_filter", {
+            "inner_method": "robust_kalman",
+            "inner_params": {"frequency": "weekly"},
+            "burn_in": 2,
+            "rebalance_freq": bt.rebalance_freq,
+            "cov_correction": True,
+            "adaptive_ra": True,
+        }, label="AF")
+
+        weights = result["oos_weights"]
+        assert weights.shape == (len(range(52, N_WEEKS, 4)), N_TICKERS)
+        assert np.allclose(weights.sum(axis=1).values, 1.0, atol=1e-6)
+        assert weights.values.max() <= MAX_POSITION + 1e-6
+        assert len(result["oos_returns"]) > 0

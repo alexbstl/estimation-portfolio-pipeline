@@ -1,29 +1,31 @@
-"""L1 adaptive controller with macro state predictor.
+"""L1 adaptive controller driven by an observable macro state.
 
-True L1-style architecture (White/Lavretsky OBLTR) using observable
-macro state from FRED as the plant. The key structural difference from
-adaptive_filter.py: the prediction error comes from a *state predictor*
-(reference model on macro dynamics), not from cross-sectional return
-forecast errors.
+What it does: it wraps an inner return estimator and corrects it whenever the
+macro economy surprises an AR(1) reference model. Unlike ``adaptive_filter``,
+whose error comes from its own past return forecasts, the error here comes from
+a real state predictor (White/Lavretsky OBLTR), so "fast adaptation plus a
+bandwidth-limited control law" has its usual robustness reading: only persistent
+macro regime shifts reach the portfolio.
 
-Architecture:
-    1. State predictor: AR(1) reference model on standardized macro state
-       x_hat_{t+1} = A_m * x_t  (diagonal AR(1), fit on burn-in window)
-    2. State predictor error: e_macro_t = x_t - x_hat_t  (macro innovation)
-    3. Mapping to factor space: Phi estimated via regression of factor
-       returns on macro innovations during burn-in
-    4. Adaptation law: sigma_hat -= Gamma * Phi @ e_macro  (in factor space)
-    5. Low-pass filter: c_t = alpha * c_{t-1} + (1-alpha) * sigma_hat_t
-    6. Corrected return: mu_t = mu_base + B @ c_t
+Each step:
 
-This has a real state predictor (A_m on observable macro dynamics),
-so the separation of fast adaptation and bandwidth-limited control
-has a meaningful robustness interpretation: only persistent macro
-regime shifts pass through the low-pass filter to the portfolio.
+    z_t        = standardized macro state (FRED, resampled to macro_resample)
+    e_macro_t  = z_t - A_m z_{t-1}          state-predictor error (AR(1) fit)
+    e_factor_t = Phi @ e_macro_t            Phi regressed on the burn-in window
 
-The covariance correction and adaptive RA channels from adaptive_filter
-are also available, driven by the macro innovation signal projected
-to factor space.
+``A_m`` and ``Phi`` are fit on the burn-in window and refit every ``burn_in``
+steps, to track PCA rotation and pick up macro series that start late.
+
+Channels emitted (see ``adaptive_channels.AdaptiveChannels`` for the laws):
+
+* mu — corrected by ``B_primary @ c_t``;
+* ``F_correction`` / ``D_correction`` — estimation risk from the error
+  covariance (needs ``cov_correction``);
+* ``ra_multiplier`` — raises risk aversion when macro innovations spike above
+  their own baseline (needs ``adaptive_ra``).
+
+All three switch on only once the reference model is fitted and ``burn_in``
+steps have passed.
 
 See docs/l1_adaptive_math.md for the full mathematical description.
 """
@@ -39,6 +41,7 @@ from . import (
     register_return_estimator,
     build_return_estimator,
 )
+from .adaptive_channels import AdaptiveChannels
 
 
 def _standardize(x: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -249,9 +252,6 @@ class L1AdaptiveEstimator(ReturnEstimator):
         **kwargs,
     ):
         self.inner = build_return_estimator(inner_method, inner_params or {})
-        self.alpha = alpha
-        self.adaptation_gain = adaptation_gain
-        self.sigma_max = sigma_max
         self.burn_in = burn_in
         self.macro_cols = macro_cols
         self.macro_resample = macro_resample
@@ -260,18 +260,17 @@ class L1AdaptiveEstimator(ReturnEstimator):
         self.adaptive_lasso = adaptive_lasso
         self.ridge_alpha = ridge_alpha
         self.cov_correction = cov_correction
-        self.cov_correction_scale = cov_correction_scale
-        self.cov_error_alpha = cov_error_alpha if cov_error_alpha is not None else alpha
         self.adaptive_ra = adaptive_ra
-        self.ra_sensitivity = ra_sensitivity
-        self.ra_floor = ra_floor
-        self.ra_cap = ra_cap
-
-        # State (initialized on first call or after burn-in)
-        self._sigma_hat: Optional[np.ndarray] = None    # (K,) adaptive estimate
-        self._mu_correction: Optional[np.ndarray] = None # (K,) filtered correction
-        self._error_cov: Optional[np.ndarray] = None     # (K,K) EMA of error outer product
-        self._error_norm_ema: float = 0.0                 # scalar baseline for RA
+        self.channels = AdaptiveChannels(
+            alpha=alpha,
+            adaptation_gain=adaptation_gain,
+            sigma_max=sigma_max,
+            cov_error_alpha=cov_error_alpha if cov_error_alpha is not None else alpha,
+            cov_correction_scale=cov_correction_scale,
+            ra_sensitivity=ra_sensitivity,
+            ra_floor=ra_floor,
+            ra_cap=ra_cap,
+        )
 
         # Reference model (fit during burn-in)
         self._a_diag: Optional[np.ndarray] = None        # (M,) AR(1) coefficients
@@ -377,120 +376,73 @@ class L1AdaptiveEstimator(ReturnEstimator):
         self._prev_z = z[-1].copy()
         self._fitted = True
 
+    def _macro_innovation(self, macro_weekly: pd.DataFrame) -> np.ndarray:
+        """Error of the AR(1) state predictor, mapped to factor space by Phi.
+
+        Also advances the stored macro state, so call it once per step.
+        """
+        # Re-align to the columns used when Phi was fit — the set can change
+        # across windows as late-starting series become available.
+        fit_cols = getattr(self, "_macro_cols", None)
+        if fit_cols is not None:
+            macro_now = macro_weekly.reindex(columns=fit_cols).iloc[-1].values
+        else:
+            macro_now = macro_weekly.iloc[-1].values
+
+        z_current = (macro_now - self._macro_mu) / self._macro_sigma
+        e_macro = z_current - self._a_diag * self._prev_z   # (M,) macro innovation
+        e_macro = np.nan_to_num(e_macro, nan=0.0)           # missing series -> no surprise
+        self._prev_z = z_current.copy()
+        return self._Phi @ e_macro                          # (K,)
+
     def estimate(self, cov_est, train_weekly, train_daily=None, date=None, step=0, **kwargs):
         K_total = cov_est.F.shape[0]
         K = cov_est.K_primary if cov_est.K_primary is not None else K_total
-        B = cov_est.B  # (N, K_total)
+        B_primary = cov_est.B[:, :K]
+        self.channels.start(K)
+
         macro = kwargs.get("macro")
-
-        # Initialize factor-space state on first call (use K_primary)
-        if self._sigma_hat is None:
-            self._sigma_hat = np.zeros(K)
-            self._mu_correction = np.zeros(K)
-            self._error_cov = np.zeros((K, K))
-
-        # Get macro data
         macro_weekly = self._get_macro_weekly(macro, date) if macro is not None else None
 
-        # Fit/refit reference model periodically after burn-in.
-        # Refits every burn_in steps (~1 year) to track PCA rotation
-        # changes and incorporate new macro series as they become available.
+        # Fit/refit the reference model periodically after burn-in (~1 year).
         if (step >= self.burn_in and macro_weekly is not None
                 and (not self._fitted or step % self.burn_in == 0)):
-            self._fit_reference_model(
-                macro_weekly, cov_est.factor_returns[:, :K], train_weekly
-            )
+            self._fit_reference_model(macro_weekly, cov_est.factor_returns[:, :K], train_weekly)
 
-        # Compute macro innovation and update adaptation
         e_factor = None
         if self._fitted and self._prev_z is not None and macro_weekly is not None:
-            # Re-align to columns used during fitting
-            fit_cols = getattr(self, "_macro_cols", None)
-            if fit_cols is not None:
-                macro_aligned = macro_weekly.reindex(columns=fit_cols).iloc[-1].values
-            else:
-                macro_aligned = macro_weekly.iloc[-1].values
-            z_current = (macro_aligned - self._macro_mu) / self._macro_sigma
+            e_factor = self._macro_innovation(macro_weekly)
+            self.channels.update(e_factor)
 
-            # State predictor error (macro innovation relative to AR(1))
-            z_pred = self._a_diag * self._prev_z
-            e_macro = z_current - z_pred  # (M,) macro innovation
+        base_est = self.inner.estimate(cov_est, train_weekly, train_daily, date, step, **kwargs)
 
-            # Handle NaN in macro data (missing series)
-            e_macro = np.nan_to_num(e_macro, nan=0.0)
+        live = self._fitted and step >= self.burn_in
+        mu = base_est.mu + self.channels.mu_correction(B_primary) if live else base_est.mu
 
-            # Map to factor space
-            e_factor = self._Phi @ e_macro  # (K,)
+        F_correction = D_correction = None
+        if self.cov_correction and live:
+            F_correction, D_correction = self.channels.cov_corrections(B_primary)
 
-            # --- Adaptation law ---
-            self._sigma_hat = self._sigma_hat - self.adaptation_gain * e_factor
-            self._sigma_hat = np.clip(
-                self._sigma_hat, -self.sigma_max, self.sigma_max
-            )
+        ra_multiplier = None
+        if self.adaptive_ra and live and e_factor is not None:
+            ra_multiplier = self.channels.ra_multiplier(e_factor)
 
-            # --- Low-pass filter ---
-            self._mu_correction = (
-                self.alpha * self._mu_correction
-                + (1.0 - self.alpha) * self._sigma_hat
-            )
-
-            # --- Covariance correction: EMA of error outer product ---
-            self._error_cov = (
-                self.cov_error_alpha * self._error_cov
-                + (1.0 - self.cov_error_alpha) * np.outer(e_factor, e_factor)
-            )
-
-            # --- Adaptive RA: EMA of squared error norm ---
-            e_norm_sq = float(np.dot(e_factor, e_factor))
-            self._error_norm_ema = (
-                self.cov_error_alpha * self._error_norm_ema
-                + (1.0 - self.cov_error_alpha) * e_norm_sq
-            )
-
-            # Update prev state for next step
-            self._prev_z = z_current.copy()
-
-        # Get base estimate from inner estimator
-        base_est = self.inner.estimate(
-            cov_est, train_weekly, train_daily, date, step, **kwargs
-        )
-
-        # Apply return correction only after fitting
-        if self._fitted and step >= self.burn_in:
-            mu_corrected = base_est.mu + B[:, :K] @ self._mu_correction
-        else:
-            mu_corrected = base_est.mu
-
-        # Build meta dict
         meta = {
             **base_est.meta,
-            "l1_sigma_hat": self._sigma_hat.copy(),
-            "l1_correction": self._mu_correction.copy(),
-            "l1_macro_innovation_norm": float(np.linalg.norm(e_factor)) if e_factor is not None else 0.0,
+            "l1_sigma_hat": self.channels.sigma_hat.copy(),
+            "l1_correction": self.channels.correction.copy(),
+            "l1_macro_innovation_norm": (float(np.linalg.norm(e_factor))
+                                         if e_factor is not None else 0.0),
             "l1_base_mu": base_est.mu.copy(),
         }
-
-        # Add reference model diagnostics
         if self._fitted:
             meta["l1_ar1_coeffs"] = self._a_diag.copy()
             meta["l1_phi_norm"] = float(np.linalg.norm(self._Phi))
 
-        # Covariance corrections
-        if self.cov_correction and self._fitted and step >= self.burn_in:
-            F_correction = self.cov_correction_scale * self._error_cov
-            B_primary = B[:, :K]
-            asset_var_correction = np.sum(
-                (B_primary @ F_correction) * B_primary, axis=1
-            )
-            meta["F_correction"] = F_correction
-            meta["D_correction"] = asset_var_correction
-
-        # Adaptive risk aversion
-        if self.adaptive_ra and self._fitted and step >= self.burn_in and e_factor is not None:
-            e_norm_sq = float(np.dot(e_factor, e_factor))
-            baseline = max(self._error_norm_ema, 1e-12)
-            ratio = e_norm_sq / baseline
-            ra_mult = min(self.ra_cap, max(self.ra_floor, ratio ** self.ra_sensitivity))
-            meta["ra_multiplier"] = ra_mult
-
-        return ReturnEstimate(mu=mu_corrected, meta=meta)
+        return ReturnEstimate(
+            mu=mu,
+            meta=meta,
+            F_correction=F_correction,
+            D_correction=D_correction,
+            ra_multiplier=ra_multiplier,
+        )

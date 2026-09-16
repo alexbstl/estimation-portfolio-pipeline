@@ -57,6 +57,7 @@ pipeline/
   returns/                      # Pluggable return estimators
     __init__.py                 # ReturnEstimator ABC, registry, build_return_estimator()
     cores.py                    # Numba JIT Kalman cores (preserved from original)
+    factor_state.py             # FactorStateEstimator base for the Kalman family
     factor_kalman.py            # Standard Kalman on factor returns
     robust_kalman.py            # Student-t robust Kalman
     dual_kalman.py              # EKF with augmented state [mu, vec(C)]
@@ -64,6 +65,7 @@ pipeline/
     luenberger.py               # Fixed-gain observer
     black_litterman.py          # Equilibrium prior (no views)
     risk_only.py                # Zero mu (pure variance minimization)
+    adaptive_channels.py        # Return / covariance / RA channels shared by the controllers
     adaptive_filter.py          # EMA-filtered integral controller (L1-inspired)
     l1_adaptive.py              # L1 adaptive controller with macro state predictor
     macro_kalman.py             # Macro state predictor + Kalman on factor returns
@@ -108,8 +110,8 @@ ExperimentSpec (YAML)
   |
   +--> ReturnEstimator.estimate(cov_est, train_weekly, train_daily, date, step, macro=...)
   |      |
-  |      +--> ReturnEstimate(mu, meta)
-  |             meta may contain: F_correction, D_correction, ra_multiplier
+  |      +--> ReturnEstimate(mu, meta, F_correction, D_correction, ra_multiplier)
+  |             the last three are optional correction channels (meta is diagnostics only)
   |
   +--> Apply corrections: F += F_correction, D += D_correction, RA *= ra_multiplier
   |
@@ -134,9 +136,9 @@ where `Sigma = B F B' + diag(D)`. The pipeline provides four adaptable inputs to
 | Input | Source | Adaptable by |
 | --- | --- | --- |
 | `mu` (expected returns) | Return estimator | All return estimators; adaptive controllers correct via `B @ c_t` |
-| `F` (factor covariance) | Covariance estimator (PCA) | Controllers via `F_correction` in meta |
-| `D` (idiosyncratic variance) | Covariance estimator (GJR-GARCH) | Controllers via `D_correction` in meta |
-| `RA` (risk aversion) | Config + dynamic | VIX-based scaling, controllers via `ra_multiplier` in meta |
+| `F` (factor covariance) | Covariance estimator (PCA) | Controllers via the `F_correction` field |
+| `D` (idiosyncratic variance) | Covariance estimator (GJR-GARCH) | Controllers via the `D_correction` field |
+| `RA` (risk aversion) | Config + dynamic | VIX-based scaling, controllers via the `ra_multiplier` field |
 
 **Constraints**: `long_only: true` (default) enforces `w >= 0`. When `long_only: false`, weights are bounded by `min_position` (default: `-max_position`). Set `min_position` to a small negative value (e.g., `-0.01`) to allow limited short-selling without mirroring the long cap.
 
@@ -284,7 +286,7 @@ correction_t = alpha * correction_{t-1} + (1-alpha) * sigma_hat_t  # low-pass fi
 mu_corrected = mu_base + B @ correction_t           # corrected output
 ```
 
-Three feedback channels: (1) return correction via adaptation + low-pass filter, (2) covariance correction via EMA of error outer product (`F_correction`, `D_correction` in meta), (3) adaptive risk aversion via error norm ratio (`ra_multiplier` in meta).
+Three feedback channels: (1) return correction via adaptation + low-pass filter, (2) covariance correction via EMA of error outer product (the `F_correction`, `D_correction` fields), (3) adaptive risk aversion via error norm ratio (the `ra_multiplier` field).
 
 Key parameters: `alpha` (filter bandwidth, 0.98 recommended), `adaptation_gain` (step size), `inner_method`/`inner_params` (wrapped estimator), `cov_correction_scale` (estimation risk scaling), `adaptive_ra` (enable RA feedback).
 

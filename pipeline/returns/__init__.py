@@ -23,11 +23,28 @@ import pandas as pd
 class ReturnEstimate:
     """Output of a return estimator.
 
-    mu: (N,) expected asset returns — always in asset space.
-    meta: optional diagnostics (e.g., filtered series, C matrices).
+    Besides mu, an estimator may steer the three other inputs of the optimizer
+    objective. Those travel as named fields, not as dictionary keys — the
+    backtest loop reads them directly (see ``pipeline.backtest``).
+
+    Attributes
+    ----------
+    mu : (N,) expected asset returns — always in asset space.
+    meta : diagnostics only (``a_used``, ``phi_norm``, filtered series, ...).
+        Nothing in the pipeline changes behaviour based on ``meta``.
+    F_correction : (K, K) additive term for the factor covariance, or None.
+        The backtest applies ``F += F_correction`` before building Sigma.
+    D_correction : (N,) additive term for the idiosyncratic variances, or None.
+        The backtest applies ``D_diag += D_correction``.
+    ra_multiplier : scalar multiplying the risk aversion for this step, or None.
+        Composes with the VIX-conditioned dynamic RA: ``RA *= ra_multiplier``.
     """
     mu: np.ndarray
     meta: Dict[str, Any] = field(default_factory=dict)
+
+    F_correction: Optional[np.ndarray] = None
+    D_correction: Optional[np.ndarray] = None
+    ra_multiplier: Optional[float] = None
 
 
 # ---------------------------------------------------------------------------
@@ -142,6 +159,7 @@ def list_return_estimators() -> list:
 # Import concrete estimators to trigger registration
 # ---------------------------------------------------------------------------
 
+from .factor_state import FactorStateEstimator
 from .factor_kalman import FactorKalmanEstimator
 from .robust_kalman import RobustKalmanEstimator
 from .dual_kalman import DualKalmanEstimator
@@ -159,6 +177,7 @@ __all__ = [
     "register_return_estimator",
     "build_return_estimator",
     "list_return_estimators",
+    "FactorStateEstimator",
     "FactorKalmanEstimator",
     "RobustKalmanEstimator",
     "DualKalmanEstimator",

@@ -211,62 +211,55 @@ def _robust_dual_kalman_core(factor_returns, a, Q, R, df):
 # Runner functions (prepare arrays, call JIT cores)
 # ---------------------------------------------------------------------------
 
-def run_return_kalman(factor_returns_arr, F_diag, cfg, freq_scale=1.0):
+def run_return_kalman(factor_returns_arr, F_diag, q_scale, a_diag, freq_scale=1.0):
     """Kalman filter for expected factor returns.
 
     freq_scale: divides Q by this value (e.g. 5.0 for daily data with weekly-calibrated q_scale).
     """
-    a = cfg.a_diag
-    Q = np.ascontiguousarray((cfg.q_scale / freq_scale) * np.eye(factor_returns_arr.shape[1]), dtype=np.float64)
+    Q = np.ascontiguousarray((q_scale / freq_scale) * np.eye(factor_returns_arr.shape[1]), dtype=np.float64)
     R = np.ascontiguousarray(np.diag(F_diag), dtype=np.float64)
     arr = np.ascontiguousarray(factor_returns_arr, dtype=np.float64)
-    return _return_kalman_core(arr, a, Q, R)
+    return _return_kalman_core(arr, a_diag, Q, R)
 
 
-def run_robust_kalman(factor_returns_arr, F_diag, cfg, freq_scale=1.0):
+def run_robust_kalman(factor_returns_arr, F_diag, q_scale, a_diag, df, freq_scale=1.0):
     """Robust Student-t Kalman filter for expected factor returns.
 
     freq_scale: divides Q by this value (e.g. 5.0 for daily data with weekly-calibrated q_scale).
     """
-    a = cfg.a_diag
-    Q = np.ascontiguousarray((cfg.q_scale / freq_scale) * np.eye(factor_returns_arr.shape[1]), dtype=np.float64)
+    Q = np.ascontiguousarray((q_scale / freq_scale) * np.eye(factor_returns_arr.shape[1]), dtype=np.float64)
     R = np.ascontiguousarray(np.diag(F_diag), dtype=np.float64)
     arr = np.ascontiguousarray(factor_returns_arr, dtype=np.float64)
-    return _robust_kalman_core(arr, a, Q, R, float(cfg.df))
+    return _robust_kalman_core(arr, a_diag, Q, R, float(df))
 
 
-def run_dual_kalman(factor_returns_arr, F_diag, cfg, freq_scale=1.0):
+def _dual_kalman_noise(K, q_mu, q_C, freq_scale):
+    """Block-diagonal process noise for the augmented [μ; vec(C)] state."""
+    state_dim = K + K * K
+    Q = np.zeros((state_dim, state_dim))
+    Q[:K, :K] = (q_mu / freq_scale) * np.eye(K)
+    Q[K:, K:] = (q_C / freq_scale) * np.eye(K * K)
+    return np.ascontiguousarray(Q, dtype=np.float64)
+
+
+def run_dual_kalman(factor_returns_arr, F_diag, a_diag, q_mu, q_C, r_scale, freq_scale=1.0):
     """EKF with augmented state [μ_t; vec(C_t)] in factor space."""
-    K = factor_returns_arr.shape[1]
-    state_dim = K + K * K
-
-    a = cfg.a_diag
-    R = np.ascontiguousarray(cfg.r_scale * np.diag(F_diag), dtype=np.float64)
-
-    Q = np.zeros((state_dim, state_dim))
-    Q[:K, :K] = (cfg.q_mu / freq_scale) * np.eye(K)
-    Q[K:, K:] = (cfg.q_C / freq_scale) * np.eye(K * K)
-    Q = np.ascontiguousarray(Q, dtype=np.float64)
-
+    R = np.ascontiguousarray(r_scale * np.diag(F_diag), dtype=np.float64)
+    Q = _dual_kalman_noise(factor_returns_arr.shape[1], q_mu, q_C, freq_scale)
     arr = np.ascontiguousarray(factor_returns_arr, dtype=np.float64)
-    return _dual_kalman_core(arr, a, Q, R)
+    return _dual_kalman_core(arr, a_diag, Q, R)
 
 
-def run_robust_dual_kalman(factor_returns_arr, F_diag, cfg, freq_scale=1.0):
+def run_robust_dual_kalman(factor_returns_arr, F_diag, a_diag, q_mu, q_C, r_scale,
+                           df, freq_scale=1.0):
     """Robust dual EKF: augmented [μ_t; vec(C_t)] state with Student-t VB gain scaling."""
-    K = factor_returns_arr.shape[1]
-    state_dim = K + K * K
-    a = cfg.a_diag
-    R = np.ascontiguousarray(cfg.r_scale * np.diag(F_diag), dtype=np.float64)
-    Q = np.zeros((state_dim, state_dim))
-    Q[:K, :K] = (cfg.q_mu / freq_scale) * np.eye(K)
-    Q[K:, K:] = (cfg.q_C / freq_scale) * np.eye(K * K)
-    Q = np.ascontiguousarray(Q, dtype=np.float64)
+    R = np.ascontiguousarray(r_scale * np.diag(F_diag), dtype=np.float64)
+    Q = _dual_kalman_noise(factor_returns_arr.shape[1], q_mu, q_C, freq_scale)
     arr = np.ascontiguousarray(factor_returns_arr, dtype=np.float64)
-    return _robust_dual_kalman_core(arr, a, Q, R, float(cfg.df))
+    return _robust_dual_kalman_core(arr, a_diag, Q, R, float(df))
 
 
-def run_luenberger(returns_arr, B_arr, cfg):
+def run_luenberger(returns_arr, B_arr, observer_gain, a_diag):
     """Luenberger observer for expected factor returns, projecting to asset space.
 
     The factor model gives us the output equation:
@@ -295,8 +288,8 @@ def run_luenberger(returns_arr, B_arr, cfg):
     T_B, _, K = B_arr.shape
     T_eff = min(T, T_B)
 
-    L_scalar = cfg.observer_gain
-    a = cfg.a_diag
+    L_scalar = observer_gain
+    a = a_diag
 
     x_hat = np.zeros(K)
     mu_estimates = np.zeros((T, N))

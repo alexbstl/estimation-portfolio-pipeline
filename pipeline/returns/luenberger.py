@@ -1,18 +1,8 @@
-"""Luenberger observer return estimator — fixed-gain observer on factor returns."""
-from typing import Optional
-
+"""Luenberger observer return estimator — fixed-gain observer on asset returns."""
 import numpy as np
-import pandas as pd
 
 from . import ReturnEstimate, ReturnEstimator, register_return_estimator
 from .cores import run_luenberger
-
-
-class _LuenbergerCfg:
-    """Lightweight config adapter for run_luenberger."""
-    def __init__(self, observer_gain, a_diag):
-        self.observer_gain = observer_gain
-        self.a_diag = a_diag
 
 
 @register_return_estimator("luenberger")
@@ -31,8 +21,8 @@ class LuenbergerEstimator(ReturnEstimator):
             raise ValueError("Luenberger estimator requires time-varying exposures "
                              "(cov_est.exposures must not be None)")
 
-        cfg = _LuenbergerCfg(self.observer_gain, self.a_diag)
         returns_arr = train_weekly[cov_est.universe].fillna(0).values
-        mu_asset_all = run_luenberger(returns_arr, cov_est.exposures, cfg)
+        mu_asset_all = run_luenberger(returns_arr, cov_est.exposures,
+                                      self.observer_gain, self.a_diag)
         mu = mu_asset_all[-1] if len(mu_asset_all) > 0 else np.zeros(cov_est.B.shape[0])
         return ReturnEstimate(mu=mu)
