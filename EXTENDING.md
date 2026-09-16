@@ -72,18 +72,26 @@ covariance:
 `method: pca_kalman` with `factor_cov: { method: ewma }` is equally valid.
 
 **Passing parameters from YAML.** A component is built from its sub-spec: every sub-spec field whose
-name matches an `__init__` keyword is passed through, `method` is dropped, unknown `__init__`
-keywords are ignored. But the loader first filters the YAML block down to the sub-spec's dataclass
-fields, so a key the dataclass does not declare is **silently discarded**. To make `lam` settable,
-add one line to `FactorCovSpec` in [`pipeline/specs/schema.py`](pipeline/specs/schema.py):
+name matches an `__init__` keyword is passed through, and `method` is dropped. Keys the sub-spec
+dataclass does not declare are *not* discarded — the loader collects them into that block's `params`
+mapping, and `instantiate` flattens `params` back into the keyword arguments. So `lam` is settable
+with no schema change, either way round:
 
-```python
-    lam: float = 0.97             # ewma: decay
+```yaml
+factor_cov: { method: ewma, lam: 0.9 }               # undeclared key -> params
+factor_cov: { method: ewma, params: { lam: 0.9 } }   # or spell params out
 ```
 
-after which `factor_cov: { method: ewma, lam: 0.9 }` reaches the constructor. Without that line the
-component still works — it just always uses its own default. (The alternative is to name your
-parameter after a field that already exists, e.g. `window` or `ridge_alpha`.)
+A declared field wins over a `params` key of the same name — it is the explicit one. Declaring the
+field in `FactorCovSpec` ([`pipeline/specs/schema.py`](pipeline/specs/schema.py)) is still worth it
+for a parameter you will keep, since the schema then documents its default; `params` is for
+everything else.
+
+A keyword the constructor does not accept is dropped, and the drop **warns** — naming the class, the
+dropped keys and what it does accept — so a typo (`lamb: 0.9`) or a setting that will silently not
+apply is visible instead of mysterious. The one silent case is a declared sub-spec field still at its
+dataclass default: deep-merged specs always carry settings meant for other implementations (`q_scale`
+reaching `OLSExposures`, say), and those are noise, not mistakes.
 
 The other four components follow the same shape:
 

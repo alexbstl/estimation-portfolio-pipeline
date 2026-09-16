@@ -253,10 +253,12 @@ The file on disk still uses the pre-rework spelling (`method: data_factor_model`
 `shrinkage.jse_pc1` / `shrinkage.shrink_all_pcs` -> `factor_model.*`, `shrinkage.ledoit_wolf` /
 `shrinkage.lw_alpha` -> `factor_cov.*`, `poet_C` / `poet_n_resid_factors` -> `residual.C` /
 `residual.n_factors`, `exposure.method: pca_raw` -> `raw`, and `price_source: ibkr` -> `yfinance`
-with a warning. Unrecognised keys under `covariance:` are collected into `covariance.params` and
-handed to custom estimators; unrecognised keys under `returns:` are folded into `returns.params`;
-unrecognised keys anywhere else are dropped silently (`factors.selection` in `champions.yaml`, for
-instance, does nothing).
+with a warning. Unrecognised keys under `covariance:` are collected into `covariance.params`, and
+those under each of its five component blocks (`factor_model`, `exposure`, `factor_cov`,
+`idiosyncratic`, `residual`) into that block's own `params` — both are handed to the custom
+implementation's `__init__`, and a key it does not accept is dropped with a warning naming it.
+Unrecognised keys under `returns:` are folded into `returns.params`; unrecognised keys anywhere else
+are dropped silently (`factors.selection` in `champions.yaml`, for instance, does nothing).
 
 ### Schema defaults
 
@@ -267,11 +269,11 @@ only what differs.
 | --- | --- |
 | `data` | `source: "sp500"`, `path: null`, `start_date: "2010-01-01"`, `use_historical_constituents: false`, `min_price: 1.0`, `max_weekly_return: 1.0`, `price_source: "yfinance"`, `alpaca_paper: true`, `fred_api_key: null`, `fred_series: null` |
 | `covariance` | `method: "pca_kalman"`, `params: {}` |
-| `covariance.factor_model` | `method: "pca"`, `n_factors: 10`, `jse_pc1: false`, `shrink_all_pcs: false` |
-| `covariance.exposure` | `method: "kalman"`, `q_scale: 0.0001`, `a_diag: 1.0`, `burn_in: 104` |
-| `covariance.factor_cov` | `method: "sample"`, `ledoit_wolf: false`, `lw_alpha: null`, `window: 63`, `n_factors: null`, `ridge_alpha: 0.0` |
-| `covariance.idiosyncratic` | `method: "garch"`, `p: 1`, `o: 1`, `q: 1`, `refit_freq: 13`, `n_jobs: -1` |
-| `covariance.residual` | `method: "none"`, `C: 0.5`, `n_factors: null` |
+| `covariance.factor_model` | `method: "pca"`, `n_factors: 10`, `jse_pc1: false`, `shrink_all_pcs: false`, `params: {}` |
+| `covariance.exposure` | `method: "kalman"`, `q_scale: 0.0001`, `a_diag: 1.0`, `burn_in: 104`, `params: {}` |
+| `covariance.factor_cov` | `method: "sample"`, `ledoit_wolf: false`, `lw_alpha: null`, `window: 63`, `n_factors: null`, `ridge_alpha: 0.0`, `params: {}` |
+| `covariance.idiosyncratic` | `method: "garch"`, `p: 1`, `o: 1`, `q: 1`, `refit_freq: 13`, `n_jobs: -1`, `params: {}` |
+| `covariance.residual` | `method: "none"`, `C: 0.5`, `n_factors: null`, `params: {}` |
 | `covariance.sector_stress` | `enabled: false`, `lookback: 52`, `scale: 1.0`, `cap: 3.0` |
 | `returns` | `method: "bl"`, `frequency: "weekly"`, `params: {}` |
 | `backtest` | `strategy: "meanvar"`, `window_type: "rolling"`, `window_weeks: 260`, `rebalance_freq: 1`, `risk_aversion: 3.0`, `tc_penalty: 0.0`, `l2_reg: 0.0`, `tax_multiplier: 1.0`, `holding_threshold_weeks: 52` |

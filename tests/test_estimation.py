@@ -1,10 +1,15 @@
 """Tests for pipeline.estimation: registries, composition, and per-window fits."""
+import warnings
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import pytest
 
 from pipeline.estimation import (
+    CovarianceEstimator,
     CovEstimate,
+    FactorCovEstimator,
     build_covariance_estimator,
     list_covariance_estimators,
     list_exposure_estimators,
@@ -139,11 +144,15 @@ def _assert_valid(est: CovEstimate, n, k_total, k_primary, t_weekly):
 
 class TestRegistries:
     def test_expected_names(self):
-        assert set(list_covariance_estimators()) == {
+        # "toy_*" are registered further down by the params tests.
+        def builtin(names):
+            return {n for n in names if not n.startswith("toy_")}
+
+        assert builtin(list_covariance_estimators()) == {
             "factor_model", "pca_kalman", "data_factor_model", "poet", "hybrid_fwl"}
         assert set(list_factor_models()) == {"pca", "fwl"}
         assert set(list_exposure_estimators()) == {"kalman", "ols", "raw"}
-        assert set(list_factor_covs()) == {"sample", "macro"}
+        assert builtin(list_factor_covs()) == {"sample", "macro"}
         assert set(list_idio_estimators()) == {"garch", "sample"}
         assert set(list_residual_structures()) == {"poet"}
 
@@ -427,3 +436,113 @@ class TestGarchIdio:
         panel = est.idio._weekly
         est.fit_window(tw, td, date, 1)     # within the refit interval
         assert est.idio._weekly is panel    # same panel object: no refit happened
+
+
+# ---------------------------------------------------------------------------
+# (g) Parameter pass-through and the dropped-kwarg warning
+# ---------------------------------------------------------------------------
+
+@register_factor_cov("toy_ewma")
+class _ToyEWMAFactorCov(FactorCovEstimator):
+    """A component registered from outside the package, taking a key the
+    sub-spec does not declare."""
+
+    def __init__(self, lam: float = 0.5):
+        self.lam = lam
+
+    def estimate(self, fit, date):
+        return np.cov(fit.factor_returns.values, rowvar=False)
+
+
+@register_estimator("toy_whole")
+class _ToyWholeEstimator(CovarianceEstimator):
+    """A whole estimator registered as a class, taking a top-level params key."""
+
+    def __init__(self, floor: float = 1e-6):
+        self.floor = floor
+
+    @property
+    def n_factors(self) -> int:
+        return 1
+
+    def fit_window(self, train_weekly, train_daily, date, step):
+        raise NotImplementedError
+
+
+def _no_warnings(fn):
+    """Run ``fn`` and return the warnings it emitted."""
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        fn()
+    return [str(w.message) for w in caught]
+
+
+class TestComponentParams:
+    def test_params_reach_a_custom_component(self):
+        est = build_covariance_estimator(_spec(
+            "factor_model", factor_cov=FactorCovSpec(method="toy_ewma",
+                                                     params={"lam": 0.9})))
+        assert est.factor_cov.lam == 0.9
+
+    def test_declared_field_wins_over_a_params_key(self):
+        """``n_factors`` is a declared FactorModelSpec field, so it beats params."""
+        est = build_covariance_estimator(_spec(
+            "factor_model",
+            factor_model=FactorModelSpec(method="pca", n_factors=4,
+                                         params={"n_factors": 99})))
+        assert est.n_factors == 4
+
+    def test_top_level_params_reach_a_whole_estimator_class(self):
+        est = build_covariance_estimator(
+            CovarianceSpec(method="toy_whole", params={"floor": 2.5}))
+        assert isinstance(est, _ToyWholeEstimator)
+        assert est.floor == 2.5
+
+    def test_unaccepted_params_key_warns(self):
+        with pytest.warns(UserWarning, match="lam"):
+            build_covariance_estimator(_spec(
+                "factor_model", factor_cov=FactorCovSpec(method="sample",
+                                                         params={"lam": 0.9})))
+
+    def test_warning_names_the_class_and_the_accepted_arguments(self):
+        msgs = _no_warnings(lambda: build_covariance_estimator(_spec(
+            "factor_model", factor_cov=FactorCovSpec(method="sample",
+                                                     params={"lam": 0.9}))))
+        assert len(msgs) == 1
+        assert "SampleFactorCov" in msgs[0]
+        assert "lam" in msgs[0] and "ledoit_wolf" in msgs[0]
+
+    def test_several_dropped_keys_warn_once(self):
+        msgs = _no_warnings(lambda: build_covariance_estimator(_spec(
+            "factor_model", factor_cov=FactorCovSpec(method="sample",
+                                                     params={"lam": 0.9, "halflife": 3}))))
+        assert len(msgs) == 1
+        assert "lam" in msgs[0] and "halflife" in msgs[0]
+
+    def test_changed_declared_field_that_is_not_accepted_warns(self):
+        """OLSExposures takes no arguments: a deliberately set q_scale is a no-op."""
+        with pytest.warns(UserWarning, match="q_scale"):
+            build_covariance_estimator(_spec(
+                "factor_model", exposure=ExposureSpec(method="ols", q_scale=9.0)))
+
+    def test_default_declared_fields_do_not_warn(self):
+        """A sub-spec field left at its default is just an unused setting for a
+        different implementation — silent."""
+        assert _no_warnings(lambda: build_covariance_estimator(_spec(
+            "factor_model", exposure=ExposureSpec(method="ols")))) == []
+
+    @pytest.mark.parametrize("method", ["pca_kalman", "data_factor_model", "poet",
+                                        "hybrid_fwl", "factor_model"])
+    def test_builtin_presets_build_silently(self, method):
+        assert _no_warnings(lambda: build_covariance_estimator(
+            CovarianceSpec(method=method))) == []
+
+    def test_champion_specs_build_silently(self):
+        from pipeline.specs import load_spec, resolve_strategy
+
+        path = Path(__file__).resolve().parents[1] / "specs" / "champions.yaml"
+        spec = load_spec(path)
+        assert spec.strategies
+        for name in spec.strategies:
+            cov, _, _ = resolve_strategy(spec, name)
+            assert _no_warnings(lambda: build_covariance_estimator(cov)) == [], name

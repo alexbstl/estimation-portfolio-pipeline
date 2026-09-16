@@ -45,6 +45,10 @@ class FactorModelSpec:
     jse_pc1: bool = False         # JSE shrinkage of the leading eigenvector
     shrink_all_pcs: bool = False  # JSE shrinkage of every eigenvector
 
+    # Extra keyword arguments for custom implementations; built-in settings
+    # have their own fields above.
+    params: Dict[str, Any] = field(default_factory=dict)
+
 
 @dataclass
 class ExposureSpec:
@@ -53,6 +57,10 @@ class ExposureSpec:
     q_scale: float = 1e-4
     a_diag: float = 1.0
     burn_in: int = 104            # warm-up weeks before the first rebalance
+
+    # Extra keyword arguments for custom implementations; built-in settings
+    # have their own fields above.
+    params: Dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -64,6 +72,10 @@ class FactorCovSpec:
     window: int = 63              # macro: rolling-variance window (weeks)
     n_factors: Optional[int] = None   # macro: how many leading PCs to condition (None = all)
     ridge_alpha: float = 0.0      # macro: ridge penalty on the variance regression
+
+    # Extra keyword arguments for custom implementations; built-in settings
+    # have their own fields above.
+    params: Dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -78,6 +90,10 @@ class IdiosyncraticSpec:
     # already running strategies in parallel, so the two levels do not fight.
     n_jobs: int = -1
 
+    # Extra keyword arguments for custom implementations; built-in settings
+    # have their own fields above.
+    params: Dict[str, Any] = field(default_factory=dict)
+
 
 @dataclass
 class ResidualSpec:
@@ -85,6 +101,10 @@ class ResidualSpec:
     method: str = "none"          # none | poet
     C: float = 0.5                # POET threshold constant
     n_factors: Optional[int] = None   # POET residual factors (None = auto)
+
+    # Extra keyword arguments for custom implementations; built-in settings
+    # have their own fields above.
+    params: Dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass

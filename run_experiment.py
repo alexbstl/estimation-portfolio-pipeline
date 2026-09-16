@@ -152,9 +152,12 @@ def run_strategy(spec_path, strategy_name: str, output_dir: Path, flags: dict,
     # Nested parallelism: GarchIdioVar fits assets in parallel too. When the
     # runner is already spreading strategies over processes, each strategy gets
     # its fair share of the cores instead of all of them asking for all cores.
-    cov_spec = replace(cov_spec,
-                       idiosyncratic=replace(cov_spec.idiosyncratic,
-                                             n_jobs=flags["garch_jobs"]))
+    # Only the GARCH estimator takes the knob — handing it to one that does not
+    # would trip the dropped-kwarg warning in ``instantiate``.
+    if cov_spec.idiosyncratic.method == "garch":
+        cov_spec = replace(cov_spec,
+                           idiosyncratic=replace(cov_spec.idiosyncratic,
+                                                 n_jobs=flags["garch_jobs"]))
     cov_estimator = build_covariance_estimator(cov_spec)
     ret_estimator = _build_ret_estimator(ret_spec)
 

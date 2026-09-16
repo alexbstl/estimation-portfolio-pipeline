@@ -22,6 +22,7 @@ Two ways to plug in:
 from __future__ import annotations
 
 import inspect
+import warnings
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, fields, is_dataclass
 from typing import Callable, Optional
@@ -131,26 +132,50 @@ def make_registry(kind: str):
     return register, build, list_registered
 
 
+_NO_DEFAULT = object()
+
+
 def instantiate(cls, spec=None, **extra):
     """Instantiate ``cls`` from a spec dataclass/dict, keeping only accepted kwargs.
 
-    The ``method`` field (the registry key) is always dropped. Unknown keys are
-    silently ignored so that deep-merged specs can carry parameters for other
-    implementations.
+    The spec's ``params`` mapping is flattened into the keyword arguments, so a
+    custom implementation can take arguments the sub-spec does not declare. A
+    declared field wins over a ``params`` key of the same name — it is the
+    explicit one. The ``method`` field (the registry key) is always dropped.
+
+    Keys the constructor does not accept are dropped, and dropping warns unless
+    it is the harmless case: a declared field still at its dataclass default
+    (deep-merged specs always carry settings meant for other implementations,
+    e.g. ``q_scale`` reaching ``OLSExposures``). A ``params`` key, or a field
+    someone deliberately set, would silently not apply — so it warns.
     """
-    params = {}
+    declared, defaults = {}, {}
     if spec is not None:
         if is_dataclass(spec):
-            params = {f.name: getattr(spec, f.name) for f in fields(spec)}
+            declared = {f.name: getattr(spec, f.name) for f in fields(spec)}
+            blank = type(spec)()          # the sub-spec's own defaults
+            defaults = {f.name: getattr(blank, f.name) for f in fields(spec)}
         else:
-            params = dict(spec)
-    params.update(extra)
-    params.pop("method", None)
+            declared = dict(spec)
+    declared.update(extra)
+    declared.pop("method", None)
+    from_params = declared.pop("params", None) or {}
 
-    sig = inspect.signature(cls)
-    if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()):
-        return cls(**params)
-    return cls(**{k: v for k, v in params.items() if k in sig.parameters})
+    kwargs = {**from_params, **declared}
+    accepted = inspect.signature(cls).parameters
+    if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in accepted.values()):
+        return cls(**kwargs)
+
+    dropped = [k for k in kwargs if k not in accepted]
+    surprising = [k for k in dropped
+                  if k not in declared or kwargs[k] != defaults.get(k, _NO_DEFAULT)]
+    if surprising:
+        warnings.warn(
+            f"{cls.__name__} does not accept {surprising} — dropped. "
+            f"It accepts: {sorted(accepted)}.",
+            UserWarning, stacklevel=2,
+        )
+    return cls(**{k: v for k, v in kwargs.items() if k in accepted})
 
 
 register_estimator, _build_registered, list_covariance_estimators = make_registry("covariance estimator")

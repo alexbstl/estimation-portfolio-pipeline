@@ -368,3 +368,65 @@ class TestLoadFromDict:
         spec = load_spec_from_dict(d)
         assert spec.covariance.method == "sample_covariance"
         assert spec.returns.method == "risk_only"
+
+
+# ---------------------------------------------------------------------------
+# Component params pass-through (undeclared keys reach custom implementations)
+# ---------------------------------------------------------------------------
+
+class TestComponentParams:
+    def test_undeclared_key_goes_to_component_params(self):
+        cov = _cov_from({"factor_cov": {"method": "my_method", "lam": 0.5}})
+        assert cov.factor_cov.method == "my_method"
+        assert cov.factor_cov.params == {"lam": 0.5}
+
+    def test_explicit_params_mapping_merges_with_undeclared_keys(self):
+        cov = _cov_from({"factor_cov": {"method": "my_method",
+                                        "params": {"lam": 0.5},
+                                        "halflife": 12}})
+        assert cov.factor_cov.params == {"lam": 0.5, "halflife": 12}
+
+    def test_declared_fields_stay_out_of_params(self):
+        cov = _cov_from({"factor_cov": {"method": "sample", "ledoit_wolf": True}})
+        assert cov.factor_cov.ledoit_wolf is True
+        assert cov.factor_cov.params == {}
+
+    def test_every_component_block_passes_params_through(self):
+        cov = _cov_from({
+            "factor_model": {"method": "m", "a": 1},
+            "exposure": {"method": "m", "b": 2},
+            "factor_cov": {"method": "m", "c": 3},
+            "idiosyncratic": {"method": "m", "d": 4},
+            "residual": {"method": "m", "e": 5},
+        })
+        assert cov.factor_model.params == {"a": 1}
+        assert cov.exposure.params == {"b": 2}
+        assert cov.factor_cov.params == {"c": 3}
+        assert cov.idiosyncratic.params == {"d": 4}
+        assert cov.residual.params == {"e": 5}
+
+    def test_legacy_keys_do_not_leak_into_params(self):
+        """The legacy flat keys still map to their fields, not to params."""
+        cov = _cov_from({"method": "poet", "poet_C": 0.25,
+                         "factors": {"n_factors": 5},
+                         "shrinkage": {"ledoit_wolf": True}})
+        assert cov.residual.C == 0.25 and cov.residual.params == {}
+        assert cov.factor_model.n_factors == 5 and cov.factor_model.params == {}
+        assert cov.factor_cov.ledoit_wolf is True and cov.factor_cov.params == {}
+
+    def test_strategy_override_deep_merges_params(self):
+        spec = load_spec_from_dict({
+            "name": "t",
+            "defaults": {"covariance": {"factor_cov": {"method": "ewma", "lam": 0.97}}},
+            "strategies": {
+                "slow": {"covariance": {"factor_cov": {"params": {"floor": 1e-8}}}},
+                "fast": {"covariance": {"factor_cov": {"lam": 0.90}}},
+            },
+        })
+        assert spec.covariance.factor_cov.params == {"lam": 0.97}
+
+        slow, _, _ = resolve_strategy(spec, "slow")
+        assert slow.factor_cov.params == {"lam": 0.97, "floor": 1e-8}
+
+        fast, _, _ = resolve_strategy(spec, "fast")
+        assert fast.factor_cov.params == {"lam": 0.90}

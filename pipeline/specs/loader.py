@@ -63,6 +63,20 @@ def _filtered(cls, d: dict):
     return cls(**{k: v for k, v in (d or {}).items() if k in cls.__dataclass_fields__})
 
 
+def _with_params(cls, d: dict):
+    """Build a covariance component sub-spec, keeping the keys it does not declare.
+
+    Declared fields are set as usual; every other key -- plus an explicit
+    ``params:`` mapping -- lands in ``params``, from where ``instantiate``
+    hands it to a custom implementation's ``__init__``.
+    """
+    d = dict(d or {})
+    params = dict(d.pop("params", None) or {})
+    declared = cls.__dataclass_fields__
+    params.update({k: v for k, v in d.items() if k not in declared})
+    return cls(params=params, **{k: v for k, v in d.items() if k in declared})
+
+
 def _build_data_spec(d: dict) -> DataSpec:
     """Build a DataSpec; unknown keys (e.g. the removed ``ibkr_base_url``) are dropped."""
     d = dict(d or {})
@@ -126,11 +140,11 @@ def _build_covariance_spec(d: dict) -> CovarianceSpec:
 
     return CovarianceSpec(
         method=method,
-        factor_model=_filtered(FactorModelSpec, fm),
-        exposure=_filtered(ExposureSpec, exp),
-        factor_cov=_filtered(FactorCovSpec, fc),
-        idiosyncratic=_filtered(IdiosyncraticSpec, idio),
-        residual=_filtered(ResidualSpec, res),
+        factor_model=_with_params(FactorModelSpec, fm),
+        exposure=_with_params(ExposureSpec, exp),
+        factor_cov=_with_params(FactorCovSpec, fc),
+        idiosyncratic=_with_params(IdiosyncraticSpec, idio),
+        residual=_with_params(ResidualSpec, res),
         sector_stress=_filtered(SectorStressSpec, stress),
         params=params,
     )

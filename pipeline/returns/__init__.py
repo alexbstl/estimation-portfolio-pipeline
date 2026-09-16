@@ -126,6 +126,11 @@ def build_return_estimator(name: str, params: dict = None) -> ReturnEstimator:
 
     Extra keys in params that are not accepted by the estimator's __init__
     are silently dropped (allows deep-merge of defaults across estimator types).
+    Unlike ``pipeline.estimation.base.instantiate``, this does not warn about the
+    drop: a single ``returns.params`` block is the whole parameter set for the
+    estimator, so a strategy that switches method (``macro_kalman`` defaults
+    inherited by a ``bl`` strategy, say) legitimately carries a block of keys
+    meant for a different estimator, and warning on those would be noise.
     """
     import inspect
 
