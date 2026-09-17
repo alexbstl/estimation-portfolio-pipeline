@@ -46,7 +46,15 @@ class FactorModelSpec:
     # the number of *residual* PCA factors stacked on the observable block —
     # k in Sigma = X F_char X' + L F_pca L' + D; 0 is allowed for
     # ``characteristic`` and leaves the characteristic block alone.
-    n_factors: int = 10
+    #
+    # This one field means two different things depending on ``method``: it is
+    # K, the total factor count, for ``pca`` (and the other whole-space
+    # models); it is k, the *residual* PCA count stacked on top of the known
+    # characteristic block, for ``characteristic``. The default (5) is sized
+    # for the latter — every spec under ``specs/`` whose covariance is
+    # ``pca``/``data_factor_model``/``poet``/``pca_kalman`` sets ``n_factors:
+    # 10`` explicitly rather than relying on this default.
+    n_factors: int = 5
     jse_pc1: bool = False         # JSE shrinkage of the leading eigenvector
     shrink_all_pcs: bool = False  # JSE shrinkage of every eigenvector
     # pca/pca_kalman: recency weighting of the decomposition, in weeks.
@@ -188,19 +196,20 @@ class CovarianceSpec:
     """Covariance estimation specification.
 
     ``method`` names a registered estimator. Built-in presets:
+      - "characteristic": characteristic ("small Barra") exposures + residual
+        PCA, with raw exposures — the default (2026-09), with a
+        ``factor_model.n_factors`` of 5 residual PCA factors
       - "pca" (alias "data_factor_model"): PCA factors, components as specified
-        below (raw exposures by default)
-      - "pca_kalman": PCA factors with Kalman exposures — the pre-2026-09
-        default, internally inconsistent (see presets.py)
+        below (raw exposures by default); the pre-2026-09 default
+      - "pca_kalman": PCA factors with Kalman exposures — internally
+        inconsistent (see presets.py)
       - "pca_kalman_consistent": the pca_kalman factor model (filtered loadings,
         factor returns re-estimated on them) with raw exposures
       - "poet":       pca + POET residual factors
       - "hybrid_fwl": FWL factor model with raw exposures
-      - "characteristic": characteristic ("small Barra") exposures + residual
-        PCA, with raw exposures
       - "factor_model": fully explicit composition from the sub-specs
     """
-    method: str = "pca"
+    method: str = "characteristic"
     factor_model: FactorModelSpec = field(default_factory=FactorModelSpec)
     exposure: ExposureSpec = field(default_factory=ExposureSpec)
     factor_cov: FactorCovSpec = field(default_factory=FactorCovSpec)
@@ -249,7 +258,15 @@ class ConstraintsSpec:
     max_position: float = 0.05
     min_position: float = None       # None = -max_position when not long_only
     gross_exposure: float = None     # max sum(|w|); None = unconstrained
-    factor_exp_limit: float = 0.20
+    # ||B'w||_inf <= factor_exp_limit. None (the default) leaves it off: it is
+    # meaningless for a factor model with a market intercept column (every
+    # entry of B'w then includes sum(w) = 1, so any finite limit below 1 is
+    # infeasible — the characteristic model's B is exactly this). It stays
+    # available and useful for PCA-family models, whose unit-norm eigenvector
+    # columns keep it well below 1 (max|B'w| ~ 0.023 measured on a real window
+    # against the old default of 0.20, so turning it off changes nothing for
+    # them either).
+    factor_exp_limit: float = None
     turnover_limit: float = 0.30
 
     def to_dict(self) -> dict:

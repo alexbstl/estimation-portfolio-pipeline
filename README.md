@@ -232,6 +232,17 @@ risk model's own factors" — bit-for-bit what every estimator did before the ke
 existing spec changes. `bl` and `risk_only` work in asset space and ignore the basis entirely.
 The dataclass is [`AlphaBasis`](pipeline/returns/basis.py).
 
+**Why the risk default and the alpha basis differ.** `covariance.method` defaults to `characteristic`
+(a better-calibrated Sigma); `returns.basis` in `specs/champions.yaml` is pinned to `{ method: pca,
+n_factors: 10 }` rather than left at `null`. Those are separate decisions for a reason: the risk model
+was chosen to minimise `Sigma_t`'s own forecast error, a question the basis decoupling above made
+answerable on its own. The alpha model, `macro_kalman`, was tuned — its Lasso penalty, its Phi decay,
+its burn-in — against 10 clean orthogonal PCA factors; handing it 17-27 mixed characteristic ones
+(market, sectors, styles and residual PCs, none orthonormal) instead would silently change what it is
+filtering along with the risk model, exactly the confound `returns.basis` exists to prevent. So the
+risk default moved and the alpha basis stayed put: `specs/champions.yaml` sets `returns.basis`
+explicitly instead of relying on `null` picking it up from whatever `covariance.method` happens to be.
+
 ---
 
 ## Experiment specs
@@ -262,8 +273,8 @@ experiment:
 
   defaults:
     covariance:
-      method: pca
-      factor_model:  { method: pca, n_factors: 10 }
+      method: characteristic
+      factor_model:  { method: characteristic, n_factors: 5 }
       exposure:      { method: raw }
       factor_cov:    { method: sample }
       idiosyncratic: { method: garch, refit_freq: 13 }
@@ -272,7 +283,7 @@ experiment:
     returns:
       method: macro_kalman
       frequency: daily
-      basis: null             # the alpha model's own factor space; null = the risk model's
+      basis: { method: pca, n_factors: 10 }   # the alpha model's own factor space, held fixed
       params:
         q_scale: 1.0e-6
         burn_in: 26
@@ -308,12 +319,12 @@ experiment:
                        turnover_limit: null, factor_exp_limit: null }
 ```
 
-The file on disk still uses the pre-rework spelling (`method: data_factor_model`,
-`factors: { n_factors: 10 }`); the loader maps it. The legacy keys it still accepts are
-`method: data_factor_model` -> `pca`, `factors.n_factors` -> `factor_model.n_factors`,
-`shrinkage.jse_pc1` / `shrinkage.shrink_all_pcs` -> `factor_model.*`, `shrinkage.ledoit_wolf` /
-`shrinkage.lw_alpha` -> `factor_cov.*`, `poet_C` / `poet_n_resid_factors` -> `residual.C` /
-`residual.n_factors`, `exposure.method: pca_raw` -> `raw`, `exposure.burn_in` ->
+The file on disk uses current-style keys throughout, as above. Older specs under `specs/` still use
+the pre-rework spelling (`method: data_factor_model`, `factors: { n_factors: 10 }`), which the loader
+maps. The legacy keys it still accepts are `method: data_factor_model` -> `pca`, `factors.n_factors`
+-> `factor_model.n_factors`, `shrinkage.jse_pc1` / `shrinkage.shrink_all_pcs` -> `factor_model.*`,
+`shrinkage.ledoit_wolf` / `shrinkage.lw_alpha` -> `factor_cov.*`, `poet_C` / `poet_n_resid_factors` ->
+`residual.C` / `residual.n_factors`, `exposure.method: pca_raw` -> `raw`, `exposure.burn_in` ->
 `backtest.warmup_weeks` (with a deprecation warning, unless `backtest.warmup_weeks` is already set
 explicitly), and `price_source: ibkr` -> `yfinance` with a warning. Unrecognised keys under
 `covariance:` are collected into `covariance.params`, and
@@ -321,7 +332,7 @@ those under each of its six component blocks (`factor_model`, `exposure`, `facto
 `idiosyncratic`, `residual`, `calibration`) into that block's own `params` — both are handed to the custom
 implementation's `__init__`, and a key it does not accept is dropped with a warning naming it.
 Unrecognised keys under `returns:` are folded into `returns.params`; unrecognised keys anywhere else
-are dropped silently (`factors.selection` in `champions.yaml`, for instance, does nothing).
+are dropped silently (`factors.selection` in `specs/champion_sweep.yaml`, for instance, does nothing).
 
 ### Schema defaults
 
@@ -331,8 +342,8 @@ only what differs.
 | Section | Keys and defaults |
 | --- | --- |
 | `data` | `source: "sp500"`, `path: null`, `start_date: "2010-01-01"`, `use_historical_constituents: false`, `min_price: 1.0`, `max_weekly_return: 1.0`, `price_source: "yfinance"`, `alpaca_paper: true`, `fred_api_key: null`, `fred_series: null` |
-| `covariance` | `method: "pca"`, `params: {}` |
-| `covariance.factor_model` | `method: "pca"`, `n_factors: 10`, `jse_pc1: false`, `shrink_all_pcs: false`, `half_life: null`, `q_scale: 0.0001`, `a_diag: 1.0`, `styles: null`, `beta_shrink: 0.5`, `params: {}` |
+| `covariance` | `method: "characteristic"`, `params: {}` |
+| `covariance.factor_model` | `method: "pca"`, `n_factors: 5`, `jse_pc1: false`, `shrink_all_pcs: false`, `half_life: null`, `q_scale: 0.0001`, `a_diag: 1.0`, `styles: null`, `beta_shrink: 0.5`, `params: {}` — `n_factors` is K (the total factor count) for `pca`-family models and k (the residual PCA count) for `characteristic`; specs that want a 10-factor PCA model set it explicitly |
 | `covariance.exposure` | `method: "raw"`, `q_scale: 0.0001`, `a_diag: 1.0`, `params: {}` |
 | `covariance.factor_cov` | `method: "sample"`, `ledoit_wolf: false`, `lw_alpha: null`, `window: 63`, `n_factors: null`, `ridge_alpha: 0.0`, `half_life: 26`, `p: 1`, `o: 1`, `q: 1`, `refit_freq: 13`, `weekly_scale: null`, `params: {}` |
 | `covariance.idiosyncratic` | `method: "garch"`, `p: 1`, `o: 1`, `q: 1`, `refit_freq: 13`, `weekly_scale: null`, `n_jobs: -1`, `params: {}` |
@@ -342,7 +353,7 @@ only what differs.
 | `returns` | `method: "bl"`, `frequency: "weekly"`, `basis: null`, `params: {}` |
 | `returns.basis` | `null` = the risk model's own factors. Otherwise a `FactorModelSpec`, same keys as `covariance.factor_model` |
 | `backtest` | `strategy: "meanvar"`, `window_type: "rolling"`, `window_weeks: 260`, `rebalance_freq: 1`, `warmup_weeks: 104`, `risk_aversion: 3.0`, `tc_penalty: 0.0`, `l2_reg: 0.0`, `tax_multiplier: 1.0`, `holding_threshold_weeks: 52` |
-| `backtest.constraints` | `long_only: true`, `dollar_neutral: false`, `max_position: 0.05`, `min_position: null`, `gross_exposure: null`, `factor_exp_limit: 0.2`, `turnover_limit: 0.3` |
+| `backtest.constraints` | `long_only: true`, `dollar_neutral: false`, `max_position: 0.05`, `min_position: null`, `gross_exposure: null`, `factor_exp_limit: null`, `turnover_limit: 0.3` — `factor_exp_limit` is off by default (meaningless for a factor model with a market intercept column, see below); set it explicitly for a PCA-family model that wants it |
 | `backtest.dynamic_ra` | `enabled: false`, `gamma: 2.0`, `cap: 20.0`, `floor: 0.0` |
 | `evaluation` | `benchmark: "spy"`, `rank_by: "Info Ratio"`, `risk_free: "treasury_3m"` |
 
@@ -528,12 +539,12 @@ sub-specs.
 
 | Registry key | Composition |
 | --- | --- |
-| `pca` (alias `data_factor_model`) | `factor_model=pca`; everything else as specified — raw exposures + GARCH D by default. The default. |
-| `pca_kalman` | `factor_model=pca`, `exposure=kalman` — the pre-2026-09 default, kept runnable for comparison. Internally inconsistent: see above. |
+| `characteristic` | `factor_model=characteristic`, `exposure=raw` — known characteristic exposures + residual PCA (`factor_model.n_factors: 5` by default). The default (2026-09). |
+| `pca` (alias `data_factor_model`) | `factor_model=pca`; everything else as specified — raw exposures + GARCH D by default. The pre-2026-09 default; still the one to use for a PCA risk model (set `factor_model.n_factors: 10` explicitly). |
+| `pca_kalman` | `factor_model=pca`, `exposure=kalman` — kept runnable for comparison. Internally inconsistent: see above. |
 | `pca_kalman_consistent` | `factor_model=pca_kalman`, `exposure=raw` — filtered loadings with the factor returns re-estimated on them |
 | `poet` | `pca` + `residual=poet` |
 | `hybrid_fwl` | `factor_model=fwl`, `exposure=raw` (the FWL loadings *are* the exposures) |
-| `characteristic` | `factor_model=characteristic`, `exposure=raw` — known characteristic exposures + residual PCA |
 | `factor_model` | Fully explicit: every component read from the spec |
 
 ### The characteristic ("small Barra") model
@@ -585,13 +596,15 @@ factor) and, in `meta`, `r2_char` and `r2_total` — the share of the window's t
 variation the characteristic block explains, and the share after the residual PCA. Those land in
 `backtest/risk_diagnostics.parquet` as `r2_char` / `r2_total`.
 
-**`factor_exp_limit` has to be off.** The optimizer constrains `||B' w||_inf <= factor_exp_limit`
-(default 0.20) alongside `sum(w) = 1`. The market column is 1 for every stock, so `B' w` contains
-`sum(w) = 1` and the constraint is *infeasible* — every solve fails and the backtest falls back to
-the previous weights, silently. The limit is calibrated for unit-norm PCA eigenvectors, where it
-never binds anyway (`max |B' w| = 0.023` against a limit of 0.20 on a real window, and dropping it
-leaves the `pca` solution unchanged), so set `backtest.constraints.factor_exp_limit: null` on any
-row using this model — `specs/characteristic_compare.yaml` does.
+**`factor_exp_limit` has to be off**, and is, by default. The optimizer constrains `||B' w||_inf <=
+factor_exp_limit` alongside `sum(w) = 1`. The market column is 1 for every stock, so `B' w` contains
+`sum(w) = 1` and any finite limit makes the constraint *infeasible* — every solve fails and the
+backtest falls back to the previous weights, warning and counting it. `ConstraintsSpec.factor_exp_limit`
+defaults to `null` for exactly this reason (it was 0.20 before 2026-09, back when `pca` was the
+covariance default). The limit is still available and useful for a PCA-family model — set it
+explicitly — where it is calibrated for unit-norm eigenvectors and rarely binds (`max |B' w| = 0.023`
+against the old default of 0.20 on a real window, and dropping it leaves the `pca` solution
+unchanged).
 
 Two things to know about the daily path. X is neither orthonormal nor constant, so
 `daily @ loadings` is *not* a valid projection: `daily_factor_returns` instead re-runs the same

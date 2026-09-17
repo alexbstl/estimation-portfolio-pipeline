@@ -196,7 +196,8 @@ class TestRegistries:
 
 class TestPresets:
     def test_pca_kalman(self, data):
-        est = build_covariance_estimator(_spec("pca_kalman"))
+        est = build_covariance_estimator(
+            _spec("pca_kalman", factor_model=FactorModelSpec(n_factors=K_DEFAULT)))
         assert est.n_factors == K_DEFAULT
         est.prepare_walk_forward(data)
         tw, td, date = _window(data)
@@ -226,7 +227,8 @@ class TestPresets:
 
     def test_poet_stacks_extra_factors(self, data):
         est = build_covariance_estimator(
-            _spec("poet", residual=ResidualSpec(method="poet", C=0.5, n_factors=4)))
+            _spec("poet", factor_model=FactorModelSpec(n_factors=K_DEFAULT),
+                  residual=ResidualSpec(method="poet", C=0.5, n_factors=4)))
         est.prepare_walk_forward(data)
         tw, td, date = _window(data)
         out = est.fit_window(tw, td, date, 0)
@@ -468,7 +470,8 @@ class TestKalmanPCAFactorModel:
 class TestPOET:
     def test_raises_k_above_k_primary(self, data):
         est = build_covariance_estimator(
-            _spec("poet", residual=ResidualSpec(method="poet", C=0.5, n_factors=7)))
+            _spec("poet", factor_model=FactorModelSpec(n_factors=K_DEFAULT),
+                  residual=ResidualSpec(method="poet", C=0.5, n_factors=7)))
         est.prepare_walk_forward(data)
         tw, td, date = _window(data)
         out = est.fit_window(tw, td, date, 0)
@@ -477,7 +480,8 @@ class TestPOET:
 
     def test_auto_residual_factor_count(self, data):
         est = build_covariance_estimator(
-            _spec("poet", residual=ResidualSpec(method="poet", C=0.5, n_factors=None)))
+            _spec("poet", factor_model=FactorModelSpec(n_factors=K_DEFAULT),
+                  residual=ResidualSpec(method="poet", C=0.5, n_factors=None)))
         est.prepare_walk_forward(data)
         tw, td, date = _window(data)
         out = est.fit_window(tw, td, date, 0)
@@ -491,7 +495,8 @@ class TestPOET:
 class TestMacroFactorCov:
     def test_runs(self, data):
         est = build_covariance_estimator(
-            _spec("pca_kalman", factor_cov=FactorCovSpec(method="macro", window=26)))
+            _spec("pca_kalman", factor_model=FactorModelSpec(n_factors=K_DEFAULT),
+                  factor_cov=FactorCovSpec(method="macro", window=26)))
         est.prepare_walk_forward(data)
         tw, td, date = _window(data)
         out = est.fit_window(tw, td, date, 0)
@@ -872,7 +877,9 @@ class TestGarchIdio:
 
         small = _make_data(n_tickers=20, t_weekly=80, t_daily=400, seed=3)
         tw, td, _ = _window(small)
-        fit = build_covariance_estimator(_spec("pca_kalman")).factor_model.fit(tw)
+        fit = build_covariance_estimator(
+            _spec("pca_kalman", factor_model=FactorModelSpec(n_factors=K_DEFAULT))
+        ).factor_model.fit(tw)
 
         resid = daily_residuals(td, fit)
         assert resid.shape == td.shape

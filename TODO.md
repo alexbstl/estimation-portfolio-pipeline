@@ -211,6 +211,21 @@ not keep yet.
 
 ## Completed
 
+- [x] **Characteristic model becomes the default risk model (2026-09)**: `CovarianceSpec.method`
+      defaults to `characteristic` (`factor_model.n_factors` defaults to 5 residual PCA factors —
+      that field is now K for `pca`-family models and k for `characteristic`, so every existing spec
+      under `specs/` that wants 10 PCA factors sets `n_factors: 10` explicitly). `returns.basis` stays
+      at `null` in general, but `specs/champions.yaml` pins it to `{ method: pca, n_factors: 10 }`
+      rather than let the alpha model silently ride along with the risk-model default (see *Why the
+      risk default and the alpha basis differ* in the README). `ConstraintsSpec.factor_exp_limit`
+      defaults to `null` — meaningless for a model with a market intercept column
+      (`||B'w||_inf >= sum(w) = 1`) — and stays available for PCA models. On `specs/champions.yaml`
+      (`GE 1.25 RA3`, the live champion): Sharpe 0.819 -> 0.771, Vol Bias 0.935 -> 1.008 (closer to
+      1.0), % of steps outside `[0.8, 1.25]` 14.1% -> 5.6% — a small return give-up for materially
+      better calibration, consistent across the `GE *` family. `LS minvar unconstrained` (pure
+      covariance, no return signal) improved outright: Sharpe 0.747 -> 0.900, Vol Bias 3.479 -> 1.751.
+      Solver fallbacks: 0 on both runs. `specs/regression_small.yaml` gained a `"char macro"` row
+      (the default path) alongside the seven existing ones, all still bit-for-bit unchanged.
 - [x] **Alpha basis decoupled from the risk model (2026-09)**: `returns.basis` gives the return
       estimator a factor model of its own (`AlphaBasis`, `pipeline/returns/basis.py`), handed to
       `estimate` as `basis=` instead of being read off the `CovEstimate`. Swapping the covariance no

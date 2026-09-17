@@ -6,6 +6,7 @@ import pytest
 from pipeline.specs import (
     BacktestSpec,
     CalibrationSpec,
+    ConstraintsSpec,
     CovarianceSpec,
     DataSpec,
     EvaluationSpec,
@@ -121,9 +122,9 @@ class TestLegacyPriceSource:
 
     def test_covariance_spec_defaults(self):
         c = CovarianceSpec()
-        assert c.method == "pca"
+        assert c.method == "characteristic"
         assert c.factor_model.method == "pca"
-        assert c.factor_model.n_factors == 10
+        assert c.factor_model.n_factors == 5
         assert c.factor_model.jse_pc1 is False
         assert c.factor_model.half_life is None
         assert c.exposure.method == "raw"
@@ -146,7 +147,7 @@ class TestLegacyPriceSource:
     def test_covariance_sub_specs_are_independent(self):
         a, b = CovarianceSpec(), CovarianceSpec()
         a.factor_model.n_factors = 3
-        assert b.factor_model.n_factors == 10
+        assert b.factor_model.n_factors == 5
 
     def test_return_spec_defaults(self):
         r = ReturnSpec()
@@ -160,6 +161,11 @@ class TestLegacyPriceSource:
         assert b.risk_aversion == 3.0
         assert b.warmup_weeks == 104
         assert b.constraints.long_only is True
+        # None (off) by default: meaningless for a factor model with a market
+        # intercept column (||B'w||_inf >= sum(w) = 1), still available and
+        # useful for PCA-family models by setting it explicitly.
+        assert b.constraints.factor_exp_limit is None
+        assert ConstraintsSpec().factor_exp_limit is None
 
 
 # ---------------------------------------------------------------------------

@@ -42,9 +42,26 @@ experiment:
         min_position: -0.01
         max_position: 0.02
         gross_exposure: 1.25
+        # Pinned explicitly: ConstraintsSpec.factor_exp_limit now defaults to
+        # null (it is meaningless for the characteristic model's market
+        # column), so every pre-existing row here sets the old 0.20 default
+        # back so its numbers do not move. It never actually bound for these
+        # PCA-family rows (max|B'w| ~ 0.023 measured on a real window).
+        factor_exp_limit: 0.20
 
   strategies:
     "pk macro": {}
+
+    # The default path (covariance.method: characteristic, factor_model:
+    # n_factors: 5) with the alpha model held at the same 10-factor PCA basis
+    # every other row here uses, so switching the risk-model default is
+    # covered by the gate. See specs/champions.yaml for why the two factor
+    # spaces are decoupled.
+    "char macro":
+      covariance: { method: characteristic, factor_model: { n_factors: 5 } }
+      returns: { basis: { method: pca, n_factors: 10 } }
+      backtest:
+        constraints: { factor_exp_limit: null }
 
     "pk ols bl":
       covariance: { exposure: { method: ols } }

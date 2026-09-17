@@ -47,9 +47,13 @@ def data():
 
 @pytest.fixture
 def cov_estimator():
-    """Sample idiosyncratic variance — GARCH would dominate the test runtime."""
+    """Sample idiosyncratic variance — GARCH would dominate the test runtime.
+
+    Explicit ``method="pca"``: the ``data`` fixture below carries no
+    ``benchmark_weekly_ret``, which the ``characteristic`` default requires.
+    """
     return build_covariance_estimator(
-        CovarianceSpec(idiosyncratic=IdiosyncraticSpec(method="sample")))
+        CovarianceSpec(method="pca", idiosyncratic=IdiosyncraticSpec(method="sample")))
 
 
 def _backtest_spec(**overrides):
@@ -275,7 +279,7 @@ class TestSolverFallbacks:
 
     def test_infeasible_problem_warns_and_is_counted(self, market_data, tmp_path):
         cov = build_covariance_estimator(CovarianceSpec(
-            factor_model=FactorModelSpec(n_factors=3),
+            method="pca", factor_model=FactorModelSpec(n_factors=3),
             idiosyncratic=IdiosyncraticSpec(method="sample")))
         with pytest.warns(UserWarning, match="Every solver failed"):
             result = run_walk_forward(

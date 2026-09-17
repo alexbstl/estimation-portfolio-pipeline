@@ -8,17 +8,36 @@ experiment:
     use_historical_constituents: true
 
   defaults:
+    # The risk model and the alpha model deliberately use different factor
+    # spaces. `covariance.method: characteristic` (the default since 2026-09)
+    # is a known-exposure "small Barra" model — market + GICS sectors + four
+    # styles, plus 5 residual PCA factors on what those leave — chosen because
+    # it is a better-calibrated Sigma (Vol Bias 0.99-1.01 vs 0.92-0.94 for
+    # 10-factor PCA, 7-8% of steps outside the calibration band vs 17-22%; see
+    # specs/characteristic_compare_fixed_alpha.yaml). `returns.basis` holds the
+    # alpha model at the old 10-factor PCA space regardless: macro_kalman was
+    # tuned against that space, and letting the risk-model swap silently carry
+    # it along (17-27 mixed characteristic factors instead of 10 clean PCA
+    # ones) changes the alpha model too, which is a second variable riding
+    # along with the one this default change is actually about. `factor_exp_limit`
+    # is left at its default (null/off): the characteristic model's market
+    # column is 1 for every stock, so `||B'w||_inf <= factor_exp_limit` and
+    # `sum(w) = 1` contradict each other at any finite limit, and the cap never
+    # bound for PCA anyway (max|B'w| = 0.023 measured on a real window against
+    # the old default of 0.20).
     covariance:
-      method: data_factor_model
-      factors:
-        n_factors: 10
-        selection: both
+      method: characteristic
+      factor_model:
+        n_factors: 5
       idiosyncratic:
         refit_freq: 13
 
     returns:
       method: macro_kalman
       frequency: daily
+      basis:
+        method: pca
+        n_factors: 10
       params:
         q_scale: 1.0e-6
         burn_in: 26
