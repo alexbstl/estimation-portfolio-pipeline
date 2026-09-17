@@ -1,0 +1,97 @@
+# Sources
+
+All citations for the pipeline, organized by topic. Each entry says in one line why it is
+here. Add to this file rather than to the README or the math notes.
+
+## Risk-forecast evaluation (what `pipeline/risk_diagnostics.py` computes)
+
+- Mincer, J. and Zarnowitz, V. (1969). "The Evaluation of Economic Forecasts." In *Economic
+  Forecasts and Expectations*, NBER. The MZ regression: realized on forecast, slope 1 and
+  intercept 0 for a good forecast.
+- Andersen, T. G. and Bollerslev, T. (1998). "Answering the Skeptics: Yes, Standard Volatility
+  Models Do Provide Accurate Forecasts." *International Economic Review* 39(4). Why an MZ
+  regression on squared returns has low R^2 even for a correct model.
+- Patton, A. J. (2011). "Volatility Forecast Comparison Using Imperfect Volatility Proxies."
+  *Journal of Econometrics* 160(1). With a noisy realized-variance proxy only MSE and QLIKE rank
+  models consistently. Start here.
+- Patton, A. J. and Sheppard, K. (2009). "Evaluating Volatility and Correlation Forecasts." In
+  *Handbook of Financial Time Series*, Springer. Survey; extends the tools to covariance
+  matrices.
+- Hansen, P. R. and Lunde, A. (2005). "A Forecast Comparison of Volatility Models: Does Anything
+  Beat a GARCH(1,1)?" *Journal of Applied Econometrics* 20(7). Model comparison done properly.
+
+## Practitioner risk-model testing (bias statistic, regime adjustment, specific risk)
+
+- Menchero, J., Orr, D. J. and Wang, J. (2011). "The Barra US Equity Model (USE4): Methodology
+  Notes." MSCI. Bias statistics with confidence bands (about 1 +/- sqrt(2/T)), the volatility
+  regime adjustment (`calibration: vra`), Bayesian shrinkage of specific risk, and the factor
+  list the characteristic model follows.
+- MSCI Barra (2007). *Barra Risk Model Handbook*. Origin of the bias statistic and of the
+  factor-model testing chapter.
+- Connor, G., Goldberg, L. R. and Korajczyk, R. A. (2010). *Portfolio Risk Analysis*. Princeton
+  University Press. Textbook treatment of factor-model estimation and risk-model evaluation,
+  including the optimization bias of minimum-variance portfolios.
+
+## Optimized portfolios and estimation error
+
+- Jagannathan, R. and Ma, T. (2003). "Risk Reduction in Large Portfolios: Why Imposing the Wrong
+  Constraints Helps." *Journal of Finance* 58(4). Constraints as implicit shrinkage; why
+  constrained minimum variance beats unconstrained out of sample.
+- Goldberg, L. R., Papanicolaou, A. and Shkolnik, A. (2022). "The Dispersion Bias." *SIAM
+  Journal on Financial Mathematics* 13(2). Minimum-variance portfolios on PCA factor models are
+  under-forecast because of dispersion error in the leading eigenvector.
+- Goldberg, L. R. and Kercheval, A. N. (2023). "James-Stein for the Leading Eigenvector."
+  *PNAS*. The eigenvector shrinkage implemented in `pipeline/estimation/shrinkage.py`.
+- DeMiguel, V., Garlappi, L. and Uppal, R. (2009). "Optimal Versus Naive Diversification: How
+  Inefficient is the 1/N Portfolio Strategy?" *Review of Financial Studies* 22(5). The
+  equal-weight benchmark.
+- Garlappi, L., Uppal, R. and Wang, T. (2007). "Portfolio Selection with Parameter and Model
+  Uncertainty." *Review of Financial Studies* 20(1).
+
+## Factor models and covariance estimation
+
+- Connor, G. and Korajczyk, R. A. (1986). "Performance Measurement with the Arbitrage Pricing
+  Theory: A New Framework for Analysis." *Journal of Financial Economics* 15(3). Asymptotic PCA
+  for factor extraction.
+- Bai, J. and Ng, S. (2002). "Determining the Number of Factors in Approximate Factor Models."
+  *Econometrica* 70(1). Factor-count selection.
+- Fan, J., Fan, Y. and Lv, J. (2008). "High Dimensional Covariance Matrix Estimation Using a
+  Factor Model." *Journal of Econometrics* 147(1).
+- Fan, J., Liao, Y. and Mincheva, M. (2013). "Large Covariance Estimation by Thresholding
+  Principal Orthogonal Complements." *JRSS-B* 75(4). POET (`residual: poet`).
+- Ledoit, O. and Wolf, M. (2004). "A Well-Conditioned Estimator for Large-Dimensional Covariance
+  Matrices." *Journal of Multivariate Analysis* 88(2). Linear shrinkage (`ledoit_wolf`).
+- Ledoit, O. and Wolf, M. (2020). "Analytical Nonlinear Shrinkage of Large-Dimensional
+  Covariance Matrices." *Annals of Statistics* 48(5). Eigenvalue shrinkage (open TODO).
+- Engle, R. (2002). "Dynamic Conditional Correlation: A Simple Class of Multivariate GARCH
+  Models." *Journal of Business and Economic Statistics* 20(3). `factor_cov: dcc`.
+
+## GARCH
+
+- Bollerslev, T. (1986). "Generalized Autoregressive Conditional Heteroskedasticity." *Journal
+  of Econometrics* 31(3). GARCH(p, q).
+- Glosten, L. R., Jagannathan, R. and Runkle, D. E. (1993). "On the Relation between the
+  Expected Value and the Volatility of the Nominal Excess Return on Stocks." *Journal of
+  Finance* 48(5). GJR-GARCH with the leverage term (`o: 1`).
+
+## Return estimation and filtering
+
+- Black, F. and Litterman, R. (1992). "Global Portfolio Optimization." *Financial Analysts
+  Journal* 48(5). Equilibrium prior (`returns: bl`).
+- Roth, M., Ozkan, E. and Gustafsson, F. (2013). "A Student's t Filter for Heavy Tailed Process
+  and Measurement Noise." *ICASSP*. The robust Kalman update.
+- Agamennoni, G., Nieto, J. I. and Nebot, E. M. (2012). "Approximate Inference in State-Space
+  Models with Heavy-Tailed Noise." *IEEE Transactions on Signal Processing* 60(10).
+
+## Risk measurement (VaR and ES columns in the metrics table)
+
+- Cornish, E. A. and Fisher, R. A. (1938). "Moments and Cumulants in the Specification of
+  Distributions." *Revue de l'Institut International de Statistique* 5(4). The Cornish-Fisher
+  quantile expansion.
+- Barone-Adesi, G., Giannopoulos, K. and Vosper, L. (1999). "VaR without Correlations for
+  Portfolios of Derivative Securities." *Journal of Futures Markets* 19(5). Filtered historical
+  simulation.
+- Kupiec, P. (1995). "Techniques for Verifying the Accuracy of Risk Measurement Models."
+  *Journal of Derivatives* 3(2). VaR coverage tests (not yet implemented).
+- Christoffersen, P. (1998). "Evaluating Interval Forecasts." *International Economic Review*
+  39(4). Coverage plus independence tests (not yet implemented).

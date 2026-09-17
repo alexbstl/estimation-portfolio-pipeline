@@ -283,7 +283,7 @@ only what differs.
 | --- | --- |
 | `data` | `source: "sp500"`, `path: null`, `start_date: "2010-01-01"`, `use_historical_constituents: false`, `min_price: 1.0`, `max_weekly_return: 1.0`, `price_source: "yfinance"`, `alpaca_paper: true`, `fred_api_key: null`, `fred_series: null` |
 | `covariance` | `method: "pca"`, `params: {}` |
-| `covariance.factor_model` | `method: "pca"`, `n_factors: 10`, `jse_pc1: false`, `shrink_all_pcs: false`, `half_life: null`, `q_scale: 0.0001`, `a_diag: 1.0`, `params: {}` |
+| `covariance.factor_model` | `method: "pca"`, `n_factors: 10`, `jse_pc1: false`, `shrink_all_pcs: false`, `half_life: null`, `q_scale: 0.0001`, `a_diag: 1.0`, `styles: null`, `beta_shrink: 0.5`, `params: {}` |
 | `covariance.exposure` | `method: "raw"`, `q_scale: 0.0001`, `a_diag: 1.0`, `params: {}` |
 | `covariance.factor_cov` | `method: "sample"`, `ledoit_wolf: false`, `lw_alpha: null`, `window: 63`, `n_factors: null`, `ridge_alpha: 0.0`, `half_life: 26`, `p: 1`, `o: 1`, `q: 1`, `refit_freq: 13`, `weekly_scale: null`, `params: {}` |
 | `covariance.idiosyncratic` | `method: "garch"`, `p: 1`, `o: 1`, `q: 1`, `refit_freq: 13`, `weekly_scale: null`, `n_jobs: -1`, `params: {}` |
@@ -353,7 +353,7 @@ Each has its own registry and its own block in `CovarianceSpec`.
 
 | Component | Spec section | Registered names | What it does |
 | --- | --- | --- | --- |
-| `FactorModel` | `factor_model` | `pca`, `pca_kalman`, `fwl` | Defines the factor space for the window: factor returns, loadings, residuals |
+| `FactorModel` | `factor_model` | `pca`, `pca_kalman`, `fwl`, `characteristic` | Defines the factor space for the window: factor returns, loadings, residuals |
 | `ExposureEstimator` | `exposure` | `raw`, `ols`, `kalman` | Turns those factor returns into `B_t` |
 | `FactorCovEstimator` | `factor_cov` | `sample`, `macro`, `ewma`, `ogarch`, `dcc` | Estimates `F` |
 | `IdioVarEstimator` | `idiosyncratic` | `garch`, `sample` | Estimates `D_diag` and the weekly residual-variance panel |
@@ -384,6 +384,9 @@ Each has its own registry and its own block in `CovarianceSpec`.
   PCA the residuals, so the two factor blocks are orthogonal by construction. `n_factors` counts the
   *residual* PCA factors; the ETF count is however many ETF series have data in the window. It also
   reports a block structure that `sample` uses to keep the blocks uncorrelated.
+- **`characteristic`** is the same hybrid with *known* exposures instead of an ETF block — see
+  [the subsection below](#the-characteristic-small-barra-model). `n_factors` again counts the
+  residual PCA factors, and here 0 is allowed.
 - **`raw`** exposures (the default) use the factor model's own loadings, which is what keeps Sigma
   self-consistent; for a PCA model `ols` — a plain per-asset regression on the window's factor
   returns — is identical to it, because regressing on orthonormal scores recovers the loadings.
@@ -480,7 +483,67 @@ sub-specs.
 | `pca_kalman_consistent` | `factor_model=pca_kalman`, `exposure=raw` — filtered loadings with the factor returns re-estimated on them |
 | `poet` | `pca` + `residual=poet` |
 | `hybrid_fwl` | `factor_model=fwl`, `exposure=raw` (the FWL loadings *are* the exposures) |
+| `characteristic` | `factor_model=characteristic`, `exposure=raw` — known characteristic exposures + residual PCA |
 | `factor_model` | Fully explicit: every component read from the spec |
+
+### The characteristic ("small Barra") model
+
+`covariance.method: characteristic` replaces the estimated PCA loadings with exposures that are
+*known* before any return is seen, and estimates only the factor returns. Three blocks:
+
+```
+Sigma = X F_char X'  +  L F_pca L'  +  diag(D)
+```
+
+**X (N, K_char)**, rebuilt every week of the window
+([`characteristics.py`](pipeline/estimation/characteristics.py)):
+
+| Column | What it is |
+| --- | --- |
+| `market` | 1 for every stock |
+| `sector_*` | one 0/1 dummy per GICS sector present in the window's universe, from `constituents`; stocks with no sector share an `Unknown` column, which exists only if there are any. On the real universe that is 12 columns — the 11 GICS sectors plus `Unknown`, because the active universe carries historical index members that are not in today's `constituents`. |
+| `beta` | slope of the stock's weekly return on SPY over 52 weeks, shrunk toward 1 by `beta_shrink` (0.5 = halfway) |
+| `momentum` | cumulative return over weeks t-52 .. t-5 — twelve months skipping the last one |
+| `reversal` | cumulative return over the last 4 weeks |
+| `volatility` | standard deviation of the last 26 weekly returns |
+
+Styles are measured on the full weekly history available at t, not only on the window, so the
+window's first week still has two years behind it. A stock with fewer than 26 of the last 26 weeks
+gets 0 — the cross-sectional mean — for every style; fewer than 52 of the last 52 costs it `beta`
+and `momentum` only. At each week every style is winsorized at +/- 3 standard deviations,
+standardized, orthogonalized against the sector dummies and against the styles before it in that
+list, and rescaled to unit standard deviation. Because the sector dummies sum to the market column,
+that also makes every style orthogonal to `market` with mean exactly 0. `styles: [...]` drops any of
+the four.
+
+**f (the factor returns)** are a weighted cross-sectional regression of each week's returns on that
+week's X, with weights `1 / sigma_i` (the stock's trailing 26-week volatility, floored at 0.1%
+weekly) and the usual identification constraint `sum_s n_s f_s = 0` over the sector factors, `n_s`
+being the sector counts. Market and sector dummies are collinear by construction, and that
+constraint is exactly what removes the redundancy: the market factor carries the universe's average
+return and a sector factor is a deviation from it. It is imposed by substituting the last sector's
+factor return out (`restriction_matrix` in
+[`factor_models.py`](pipeline/estimation/factor_models.py)), which leaves the residual identical to
+the unconstrained fit and only picks which coefficient vector is reported.
+
+**L (N, k)** is PCA on what X leaves — `n_factors` residual factors, FWL-style, so the two blocks
+are orthogonal by construction and `F = blockdiag(F_char, diag(F_pca))` under every `factor_cov`
+method. `n_factors: 0` is allowed and leaves the characteristic block alone.
+
+The fit reports `B = [X_T | L]`, `K_primary = K_char + k` (so the return estimators model every
+factor) and, in `meta`, `r2_char` and `r2_total` — the share of the window's total weekly return
+variation the characteristic block explains, and the share after the residual PCA. Those land in
+`backtest/risk_diagnostics.parquet` as `r2_char` / `r2_total`.
+
+Two things to know about the daily path. X is neither orthonormal nor constant, so
+`daily @ loadings` is *not* a valid projection: `daily_factor_returns` instead re-runs the same
+constrained weighted regression on each trading day, with the exposures of the week that day falls
+in (the characteristics are weekly, so X is held fixed inside a week), and projects the daily
+residuals onto L. But `GarchIdioVar` forms its daily residuals as
+`daily - daily_factor_returns @ loadings.T`, i.e. against `X_T` rather than each day's own week;
+the market and sector columns are constant and the standardized styles drift slowly, so the two
+differ only in the style columns, and that is the one place the model's exposures are treated as
+static.
 
 ### Stacked factors and `K_primary`
 
@@ -815,32 +878,7 @@ node rather than in this repo.
 
 ## References
 
-### Factor model and covariance
-- **Connor & Korajczyk** (1986). Asymptotic PCA for factor extraction.
-- **Bai & Ng** (2002). Determining the number of factors.
-- **Fan, Fan & Lv** (2008). Factor model covariance estimation.
-- **Fan, Liao & Mincheva** (2013). POET: large covariance estimation by thresholding principal
-  orthogonal complements.
-- **Goldberg & Kercheval** (2023). James-Stein for the leading eigenvector.
-- **Menchero, Orr & Wang** (2011). The Barra US Equity Model (USE4).
-
-### Robust Kalman filtering
-- **Roth, Ozkan & Gustafsson** (2013). Student's t filter for heavy-tailed noise.
-- **Agamennoni, Nieto & Nebot** (2012). Approximate inference with heavy-tailed noise.
-
-### GARCH
-- **Bollerslev** (1986). GARCH(p,q).
-- **Glosten, Jagannathan & Runkle** (1993). GJR-GARCH with leverage.
-
-### Portfolio optimization
-- **Black & Litterman** (1992). Bayesian equilibrium returns.
-- **Jagannathan & Ma** (2003). Constraints as implicit shrinkage.
-- **DeMiguel, Garlappi & Uppal** (2009). 1/N portfolio benchmarking.
-- **Garlappi, Uppal & Wang** (2007). Portfolio selection with parameter and model uncertainty.
-
-### Risk measurement
-- **Cornish & Fisher** (1938). Non-Gaussian quantile expansion.
-- **Barone-Adesi, Giannopoulos & Vosper** (1999). Filtered historical simulation.
+All citations live in [`docs/sources.md`](docs/sources.md), organized by topic.
 
 ---
 
