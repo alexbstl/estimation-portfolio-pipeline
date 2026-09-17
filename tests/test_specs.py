@@ -666,9 +666,9 @@ experiment:
 
 
 class TestFrameSpec:
-    def test_defaults_are_on_with_mp_rank_and_jse_pc1_shrink(self):
+    def test_defaults_are_off_with_mp_rank_and_jse_pc1_shrink(self):
         f = FrameSpec()
-        assert f.enabled is True
+        assert f.enabled is False
         assert f.rank == "mp"
         assert f.shrink == "jse_pc1"
         assert f.mp_scale == 1.0

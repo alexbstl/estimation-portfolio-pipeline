@@ -220,12 +220,15 @@ class FrameSpec:
                    whole, not a PCA eigenvector living inside the residual
                    block of a hybrid model.
 
-    ``frame: {enabled: false}`` restores the plain named model: the step is
-    skipped entirely and Sigma is exactly what the components built.
+    Off by default (2026-09-17): the jse_pc1 hook estimates the eigenvector
+    noise from the retained frame eigenvalues only, with no bulk, so its
+    coefficient sits near one and the measured MP + JSE gain is not the
+    shrinkage working as intended. ``frame: {enabled: true, rank: mp,
+    shrink: jse_pc1}`` turns the presentation on explicitly.
 
     See ``pipeline/estimation/frame.py``.
     """
-    enabled: bool = True
+    enabled: bool = False
     rank: str = "mp"              # none | mp
     shrink: str = "jse_pc1"       # registered frame shrinkage name
     mp_scale: float = 1.0         # multiplier on the MP noise edge

@@ -355,7 +355,7 @@ only what differs.
 | `covariance.idiosyncratic` | `method: "garch"`, `p: 1`, `o: 1`, `q: 1`, `refit_freq: 13`, `weekly_scale: null`, `n_jobs: -1`, `shrink: "none"`, `shrink_q: 0.1`, `shrink_groups: "sector_vol"`, `params: {}` — `shrink: group` turns on the cross-sectional shrinkage of D described below; `none` (the default) leaves D exactly as the estimator produced it |
 | `covariance.residual` | `method: "none"`, `C: 0.5`, `n_factors: null`, `params: {}` |
 | `covariance.calibration` | `method: "none"`, `window: 26`, `mode: "total"`, `floor: 0.5`, `cap: 2.0`, `params: {}` |
-| `covariance.frame` | `enabled: true`, `rank: "mp"`, `shrink: "jse_pc1"`, `mp_scale: 1.0` — the k-frame presentation; `rank: mp` picks the active factor count per window off the Marchenko-Pastur edge, `shrink` names a registered frame shrinkage (`jse_pc1` is the James-Stein correction of the leading frame vector). **On by default** (2026-09); set `frame: {enabled: false}` to restore the plain named model, in which case Sigma is exactly what the components built |
+| `covariance.frame` | `enabled: false`, `rank: "mp"`, `shrink: "jse_pc1"`, `mp_scale: 1.0` — the k-frame presentation; `rank: mp` picks the active factor count per window off the Marchenko-Pastur edge, `shrink` names a registered frame shrinkage (`jse_pc1` is the James-Stein correction of the leading frame vector). **Off by default** (2026-09-17: the jse_pc1 hook's eigenvector-noise estimate lacks the bulk, so its coefficient sits near one and the measured MP + JSE gain is not the shrinkage working as intended); set `frame: {enabled: true}` to turn it on |
 | `covariance.sector_stress` | `enabled: false`, `lookback: 52`, `scale: 1.0`, `cap: 3.0` |
 | `returns` | `method: "bl"`, `frequency: "weekly"`, `basis: null`, `params: {}` |
 | `returns.basis` | `null` = the risk model's own factors. Otherwise a `FactorModelSpec`, same keys as `covariance.factor_model` |
@@ -705,7 +705,7 @@ static.
 
 ### The k-frame presentation
 
-**On by default** (2026-09), with `rank: mp` and `shrink: jse_pc1` — every covariance estimator gets
+**Off by default** (2026-09-17) pending a fix to the jse_pc1 noise estimator; when enabled, `rank: mp` and `shrink: jse_pc1` are the settings — every covariance estimator gets
 the k-frame presentation, MP rank selection and James-Stein shrinkage of the leading frame vector
 unless a spec says otherwise. Set `covariance.frame.enabled: false` to fall back to the plain named
 model (Sigma exactly what the components built, `B`/`loadings` the named exposures, `K_primary` the

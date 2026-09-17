@@ -363,12 +363,12 @@ class TestFramePresentation:
         assert not any(c.startswith(("pred_dir_", "real_dir_")) for c in risk.columns)
         assert "pred_spec" not in risk.columns
 
-    def test_the_frame_is_on_by_default_for_a_bare_spec(self, data, tmp_path):
-        """No ``frame:`` override at all — the schema default (mp/jse_pc1) applies."""
+    def test_the_frame_is_off_by_default_for_a_bare_spec(self, data, tmp_path):
+        """No ``frame:`` override at all — the schema default is off, so no direction columns."""
         cov = build_covariance_estimator(CovarianceSpec(
             method="pca", factor_model=FactorModelSpec(method="pca", n_factors=6),
             idiosyncratic=IdiosyncraticSpec(method="sample")))
         _run(_backtest_spec(), data, cov, tmp_path, "risk_only", label="BareDefault")
         risk = pd.read_parquet(tmp_path / "backtest" / "risk_diagnostics.parquet")
-        assert any(c.startswith("pred_dir_") for c in risk.columns)
-        assert "pred_spec" in risk.columns
+        assert not any(c.startswith("pred_dir_") for c in risk.columns)
+        assert "pred_spec" not in risk.columns

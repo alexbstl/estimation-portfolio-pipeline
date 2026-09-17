@@ -1796,10 +1796,14 @@ class TestEigenFrame:
         assert calls[0][2:] == (len(train_weekly), N_TICKERS, N_TICKERS)
         assert np.diag(est.F) == pytest.approx(plain * 2.0)
 
-    def test_the_spec_builds_the_frame_by_default(self, data):
-        """``FrameSpec()`` on a bare spec — no override — is on with mp/jse_pc1."""
+    def test_the_spec_does_not_build_the_frame_by_default(self, data):
+        """``FrameSpec()`` on a bare spec — no override — is off; enabling it gives mp/jse_pc1."""
         estimator = build_covariance_estimator(
             CovarianceSpec(method="pca", idiosyncratic=IdiosyncraticSpec(method="sample")))
+        assert estimator.frame is None
+        estimator = build_covariance_estimator(
+            CovarianceSpec(method="pca", idiosyncratic=IdiosyncraticSpec(method="sample"),
+                           frame=FrameSpec(enabled=True)))
         assert isinstance(estimator.frame, EigenFrame)
         assert (estimator.frame.rank, estimator.frame.shrink_name) == ("mp", "jse_pc1")
 
