@@ -128,7 +128,18 @@ class FactorCovSpec:
 
 @dataclass
 class IdiosyncraticSpec:
-    """How to estimate idiosyncratic variances D_t."""
+    """How to estimate idiosyncratic variances D_t, and whether to shrink them.
+
+    ``shrink`` is a post-processor on the finished D, not part of the estimator:
+    ``none`` (the default) leaves D exactly as the estimator produced it, and
+    ``group`` shrinks each name's specific volatility toward the mean of its
+    peer group, Barra USE4 style — the weight left on a name's own estimate is
+    ``1 / (1 + shrink_q * |sigma_i - sigma_bar_g| / Delta_g)``, so ``shrink_q: 0``
+    is also a no-op and larger values shrink harder. ``shrink_groups`` picks the
+    peer group: ``sector_vol`` is the GICS sector crossed with terciles of
+    volatility inside it, ``sector`` the sector alone. See
+    ``pipeline/estimation/idio.py::SpecificRiskShrinkage``.
+    """
     method: str = "garch"         # garch | sample
     p: int = 1
     o: int = 1                    # GJR leverage order
@@ -141,6 +152,11 @@ class IdiosyncraticSpec:
     # Cores for the GARCH fits (-1 = all). The runner lowers it when it is
     # already running strategies in parallel, so the two levels do not fight.
     n_jobs: int = -1
+
+    # Cross-sectional shrinkage of the finished D (see the class docstring).
+    shrink: str = "none"                # none | group
+    shrink_q: float = 0.1               # shrinkage constant; 0 is also a no-op
+    shrink_groups: str = "sector_vol"   # sector_vol | sector
 
     # Extra keyword arguments for custom implementations; built-in settings
     # have their own fields above.

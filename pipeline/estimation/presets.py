@@ -11,10 +11,34 @@ from .exposures import build_exposure_estimator
 from .factor_cov import build_factor_cov
 from .factor_models import build_factor_model
 from .frame import EigenFrame
-from .idio import SectorStress, build_idio_estimator
+from .idio import SectorStress, SpecificRiskShrinkage, build_idio_estimator
 from .residual import build_residual_structure
 
 _EXPOSURE_ALIASES = {"pca_raw": "raw"}
+
+# The ``idiosyncratic`` fields that configure the D post-processor rather than
+# the estimator itself. ``build_idio_estimator`` warns about any field a
+# component does not accept unless it is still at its default, so they are
+# handed to ``SpecificRiskShrinkage`` and reset before the estimator is built.
+_SHRINK_FIELDS = ("shrink", "shrink_q", "shrink_groups")
+
+
+def _idiosyncratic(spec):
+    """``(estimator, shrinkage)`` from the ``idiosyncratic`` sub-spec.
+
+    ``shrinkage`` is None for the default ``shrink: none``, in which case D is
+    exactly what the estimator produced.
+    """
+    idio = spec.idiosyncratic
+    shrinkage = None
+    if idio.shrink not in (None, "none"):
+        if idio.shrink != "group":
+            raise ValueError(f"idiosyncratic shrink must be 'none' or 'group', "
+                             f"got {idio.shrink!r}")
+        shrinkage = SpecificRiskShrinkage(q=idio.shrink_q, groups=idio.shrink_groups)
+    blank = type(idio)()
+    estimator_spec = replace(idio, **{f: getattr(blank, f) for f in _SHRINK_FIELDS})
+    return build_idio_estimator(idio.method, estimator_spec), shrinkage
 
 
 def compose(spec) -> FactorCovarianceEstimator:
@@ -34,12 +58,14 @@ def compose(spec) -> FactorCovarianceEstimator:
         ss = spec.sector_stress
         stress = SectorStress(lookback=ss.lookback, scale=ss.scale, cap=ss.cap)
     exposure_method = _EXPOSURE_ALIASES.get(spec.exposure.method, spec.exposure.method)
+    idio, idio_shrinkage = _idiosyncratic(spec)
     return FactorCovarianceEstimator(
         factor_model=build_factor_model(spec.factor_model.method, spec.factor_model),
         exposures=build_exposure_estimator(exposure_method, spec.exposure),
         factor_cov=build_factor_cov(spec.factor_cov.method, spec.factor_cov),
-        idio=build_idio_estimator(spec.idiosyncratic.method, spec.idiosyncratic),
+        idio=idio,
         residual=residual,
+        idio_shrinkage=idio_shrinkage,
         sector_stress=stress,
         frame=frame,
         calibration=calibration,

@@ -1,0 +1,180 @@
+# Does JSE shrinkage alone (rank: none) deliver the frame's gain, or does it
+# need MP rank selection underneath it?
+#
+# The current default is `frame: {enabled: true, rank: mp, shrink: jse_pc1}`.
+# The owner's principle is that D must be purely idiosyncratic; co-movement
+# belongs in the factor blocks. `rank: mp` violates that on purpose — it drops
+# frame directions below the Marchenko-Pastur noise edge and folds their
+# variance into D (see `pipeline/estimation/frame.py::mp_rank`), which moves a
+# systematic (if noisy) direction into the "purely idiosyncratic" term. MP
+# alone also hurt the minvar rows in `specs/frame_compare.yaml`. The JSE gain
+# in that comparison was only ever measured on top of MP (`mp jse` vs `mp`),
+# never against a `frame off` or `rank: none` baseline, so it is unknown
+# whether JSE needs MP's fold-down to work or stands on its own.
+#
+# This spec isolates the two knobs on the same four base rows `frame_compare`
+# used, so all four `frame` settings are one apples-to-apples cell:
+#
+#   `off`     frame.enabled: false             -- named model, no presentation
+#   `jse only` rank: none,  shrink: jse_pc1    -- JSE on the full frame, no fold
+#   `mp only`  rank: mp,    shrink: none       -- MP fold, no JSE
+#   `mp+jse`   rank: mp,    shrink: jse_pc1    -- today's default
+#
+# If `jse only` matches `mp+jse` on Sharpe / IR / vol bias / out-of-band % on
+# the minvar rows (where the covariance is all there is, since minvar carries
+# no return signal) and on the alpha rows, the MP fold is not what JSE needs
+# and `rank: mp` can be dropped from the default in favor of `rank: none`,
+# restoring "D purely idiosyncratic" without giving up the JSE gain.
+#
+# Data, the fixed 10-factor PCA alpha basis, the backtest defaults and the
+# evaluation block are copied from `specs/frame_compare.yaml` unchanged, so
+# the `off` rows here reproduce that spec's `frame off` rows to backtest
+# noise, and the `mp+jse` rows reproduce its `frame mp jse` rows exactly.
+#
+# Every row sets `factor_exp_limit: null` for the reason `frame_compare.yaml`
+# gives: the characteristic model's market column is all-ones, so
+# `||B'w||_inf` always contains `sum(w) = 1` and any finite limit is
+# infeasible; under the frame it would be meaningful again, but it is left off
+# on every row so the frame rows differ from `off` in presentation only.
+experiment:
+  name: jse_no_mp
+  output_subdir: jse_no_mp
+
+  data:
+    source: sp500
+    start_date: "2010-01-01"
+    use_historical_constituents: true
+
+  evaluation:
+    benchmark: spy
+    rank_by: "Info Ratio"
+
+  defaults:
+    covariance:
+      method: characteristic
+      factor_model:
+        n_factors: 5
+      idiosyncratic:
+        refit_freq: 13
+      # Pinned off so the "off" rows below mean what their name says; the
+      # default is enabled: true, rank: mp, shrink: jse_pc1 -- the very
+      # setting under test.
+      frame: { enabled: false }
+
+    returns:
+      method: macro_kalman
+      frequency: daily
+      basis:
+        method: pca
+        n_factors: 10
+      params:
+        q_scale: 1.0e-6
+        burn_in: 26
+        robust: true
+        df: 3.0
+        fit_a: true
+        lasso_alpha: 0.02
+        phi_window: 26
+        phi_decay: 0.05
+        refit_freq: 4
+
+    backtest:
+      strategy: meanvar
+      window_weeks: 104
+      rebalance_freq: 2
+      risk_aversion: 2.0
+      constraints:
+        long_only: false
+        min_position: -0.01
+        max_position: 0.02
+        gross_exposure: 1.5
+        factor_exp_limit: null
+
+  strategies:
+    # --- Mean-variance, gross exposure 1.5, RA 2 ---
+    "GE 1.5 RA2 off": {}
+
+    "GE 1.5 RA2 jse only":
+      covariance: { frame: { enabled: true, rank: none, shrink: jse_pc1 } }
+
+    "GE 1.5 RA2 mp only":
+      covariance: { frame: { enabled: true, rank: mp, shrink: none } }
+
+    "GE 1.5 RA2 mp+jse":
+      covariance: { frame: { enabled: true, rank: mp, shrink: jse_pc1 } }
+
+    # --- Mean-variance, long only, RA 2 ---
+    "LO RA2 off":
+      backtest:
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO RA2 jse only":
+      covariance: { frame: { enabled: true, rank: none, shrink: jse_pc1 } }
+      backtest:
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO RA2 mp only":
+      covariance: { frame: { enabled: true, rank: mp, shrink: none } }
+      backtest:
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO RA2 mp+jse":
+      covariance: { frame: { enabled: true, rank: mp, shrink: jse_pc1 } }
+      backtest:
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    # --- Tradable long-only minvar (pure covariance model, no return signal) ---
+    "LO minvar off":
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar jse only":
+      covariance: { frame: { enabled: true, rank: none, shrink: jse_pc1 } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar mp only":
+      covariance: { frame: { enabled: true, rank: mp, shrink: none } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar mp+jse":
+      covariance: { frame: { enabled: true, rank: mp, shrink: jse_pc1 } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    # --- Tradable long-short minvar, gross exposure 1.25 ---
+    "LS minvar GE1.25 off":
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { gross_exposure: 1.25 }
+
+    "LS minvar GE1.25 jse only":
+      covariance: { frame: { enabled: true, rank: none, shrink: jse_pc1 } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { gross_exposure: 1.25 }
+
+    "LS minvar GE1.25 mp only":
+      covariance: { frame: { enabled: true, rank: mp, shrink: none } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { gross_exposure: 1.25 }
+
+    "LS minvar GE1.25 mp+jse":
+      covariance: { frame: { enabled: true, rank: mp, shrink: jse_pc1 } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { gross_exposure: 1.25 }

@@ -38,6 +38,12 @@ from pipeline.estimation.frame import (
     register_frame_shrinkage,
 )
 from pipeline.estimation.garch import fit_garch_single, forecast_next_variance
+from pipeline.estimation.idio import (
+    POOLED_GROUP,
+    SpecificRiskShrinkage,
+    shrink_specific_risk,
+    shrinkage_groups,
+)
 from pipeline.specs import (
     CalibrationSpec,
     CovarianceSpec,
@@ -597,6 +603,191 @@ class TestSectorStress:
         base = build_covariance_estimator(_spec("pca_kalman"))
         base.prepare_walk_forward(data)
         assert np.allclose(D_stress, base.fit_window(tw, td, date, 0).D_diag)
+
+
+
+# ---------------------------------------------------------------------------
+# (e2) Specific-risk shrinkage
+# ---------------------------------------------------------------------------
+
+def _shrink_universe(per_sector=(20, 20, 7, 2)):
+    """Tickers, a constituents frame and a D with one obvious outlier per sector.
+
+    Sector sizes are chosen to hit all three group rules at once: 20 names split
+    into terciles, 7 stay one group, 2 fall into the pooled bucket.
+    """
+    sectors = ["Energy", "Financials", "Utilities", "Health Care"]
+    labels = [s for s, n in zip(sectors, per_sector) for _ in range(n)]
+    tickers = [f"T{i:03d}" for i in range(len(labels))]
+    constituents = pd.DataFrame({"ticker": tickers, "sector": labels})
+    return tickers, constituents, np.array(labels, dtype=object)
+
+
+def _shrinkage(q=0.1, **kw):
+    shrinkage = SpecificRiskShrinkage(q=q, **kw)
+    return shrinkage
+
+
+class TestShrinkageGroups:
+    def test_a_big_sector_splits_into_terciles(self):
+        _, _, sectors = _shrink_universe()
+        sigma = np.linspace(0.01, 0.10, len(sectors))
+        groups = shrinkage_groups(sigma, sectors)
+        energy = pd.Series(groups[sectors == "Energy"]).value_counts().to_dict()
+        assert energy == {"Energy t1": 7, "Energy t2": 7, "Energy t3": 6}
+
+    def test_a_small_sector_stays_one_group(self):
+        _, _, sectors = _shrink_universe()
+        sigma = np.linspace(0.01, 0.10, len(sectors))
+        groups = shrinkage_groups(sigma, sectors)
+        # 7 names cannot make three groups of five, so the sector is not split.
+        assert set(groups[sectors == "Utilities"]) == {"Utilities"}
+
+    def test_a_sector_below_the_minimum_is_pooled(self):
+        _, _, sectors = _shrink_universe()
+        sigma = np.linspace(0.01, 0.10, len(sectors))
+        groups = shrinkage_groups(sigma, sectors)
+        assert set(groups[sectors == "Health Care"]) == {POOLED_GROUP}
+
+    def test_terciles_are_by_volatility_not_by_order(self):
+        sectors = np.array(["Energy"] * 15, dtype=object)
+        sigma = np.array([0.09, 0.01, 0.05] * 5)
+        groups = shrinkage_groups(sigma, sectors)
+        lowest = sigma[groups == "Energy t1"]
+        highest = sigma[groups == "Energy t3"]
+        assert lowest.max() < highest.min()
+
+    def test_sector_mode_never_splits(self):
+        _, _, sectors = _shrink_universe()
+        sigma = np.linspace(0.01, 0.10, len(sectors))
+        groups = shrinkage_groups(sigma, sectors, split_by_vol=False)
+        assert set(groups[sectors == "Energy"]) == {"Energy"}
+
+
+class TestSpecificRiskShrinkage:
+    def test_q_zero_is_the_identity(self):
+        tickers, constituents, _ = _shrink_universe()
+        D = np.linspace(1e-4, 9e-4, len(tickers))
+        shrinkage = _shrinkage(q=0.0)
+        shrinkage.prepare({"constituents": constituents})
+        D_out, meta = shrinkage.apply(D, tickers, None)
+
+        assert np.allclose(D_out, D, rtol=1e-12, atol=0)
+        assert meta["dshrink_v_mean"] == pytest.approx(1.0)
+        assert meta["dshrink_trace_ratio"] == pytest.approx(1.0)
+        assert meta["dshrink_dlogd_mean"] == pytest.approx(0.0, abs=1e-12)
+
+    def test_outliers_are_pulled_toward_the_group_mean(self):
+        # One group of 15, one name far above the rest.
+        groups = np.array(["g"] * 15, dtype=object)
+        sigma = np.concatenate([np.full(14, 0.03), [0.12]])
+        D_out, v = shrink_specific_risk(sigma ** 2, groups, q=0.5)
+
+        mean = sigma.mean()
+        assert np.sqrt(D_out[-1]) < sigma[-1]          # the outlier came down
+        assert np.sqrt(D_out[-1]) > mean               # but not all the way
+        assert v[-1] < v[0]                            # and it moved most
+
+    def test_a_name_at_its_group_mean_is_untouched(self):
+        groups = np.array(["g"] * 5, dtype=object)
+        sigma = np.array([0.01, 0.02, 0.03, 0.04, 0.05])   # mean exactly 0.03
+        D_out, v = shrink_specific_risk(sigma ** 2, groups, q=1.0)
+
+        assert v[2] == pytest.approx(1.0)
+        assert np.sqrt(D_out[2]) == pytest.approx(sigma[2])
+
+    def test_it_narrows_the_cross_section_and_lowers_the_trace(self):
+        tickers, constituents, _ = _shrink_universe()
+        rng = np.random.default_rng(3)
+        D = rng.lognormal(mean=-8.0, sigma=0.8, size=len(tickers))
+        shrinkage = _shrinkage(q=0.2)
+        shrinkage.prepare({"constituents": constituents})
+        D_out, meta = shrinkage.apply(D, tickers, None)
+
+        assert np.std(np.log(D_out)) < np.std(np.log(D))
+        # Shrinking volatilities toward a mean is a contraction, so the trace
+        # falls: it is *not* preserved, and the meta says by how much.
+        assert meta["dshrink_trace_ratio"] < 1.0
+        assert meta["dshrink_trace_ratio"] == pytest.approx(D_out.sum() / D.sum())
+        assert 0.0 < meta["dshrink_v_mean"] < 1.0
+        assert meta["dshrink_dlogd_mean"] > 0.0
+
+    def test_an_unknown_sector_is_a_group_of_its_own(self):
+        tickers = [f"T{i}" for i in range(20)]
+        # Ten names the constituents frame does not place at all.
+        constituents = pd.DataFrame({"ticker": tickers[:10],
+                                     "sector": ["Energy"] * 10})
+        shrinkage = _shrinkage(q=0.3)
+        shrinkage.prepare({"constituents": constituents})
+
+        sectors = shrinkage.sectors_for(tickers)
+        assert list(sectors[10:]) == ["Unknown"] * 10
+        # Energy's vols are tiny and Unknown's large; if the two shared a group
+        # the small ones would be pulled up. They are not.
+        D = np.concatenate([np.full(10, 1e-4), np.full(10, 9e-4)])
+        D_out, _ = shrinkage.apply(D, tickers, None)
+        assert np.allclose(D_out, D)          # each group is already uniform
+
+    def test_a_missing_constituents_frame_is_a_no_op(self):
+        shrinkage = _shrinkage(q=0.5)
+        shrinkage.prepare({})
+        D = np.array([1e-4, 4e-4, 9e-4])
+        D_out, meta = shrinkage.apply(D, ["A", "B", "C"], None)
+        assert D_out is D and meta == {}
+
+    def test_bad_settings_are_rejected(self):
+        with pytest.raises(ValueError, match="shrink_groups"):
+            SpecificRiskShrinkage(groups="sector_industry")
+        with pytest.raises(ValueError, match="shrink_q"):
+            SpecificRiskShrinkage(q=-0.1)
+
+
+class TestSpecificRiskShrinkageInTheEstimator:
+    def test_the_default_spec_leaves_d_untouched(self, data):
+        tw, td, date = _window(data)
+        plain = build_covariance_estimator(_spec("pca_kalman"))
+        plain.prepare_walk_forward(data)
+        est = plain.fit_window(tw, td, date, 0)
+
+        assert not [k for k in est.meta if k.startswith("dshrink_")]
+
+    def test_shrink_group_moves_d_and_records_what_it_did(self, data):
+        tw, td, date = _window(data)
+        plain = build_covariance_estimator(_spec("pca_kalman"))
+        plain.prepare_walk_forward(data)
+        D_plain = plain.fit_window(tw, td, date, 0).D_diag
+
+        shrunk = build_covariance_estimator(_spec(
+            "pca_kalman",
+            idiosyncratic=IdiosyncraticSpec(method="sample", shrink="group", shrink_q=0.3)))
+        shrunk.prepare_walk_forward(data)
+        est = shrunk.fit_window(tw, td, date, 0)
+
+        assert not np.allclose(D_plain, est.D_diag)
+        assert np.std(np.log(est.D_diag)) < np.std(np.log(D_plain))
+        assert est.meta["dshrink_trace_ratio"] == pytest.approx(
+            est.D_diag.sum() / D_plain.sum())
+        assert 0.0 < est.meta["dshrink_v_mean"] < 1.0
+
+    def test_shrink_q_zero_reproduces_the_default_path(self, data):
+        tw, td, date = _window(data)
+        plain = build_covariance_estimator(_spec("pca_kalman"))
+        plain.prepare_walk_forward(data)
+        D_plain = plain.fit_window(tw, td, date, 0).D_diag
+
+        zero = build_covariance_estimator(_spec(
+            "pca_kalman",
+            idiosyncratic=IdiosyncraticSpec(method="sample", shrink="group", shrink_q=0.0)))
+        zero.prepare_walk_forward(data)
+        est = zero.fit_window(tw, td, date, 0)
+
+        assert np.allclose(est.D_diag, D_plain, rtol=1e-12, atol=0)
+        assert est.meta["dshrink_v_mean"] == pytest.approx(1.0)
+
+    def test_an_unknown_shrink_name_is_rejected(self, data):
+        with pytest.raises(ValueError, match="shrink must be"):
+            build_covariance_estimator(_spec(
+                "pca_kalman", idiosyncratic=IdiosyncraticSpec(method="sample", shrink="bayes")))
 
 
 # ---------------------------------------------------------------------------

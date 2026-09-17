@@ -386,6 +386,13 @@ def risk_diagnostics_row(date, step, n_active, est, Sigma_t, w_opt_active,
                                 (``mode: blocks``). Absent when no calibration
                                 ran, so the frame's columns are unchanged by
                                 default.
+      * ``dshrink_*``           what the specific-risk shrinkage did to D at
+                                this step (``covariance.idiosyncratic.shrink``):
+                                the mean weight left on the stocks' own
+                                estimates, the mean ``|log(D'/D)|``, the trace
+                                ratio ``sum(D')/sum(D)`` and the group count.
+                                Absent when no shrinkage ran, which is the
+                                default.
 
     ``Sigma_t`` and ``est.F`` are the *corrected* ones (after
     ``apply_cov_corrections``), so the row scores what the optimizer actually
@@ -428,7 +435,7 @@ def risk_diagnostics_row(date, step, n_active, est, Sigma_t, w_opt_active,
     if "frame" in est.meta:
         row.update(direction_diagnostics(est, w_opt_active, r_next_active))
     for key, value in est.meta.items():
-        if key.startswith(("vra_", "r2_")):
+        if key.startswith(("vra_", "r2_", "dshrink_")):
             row[key] = float(value)
     return row
 

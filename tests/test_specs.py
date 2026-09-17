@@ -13,6 +13,7 @@ from pipeline.specs import (
     ExperimentSpec,
     FactorModelSpec,
     FrameSpec,
+    IdiosyncraticSpec,
     ReturnSpec,
     deep_merge,
     load_spec,
@@ -548,6 +549,59 @@ class TestComponentParams:
 
         fast, _, _ = resolve_strategy(spec, "fast")
         assert fast.factor_cov.params == {"lam": 0.90}
+
+
+# ---------------------------------------------------------------------------
+# Idiosyncratic block — the specific-risk shrinkage settings
+# ---------------------------------------------------------------------------
+
+class TestIdiosyncraticShrinkage:
+    def test_defaults_are_a_no_op(self):
+        idio = IdiosyncraticSpec()
+        assert idio.shrink == "none"
+        assert idio.shrink_q == 0.1
+        assert idio.shrink_groups == "sector_vol"
+
+    def test_it_is_part_of_the_covariance_defaults(self):
+        assert CovarianceSpec().idiosyncratic == IdiosyncraticSpec()
+
+    def test_round_trip_from_yaml(self, tmp_path):
+        p = tmp_path / "dshrink.yaml"
+        p.write_text("""
+experiment:
+  name: dshrink_test
+  defaults:
+    covariance:
+      method: pca
+      idiosyncratic:
+        refit_freq: 13
+        shrink: group
+        shrink_q: 0.2
+        shrink_groups: sector
+  strategies:
+    "Shrunk": {}
+    "Plain":
+      covariance:
+        idiosyncratic: { shrink: none }
+""")
+        spec = load_spec(p)
+        assert spec.covariance.idiosyncratic.shrink == "group"
+
+        shrunk = resolve_strategy(spec, "Shrunk")[0].idiosyncratic
+        assert (shrunk.shrink, shrunk.shrink_q, shrunk.shrink_groups) == (
+            "group", 0.2, "sector")
+        assert shrunk.refit_freq == 13
+
+        # An override deep-merges, so switching the shrinkage off keeps the rest.
+        plain = resolve_strategy(spec, "Plain")[0].idiosyncratic
+        assert plain.shrink == "none"
+        assert plain.shrink_q == 0.2 and plain.refit_freq == 13
+
+    def test_the_settings_stay_out_of_params(self):
+        cov = _cov_from({"idiosyncratic": {"shrink": "group", "shrink_q": 0.05}})
+        assert cov.idiosyncratic.shrink == "group"
+        assert cov.idiosyncratic.shrink_q == 0.05
+        assert cov.idiosyncratic.params == {}
 
 
 # ---------------------------------------------------------------------------

@@ -2,7 +2,8 @@
 Composable factor-model covariance estimator.
 
     factor model  ->  f_t, loadings, residuals
-    idiosyncratic ->  D_diag (+ weekly variance panel)      [sector stress rescales]
+    idiosyncratic ->  D_diag (+ weekly variance panel)      [specific-risk
+                      shrinkage, then sector stress, rescale D_diag]
     exposures     ->  B_t                                    (uses the panel as obs noise)
     factor cov    ->  F_t
     residual      ->  optional stacking of extra factors (POET)
@@ -27,7 +28,7 @@ from .exposures import ExposureEstimator
 from .factor_cov import FactorCovEstimator
 from .factor_models import FactorModel
 from .frame import EigenFrame
-from .idio import IdioVarEstimator, SectorStress
+from .idio import IdioVarEstimator, SectorStress, SpecificRiskShrinkage
 from .residual import ResidualStructure
 
 
@@ -35,6 +36,7 @@ class FactorCovarianceEstimator(CovarianceEstimator):
     def __init__(self, factor_model: FactorModel, exposures: ExposureEstimator,
                  factor_cov: FactorCovEstimator, idio: IdioVarEstimator,
                  residual: Optional[ResidualStructure] = None,
+                 idio_shrinkage: Optional[SpecificRiskShrinkage] = None,
                  sector_stress: Optional[SectorStress] = None,
                  frame: Optional[EigenFrame] = None,
                  calibration: Optional[Calibration] = None):
@@ -43,6 +45,7 @@ class FactorCovarianceEstimator(CovarianceEstimator):
         self.factor_cov = factor_cov
         self.idio = idio
         self.residual = residual
+        self.idio_shrinkage = idio_shrinkage
         self.sector_stress = sector_stress
         self.frame = frame
         self.calibration = calibration
@@ -55,6 +58,8 @@ class FactorCovarianceEstimator(CovarianceEstimator):
         self.factor_model.prepare(data, cache)
         self.factor_cov.prepare(data, cache)
         self.idio.prepare(data, cache)
+        if self.idio_shrinkage is not None:
+            self.idio_shrinkage.prepare(data)
         if self.sector_stress is not None:
             self.sector_stress.prepare(data)
         if self.calibration is not None:
@@ -66,6 +71,9 @@ class FactorCovarianceEstimator(CovarianceEstimator):
 
         fit = self.factor_model.fit(train_weekly)
         D_diag, idio_panel = self.idio.estimate(train_weekly, train_daily, fit, date, step)
+        shrink_meta = {}
+        if self.idio_shrinkage is not None:
+            D_diag, shrink_meta = self.idio_shrinkage.apply(D_diag, universe, fit)
         if self.sector_stress is not None:
             D_diag = self.sector_stress.apply(D_diag, universe, date)
         B_t, exposures = self.exposures.estimate(train_weekly, fit, idio_panel)
@@ -80,7 +88,7 @@ class FactorCovarianceEstimator(CovarianceEstimator):
             B=B_t, F=F, D_diag=D_diag,
             factor_returns=factor_returns, loadings=loadings, exposures=exposures,
             universe=universe, K_primary=fit.K_primary,
-            meta=dict(fit.meta),
+            meta={**fit.meta, **shrink_meta},
             _daily_factor_fn=fit.daily_factor_fn,
         )
         # The frame presentation rewrites the finished factor block in its own
@@ -100,6 +108,9 @@ class FactorCovarianceEstimator(CovarianceEstimator):
                  f"idio={type(self.idio).__name__}"]
         if self.residual is not None:
             parts.append(f"residual={type(self.residual).__name__}")
+        if self.idio_shrinkage is not None:
+            parts.append(f"idio_shrinkage=q{self.idio_shrinkage.q}/"
+                         f"{self.idio_shrinkage.groups}")
         if self.sector_stress is not None:
             parts.append("sector_stress=on")
         if self.frame is not None:

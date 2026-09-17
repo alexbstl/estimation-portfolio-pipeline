@@ -352,7 +352,7 @@ only what differs.
 | `covariance.factor_model` | `method: "pca"`, `n_factors: 5`, `jse_pc1: false`, `shrink_all_pcs: false`, `half_life: null`, `q_scale: 0.0001`, `a_diag: 1.0`, `styles: null`, `beta_shrink: 0.5`, `params: {}` — `n_factors` is K (the total factor count) for `pca`-family models and k (the residual PCA count) for `characteristic`; specs that want a 10-factor PCA model set it explicitly |
 | `covariance.exposure` | `method: "raw"`, `q_scale: 0.0001`, `a_diag: 1.0`, `params: {}` |
 | `covariance.factor_cov` | `method: "sample"`, `ledoit_wolf: false`, `lw_alpha: null`, `window: 63`, `n_factors: null`, `ridge_alpha: 0.0`, `half_life: 26`, `p: 1`, `o: 1`, `q: 1`, `refit_freq: 13`, `weekly_scale: null`, `params: {}` |
-| `covariance.idiosyncratic` | `method: "garch"`, `p: 1`, `o: 1`, `q: 1`, `refit_freq: 13`, `weekly_scale: null`, `n_jobs: -1`, `params: {}` |
+| `covariance.idiosyncratic` | `method: "garch"`, `p: 1`, `o: 1`, `q: 1`, `refit_freq: 13`, `weekly_scale: null`, `n_jobs: -1`, `shrink: "none"`, `shrink_q: 0.1`, `shrink_groups: "sector_vol"`, `params: {}` — `shrink: group` turns on the cross-sectional shrinkage of D described below; `none` (the default) leaves D exactly as the estimator produced it |
 | `covariance.residual` | `method: "none"`, `C: 0.5`, `n_factors: null`, `params: {}` |
 | `covariance.calibration` | `method: "none"`, `window: 26`, `mode: "total"`, `floor: 0.5`, `cap: 2.0`, `params: {}` |
 | `covariance.frame` | `enabled: true`, `rank: "mp"`, `shrink: "jse_pc1"`, `mp_scale: 1.0` — the k-frame presentation; `rank: mp` picks the active factor count per window off the Marchenko-Pastur edge, `shrink` names a registered frame shrinkage (`jse_pc1` is the James-Stein correction of the leading frame vector). **On by default** (2026-09); set `frame: {enabled: false}` to restore the plain named model, in which case Sigma is exactly what the components built |
@@ -424,7 +424,7 @@ Each has its own registry and its own block in `CovarianceSpec`.
 | `FactorModel` | `factor_model` | `pca`, `pca_kalman`, `fwl`, `characteristic` | Defines the factor space for the window: factor returns, loadings, residuals |
 | `ExposureEstimator` | `exposure` | `raw`, `ols`, `kalman` | Turns those factor returns into `B_t` |
 | `FactorCovEstimator` | `factor_cov` | `sample`, `macro`, `ewma`, `ogarch`, `dcc` | Estimates `F` |
-| `IdioVarEstimator` | `idiosyncratic` | `garch`, `sample` | Estimates `D_diag` and the weekly residual-variance panel |
+| `IdioVarEstimator` | `idiosyncratic` | `garch`, `sample` | Estimates `D_diag` and the weekly residual-variance panel; `shrink: group` then shrinks `D_diag` across the cross-section |
 | `ResidualStructure` | `residual` | `none`, `poet` | Optionally absorbs residual structure into extra stacked factors |
 | `EigenFrame` | `frame` | shrink: `none`, `jse_pc1` | Optionally rewrites the finished factor block as `Q Lambda Q'` with Q orthonormal, with a per-window rank rule and a shrinkage hook — see [*The k-frame presentation*](#the-k-frame-presentation) |
 | `Calibration` | `calibration` | `none`, `vra` | Optionally rescales `F` and `D` by the model's own recent forecast bias |
@@ -538,6 +538,54 @@ Each has its own registry and its own block in `CovarianceSpec`.
 idiosyncratic variance by `1 + scale * max(z, 0)` capped at `cap`, where `z` is the rolling z-score
 of that sector's macro stress indicator (Energy -> OVX, Financials -> CCC OAS, and so on; the map is
 `DEFAULT_SECTOR_MACRO_MAP` in [`idio.py`](pipeline/estimation/idio.py)).
+
+#### Specific-risk shrinkage (optional, off by default)
+
+`covariance.idiosyncratic.shrink: group` is the second post-processor on `D_diag`: Barra USE4's
+Bayesian shrinkage of specific risk. With `sigma_i = sqrt(D_i)`, each name is put in a group — its
+GICS sector crossed with terciles of `sigma` inside that sector — and pulled toward the group's mean
+volatility `sigma_bar_g` by a weight set by how far out it sits, in units of the group's own spread
+`Delta_g`:
+
+```
+v_i      = 1 / (1 + q |sigma_i - sigma_bar_g| / Delta_g)      q = shrink_q, 0 = no shrinkage
+sigma_i' = v_i sigma_i + (1 - v_i) sigma_bar_g
+D_i'     = sigma_i'^2
+```
+
+Group construction: a sector with at least 15 names is cut into three equal parts by `sigma`; a
+smaller one stays a single group; a sector with fewer than 5 names joins a single pooled group (on
+the real universe nothing does — 651 names fall into 36 groups). `Unknown` is a sector like any
+other, and it is not a small bucket: `constituents.parquet` holds the *current* index members, so
+the ~150 names that have since left the index are all unclassified and are shrunk toward each other
+rather than toward their sector. `Delta_g` is floored at 5% of the group's mean volatility so
+that a nearly homogeneous group cannot collapse onto its mean. `shrink_groups: sector` keeps every
+sector whole instead. Each step records `dshrink_v_mean`, `dshrink_dlogd_mean`,
+`dshrink_trace_ratio` and `dshrink_n_groups` in `risk_diagnostics.parquet`, the way a calibration
+records `vra_*`.
+
+**D is purely idiosyncratic**, and this step removes cross-sectional *estimation noise* from it and
+nothing else. What that buys, and what it does not:
+
+- **It can fix** GARCH sampling noise in the cross-section of D; the winner's curse an optimizer
+  inflicts on it (a minimum-variance portfolio buys the names whose D came out lowest, which are low
+  partly because they are wrong); the step-to-step stability of D, since a group mean moves far less
+  than a single fit; and the *level* of D, but only together with the specific-risk bias adjustment
+  (`calibration: {method: vra, mode: blocks}`).
+- **It cannot fix** the cross term between the factor block and the residuals; correlation *between*
+  residuals, which a diagonal D cannot represent at all (that is `residual: poet`); anything inside
+  `B F B'`; or timing — the step sees only the current cross-section, never the regime.
+- **What it makes inconsistent**: D stops being the model's own residual moment and becomes a
+  *posterior*, so `diag(Sigma)` is no longer the variance the factor model would report for a stock
+  and a per-stock bias table has to be read as posterior-vs-realized. The trace of Sigma is not
+  preserved — shrinking volatilities toward a mean is a contraction, so `sum(D')` falls (shrink,
+  then bias-adjust); `dshrink_trace_ratio` is by how much. And a sector prior plus a tuning constant
+  `q` enter the covariance, neither of which the returns chose.
+
+[`scripts/stock_bias_deciles.py`](scripts/stock_bias_deciles.py) is the instrument for deciding
+whether it earns its place: it rebuilds the covariance along a strategy's walk-forward and reports
+the per-stock bias of `diag(Sigma)`, `D` and `(B F B')_ii` by within-step decile of predicted D, for
+all active names and for the ones the strategy held. `specs/dshrink_compare.yaml` is the comparison.
 
 ### Presets
 
@@ -950,12 +998,14 @@ output/                                  (gitignored in full)
     ├── relative_metrics.parquet         # the benchmark-relative table below
     ├── risk_metrics.parquet             # the risk-forecast table below
     ├── timings.parquet                  # per-strategy wall-clock seconds
-    └── <Strategy_Name>/backtest/
-        ├── oos_weights.parquet          # rebalance dates x full universe
-        ├── oos_returns.parquet          # strategy + EW_Bench + RP_Bench
-        ├── mu_diagnostics.parquet       # one row per step
-        ├── risk_diagnostics.parquet     # one row per step: predicted vs realized risk
-        └── holding_stats.parquet        # ST turnover / weight fractions
+    └── <Strategy_Name>/
+        ├── stock_bias_deciles.parquet   # only if scripts/stock_bias_deciles.py was run
+        └── backtest/
+            ├── oos_weights.parquet      # rebalance dates x full universe
+            ├── oos_returns.parquet      # strategy + EW_Bench + RP_Bench
+            ├── mu_diagnostics.parquet   # one row per step
+            ├── risk_diagnostics.parquet # one row per step: predicted vs realized risk
+            └── holding_stats.parquet    # ST turnover / weight fractions
 ```
 
 Strategy directory names are the strategy label with spaces and punctuation replaced.

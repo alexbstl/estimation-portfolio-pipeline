@@ -1,6 +1,14 @@
 """
-Idiosyncratic variance estimators: D_diag (N,) for one window, plus optional
-post-processors that rescale it (sector stress).
+Idiosyncratic variance estimators: D_diag (N,) for one window, plus the two
+optional post-processors on it, in the order ``composite`` runs them:
+
+    SpecificRiskShrinkage   shrink each name's D toward its peer group's mean,
+                            removing cross-sectional estimation noise
+    SectorStress            inflate a sector's D when its macro stress
+                            indicator is elevated
+
+Both are off by default, and with both off D is exactly what the estimator
+produced.
 """
 from __future__ import annotations
 
@@ -13,6 +21,7 @@ import numpy as np
 import pandas as pd
 
 from .base import empirical_weekly_scale, make_registry
+from .characteristics import UNKNOWN_SECTOR
 from .factor_models import FactorFit
 from .garch import MIN_OBSERVATIONS, fit_garch_parallel, garch_variance_paths
 
@@ -247,6 +256,234 @@ class SampleIdioVar(IdioVarEstimator):
             index=train_weekly.index, columns=train_weekly.columns,
         )
         return D_diag, panel
+
+
+# ---------------------------------------------------------------------------
+# Specific-risk shrinkage (post-processor on D_diag)
+# ---------------------------------------------------------------------------
+
+# A group has to hold at least this many names before its mean is worth
+# shrinking toward; a sector is split into terciles only when all three parts
+# would clear it (3 x MIN_GROUP names), and a sector that cannot clear it at all
+# is pooled with the other such names.
+MIN_GROUP = 5
+
+# The label of that last-resort pool. It is not a GICS sector, so it can never
+# collide with one.
+POOLED_GROUP = "(pooled)"
+
+# Floor on a group's cross-sectional spread, as a fraction of the group's mean
+# volatility. Delta_g divides the distance |sigma_i - sigma_bar| in the weight,
+# so a group that happens to be nearly homogeneous would otherwise send every
+# weight to zero and collapse the group onto its mean. A real group of stocks is
+# far more dispersed than 5% of its own mean, so this only catches the
+# degenerate case: a fixture, or a group whose names all fell back to the same
+# variance.
+SPREAD_FLOOR_FRAC = 0.05
+
+
+def shrinkage_groups(sigma: np.ndarray, sectors, min_group: int = MIN_GROUP,
+                     split_by_vol: bool = True) -> np.ndarray:
+    """Group label per name: GICS sector x tercile of volatility within it.
+
+    ``sigma`` is (N,) specific volatility and ``sectors`` the (N,) sector of
+    each name (``"Unknown"`` for a name the constituents frame does not place,
+    which is then a group like any other). The groups are what a name's estimate
+    is shrunk toward, so each one has to be big enough for its mean to be less
+    noisy than the estimate itself, and homogeneous enough for that mean to be a
+    sensible prior — hence sector *and* volatility, which is Barra USE4's
+    grouping:
+
+    * a sector with at least ``3 * min_group`` names is cut into three equal
+      parts by ``sigma`` (``"<sector> t1"`` .. ``"t3"``);
+    * a smaller sector stays one group (``"<sector>"``) — it cannot be split
+      into three parts that each clear ``min_group``;
+    * a sector with fewer than ``min_group`` names altogether joins
+      ``POOLED_GROUP``, the one group that crosses sectors. Nothing lands there
+      on the real universe (0 of 651 names, 36 groups); it exists so that a
+      short window, a small test universe or a handful of unclassified names
+      still get *a* prior rather than an exception.
+
+    ``Unknown`` is not a small bucket in practice: ``constituents`` holds the
+    *current* index members, so every name that has since left the index is
+    unclassified — about 150 of the 651-name superset. They are a group (three,
+    with the terciles), and the prior a departed name is shrunk toward is the
+    other departed names of its volatility tercile rather than its sector's.
+
+    ``split_by_vol=False`` (``shrink_groups: sector``) keeps every sector whole,
+    so the prior is the sector's mean volatility and nothing else.
+    """
+    sigma = np.asarray(sigma, dtype=float)
+    sectors = np.asarray(sectors, dtype=object)
+    labels = np.empty(len(sigma), dtype=object)
+    pooled = []
+
+    for sector in pd.unique(sectors):
+        idx = np.flatnonzero(sectors == sector)
+        if len(idx) < min_group:
+            pooled.extend(idx)
+        elif split_by_vol and len(idx) >= 3 * min_group:
+            ranked = idx[np.argsort(sigma[idx], kind="stable")]
+            for tercile, part in enumerate(np.array_split(ranked, 3), start=1):
+                labels[part] = f"{sector} t{tercile}"
+        else:
+            labels[idx] = str(sector)
+
+    labels[np.array(pooled, dtype=int)] = POOLED_GROUP
+    return labels
+
+
+def shrink_specific_risk(D_diag: np.ndarray, groups: np.ndarray,
+                         q: float) -> tuple[np.ndarray, np.ndarray]:
+    """Barra USE4's Bayesian shrinkage of specific risk. Returns ``(D', v)``.
+
+    With ``sigma_i = sqrt(D_i)``, each group's mean ``sigma_bar_g`` and its
+    cross-sectional spread ``Delta_g`` (the floored standard deviation of
+    ``sigma`` within the group):
+
+        v_i = 1 / (1 + q |sigma_i - sigma_bar_g| / Delta_g)
+        sigma_i' = v_i sigma_i + (1 - v_i) sigma_bar_g
+        D_i' = sigma_i'^2
+
+    ``v_i`` is the weight left on the stock's own estimate. It is 1 for a name
+    sitting exactly on its group mean and falls off with the distance from it,
+    measured in units of the group's own dispersion — so an outlier, which is
+    where a GARCH fit on 500 daily residuals is least trustworthy, is pulled in
+    hardest, and a name that is merely at the edge of a genuinely dispersed
+    group is left almost alone. ``q = 0`` leaves every ``v_i`` at 1 and the whole
+    step is the identity.
+
+    The prior is cross-sectional, not a time series: nothing here looks at what
+    the name did, only at what its peers currently look like. That is the whole
+    claim being made — that the *cross-sectional* spread of a panel of GARCH
+    estimates is wider than the spread of the true specific risks, because each
+    estimate carries sampling noise of its own.
+    """
+    sigma = pd.Series(np.sqrt(np.asarray(D_diag, dtype=float)))
+    by_group = sigma.groupby(pd.Series(groups), sort=False)
+    mean = by_group.transform("mean")
+    spread = by_group.transform("std", ddof=0)
+    # ddof=0 so a one-name group has a spread (zero) rather than a NaN; the
+    # floor then keeps the weight well defined.
+    spread = np.maximum(spread, np.maximum(SPREAD_FLOOR_FRAC * mean, VAR_FLOOR))
+
+    v = 1.0 / (1.0 + float(q) * (sigma - mean).abs() / spread)
+    shrunk = v * sigma + (1.0 - v) * mean
+    return np.maximum(shrunk.values ** 2, VAR_FLOOR), v.values
+
+
+class SpecificRiskShrinkage:
+    """Shrink each name's D toward the mean of its sector/volatility group.
+
+    **What it is for.** ``D`` is purely idiosyncratic — the variance of what
+    ``B F B'`` does not explain — and this step removes *cross-sectional
+    estimation noise* from it and nothing else. A per-stock GJR-GARCH fitted on
+    one window of daily residuals is an unbiased-ish but noisy estimate, and the
+    noise is dispersive: the most extreme estimates in the cross-section are
+    extreme partly because they are wrong, so an optimizer that sorts on them
+    systematically buys the ones whose D is too low. Shrinking each estimate
+    toward a peer-group mean is the Bayesian correction for exactly that, and it
+    is what Barra USE4 does to specific risk.
+
+    It can fix:
+
+    * GARCH sampling noise in the cross-section of D;
+    * the winner's curse an optimizer inflicts on it (the names with the
+      lowest estimated D are the ones a minimum-variance portfolio holds);
+    * the step-to-step stability of D, since the group mean moves far less than
+      a single fit does;
+    * the *level* of D, but only together with the specific-risk bias
+      adjustment — shrinkage on its own lowers the trace (see below).
+
+    It cannot fix:
+
+    * the cross term between the factor block and the residuals;
+    * correlation *between* residuals, which a diagonal D cannot represent at
+      all (that is what ``residual: poet`` is for);
+    * anything in the factor block ``B F B'``;
+    * timing — the step has no view of the regime, only of the current
+      cross-section.
+
+    What it makes inconsistent, and is worth saying out loud:
+
+    * ``D`` stops being the model's own residual moment and becomes a
+      *posterior*. ``diag(Sigma)`` is then no longer the variance the factor
+      model would report for a stock, and a per-stock bias table has to be read
+      as posterior-vs-realized rather than forecast-vs-realized.
+    * the trace of Sigma is not preserved: shrinking volatilities toward a group
+      mean is a contraction in ``sigma`` and so lowers ``sum(D)`` a little
+      (Jensen: the mean of the squares exceeds the square of the mean). The
+      recorded ``dshrink_trace_ratio`` is how much, and a calibration step
+      (``calibration: {method: vra, mode: blocks}``) is what puts the level
+      back.
+    * a sector prior and a tuning constant ``q`` enter the covariance, neither
+      of which the returns themselves chose.
+
+    Sits where ``SectorStress`` sits — after the idiosyncratic estimator and
+    before the sector stress and the calibration — so everything downstream sees
+    the posterior D, the exposure filter's observation-noise panel excepted
+    (that is the estimator's own output and is left alone).
+    """
+
+    def __init__(self, q: float = 0.1, groups: str = "sector_vol",
+                 min_group: int = MIN_GROUP):
+        if groups not in ("sector_vol", "sector"):
+            raise ValueError(f"shrink_groups must be 'sector_vol' or 'sector', got {groups!r}")
+        if q < 0:
+            raise ValueError(f"shrink_q must be >= 0, got {q}")
+        self.q = float(q)
+        self.groups = groups
+        self.min_group = int(min_group)
+        self._sector_of = None
+
+    def prepare(self, data: dict) -> None:
+        constituents = data.get("constituents")
+        self._sector_of = (None if constituents is None else
+                           dict(zip(constituents["ticker"], constituents["sector"])))
+
+    def sectors_for(self, universe) -> np.ndarray:
+        """Each name's GICS sector, ``"Unknown"`` for one the map does not place."""
+        lookup = self._sector_of or {}
+        sectors = [lookup.get(ticker) for ticker in universe]
+        return np.array([UNKNOWN_SECTOR if s is None or pd.isna(s) else s
+                         for s in sectors], dtype=object)
+
+    def apply(self, D_diag: np.ndarray, universe: list, fit: FactorFit):
+        """Return ``(D', meta)`` — the shrunk variances and what the step did.
+
+        ``fit`` is the window's factor fit; the step reads nothing from it (the
+        prior is built from D and the sector map alone) and takes it so that a
+        D post-processor is handed the same inputs as the estimator it follows.
+
+        Without a ``constituents`` frame there are no groups, so the step is a
+        no-op and records nothing — the same thing ``SectorStress`` does.
+
+        ``meta`` carries four flat floats, which the backtest copies into the
+        risk diagnostics row (``dshrink_*``, as it does ``vra_*``):
+
+        ``dshrink_v_mean``       mean weight left on the stocks' own estimates
+                                 (1.0 = no shrinkage at all)
+        ``dshrink_dlogd_mean``   mean ``|log(D' / D)|`` — how far the step moved
+                                 a typical name, in log variance
+        ``dshrink_trace_ratio``  ``sum(D') / sum(D)`` — the level shift, which
+                                 is always <= 1 and is *not* corrected here
+        ``dshrink_n_groups``     how many groups the cross-section fell into
+        """
+        if self._sector_of is None:
+            return D_diag, {}
+        sigma = np.sqrt(np.asarray(D_diag, dtype=float))
+        sectors = self.sectors_for(universe)
+        groups = shrinkage_groups(sigma, sectors, min_group=self.min_group,
+                                  split_by_vol=self.groups == "sector_vol")
+
+        D_out, v = shrink_specific_risk(D_diag, groups, self.q)
+        meta = {
+            "dshrink_v_mean": float(np.mean(v)),
+            "dshrink_dlogd_mean": float(np.mean(np.abs(np.log(D_out / D_diag)))),
+            "dshrink_trace_ratio": float(D_out.sum() / D_diag.sum()),
+            "dshrink_n_groups": float(len(set(groups))),
+        }
+        return D_out, meta
 
 
 # ---------------------------------------------------------------------------

@@ -80,6 +80,20 @@ Part A's stationarity/lag/transform findings apply directly here — the return 
 - [x] **Fix Ledoit-Wolf placement**: LW now applies inside each *full* block of F only — never to a diagonal-only block (diagonal by construction) and never across blocks. No spec sets `ledoit_wolf`, so the change is regression-neutral.
 - [ ] **Non-linear shrinkage** (Ledoit-Wolf 2020 analytical)
 
+#### Idiosyncratic variance (D_t)
+
+- [x] **Specific-risk shrinkage (USE4)**: `covariance.idiosyncratic.shrink: group` shrinks each
+      name's specific volatility toward its sector x volatility-tercile mean with weight
+      `v = 1/(1 + q |sigma - sigma_bar|/Delta)`. Built as an **option**; the default stays
+      `shrink: none`. See the README's "Specific-risk shrinkage", `specs/dshrink_compare.yaml` and
+      `scripts/stock_bias_deciles.py`.
+- [ ] **Decide the D-shrinkage default**: whether `shrink: group` (and at which `q`, with or without
+      `calibration: {method: vra, mode: blocks}` behind it) should become the default, or stay an
+      option. Owner's call; see the Completed entry for what the comparison measured.
+- [ ] **Residual correlation**: shrinkage cannot touch it — a diagonal D cannot represent it at all.
+      `residual: poet` is the existing answer; the per-stock decile tables say how much of the
+      minvar gap is left after D is fixed.
+
 ### Factor count / selection (K=10 is likely too many)
 
 - [x] **Marchenko-Pastur test**: compare sample eigenvalues against MP upper bound. Only retain eigenvalues exceeding lambda+. → *`covariance: { frame: { enabled: true, rank: mp } }` — the finished factor block is presented as `Q Lambda Q' + D` and every frame direction below `mean(D) (1 + sqrt(N/T))^2 * mp_scale` is folded into D, so K is chosen per window and `trace(Sigma)` is preserved. Off by default; see the README's "k-frame presentation" and `specs/frame_compare.yaml`.*
@@ -214,6 +228,42 @@ not keep yet.
 ---
 
 ## Completed
+
+- [x] **Specific-risk shrinkage of D, as an option (2026-09)**: `covariance.idiosyncratic.shrink:
+      group` shrinks each name's specific volatility toward its GICS-sector x volatility-tercile
+      mean with weight `v = 1/(1 + q |sigma - sigma_bar|/Delta)` (Barra USE4), recorded per step as
+      `dshrink_v_mean` / `dshrink_dlogd_mean` / `dshrink_trace_ratio` / `dshrink_n_groups` in
+      `risk_diagnostics.parquet`. **The default stays `shrink: none`** and the default path is
+      byte-identical (`regression_small`: every frame 0, no new columns). New evaluation instrument:
+      `scripts/stock_bias_deciles.py` rebuilds the covariance along a strategy's walk-forward and
+      reports the per-stock bias of `diag(Sigma)`, `D` and `(B F B')_ii` by within-step decile of
+      predicted D. `specs/dshrink_compare.yaml` (4 base rows x {none, q 0.05, q 0.1, q 0.2, q 0.1 +
+      blocks-VRA}, 320 steps, no solver fallbacks) says:
+      *the shrinkage is gentle at every q tested* — at q 0.1 the mean weight left on a stock's own
+      estimate is 0.93, the mean |log D'/D| is 0.024 and the trace ratio 0.973 (q 0.2: 0.87 / 0.042
+      / 0.958), because the within-group spread `Delta_g` is wide and `|sigma - sigma_bar|/Delta_g`
+      is order 1;
+      *the D decile tilt barely flattens* — `LO minvar`, 8-week realised, all active names: decile 1
+      bias 1.769 -> 1.739 and decile 10 1.295 -> 1.317 at q 0.1, a spread of 0.475 -> 0.422, 11% of
+      the tilt (10% on the held names);
+      *the level dominates the tilt* — D under-forecasts realised residual variance by ~1.58x in
+      volatility at **every** decile, which the shrinkage makes slightly worse (pred D vol 14.54% ->
+      14.45% annualised) and only the calibration can fix: `calibration: {method: vra, mode: blocks}`
+      measures `lambda_D = 1.42`, `lambda_F = 0.99`, and with it the `Specific` share of the frame
+      direction gap goes from bias 1.71 to 1.17 — at the cost of the portfolio-level bias (`LO
+      minvar` Vol Bias 1.168 -> 1.278, % of steps outside [0.8, 1.25] 20.4 -> 59.9), because
+      doubling D in variance changes the portfolio too;
+      *performance moves by less than the noise* — Sharpe: `GE 1.5` 0.843 -> 0.830 (q 0.1), `LO`
+      0.772 -> 0.771, `LO minvar` 0.813 -> 0.810, `LS minvar` 0.710 -> 0.720; turnover unchanged to
+      0.1pp everywhere; Vol Bias unchanged to 0.01. The one consistent improvement is QLIKE, the
+      noise-robust loss: `GE 1.5` 1.592 -> 1.570, `LO` 1.597 -> 1.575, `LO minvar` 1.840 -> 1.779
+      (1.734 at q 0.2), `LS minvar` 1.772 -> 1.735. A side effect worth knowing: the trace drop
+      lowers `mean(D)` and so the Marchenko-Pastur edge, which keeps more frame directions (Factor
+      Bias Min 0.611 -> 0.732).
+      **Recommendation: leave the default at `none`** — the gain is a small QLIKE improvement, the
+      per-stock bias it was meant to flatten is second-order next to D's level error, and the level
+      error belongs to the calibration step. If a default is wanted anyway, `q: 0.1` is the one to
+      take: best or near-best QLIKE on all four base rows, no Sharpe or turnover cost outside noise.
 
 - [x] **k-frame presentation (MP rank + jse_pc1 shrink) becomes the default (2026-09)**:
       `FrameSpec.enabled` defaults to `true`, `rank` to `"mp"`, `shrink` to `"jse_pc1"` — every

@@ -26,8 +26,10 @@ here. Add to this file rather than to the README or the math notes.
 
 - Menchero, J., Orr, D. J. and Wang, J. (2011). "The Barra US Equity Model (USE4): Methodology
   Notes." MSCI. Bias statistics with confidence bands (about 1 +/- sqrt(2/T)), the volatility
-  regime adjustment (`calibration: vra`), Bayesian shrinkage of specific risk, and the factor
-  list the characteristic model follows.
+  regime adjustment (`calibration: vra`), Bayesian shrinkage of specific risk
+  (`idiosyncratic: {shrink: group}` — the weight `v = 1/(1 + q |sigma - sigma_bar|/Delta)` on a
+  stock's own estimate, over sector x volatility groups), and the factor list the characteristic
+  model follows.
 - MSCI Barra (2007). *Barra Risk Model Handbook*. Origin of the bias statistic and of the
   factor-model testing chapter.
 - Connor, G., Goldberg, L. R. and Korajczyk, R. A. (2010). *Portfolio Risk Analysis*. Princeton

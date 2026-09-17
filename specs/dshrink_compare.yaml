@@ -1,0 +1,207 @@
+# Specific-risk shrinkage of D, as an option, measured against the default.
+#
+# `covariance.idiosyncratic.shrink: group` shrinks each name's specific
+# volatility toward the mean of its peer group — GICS sector crossed with
+# terciles of volatility inside it — with the weight left on the name's own
+# estimate `v_i = 1 / (1 + q |sigma_i - sigma_bar_g| / Delta_g)` (Barra USE4).
+# `q` is the whole dial: 0 is the identity, larger shrinks harder.
+#
+# What the option claims to fix is *cross-sectional estimation noise in D*, and
+# nothing else. A per-stock GJR-GARCH on one window of daily residuals is noisy,
+# and the noise is dispersive — the most extreme estimates are extreme partly
+# because they are wrong — so a minimum-variance optimizer, which sorts on
+# exactly those estimates, systematically buys the names whose D came out too
+# low. That is the winner's curse, and it is what the `LO minvar` / `LS minvar`
+# rows here are for: they have no return signal, so every weight they hold comes
+# from Sigma. The two mean-variance rows are the control — if the shrinkage
+# helps only the minvar rows, it is fixing selection, not the model's level.
+#
+# Shrinking volatilities toward a mean is a contraction, so `sum(D)` falls a
+# little (the per-step `dshrink_trace_ratio` in `risk_diagnostics.parquet` says
+# by how much). The fifth setting pairs `q: 0.1` with `calibration: {method:
+# vra, mode: blocks}`, which measures the factor and residual blocks' bias
+# separately and scales each by its own lambda — the step that can put that
+# level back if the shrinkage is otherwise doing the right thing to the shape.
+#
+# Four base rows x five idiosyncratic settings = 20. Data, the fixed 10-factor
+# PCA alpha basis, the backtest defaults and the evaluation block are those of
+# `specs/frame_compare.yaml`; the frame block is pinned to the *current* default
+# (`enabled: true, rank: mp, shrink: jse_pc1`) explicitly, so a later change to
+# `FrameSpec`'s defaults leaves this comparison meaning what it says.
+#
+# Read it with `scripts/stock_bias_deciles.py`, which is the acceptance
+# instrument: shrinkage should flatten the per-stock D bias across the deciles
+# of predicted D toward 1, and especially in the decile a minvar portfolio buys.
+experiment:
+  name: dshrink_compare
+  output_subdir: dshrink_compare
+
+  data:
+    source: sp500
+    start_date: "2010-01-01"
+    use_historical_constituents: true
+
+  evaluation:
+    benchmark: spy
+    rank_by: "Info Ratio"
+
+  defaults:
+    covariance:
+      method: characteristic
+      factor_model:
+        n_factors: 5
+      idiosyncratic:
+        refit_freq: 13
+      # Pinned to the current default rather than inherited, so this spec
+      # compares D settings and nothing else even if the frame default moves.
+      frame: { enabled: true, rank: mp, shrink: jse_pc1 }
+
+    returns:
+      method: macro_kalman
+      frequency: daily
+      # The alpha model's own factor space, independent of the risk model's, so
+      # D changes the covariance and nothing else.
+      basis:
+        method: pca
+        n_factors: 10
+      params:
+        q_scale: 1.0e-6
+        burn_in: 26
+        robust: true
+        df: 3.0
+        fit_a: true
+        lasso_alpha: 0.02
+        phi_window: 26
+        phi_decay: 0.05
+        refit_freq: 4
+
+    backtest:
+      strategy: meanvar
+      window_weeks: 104
+      rebalance_freq: 2
+      risk_aversion: 2.0
+      constraints:
+        long_only: false
+        min_position: -0.01
+        max_position: 0.02
+        gross_exposure: 1.5
+        factor_exp_limit: null
+
+  strategies:
+    # --- Mean-variance, gross exposure 1.5, RA 2 ---
+    "GE 1.5 none": {}
+
+    "GE 1.5 q 0.05":
+      covariance: { idiosyncratic: { shrink: group, shrink_q: 0.05 } }
+
+    "GE 1.5 q 0.1":
+      covariance: { idiosyncratic: { shrink: group, shrink_q: 0.1 } }
+
+    "GE 1.5 q 0.2":
+      covariance: { idiosyncratic: { shrink: group, shrink_q: 0.2 } }
+
+    "GE 1.5 q 0.1 vra":
+      covariance:
+        idiosyncratic: { shrink: group, shrink_q: 0.1 }
+        calibration: { method: vra, mode: blocks, window: 52 }
+
+    # --- Mean-variance, long only, RA 2 ---
+    "LO none":
+      backtest:
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO q 0.05":
+      covariance: { idiosyncratic: { shrink: group, shrink_q: 0.05 } }
+      backtest:
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO q 0.1":
+      covariance: { idiosyncratic: { shrink: group, shrink_q: 0.1 } }
+      backtest:
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO q 0.2":
+      covariance: { idiosyncratic: { shrink: group, shrink_q: 0.2 } }
+      backtest:
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO q 0.1 vra":
+      covariance:
+        idiosyncratic: { shrink: group, shrink_q: 0.1 }
+        calibration: { method: vra, mode: blocks, window: 52 }
+      backtest:
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    # --- Tradable long-only minvar (pure covariance model, no return signal) ---
+    "LO minvar none":
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar q 0.05":
+      covariance: { idiosyncratic: { shrink: group, shrink_q: 0.05 } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar q 0.1":
+      covariance: { idiosyncratic: { shrink: group, shrink_q: 0.1 } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar q 0.2":
+      covariance: { idiosyncratic: { shrink: group, shrink_q: 0.2 } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar q 0.1 vra":
+      covariance:
+        idiosyncratic: { shrink: group, shrink_q: 0.1 }
+        calibration: { method: vra, mode: blocks, window: 52 }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    # --- Tradable long-short minvar, gross exposure 1.25 ---
+    "LS minvar none":
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { gross_exposure: 1.25 }
+
+    "LS minvar q 0.05":
+      covariance: { idiosyncratic: { shrink: group, shrink_q: 0.05 } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { gross_exposure: 1.25 }
+
+    "LS minvar q 0.1":
+      covariance: { idiosyncratic: { shrink: group, shrink_q: 0.1 } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { gross_exposure: 1.25 }
+
+    "LS minvar q 0.2":
+      covariance: { idiosyncratic: { shrink: group, shrink_q: 0.2 } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { gross_exposure: 1.25 }
+
+    "LS minvar q 0.1 vra":
+      covariance:
+        idiosyncratic: { shrink: group, shrink_q: 0.1 }
+        calibration: { method: vra, mode: blocks, window: 52 }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { gross_exposure: 1.25 }

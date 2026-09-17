@@ -9,6 +9,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from scripts.stock_bias_deciles import add_deciles, bias, decile_table, tables
+
 from pipeline.risk_diagnostics import (
     add_rolling_calibration,
     bias_statistic,
@@ -388,3 +390,79 @@ class TestDirectionBias:
 
     def test_an_empty_table_summarises_to_an_empty_string(self):
         assert direction_summary(pd.DataFrame()) == ""
+
+
+# ---------------------------------------------------------------------------
+# The per-stock decile instrument (scripts/stock_bias_deciles.py)
+# ---------------------------------------------------------------------------
+
+class TestStockBiasDeciles:
+    """The decile table, on a panel whose answer is known by construction.
+
+    Every name's predicted D is right except in the lowest decile, where it is
+    four times too small — so the realised residual variance is four times the
+    prediction and the bias, a *volatility* ratio, must come out at 2.
+    """
+    N_STEPS = 40
+    N_STOCKS = 50
+
+    @pytest.fixture
+    def records(self):
+        rng = np.random.default_rng(17)
+        n = self.N_STEPS * self.N_STOCKS
+        step = np.repeat(np.arange(self.N_STEPS), self.N_STOCKS)
+        # A spread of predicted D wide enough that the deciles are unambiguous.
+        pred_D = np.tile(np.linspace(1e-4, 5e-4, self.N_STOCKS), self.N_STEPS)
+        pred_fac = np.full(n, 2e-4)
+
+        truth = pred_D.copy()
+        lowest = np.tile(np.arange(self.N_STOCKS) < self.N_STOCKS // 10, self.N_STEPS)
+        truth[lowest] *= 4.0            # the model under-forecasts these by 2x in vol
+
+        frame = pd.DataFrame({
+            "step": step, "date": pd.Timestamp("2020-01-03"),
+            "ticker": np.tile([f"T{i}" for i in range(self.N_STOCKS)], self.N_STEPS),
+            "w": np.where(lowest, 0.02, 0.0), "held": lowest,
+            "pred_D": pred_D, "pred_fac": pred_fac, "pred_tot": pred_D + pred_fac,
+            "rv1_res": truth, "rvH_res": truth,
+            "rv1_fac": pred_fac, "rvH_fac": pred_fac,
+            "rv1_tot": truth + pred_fac, "rvH_tot": truth + pred_fac,
+            "weeks": 8,
+        })
+        return add_deciles(frame)
+
+    def test_deciles_are_within_step_and_equal_sized(self, records):
+        assert set(records["decile"]) == set(range(1, 11))
+        assert (records.groupby(["step", "decile"]).size() == 5).all()
+
+    def test_the_under_forecast_decile_is_detected(self, records):
+        table = decile_table(records)
+        assert table.loc[1, "D bias 8w"] == pytest.approx(2.0)
+        assert table.loc[1, "D bias 1w"] == pytest.approx(2.0)
+        # Every other decile is exactly calibrated.
+        assert table.loc[2:10, "D bias 8w"].values == pytest.approx(1.0)
+
+    def test_the_factor_block_is_unaffected_and_sigma_is_diluted(self, records):
+        table = decile_table(records)
+        assert table.loc[1, "factor bias 8w"] == pytest.approx(1.0)
+        # diag(Sigma) mixes the bad D with a correct factor part, so its bias
+        # sits between 1 and the D bias of 2.
+        assert 1.0 < table.loc[1, "Sigma bias 8w"] < 2.0
+
+    def test_the_pooled_row_averages_every_decile(self, records):
+        table = decile_table(records)
+        pooled = table.loc[0]
+        assert pooled["n"] == len(records)
+        assert pooled["weight %"] == pytest.approx(100.0)
+        assert 1.0 < pooled["D bias 8w"] < 2.0
+
+    def test_the_held_group_is_the_one_the_optimizer_picked(self, records):
+        both = tables(records)
+        held = both.loc["held by the strategy"]
+        # The synthetic strategy holds exactly the mis-forecast decile.
+        assert held.loc[0, "D bias 8w"] == pytest.approx(2.0)
+        assert both.loc["all active names"].loc[0, "D bias 8w"] < 2.0
+
+    def test_bias_ignores_a_nonpositive_prediction(self):
+        assert bias([4.0, 1.0], [1.0, 0.0]) == pytest.approx(2.0)
+        assert np.isnan(bias([1.0], [0.0]))
