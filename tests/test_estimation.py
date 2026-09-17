@@ -152,8 +152,9 @@ class TestRegistries:
             return {n for n in names if not n.startswith("toy_")}
 
         assert builtin(list_covariance_estimators()) == {
-            "factor_model", "pca_kalman", "data_factor_model", "poet", "hybrid_fwl"}
-        assert set(list_factor_models()) == {"pca", "fwl"}
+            "factor_model", "pca", "data_factor_model", "pca_kalman",
+            "pca_kalman_consistent", "poet", "hybrid_fwl"}
+        assert set(list_factor_models()) == {"pca", "pca_kalman", "fwl"}
         assert set(list_exposure_estimators()) == {"kalman", "ols", "raw"}
         assert builtin(list_factor_covs()) == {"sample", "macro", "ewma", "ogarch", "dcc"}
         assert set(list_idio_estimators()) == {"garch", "sample"}
@@ -191,11 +192,24 @@ class TestPresets:
         assert out.exposures.shape == (T_WEEKLY, N_TICKERS, K_DEFAULT)
         assert out.get_daily_factor_returns(td).shape == (len(td), K_DEFAULT)
 
-    def test_data_factor_model_is_pca_kalman_alias(self, data):
+    def test_data_factor_model_is_pca_alias_with_raw_exposures(self, data):
+        """The champion spelling now resolves to plain PCA with raw exposures."""
+        from pipeline.estimation.exposures import RawExposures
+        from pipeline.estimation.factor_models import PCAFactorModel
+
         a = build_covariance_estimator(_spec("data_factor_model"))
-        b = build_covariance_estimator(_spec("pca_kalman"))
-        assert type(a.factor_model) is type(b.factor_model)
-        assert type(a.exposures) is type(b.exposures)
+        b = build_covariance_estimator(_spec("pca"))
+        assert type(a.factor_model) is type(b.factor_model) is PCAFactorModel
+        assert type(a.exposures) is type(b.exposures) is RawExposures
+
+    def test_pca_kalman_still_yields_kalman_exposures(self, data):
+        """The old preset keeps its name honest even though ``raw`` is the default."""
+        from pipeline.estimation.exposures import KalmanExposures
+        from pipeline.estimation.factor_models import PCAFactorModel
+
+        est = build_covariance_estimator(_spec("pca_kalman"))
+        assert type(est.factor_model) is PCAFactorModel
+        assert type(est.exposures) is KalmanExposures
 
     def test_poet_stacks_extra_factors(self, data):
         est = build_covariance_estimator(
@@ -256,6 +270,142 @@ class TestPresets:
         tw, td, date = _window(data)
         out = est.fit_window(tw, td, date, 0)
         assert np.allclose(out.B, np.asarray(out.loadings))
+
+
+# ---------------------------------------------------------------------------
+# (b2) Factor models: recency-weighted PCA, and the consistent Kalman model
+# ---------------------------------------------------------------------------
+
+def _regime_panel(n_tickers=40, t_weekly=104, seed=5):
+    """A window whose two halves have different factor structures.
+
+    Both halves have three factors of the same strength; the loadings ``L_old``
+    and ``L_new`` are independent, so an equal-weighted PCA over the window sees
+    a six-factor blur while a recency-weighted one should lean toward ``L_new``.
+    Returns (weekly frame, L_new (3, N)).
+    """
+    rng = np.random.RandomState(seed)
+    idx = pd.date_range("2022-01-07", periods=t_weekly, freq="W-FRI")
+    half = t_weekly // 2
+    L_old = rng.randn(3, n_tickers)
+    L_new = rng.randn(3, n_tickers)
+    f = rng.randn(t_weekly, 3) * 0.02
+    panel = np.vstack([f[:half] @ L_old, f[half:] @ L_new])
+    panel += rng.randn(t_weekly, n_tickers) * 0.002
+    columns = [f"TICK{i:03d}" for i in range(n_tickers)]
+    return pd.DataFrame(panel, index=idx, columns=columns), L_new
+
+
+def _subspace_capture(loadings: np.ndarray, target: np.ndarray) -> float:
+    """Fraction of ``target``'s norm that lies in the column space of ``loadings``."""
+    Q, _ = np.linalg.qr(loadings)
+    return float(np.linalg.norm(Q @ (Q.T @ target.T)) / np.linalg.norm(target))
+
+
+class TestWeightedPCA:
+    def test_half_life_none_is_the_unweighted_fit(self, data):
+        """The default path is untouched: no weighting, exactly the old numbers."""
+        from pipeline.estimation.factor_models import PCAFactorModel
+
+        tw, _, _ = _window(data)
+        plain = PCAFactorModel(n_factors=6).fit(tw)
+        same = PCAFactorModel(n_factors=6, half_life=None).fit(tw)
+        assert np.array_equal(plain.loadings, same.loadings)
+        assert np.array_equal(plain.residuals, same.residuals)
+        assert np.array_equal(plain.factor_returns.values, same.factor_returns.values)
+
+    def test_a_very_long_half_life_recovers_the_unweighted_fit(self, data):
+        """The weighted branch itself: flat weights give the same factor space."""
+        from pipeline.estimation.factor_models import PCAFactorModel
+
+        tw, _, _ = _window(data)
+        plain = PCAFactorModel(n_factors=6).fit(tw)
+        flat = PCAFactorModel(n_factors=6, half_life=10 ** 7).fit(tw)
+        # eigh on the covariance and sklearn's SVD on the returns agree to
+        # their own numerical precision, not bit for bit.
+        assert np.allclose(np.abs(flat.loadings), np.abs(plain.loadings), atol=1e-5)
+        assert np.allclose(flat.residuals, plain.residuals, atol=1e-7)
+
+    def test_weights_sum_to_one_and_halve_every_half_life(self):
+        from pipeline.estimation.factor_models import exponential_weights
+
+        w = exponential_weights(53, half_life=26)
+        assert np.isclose(w.sum(), 1.0)
+        assert np.isclose(w[-1 - 26] / w[-1], 0.5)
+
+    def test_half_life_leans_toward_the_recent_factor_structure(self):
+        """Second half of the window has new loadings: weighting finds them better."""
+        from pipeline.estimation.factor_models import PCAFactorModel
+
+        tw, L_new = _regime_panel()
+        plain = PCAFactorModel(n_factors=3).fit(tw)
+        weighted = PCAFactorModel(n_factors=3, half_life=13).fit(tw)
+        assert (_subspace_capture(weighted.loadings, L_new)
+                > _subspace_capture(plain.loadings, L_new) + 0.05)
+
+    def test_factor_returns_cover_the_whole_window(self):
+        """Weights choose the factor space; they do not shorten the sample."""
+        from pipeline.estimation.factor_models import PCAFactorModel
+
+        tw, _ = _regime_panel()
+        fit = PCAFactorModel(n_factors=3, half_life=13).fit(tw)
+        assert fit.factor_returns.index.equals(tw.index)
+        assert fit.residuals.shape == tw.shape
+
+
+class TestKalmanPCAFactorModel:
+    def _fit(self, data, k=6):
+        est = build_covariance_estimator(
+            _spec("pca_kalman_consistent", factor_model=FactorModelSpec(n_factors=k)))
+        est.prepare_walk_forward(data)
+        tw, td, date = _window(data)
+        return est, est.fit_window(tw, td, date, 0), tw, td
+
+    def test_fit_is_a_valid_estimate(self, data):
+        est, out, tw, td = self._fit(data)
+        _assert_valid(out, N_TICKERS, 6, 6, T_WEEKLY)
+        assert out.exposures.shape == (T_WEEKLY, N_TICKERS, 6)
+        assert out.get_daily_factor_returns(td).shape == (len(td), 6)
+
+    def test_residuals_are_orthogonal_to_the_filtered_exposures(self, data):
+        """f_t is the cross-sectional least-squares fit on B_t, so B_t' e_t = 0."""
+        est, _, tw, _ = self._fit(data)
+        fit = est.factor_model.fit(tw)
+        for t in range(len(tw)):
+            assert np.abs(fit.exposure_path[t].T @ fit.residuals[t]).max() < 1e-8
+
+    def test_daily_factor_returns_are_a_regression_on_B_T(self, data):
+        """B_T is not orthonormal, so the daily factors are a fit, not a projection."""
+        est, _, tw, td = self._fit(data)
+        fit = est.factor_model.fit(tw)
+        B = np.asarray(fit.loadings)
+        daily = fit.daily_factor_returns(td)
+        assert daily.shape == (len(td), 6)
+        expected = np.linalg.solve(B.T @ B + 1e-8 * np.eye(6),
+                                   B.T @ td[fit.universe].fillna(0).values.T).T
+        assert np.allclose(daily, expected)
+        assert not np.allclose(daily, td[fit.universe].fillna(0).values @ B)
+
+    def test_sigma_is_built_from_one_estimate(self, data):
+        """B is the model's own loadings B_T, so a portfolio's factor exposure
+        w' B is the same whether it is read off Sigma or off the factor model."""
+        est, out, tw, _ = self._fit(data)
+        fit = est.factor_model.fit(tw)
+        assert np.allclose(out.B, np.asarray(fit.loadings))
+        assert np.allclose(out.loadings, np.asarray(fit.loadings))
+        assert np.allclose(out.exposures[-1], out.B)
+
+        rng = np.random.RandomState(0)
+        w = rng.randn(N_TICKERS)
+        assert np.allclose(w @ np.asarray(fit.loadings), w @ out.B)
+
+    def test_last_exposure_differs_from_the_pca_loadings(self, data):
+        """The filter does something: B_T is not just L relabelled."""
+        from pipeline.estimation.factor_models import PCAFactorModel
+
+        est, out, tw, _ = self._fit(data)
+        L = PCAFactorModel(n_factors=6).fit(tw).loadings
+        assert np.linalg.norm(out.B - L) / np.linalg.norm(L) > 0.01
 
 
 # ---------------------------------------------------------------------------

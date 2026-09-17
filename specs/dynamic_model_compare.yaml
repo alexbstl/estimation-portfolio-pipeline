@@ -1,0 +1,215 @@
+# Dynamic factor models: which one, if any, should replace the static PCA?
+#
+# Sigma = B F B' + D only means something if B, F and D come from one estimate.
+# The old default (`pca_kalman`) broke that: its factor block used the
+# Kalman-filtered exposures while the factor returns, the residuals and
+# therefore D were all defined against the PCA loadings, and the two differ by
+# ~49% in norm -- which is why tradable minvar under-forecast its own risk 2x.
+# Plain PCA with raw exposures is now the default and is consistent by
+# construction. This run asks whether a *dynamic* model can recover what the
+# inconsistent Kalman exposures appeared to deliver on the mean-variance rows
+# while staying calibrated, in two consistent flavours:
+#
+#   pca hl26 / hl52          recency-weighted PCA: the eigenvectors come from
+#                            the exponentially weighted covariance of the
+#                            window (half-life in weeks), everything else is
+#                            unchanged, so the model is still one estimate.
+#   pca_kalman_consistent    Kalman-filtered loadings *and* factor returns
+#                            re-estimated cross-sectionally on them, so B_T, F
+#                            and D again describe the same model.
+#   pca_kalman               the old, inconsistent default, for reference.
+#
+# Five covariance variants x (three tradable mean-variance families at RA 2 +
+# the two tradable minvar blocks) = 25 strategies. Data, returns and evaluation
+# are copied from specs/exposure_compare.yaml so the numbers line up with it.
+experiment:
+  name: dynamic_model_compare
+  output_subdir: dynamic_model_compare
+
+  data:
+    source: sp500
+    start_date: "2010-01-01"
+    use_historical_constituents: true
+
+  evaluation:
+    benchmark: spy
+    rank_by: "Info Ratio"
+
+  defaults:
+    covariance:
+      method: pca
+      factor_model:
+        n_factors: 10
+      idiosyncratic:
+        refit_freq: 13
+
+    returns:
+      method: macro_kalman
+      frequency: daily
+      params:
+        q_scale: 1.0e-6
+        burn_in: 26
+        robust: true
+        df: 3.0
+        fit_a: true
+        lasso_alpha: 0.02
+        phi_window: 26
+        phi_decay: 0.05
+        refit_freq: 4
+
+    backtest:
+      strategy: meanvar
+      window_weeks: 104
+      rebalance_freq: 2
+      risk_aversion: 2.0
+      constraints:
+        long_only: false
+        min_position: -0.01
+        max_position: 0.02
+        gross_exposure: 1.25
+
+  strategies:
+    # --- Mean-variance, macro_kalman returns, RA 2, gross exposure 1.25 ---
+    "GE 1.25 pca": {}
+
+    "GE 1.25 pca hl26":
+      covariance:
+        factor_model: { half_life: 26 }
+
+    "GE 1.25 pca hl52":
+      covariance:
+        factor_model: { half_life: 52 }
+
+    "GE 1.25 kalman consistent":
+      covariance:
+        method: pca_kalman_consistent
+
+    "GE 1.25 kalman old":
+      covariance:
+        method: pca_kalman
+
+    # --- Mean-variance, gross exposure 1.5 ---
+    "GE 1.5 pca":
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 pca hl26":
+      covariance:
+        factor_model: { half_life: 26 }
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 pca hl52":
+      covariance:
+        factor_model: { half_life: 52 }
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 kalman consistent":
+      covariance:
+        method: pca_kalman_consistent
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 kalman old":
+      covariance:
+        method: pca_kalman
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    # --- Mean-variance, long only ---
+    "LO pca":
+      backtest:
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO pca hl26":
+      covariance:
+        factor_model: { half_life: 26 }
+      backtest:
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO pca hl52":
+      covariance:
+        factor_model: { half_life: 52 }
+      backtest:
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO kalman consistent":
+      covariance:
+        method: pca_kalman_consistent
+      backtest:
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO kalman old":
+      covariance:
+        method: pca_kalman
+      backtest:
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    # --- Tradable long-only minvar (pure covariance model, no return signal) ---
+    "LO minvar pca":
+      returns: { method: risk_only, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar pca hl26":
+      covariance:
+        factor_model: { half_life: 26 }
+      returns: { method: risk_only, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar pca hl52":
+      covariance:
+        factor_model: { half_life: 52 }
+      returns: { method: risk_only, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar kalman consistent":
+      covariance:
+        method: pca_kalman_consistent
+      returns: { method: risk_only, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar kalman old":
+      covariance:
+        method: pca_kalman
+      returns: { method: risk_only, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    # --- Tradable long-short minvar, gross exposure 1.25 ---
+    "LS minvar pca":
+      returns: { method: risk_only, params: {} }
+      backtest: { strategy: minvar }
+
+    "LS minvar pca hl26":
+      covariance:
+        factor_model: { half_life: 26 }
+      returns: { method: risk_only, params: {} }
+      backtest: { strategy: minvar }
+
+    "LS minvar pca hl52":
+      covariance:
+        factor_model: { half_life: 52 }
+      returns: { method: risk_only, params: {} }
+      backtest: { strategy: minvar }
+
+    "LS minvar kalman consistent":
+      covariance:
+        method: pca_kalman_consistent
+      returns: { method: risk_only, params: {} }
+      backtest: { strategy: minvar }
+
+    "LS minvar kalman old":
+      covariance:
+        method: pca_kalman
+      returns: { method: risk_only, params: {} }
+      backtest: { strategy: minvar }

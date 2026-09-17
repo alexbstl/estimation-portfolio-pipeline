@@ -41,13 +41,50 @@ def _explicit(spec):
     return compose(spec)
 
 
-@register_estimator("pca_kalman")
-def _pca_kalman(spec):
-    """PCA factors; exposures / F / D / residual step as specified (Kalman + GARCH by default)."""
+@register_estimator("pca")
+def _pca(spec):
+    """PCA factors; exposures / F / D / residual step as the spec says.
+
+    With the default ``exposure: raw`` every part of Sigma = B F B' + D comes
+    from the PCA loadings: B *is* L, the factor returns are the scores against
+    L, and D is the variance of the residuals against L.
+    """
     return compose(replace(spec, factor_model=replace(spec.factor_model, method="pca")))
 
 
-register_estimator("data_factor_model")(_pca_kalman)
+register_estimator("data_factor_model")(_pca)
+
+
+@register_estimator("pca_kalman")
+def _pca_kalman(spec):
+    """PCA factors with Kalman-filtered exposures — the pre-2026-09 default.
+
+    Internally inconsistent, and kept only so the old behaviour stays runnable
+    and comparable: the factor block uses the filtered B while the factor
+    returns, the residuals and therefore D are all defined against the PCA
+    loadings L, and the two differ by about 49% in norm. For filtered exposures
+    that Sigma agrees with, use ``pca_kalman_consistent``.
+    """
+    return compose(replace(
+        spec,
+        factor_model=replace(spec.factor_model, method="pca"),
+        exposure=replace(spec.exposure, method="kalman"),
+    ))
+
+
+@register_estimator("pca_kalman_consistent")
+def _pca_kalman_consistent(spec):
+    """Kalman-filtered PCA loadings with the factor returns re-estimated on them.
+
+    ``factor_model=pca_kalman`` does the whole job (see
+    ``factor_models.KalmanPCAFactorModel``); the exposure step is ``raw``, which
+    passes its B_T and the filtered path straight through.
+    """
+    return compose(replace(
+        spec,
+        factor_model=replace(spec.factor_model, method="pca_kalman"),
+        exposure=replace(spec.exposure, method="raw"),
+    ))
 
 
 @register_estimator("poet")

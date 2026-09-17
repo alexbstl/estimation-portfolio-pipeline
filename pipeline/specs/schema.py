@@ -41,10 +41,16 @@ class DataSpec:
 @dataclass
 class FactorModelSpec:
     """Defines the factor space for each window."""
-    method: str = "pca"           # pca | fwl (ETF factors + PCA on residuals)
+    method: str = "pca"           # pca | pca_kalman | fwl (ETF factors + PCA on residuals)
     n_factors: int = 10           # PCA factors (for fwl: residual PCA factors)
     jse_pc1: bool = False         # JSE shrinkage of the leading eigenvector
     shrink_all_pcs: bool = False  # JSE shrinkage of every eigenvector
+    # pca/pca_kalman: recency weighting of the decomposition, in weeks.
+    # None = equal-weighted over the whole window.
+    half_life: Optional[int] = None
+    # pca_kalman only: the exposure filter's process noise and state decay.
+    q_scale: float = 1e-4
+    a_diag: float = 1.0
 
     # Extra keyword arguments for custom implementations; built-in settings
     # have their own fields above.
@@ -53,8 +59,17 @@ class FactorModelSpec:
 
 @dataclass
 class ExposureSpec:
-    """How to estimate factor exposures B_t."""
-    method: str = "kalman"        # kalman | ols | raw
+    """How to estimate factor exposures B_t.
+
+    ``raw`` (the default) takes the factor model's own loadings, so the factor
+    block of Sigma is built from the same estimate as its factor returns and
+    residuals. ``ols`` regresses each asset on the window's factor returns —
+    identical to ``raw`` for a PCA model, whose scores are orthonormal.
+    ``kalman`` smooths the loadings over the window with a per-asset filter and
+    is *not* consistent with the rest of Sigma; use the ``pca_kalman`` factor
+    model instead if you want filtered exposures.
+    """
+    method: str = "raw"           # raw | ols | kalman
     q_scale: float = 1e-4
     a_diag: float = 1.0
 
@@ -138,12 +153,17 @@ class CovarianceSpec:
     """Covariance estimation specification.
 
     ``method`` names a registered estimator. Built-in presets:
-      - "pca_kalman" (alias "data_factor_model"): components as specified below
-      - "poet":       pca_kalman + POET residual factors
+      - "pca" (alias "data_factor_model"): PCA factors, components as specified
+        below (raw exposures by default)
+      - "pca_kalman": PCA factors with Kalman exposures — the pre-2026-09
+        default, internally inconsistent (see presets.py)
+      - "pca_kalman_consistent": the pca_kalman factor model (filtered loadings,
+        factor returns re-estimated on them) with raw exposures
+      - "poet":       pca + POET residual factors
       - "hybrid_fwl": FWL factor model with raw exposures
       - "factor_model": fully explicit composition from the sub-specs
     """
-    method: str = "pca_kalman"
+    method: str = "pca"
     factor_model: FactorModelSpec = field(default_factory=FactorModelSpec)
     exposure: ExposureSpec = field(default_factory=ExposureSpec)
     factor_cov: FactorCovSpec = field(default_factory=FactorCovSpec)

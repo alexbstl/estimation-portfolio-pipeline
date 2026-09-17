@@ -70,14 +70,14 @@ Import the module once so the decorator runs (the built-ins are pulled in by
 covariance:
   method: factor_model            # fully explicit composition
   factor_model:  { method: pca, n_factors: 10 }
-  exposure:      { method: kalman }
+  exposure:      { method: raw }
   factor_cov:    { method: decay }
   idiosyncratic: { method: garch }
 ```
 
-`method: factor_model` reads every component from the spec. Any preset works too — `pca_kalman` and
-`poet` fix only the factor model (and, for `poet`, the residual step), so
-`method: pca_kalman` with `factor_cov: { method: decay }` is equally valid.
+`method: factor_model` reads every component from the spec. Any preset works too — `pca` and `poet`
+fix only the factor model (and, for `poet`, the residual step), so `method: pca` with
+`factor_cov: { method: decay }` is equally valid.
 
 **Passing parameters from YAML.** A component is built from its sub-spec: every sub-spec field whose
 name matches an `__init__` keyword is passed through, and `method` is dropped. Keys the sub-spec
@@ -110,6 +110,10 @@ The other four components follow the same shape:
 | `FactorCovEstimator` | `estimate(fit, date, train_daily=None) -> F` |
 | `IdioVarEstimator` | `estimate(train_weekly, train_daily, fit, date, step) -> (D_diag, panel_or_None)` |
 | `ResidualStructure` | `absorb(fit, B, F) -> (B_aug, F_aug, factor_returns_aug, loadings_aug)` |
+
+A `FactorFit` may also carry `exposure_path` (T, N, K), the model's own path of loadings, which the
+`raw` exposure estimator passes through instead of broadcasting the final ones (`pca_kalman` does
+this), and `daily_factor_fn`, its own daily projection.
 
 `FactorModel` gets an optional `prepare(data)`; `FactorCovEstimator` and `IdioVarEstimator` get
 `prepare(data, cache=None)`, where `cache` is the shared GARCH-style fit cache. Registering the same name

@@ -118,11 +118,12 @@ class TestLegacyPriceSource:
 
     def test_covariance_spec_defaults(self):
         c = CovarianceSpec()
-        assert c.method == "pca_kalman"
+        assert c.method == "pca"
         assert c.factor_model.method == "pca"
         assert c.factor_model.n_factors == 10
         assert c.factor_model.jse_pc1 is False
-        assert c.exposure.method == "kalman"
+        assert c.factor_model.half_life is None
+        assert c.exposure.method == "raw"
         assert not hasattr(c.exposure, "burn_in")
         assert c.factor_cov.method == "sample"
         assert c.factor_cov.ledoit_wolf is False
@@ -334,7 +335,7 @@ class TestLegacyCovarianceKeys:
         assert cov.factor_cov.lw_alpha == 0.3
 
     def test_data_factor_model_alias(self):
-        assert _cov_from({"method": "data_factor_model"}).method == "pca_kalman"
+        assert _cov_from({"method": "data_factor_model"}).method == "pca"
 
     def test_poet_flat_keys(self):
         cov = _cov_from({"method": "poet", "poet_C": 0.25, "poet_n_resid_factors": 10})

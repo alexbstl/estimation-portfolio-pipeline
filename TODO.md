@@ -52,12 +52,18 @@ Part A's stationarity/lag/transform findings apply directly here — the return 
 
 #### Exposure estimation (B_t)
 
-Currently running N independent K-state Kalman filters to smooth PCA loadings within each window. Config: `covariance.exposure.method` (`kalman`, `ols`, `raw`; `pca_raw` still accepted as a legacy alias for `raw`).
+`raw` (the factor model's own loadings) is the default since 2026-09. Config:
+`covariance.exposure.method` (`raw`, `ols`, `kalman`; `pca_raw` still accepted as a legacy alias for
+`raw`).
 
 - [x] **OLS baseline for B_t**: Sharpe 0.828 vs Kalman 0.855 — small gap, 2.3x faster.
 - [x] **PCA raw baseline**: Sharpe 0.840 — middle ground.
 - [ ] **Full 2x2 comparison**: {Kalman mu, OLS mu} x {Kalman B_t, raw PCA B_t} to confirm across estimators
-- [ ] **Consider removing exposure Kalman as default** if full comparison confirms no benefit
+- [x] **Consider removing exposure Kalman as default**: done (2026-09), and not on performance
+      grounds — `Sigma = B F B' + D` is only a covariance if `B` is the matrix `F` and `D` were
+      measured against, and the Kalman exposures were not (`||B - L|| / ||L|| = 0.49`). Tradable
+      minvar under-forecast its own risk 2x as a result; mean-variance was within 0.05 Sharpe of
+      either. See the Completed entry below.
 - [ ] **Reduced-rank regression**: compare against PLS or reduced-rank regression for B_t — directly optimizes for predictive loadings rather than variance-explained.
 - [ ] **Blume-style beta shrinkage**: shrink individual asset betas toward cross-sectional mean. Vasicek (1973) / Blume (1975).
 
@@ -176,6 +182,15 @@ semantics to emit an F/D correction at all.
 
 ## Completed
 
+- [x] **Sigma comes from one estimate (2026-09)**: `exposure.method` defaults to `raw` and
+      `covariance.method` to `pca` (with `data_factor_model` now an alias of `pca`, so the champion
+      spec switched with it). The old composition is still runnable as `pca_kalman`. Two consistent
+      dynamic alternatives were built and compared in `specs/dynamic_model_compare.yaml`:
+      `factor_model.half_life` (recency-weighted PCA — the eigenvectors come from the exponentially
+      weighted covariance of the window, the factor returns stay the full-window projection) and
+      the `pca_kalman` *factor model* / `pca_kalman_consistent` preset, which filters the loadings
+      and then re-estimates the factor returns cross-sectionally on them so `B_T`, `F` and `D` all
+      describe the same model.
 - [x] **Empirical daily->weekly variance scale (2026-09)**: the GARCH components forecast a daily
       variance and report a weekly one. A fixed x5 assumes serially uncorrelated daily returns; the
       scale is now measured on each window instead (`var(weekly) / var(daily)`, clipped to [1, 10]) —

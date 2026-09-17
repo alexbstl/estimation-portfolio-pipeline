@@ -39,10 +39,18 @@ def _broadcast(B_t: np.ndarray, T: int) -> np.ndarray:
 
 @register_exposure_estimator("raw")
 class RawExposures(ExposureEstimator):
-    """Use the factor model's loadings directly (static within the window)."""
+    """Use the factor model's loadings directly as B_t.
+
+    Static within the window, unless the factor model estimated a path of its
+    own (``FactorFit.exposure_path``, which ``pca_kalman`` fills): then that
+    path is passed through, and its last entry is the model's ``loadings``
+    anyway, so B_t is unchanged either way.
+    """
 
     def estimate(self, train_weekly, fit, obs_var_weekly=None):
         B_t = np.asarray(fit.loadings, dtype=float)
+        if fit.exposure_path is not None:
+            return B_t, np.asarray(fit.exposure_path, dtype=float)
         return B_t, _broadcast(B_t, len(train_weekly))
 
 

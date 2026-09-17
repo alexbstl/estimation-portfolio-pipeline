@@ -212,9 +212,9 @@ experiment:
 
   defaults:
     covariance:
-      method: pca_kalman
+      method: pca
       factor_model:  { method: pca, n_factors: 10 }
-      exposure:      { method: kalman }
+      exposure:      { method: raw }
       factor_cov:    { method: sample }
       idiosyncratic: { method: garch, refit_freq: 13 }
       residual:      { method: none }
@@ -259,7 +259,7 @@ experiment:
 
 The file on disk still uses the pre-rework spelling (`method: data_factor_model`,
 `factors: { n_factors: 10 }`); the loader maps it. The legacy keys it still accepts are
-`method: data_factor_model` -> `pca_kalman`, `factors.n_factors` -> `factor_model.n_factors`,
+`method: data_factor_model` -> `pca`, `factors.n_factors` -> `factor_model.n_factors`,
 `shrinkage.jse_pc1` / `shrinkage.shrink_all_pcs` -> `factor_model.*`, `shrinkage.ledoit_wolf` /
 `shrinkage.lw_alpha` -> `factor_cov.*`, `poet_C` / `poet_n_resid_factors` -> `residual.C` /
 `residual.n_factors`, `exposure.method: pca_raw` -> `raw`, `exposure.burn_in` ->
@@ -280,9 +280,9 @@ only what differs.
 | Section | Keys and defaults |
 | --- | --- |
 | `data` | `source: "sp500"`, `path: null`, `start_date: "2010-01-01"`, `use_historical_constituents: false`, `min_price: 1.0`, `max_weekly_return: 1.0`, `price_source: "yfinance"`, `alpaca_paper: true`, `fred_api_key: null`, `fred_series: null` |
-| `covariance` | `method: "pca_kalman"`, `params: {}` |
-| `covariance.factor_model` | `method: "pca"`, `n_factors: 10`, `jse_pc1: false`, `shrink_all_pcs: false`, `params: {}` |
-| `covariance.exposure` | `method: "kalman"`, `q_scale: 0.0001`, `a_diag: 1.0`, `params: {}` |
+| `covariance` | `method: "pca"`, `params: {}` |
+| `covariance.factor_model` | `method: "pca"`, `n_factors: 10`, `jse_pc1: false`, `shrink_all_pcs: false`, `half_life: null`, `q_scale: 0.0001`, `a_diag: 1.0`, `params: {}` |
+| `covariance.exposure` | `method: "raw"`, `q_scale: 0.0001`, `a_diag: 1.0`, `params: {}` |
 | `covariance.factor_cov` | `method: "sample"`, `ledoit_wolf: false`, `lw_alpha: null`, `window: 63`, `n_factors: null`, `ridge_alpha: 0.0`, `half_life: 26`, `p: 1`, `o: 1`, `q: 1`, `refit_freq: 13`, `weekly_scale: null`, `params: {}` |
 | `covariance.idiosyncratic` | `method: "garch"`, `p: 1`, `o: 1`, `q: 1`, `refit_freq: 13`, `weekly_scale: null`, `n_jobs: -1`, `params: {}` |
 | `covariance.residual` | `method: "none"`, `C: 0.5`, `n_factors: null`, `params: {}` |
@@ -323,14 +323,35 @@ calls when it fits dynamics on daily data — 104 weeks of history is about 520 
 A weekly variance is 5 x the daily one throughout, the convention
 [`pipeline/returns/factor_state.py`](pipeline/returns/factor_state.py) already uses.
 
+### Sigma must come from one estimate
+
+`B`, `F` and `D` are not three independent choices. `F` is the covariance of the factor returns and
+`D` the variance of the residuals *of some particular loading matrix*; if `B` is a different matrix,
+`B F B' + diag(D)` is not the covariance of any model. Until 2026-09 the default did exactly that:
+the factor block used the Kalman-filtered exposures while the factor returns, the residuals and
+therefore `D` were all defined against the PCA loadings `L`, and the two differ by about 49% in norm
+on real windows. A minimum-variance portfolio then hedges `B` and stays exposed through `L`, so its
+realised variance is about twice what it forecast (`Vol Bias` 2.0-2.6 on the tradable minvar rows);
+mean-variance portfolios, whose weights are driven by the return signal, were within 0.05 Sharpe
+either way. Hence the default is now plain PCA with `raw` exposures, which is consistent by
+construction, and a dynamic model has to produce every piece of Sigma itself — which is what
+`factor_model: pca_kalman` does.
+
+Consistency is necessary, not sufficient: `specs/dynamic_model_compare.yaml` shows that
+`pca_kalman_consistent` *widens* the minvar under-forecast (`Vol Bias` 1.39 -> 2.63 long-only,
+1.66 -> 4.08 long-short). Fitting ten exposures per stock on the same 104 weeks the residuals are
+measured on moves 80% of the variance into the factor block and shrinks `D` by 2.6x, and `D` is the
+part a 650-name minvar portfolio cannot diversify away. `half_life` keeps `D` intact and is the only
+variant calibrated at `Vol Bias` ~1.02 on the mean-variance rows, at a cost of ~0.06 Sharpe.
+
 ### The five components
 
 Each has its own registry and its own block in `CovarianceSpec`.
 
 | Component | Spec section | Registered names | What it does |
 | --- | --- | --- | --- |
-| `FactorModel` | `factor_model` | `pca`, `fwl` | Defines the factor space for the window: factor returns, loadings, residuals |
-| `ExposureEstimator` | `exposure` | `kalman`, `ols`, `raw` | Turns those factor returns into `B_t` |
+| `FactorModel` | `factor_model` | `pca`, `pca_kalman`, `fwl` | Defines the factor space for the window: factor returns, loadings, residuals |
+| `ExposureEstimator` | `exposure` | `raw`, `ols`, `kalman` | Turns those factor returns into `B_t` |
 | `FactorCovEstimator` | `factor_cov` | `sample`, `macro`, `ewma`, `ogarch`, `dcc` | Estimates `F` |
 | `IdioVarEstimator` | `idiosyncratic` | `garch`, `sample` | Estimates `D_diag` and the weekly residual-variance panel |
 | `ResidualStructure` | `residual` | `none`, `poet` | Optionally absorbs residual structure into extra stacked factors |
@@ -338,14 +359,34 @@ Each has its own registry and its own block in `CovarianceSpec`.
 - **`pca`** runs PCA on demeaned weekly returns and keeps `n_factors` components, optionally with
   James-Stein eigenvector shrinkage (`jse_pc1`, `shrink_all_pcs`). Following Goldberg & Kercheval
   (2023), the leading eigenvector is shrunk toward uniform by `c = max(0, 1 - nu^2 / s^2(h))`; off by
-  default. See [`shrinkage.py`](pipeline/estimation/shrinkage.py).
+  default. See [`shrinkage.py`](pipeline/estimation/shrinkage.py). `half_life: <weeks>` makes the
+  decomposition recency-weighted: every week gets `w_t = 0.5 ** ((T - 1 - t) / half_life)`,
+  normalised to sum to one, and the loadings are the top eigenvectors of
+  `sum_t w_t (x_t - xbar_w)(x_t - xbar_w)'`, so a factor structure that only appeared recently is not
+  averaged away by two years of the old one. The factor returns stay the *unweighted* projection of
+  every week in the window, so `F` and `D` are still measured on the full sample; `half_life: null`
+  (the default) is the plain equal-weighted PCA and is bit-for-bit the old path.
+- **`pca_kalman`** is the dynamic version that keeps Sigma one estimate. PCA as above, then the
+  per-asset exposure Kalman smooths the loadings into a path `B_t`, with the weekly variance of the
+  PCA residuals as observation noise (`D` does not exist yet at factor-model time), and then the
+  factor returns are re-estimated cross-sectionally on the filtered loadings, one least-squares fit
+  per week: `f_t = (B_t' B_t + 1e-8 I)^{-1} B_t' r_t`, `e_t = r_t - B_t f_t`. The fit reports
+  `B_T`, those factor returns and those residuals, so `F` and `D` are defined against the same `B`
+  the factor block uses. `q_scale` and `a_diag` are the filter's process noise and state decay.
+  Because `B_T`'s columns are not orthonormal, the daily factor returns are a cross-sectional
+  regression on `B_T`, not a projection through it. Use it through the `pca_kalman_consistent`
+  preset, which pairs it with `raw` exposures.
 - **`fwl`** is the Frisch-Waugh-Lovell hybrid: regress asset returns on the ETF block (OLS), then
   PCA the residuals, so the two factor blocks are orthogonal by construction. `n_factors` counts the
   *residual* PCA factors; the ETF count is however many ETF series have data in the window. It also
   reports a block structure that `sample` uses to keep the blocks uncorrelated.
-- **`kalman`** exposures run one K-state Kalman filter per asset over the window (a numba core,
-  parallel over assets) with the idiosyncratic variance panel as observation noise; `ols` is a plain
-  per-asset regression; `raw` uses the factor model's own loadings.
+- **`raw`** exposures (the default) use the factor model's own loadings, which is what keeps Sigma
+  self-consistent; for a PCA model `ols` — a plain per-asset regression on the window's factor
+  returns — is identical to it, because regressing on orthonormal scores recovers the loadings.
+  **`kalman`** runs one K-state Kalman filter per asset over the window (a numba core, parallel over
+  assets) with the idiosyncratic variance panel as observation noise; it leaves `F` and `D` defined
+  against a different matrix, so prefer the `pca_kalman` *factor model* when you want filtered
+  exposures. `raw` also passes through a path of loadings when the factor model estimated one.
 - **`sample`** is the sample covariance of the window's factor returns, block-aware, with optional
   Ledoit-Wolf shrinkage toward scaled identity — applied *inside* each full block, never to a
   diagonal-only block (which is diagonal by construction) and never across blocks. **`macro`** starts
@@ -406,8 +447,10 @@ sub-specs.
 
 | Registry key | Composition |
 | --- | --- |
-| `pca_kalman` (alias `data_factor_model`) | `factor_model=pca`; everything else as specified — Kalman exposures + GARCH D by default |
-| `poet` | `pca_kalman` + `residual=poet` |
+| `pca` (alias `data_factor_model`) | `factor_model=pca`; everything else as specified — raw exposures + GARCH D by default. The default. |
+| `pca_kalman` | `factor_model=pca`, `exposure=kalman` — the pre-2026-09 default, kept runnable for comparison. Internally inconsistent: see above. |
+| `pca_kalman_consistent` | `factor_model=pca_kalman`, `exposure=raw` — filtered loadings with the factor returns re-estimated on them |
+| `poet` | `pca` + `residual=poet` |
 | `hybrid_fwl` | `factor_model=fwl`, `exposure=raw` (the FWL loadings *are* the exposures) |
 | `factor_model` | Fully explicit: every component read from the spec |
 

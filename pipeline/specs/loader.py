@@ -87,7 +87,7 @@ def _build_data_spec(d: dict) -> DataSpec:
     return _filtered(DataSpec, d)
 
 
-_COV_METHOD_ALIASES = {"data_factor_model": "pca_kalman"}
+_COV_METHOD_ALIASES = {"data_factor_model": "pca"}
 _EXPOSURE_ALIASES = {"pca_raw": "raw"}
 
 
@@ -100,7 +100,7 @@ def _build_covariance_spec(d: dict) -> CovarianceSpec:
       shrinkage.ledoit_wolf/lw_alpha  -> factor_cov.*
       poet_C / poet_n_resid_factors   -> residual.C / residual.n_factors
       exposure.method: pca_raw        -> raw
-      method: data_factor_model       -> pca_kalman
+      method: data_factor_model       -> pca
     """
     d = dict(d or {})
     legacy_factors = d.pop("factors", None) or {}
