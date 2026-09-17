@@ -24,7 +24,7 @@ from __future__ import annotations
 import inspect
 import warnings
 from abc import ABC, abstractmethod
-from dataclasses import dataclass, fields, is_dataclass
+from dataclasses import dataclass, field, fields, is_dataclass
 from typing import Callable, Optional
 
 import numpy as np
@@ -56,6 +56,12 @@ class CovEstimate:
     # estimators (Kalman family, macro) model only the first K_primary factors,
     # zero-pad to K_total, and project through the full B.
     K_primary: int = None
+
+    # What a post-processing step did to this estimate, for the diagnostics —
+    # e.g. the volatility regime adjustment's ``vra_lambda`` (see
+    # ``calibration.py``). The backtest copies the ``vra_*`` keys into the risk
+    # diagnostics row.
+    meta: dict = field(default_factory=dict)
 
     # Optional custom daily projection (e.g. FWL: ETF daily returns + residual PCA).
     _daily_factor_fn: Optional[Callable] = None

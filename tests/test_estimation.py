@@ -25,9 +25,11 @@ from pipeline.estimation import (
     register_idio_estimator,
     register_residual_structure,
 )
+from pipeline.estimation.calibration import VolatilityRegimeAdjustment
 from pipeline.estimation.factor_cov import build_factor_cov
 from pipeline.estimation.garch import fit_garch_single, forecast_next_variance
 from pipeline.specs import (
+    CalibrationSpec,
     CovarianceSpec,
     ExposureSpec,
     FactorCovSpec,
@@ -1218,3 +1220,155 @@ class TestLedoitWolfPlacement:
         out = est.fit_window(tw, td, date, 0)
         expected, _ = ledoit_wolf_from_returns(out.factor_returns, alpha=None)
         assert np.allclose(out.F, expected)
+
+
+# ---------------------------------------------------------------------------
+# (i) Calibration: volatility regime adjustment
+# ---------------------------------------------------------------------------
+
+VRA_PHI = 0.04      # true weekly factor volatility
+VRA_PSI = 0.008     # true weekly idiosyncratic volatility
+
+
+def _vra_panel(n_tickers=40, n_weeks=320, k=3, seed=13):
+    """A weekly panel ``r = L f + e`` with orthonormal loadings and known variances.
+
+    ``L`` orthonormal makes ``L' r`` the exact factor return plus a small
+    idiosyncratic leak, so the model below is right about everything except the
+    scale the test is checking.
+    """
+    rng = np.random.RandomState(seed)
+    L = np.linalg.qr(rng.randn(n_tickers, k))[0]
+    f = rng.randn(n_weeks, k) * VRA_PHI
+    e = rng.randn(n_weeks, n_tickers) * VRA_PSI
+    names = [f"VRA{i:03d}" for i in range(n_tickers)]
+    weekly = pd.DataFrame(f @ L.T + e,
+                          index=pd.date_range("2015-01-02", periods=n_weeks, freq="W-FRI"),
+                          columns=names)
+    return weekly, L, names
+
+
+def _vra_estimate(L, names, f_scale=1.0, d_scale=1.0):
+    """A ``CovEstimate`` for that panel whose variances are off by known factors."""
+    k = L.shape[1]
+    return CovEstimate(B=L, F=np.eye(k) * VRA_PHI ** 2 * f_scale,
+                       D_diag=np.full(len(names), VRA_PSI ** 2 * d_scale),
+                       loadings=L, universe=list(names), K_primary=k)
+
+
+def _run_vra(vra, weekly, L, names, window_weeks=104, **scales):
+    """Walk ``vra`` over the panel, one rebalance per week; return the estimates."""
+    estimates = []
+    for i in range(window_weeks - 1, len(weekly)):
+        est = _vra_estimate(L, names, **scales)
+        vra.apply(est, weekly.iloc[i - window_weeks + 1:i + 1], weekly.index[i])
+        estimates.append(est)
+    return estimates
+
+
+class TestVolatilityRegimeAdjustment:
+    def test_a_four_times_too_small_variance_gives_lambda_two(self):
+        weekly, L, names = _vra_panel()
+        vra = VolatilityRegimeAdjustment(window=104, mode="total", cap=3.0)
+        estimates = _run_vra(vra, weekly, L, names, f_scale=0.25, d_scale=0.25)
+        assert estimates[-1].meta["vra_lambda"] == pytest.approx(2.0, abs=0.3)
+
+    def test_lambda_is_one_until_the_window_is_full(self):
+        weekly, L, names = _vra_panel()
+        vra = VolatilityRegimeAdjustment(window=104, mode="total", cap=3.0)
+        estimates = _run_vra(vra, weekly, L, names, f_scale=0.25, d_scale=0.25)
+        # A record is realised at the step after the one that made it, so the
+        # step with index ``window`` is the first to see ``window`` ratios.
+        assert [e.meta["vra_lambda"] for e in estimates[:104]] == [1.0] * 104
+        assert estimates[104].meta["vra_lambda"] > 1.5
+
+    def test_lambda_scales_F_and_D_by_its_square(self):
+        weekly, L, names = _vra_panel()
+        vra = VolatilityRegimeAdjustment(window=104, mode="total", cap=3.0)
+        est = _run_vra(vra, weekly, L, names, f_scale=0.25, d_scale=0.25)[-1]
+        lam = est.meta["vra_lambda"]
+        raw = _vra_estimate(L, names, f_scale=0.25, d_scale=0.25)
+        assert est.F == pytest.approx(raw.F * lam ** 2)
+        assert est.D_diag == pytest.approx(raw.D_diag * lam ** 2)
+
+    def test_the_cap_clips_lambda(self):
+        weekly, L, names = _vra_panel()
+        vra = VolatilityRegimeAdjustment(window=104, mode="total", cap=1.5)
+        est = _run_vra(vra, weekly, L, names, f_scale=0.25, d_scale=0.25)[-1]
+        assert est.meta["vra_lambda"] == 1.5
+
+    def test_the_floor_clips_lambda(self):
+        weekly, L, names = _vra_panel()
+        vra = VolatilityRegimeAdjustment(window=104, mode="total", floor=0.6, cap=3.0)
+        # Variances 16x too large would want lambda = 0.25.
+        est = _run_vra(vra, weekly, L, names, f_scale=16.0, d_scale=16.0)[-1]
+        assert est.meta["vra_lambda"] == 0.6
+
+    def test_blocks_scales_the_two_blocks_separately(self):
+        weekly, L, names = _vra_panel()
+        vra = VolatilityRegimeAdjustment(window=104, mode="blocks", cap=3.0)
+        est = _run_vra(vra, weekly, L, names, f_scale=0.25, d_scale=1.0)[-1]
+        lambda_F = est.meta["vra_lambda_F"]
+        lambda_D = est.meta["vra_lambda_D"]
+        assert "vra_lambda" not in est.meta
+        assert lambda_F == pytest.approx(2.0, abs=0.3)   # F is 4x too small
+        # D is right; the residual bias is low by the projection's leverage,
+        # sum_i |L_i|^2 / N = K / N = 3/40.
+        assert lambda_D == pytest.approx(np.sqrt(1 - 3 / 40), abs=0.1)
+
+        raw = _vra_estimate(L, names, f_scale=0.25, d_scale=1.0)
+        assert est.F == pytest.approx(raw.F * lambda_F ** 2)
+        assert est.D_diag == pytest.approx(raw.D_diag * lambda_D ** 2)
+
+    def test_prepare_resets_the_history(self):
+        weekly, L, names = _vra_panel()
+        vra = VolatilityRegimeAdjustment(window=104, mode="total", cap=3.0)
+        _run_vra(vra, weekly, L, names, f_scale=0.25, d_scale=0.25)
+        vra.prepare({})
+        est = _vra_estimate(L, names, f_scale=0.25, d_scale=0.25)
+        vra.apply(est, weekly.iloc[:104], weekly.index[103])
+        assert est.meta["vra_lambda"] == 1.0
+
+    def test_an_unknown_mode_raises(self):
+        with pytest.raises(ValueError, match="total.*blocks"):
+            VolatilityRegimeAdjustment(mode="sideways")
+
+    def test_none_is_the_default_and_changes_nothing(self, data):
+        train_weekly, train_daily, date = _window(data)
+        plain = build_covariance_estimator(_spec("pca"))
+        assert plain.calibration is None
+
+        plain.prepare_walk_forward(data)
+        est = plain.fit_window(train_weekly, train_daily, date, step=0)
+        assert est.meta == {}
+
+        # The same composition with an explicit "none" is the same object graph.
+        explicit = build_covariance_estimator(
+            _spec("pca", calibration=CalibrationSpec(method="none")))
+        explicit.prepare_walk_forward(data)
+        other = explicit.fit_window(train_weekly, train_daily, date, step=0)
+        assert other.F == pytest.approx(est.F)
+        assert other.D_diag == pytest.approx(est.D_diag)
+
+    def test_the_spec_builds_the_estimator(self, data):
+        spec = _spec("pca", calibration=CalibrationSpec(method="vra", window=4,
+                                                        mode="blocks"))
+        estimator = build_covariance_estimator(spec)
+        assert isinstance(estimator.calibration, VolatilityRegimeAdjustment)
+        assert (estimator.calibration.window, estimator.calibration.mode) == (4, "blocks")
+        assert "calibration=VolatilityRegimeAdjustment" in estimator.describe()
+
+    def test_it_runs_inside_the_composite_and_records_lambda(self, data):
+        """Ten steps of the real composite: lambda is 1 while the window fills."""
+        spec = _spec("pca", calibration=CalibrationSpec(method="vra", window=5))
+        estimator = build_covariance_estimator(spec)
+        estimator.prepare_walk_forward(data)
+        weekly = data["weekly_ret"]
+        lambdas = []
+        for step in range(10):
+            date = weekly.index[100 + step]
+            est = estimator.fit_window(weekly.loc[:date],
+                                       data["daily_ret"].loc[:date], date, step)
+            lambdas.append(est.meta["vra_lambda"])
+        assert lambdas[:5] == [1.0] * 5
+        assert all(0.5 <= lam <= 2.0 for lam in lambdas)

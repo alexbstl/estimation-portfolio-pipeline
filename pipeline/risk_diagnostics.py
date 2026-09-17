@@ -22,6 +22,13 @@ The three scores, all on a *variance* prediction ``s2_t`` and a realized return
     slope of 1 with a zero intercept says the prediction is not only unbiased on
     average but tracks the cross-time variation in realized variance.
 
+Those three score a whole run at once. ``add_rolling_calibration`` is the same
+question asked *over time*: the bias statistic over the trailing 52 rebalance
+rows, so a model that was calibrated in 2018 and is not in 2025 is visible as
+such. It writes ``backtest/risk_diagnostics_rolling.parquet`` next to the
+per-step frame the backtest saved, and its summary is the ``Roll Bias ...``
+columns of the risk table.
+
 Horizon convention: ``pred_var_port`` is a *one-week* variance formed at a
 rebalance date, while the weights are then held for ``rebalance_freq`` weeks. It
 is scored against the first held week — the week immediately following the
@@ -35,6 +42,12 @@ WEEKLY_FREQ = 52
 
 # Squaring a realized return can give an exact zero; log(0) is not a score.
 VAR_FLOOR = 1e-12
+
+# Trailing rebalance rows the rolling calibration is measured over, and the band
+# a rolling bias is called calibrated in. 0.8-1.25 is symmetric in the ratio
+# (1/0.8 = 1.25): a forecast 25% too low and one 20% too high are equally wrong.
+ROLLING_WINDOW = 52
+CALIBRATION_BAND = (0.8, 1.25)
 
 
 def _aligned(realized: pd.Series, pred_var: pd.Series):
@@ -103,6 +116,82 @@ def rolling_bias(realized: pd.Series, pred_var: pd.Series, window: int = 52) -> 
     """
     r, s2 = _aligned(realized, pred_var)
     return (r / np.sqrt(s2)).rolling(window).std()
+
+
+def rolling_factor_bias(risk_diag: pd.DataFrame, window: int = ROLLING_WINDOW) -> pd.Series:
+    """The factor bias statistic over a rolling ``window`` of rebalance rows.
+
+    The primary factors are *pooled*: each row contributes the mean of
+    ``realized_var_factor_k / pred_var_factor_k`` across its factors, and the
+    statistic is the square root of the mean of that over the window —
+    ``sqrt(mean_{t, k}(realized / predicted))``, the rolling version of the
+    ``Factor Bias`` column. One number per date rather than one per factor,
+    because the question here is whether the factor block's *level* is drifting.
+
+    Indexed by ``risk_diag.index``; NaN until ``window`` rows have both a
+    prediction and a realized week.
+    """
+    numbers = _factor_numbers(risk_diag)
+    if not numbers:
+        return pd.Series(np.nan, index=risk_diag.index)
+    ratios = pd.DataFrame({
+        k: risk_diag[f"realized_var_factor_{k}"] / risk_diag[f"pred_var_factor_{k}"]
+        for k in numbers
+    }, index=risk_diag.index).replace([np.inf, -np.inf], np.nan)
+    pooled = ratios.mean(axis=1).dropna()
+    return np.sqrt(pooled.rolling(window).mean()).reindex(risk_diag.index)
+
+
+def add_rolling_calibration(risk_diag: pd.DataFrame, oos_returns: pd.Series,
+                            rebalance_freq: int,
+                            window: int = ROLLING_WINDOW) -> pd.DataFrame:
+    """``risk_diag`` plus the two rolling calibration columns.
+
+    ``rolling_bias_<window>``         the portfolio bias statistic over the
+                                      trailing ``window`` *rebalance rows*
+                                      (not weeks), scored the same way the
+                                      whole-run ``Vol Bias`` is: the realized
+                                      return of each prediction's first held
+                                      week over its predicted volatility.
+    ``rolling_factor_bias_<window>``  ``rolling_factor_bias`` — the same over
+                                      the primary factors, pooled.
+
+    Both are NaN until ``window`` scored rows exist, and on any row with no
+    realized week (the last one always). The frame is a copy; the saved
+    ``risk_diagnostics.parquet`` is never rewritten.
+    """
+    out = risk_diag.copy()
+    realized = first_held_week(oos_returns, risk_diag, rebalance_freq)
+    out[f"rolling_bias_{window}"] = rolling_bias(
+        realized, risk_diag["pred_var_port"], window).reindex(risk_diag.index)
+    out[f"rolling_factor_bias_{window}"] = rolling_factor_bias(risk_diag, window)
+    return out
+
+
+def rolling_calibration_summary(rolling: pd.DataFrame,
+                                window: int = ROLLING_WINDOW,
+                                band: tuple = CALIBRATION_BAND) -> pd.Series:
+    """The four risk-table columns describing a ``rolling_bias`` series.
+
+    ``Roll Bias Last`` is where the model stands now, ``Min`` / ``Max`` how far
+    it wandered over the run, and ``% Out [lo,hi]`` the share of the steps that
+    *have* a rolling bias whose value falls outside ``band`` — one number for
+    "how often was this model materially mis-scaled".
+    """
+    column = f"rolling_bias_{window}"
+    series = (rolling[column].dropna() if column in rolling.columns
+              else pd.Series(dtype=float))
+    if series.empty:
+        return pd.Series({"Roll Bias Last": np.nan, "Roll Bias Min": np.nan,
+                          "Roll Bias Max": np.nan,
+                          f"% Out [{band[0]},{band[1]}]": np.nan})
+    outside = (series < band[0]) | (series > band[1])
+    return pd.Series({
+        "Roll Bias Last": round(float(series.iloc[-1]), 3),
+        "Roll Bias Min": round(float(series.min()), 3),
+        "Roll Bias Max": round(float(series.max()), 3),
+        f"% Out [{band[0]},{band[1]}]": round(float(outside.mean()) * 100, 1),
+    })
 
 
 # ---------------------------------------------------------------------------

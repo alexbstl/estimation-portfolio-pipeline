@@ -113,6 +113,14 @@ semantics to emit an F/D correction at all.
 - [ ] **Migrate adaptive_filter**: reimplement as a Controller once the abstraction exists, replacing the correction-field path in backtest.py.
 - [ ] **Model-predictive control (MPC)**: multi-step lookahead controller that jointly optimizes current weights and anticipated future rebalances. Natural fit for the Controller interface.
 
+#### Calibration of the finished Sigma
+
+- [x] **Volatility regime adjustment**: `covariance: { calibration: { method: vra } }` — see the
+      Completed entry.
+- [ ] **Model switching**: pick the covariance model per step (or blend two) on the rolling
+      calibration rather than rescaling one model's output. VRA corrects the *level*; a model whose
+      Mincer-Zarnowitz slope is 0.3-0.5 is wrong about the *timing*, and no scalar fixes that.
+
 ### New covariance estimators
 
 - [x] **Shrunk sample covariance**: implemented in Tutorial notebook as demo.
@@ -182,6 +190,13 @@ semantics to emit an F/D correction at all.
 
 ## Completed
 
+- [x] **Risk-forecast calibration (2026-09)**: the risk table now carries `Roll Bias
+      Last/Min/Max` and `% Out [0.8,1.25]` — the bias statistic over the trailing 52 rebalance rows,
+      written per step to `backtest/risk_diagnostics_rolling.parquet` by the evaluation step and
+      printed as a per-strategy Calibration line — and `covariance.calibration` adds Barra's
+      volatility regime adjustment (`method: vra`, `mode: total | blocks`) as a scored covariance
+      option. Compared in `specs/vra_compare.yaml`. Measurement only by default:
+      `calibration.method` is `none` and the baseline is unchanged.
 - [x] **Sigma comes from one estimate (2026-09)**: `exposure.method` defaults to `raw` and
       `covariance.method` to `pca` (with `data_factor_model` now an alias of `pca`, so the champion
       spec switched with it). The old composition is still runnable as `pca_kalman`. Two consistent

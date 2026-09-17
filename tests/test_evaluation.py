@@ -321,7 +321,9 @@ class TestEvaluateRiskTable:
         assert list(risk.columns) == ["Vol Bias", "Log Var Ratio", "MZ Slope",
                                       "MZ Intercept", "Pred Vol", "Realized Vol", "n",
                                       "Factor Bias Min", "Factor Bias Max",
-                                      "Factor Bias Median"]
+                                      "Factor Bias Median",
+                                      "Roll Bias Last", "Roll Bias Min",
+                                      "Roll Bias Max", "% Out [0.8,1.25]"]
         # every rebalance date here is followed by at least one week
         assert risk.loc["Good", "n"] == len(WEEKS[::4])
         assert risk.loc["Good", "Factor Bias Median"] == 1.0

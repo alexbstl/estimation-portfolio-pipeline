@@ -10,6 +10,7 @@ import pandas as pd
 import pytest
 
 from pipeline.risk_diagnostics import (
+    add_rolling_calibration,
     bias_statistic,
     factor_bias_summary,
     factor_risk_metrics,
@@ -18,6 +19,7 @@ from pipeline.risk_diagnostics import (
     mincer_zarnowitz,
     portfolio_risk_metrics,
     rolling_bias,
+    rolling_calibration_summary,
 )
 
 N = 2000
@@ -195,3 +197,90 @@ class TestPortfolioRiskMetrics:
         row = portfolio_risk_metrics(weekly, self._risk_diag(weekly, 4), 4)
         assert row["Pred Vol"] == round(SIGMA * np.sqrt(52) * 100, 2)
         assert row["Realized Vol"] == pytest.approx(row["Pred Vol"], rel=0.25)
+
+
+class TestRollingCalibration:
+    """The rolling columns that ``evaluate`` adds to a strategy's per-step frame."""
+
+    N_STEPS = 80
+    REBALANCE_FREQ = 2
+
+    @pytest.fixture
+    def weekly(self):
+        """Weekly returns long enough for N_STEPS rebalances two weeks apart."""
+        rng = np.random.RandomState(11)
+        n = self.N_STEPS * self.REBALANCE_FREQ + 1
+        return pd.Series(rng.randn(n) * SIGMA, index=DATES[:n])
+
+    @pytest.fixture
+    def risk_diag(self, weekly):
+        """Two factors, both predicted correctly, on every other week."""
+        rng = np.random.RandomState(12)
+        dates = weekly.index[::self.REBALANCE_FREQ]
+        return pd.DataFrame({
+            "pred_var_port": SIGMA ** 2,
+            "pred_var_factor_1": SIGMA ** 2,
+            "realized_var_factor_1": (rng.randn(len(dates)) * SIGMA) ** 2,
+            "pred_var_factor_2": SIGMA ** 2,
+            "realized_var_factor_2": (rng.randn(len(dates)) * SIGMA) ** 2,
+        }, index=dates)
+
+    def _rolling(self, weekly, risk_diag, window=52):
+        return add_rolling_calibration(risk_diag, weekly, self.REBALANCE_FREQ, window)
+
+    def test_the_original_columns_are_kept_and_two_are_added(self, weekly, risk_diag):
+        rolling = self._rolling(weekly, risk_diag)
+        assert list(rolling.columns) == list(risk_diag.columns) + [
+            "rolling_bias_52", "rolling_factor_bias_52"]
+        assert len(rolling) == len(risk_diag)
+        assert rolling[risk_diag.columns].equals(risk_diag)
+
+    def test_the_head_is_nan_until_the_window_is_full(self, weekly, risk_diag):
+        rolling = self._rolling(weekly, risk_diag, window=52)
+        assert rolling["rolling_bias_52"].iloc[:51].isna().all()
+        assert rolling["rolling_bias_52"].iloc[51:-1].notna().all()
+        # The last rebalance has no following week, so it is never scored.
+        assert np.isnan(rolling["rolling_bias_52"].iloc[-1])
+
+    def test_an_unbiased_model_rolls_around_one(self, weekly, risk_diag):
+        rolling = self._rolling(weekly, risk_diag)
+        assert rolling["rolling_bias_52"].mean() == pytest.approx(1.0, abs=0.2)
+        assert rolling["rolling_factor_bias_52"].mean() == pytest.approx(1.0, abs=0.2)
+
+    def test_an_over_forecast_halves_the_rolling_bias(self, weekly, risk_diag):
+        plain = self._rolling(weekly, risk_diag)["rolling_bias_52"]
+        wide = self._rolling(weekly, risk_diag.assign(
+            pred_var_port=4 * SIGMA ** 2))["rolling_bias_52"]
+        assert (wide / plain).dropna().values == pytest.approx(0.5, abs=1e-9)
+
+    def test_the_factor_bias_pools_the_factors(self, weekly, risk_diag):
+        """Over-forecasting factor 2 by four pulls the pooled bias down."""
+        rolling = self._rolling(weekly, risk_diag)
+        wide = self._rolling(weekly, risk_diag.assign(
+            pred_var_factor_2=4 * SIGMA ** 2))
+        assert (wide["rolling_factor_bias_52"].dropna()
+                < rolling["rolling_factor_bias_52"].dropna()).all()
+
+    def test_no_factor_columns_gives_an_all_nan_column(self, weekly, risk_diag):
+        rolling = self._rolling(weekly, risk_diag[["pred_var_port"]])
+        assert rolling["rolling_factor_bias_52"].isna().all()
+
+    def test_the_summary_is_the_four_risk_table_columns(self, weekly, risk_diag):
+        rolling = self._rolling(weekly, risk_diag)
+        summary = rolling_calibration_summary(rolling)
+        assert list(summary.index) == ["Roll Bias Last", "Roll Bias Min",
+                                       "Roll Bias Max", "% Out [0.8,1.25]"]
+        series = rolling["rolling_bias_52"].dropna()
+        assert summary["Roll Bias Last"] == round(series.iloc[-1], 3)
+        assert summary["Roll Bias Min"] == round(series.min(), 3)
+        assert summary["Roll Bias Max"] == round(series.max(), 3)
+
+    def test_the_out_of_band_share_counts_the_scored_steps(self, weekly, risk_diag):
+        """Predicting 16x too little puts every rolling step above 1.25."""
+        rolling = self._rolling(weekly, risk_diag.assign(
+            pred_var_port=SIGMA ** 2 / 16))
+        assert rolling_calibration_summary(rolling)["% Out [0.8,1.25]"] == 100.0
+
+    def test_a_frame_with_no_scored_step_summarises_to_nan(self, weekly, risk_diag):
+        summary = rolling_calibration_summary(self._rolling(weekly, risk_diag.iloc[:3]))
+        assert summary.isna().all()

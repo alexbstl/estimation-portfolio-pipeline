@@ -248,6 +248,13 @@ def risk_diagnostics_row(date, step, n_active, est, Sigma_t, w_opt_active,
                                 realized return of factor k over the week after
                                 ``date`` (NaN on the last step, which has no
                                 next week)
+      * ``vra_*``               whatever a calibration step recorded in
+                                ``est.meta`` — the volatility regime
+                                adjustment's ``vra_lambda`` (``mode: total``) or
+                                ``vra_lambda_F`` / ``vra_lambda_D``
+                                (``mode: blocks``). Absent when no calibration
+                                ran, so the frame's columns are unchanged by
+                                default.
 
     ``Sigma_t`` and ``est.F`` are the *corrected* ones (after
     ``apply_cov_corrections``), so the row scores what the optimizer actually
@@ -282,6 +289,9 @@ def risk_diagnostics_row(date, step, n_active, est, Sigma_t, w_opt_active,
         else:
             row[f"realized_var_factor_{k}"] = float(
                 (r_next_active @ loadings[:, k - 1]) ** 2)
+    for key, value in est.meta.items():
+        if key.startswith("vra_"):
+            row[key] = float(value)
     return row
 
 

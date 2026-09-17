@@ -70,6 +70,31 @@ def _compare_dir(spec, output_dir: Path) -> Path:
     return compare_dir / spec.output_subdir if spec.output_subdir else compare_dir
 
 
+# The risk table's rolling-calibration columns, in the order the summary line
+# prints them. The band has to match ``risk_diagnostics.CALIBRATION_BAND``.
+CALIBRATION_COLUMNS = ("Roll Bias Last", "Roll Bias Min", "Roll Bias Max",
+                       "% Out [0.8,1.25]")
+
+
+def _print_calibration(risk):
+    """One line per strategy: where the trailing-52-step bias stands and stood.
+
+    Read off the risk table, so it prints on the cached path (which reloads
+    ``risk_metrics.parquet`` and never sees the per-step frames) exactly as it
+    does after a live run.
+    """
+    if risk is None or risk.empty or CALIBRATION_COLUMNS[0] not in risk.columns:
+        return
+    print(f"\n{'='*60}")
+    print("CALIBRATION (latest rolling 52 rebalance steps; 1.0 = unbiased)")
+    print("=" * 60)
+    width = max(len(str(label)) for label in risk.index)
+    for label, row in risk.iterrows():
+        last, low, high, out = (row.get(c) for c in CALIBRATION_COLUMNS)
+        print(f"  {str(label):<{width}}  last {last:5.2f}   range [{low:4.2f}, {high:4.2f}]"
+              f"   {out:5.1f}% of steps outside [0.8, 1.25]")
+
+
 def _print_metrics(absolute, relative, risk=None):
     """Print the absolute table, then the benchmark-relative one, then the risk one."""
     print(f"\n{'='*60}")
@@ -89,6 +114,19 @@ def _print_metrics(absolute, relative, risk=None):
         print("RISK FORECAST (Sigma_t vs the first held week; bias 1.0 = unbiased)")
         print("=" * 60)
         print(risk.to_string())
+        _print_calibration(risk)
+
+
+def _rolling_paths(compare_dir: Path, labels) -> dict:
+    """Where each strategy's augmented risk diagnostics go.
+
+    ``risk_diagnostics_rolling.parquet`` sits next to the frame the backtest
+    wrote, which is left untouched — the regression gate freezes that one.
+    """
+    return {label: compare_dir / _label_to_dirname(label) / "backtest"
+                   / "risk_diagnostics_rolling.parquet"
+            for label in labels
+            if (compare_dir / _label_to_dirname(label) / "backtest").is_dir()}
 
 
 def _backtest_frames(compare_dir: Path, labels):
@@ -375,7 +413,8 @@ def run_experiment(spec_path: Path, force_redownload=False, force_backtest=False
         weights_by_strategy=weights,
         holding_stats_by_strategy=holding_stats,
         risk_diag_by_strategy=risk_diag,
-        rebalance_freq_by_strategy=_rebalance_freqs(spec, strategy_names))
+        rebalance_freq_by_strategy=_rebalance_freqs(spec, strategy_names),
+        rolling_paths=_rolling_paths(compare_dir, all_series.columns))
     metrics.to_parquet(compare_dir / "metrics.parquet")
     relative.to_parquet(compare_dir / "relative_metrics.parquet")
     risk.to_parquet(compare_dir / "risk_metrics.parquet")

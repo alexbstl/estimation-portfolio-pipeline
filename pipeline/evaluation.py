@@ -31,9 +31,11 @@ import pandas as pd
 
 from .metrics import performance_metrics
 from .risk_diagnostics import (
+    add_rolling_calibration,
     factor_bias_summary,
     factor_risk_metrics,
     portfolio_risk_metrics,
+    rolling_calibration_summary,
 )
 
 # Benchmarks that come from the backtest itself rather than from price data.
@@ -252,22 +254,37 @@ def _rank(absolute: pd.DataFrame, relative: pd.DataFrame, rank_by: str):
     return absolute, relative
 
 
-def risk_table(all_returns, risk_diag_by_strategy, rebalance_freq_by_strategy):
+def risk_table(all_returns, risk_diag_by_strategy, rebalance_freq_by_strategy,
+               rolling_paths=None):
     """One risk-forecast row per strategy that has per-step risk diagnostics.
 
     The columns are ``portfolio_risk_metrics`` (how well ``w' Sigma_t w``
-    predicted the first held week's realized return) followed by the three
-    factor-bias summary columns. Benchmark columns of ``all_returns`` have no
+    predicted the first held week's realized return), the three factor-bias
+    summary columns, and the four ``Roll Bias ...`` columns summarising the
+    trailing-52-step calibration. Benchmark columns of ``all_returns`` have no
     risk diagnostics and so get no row.
+
+    The rolling columns need the realized returns, which the backtest does not
+    have when it writes ``risk_diagnostics.parquet`` — so they are computed here
+    and, when ``rolling_paths`` maps a label to a path, the augmented per-step
+    frame is written there (``backtest/risk_diagnostics_rolling.parquet``). The
+    frame the backtest saved is never rewritten.
     """
+    rolling_paths = rolling_paths or {}
     rows = {}
     for label in all_returns.columns:
         risk_diag = risk_diag_by_strategy.get(label)
         if risk_diag is None or len(risk_diag) == 0:
             continue
         freq = int(rebalance_freq_by_strategy.get(label, 1))
-        row = portfolio_risk_metrics(all_returns[label], risk_diag, freq)
-        rows[label] = pd.concat([row, factor_bias_summary(factor_risk_metrics(risk_diag))])
+        rolling = add_rolling_calibration(risk_diag, all_returns[label], freq)
+        if label in rolling_paths:
+            rolling.to_parquet(rolling_paths[label])
+        rows[label] = pd.concat([
+            portfolio_risk_metrics(all_returns[label], risk_diag, freq),
+            factor_bias_summary(factor_risk_metrics(risk_diag)),
+            rolling_calibration_summary(rolling),
+        ])
     table = pd.DataFrame(rows).T
     table.index.name = "Strategy"
     return table
@@ -275,7 +292,7 @@ def risk_table(all_returns, risk_diag_by_strategy, rebalance_freq_by_strategy):
 
 def evaluate(all_returns, eval_spec, data, weights_by_strategy=None,
              holding_stats_by_strategy=None, risk_diag_by_strategy=None,
-             rebalance_freq_by_strategy=None):
+             rebalance_freq_by_strategy=None, rolling_paths=None):
     """Score every column of ``all_returns``; return ``(absolute, relative, risk)``.
 
     ``absolute`` is ``performance_metrics`` per column with ``Excess Sharpe``
@@ -284,7 +301,9 @@ def evaluate(all_returns, eval_spec, data, weights_by_strategy=None,
     resolved benchmark, which does not get a row of its own. ``risk`` scores how
     well each strategy's covariance predicted its own realized risk; only
     strategies with a ``risk_diagnostics`` frame appear in it, so it is empty
-    when none is passed.
+    when none is passed. ``rolling_paths`` maps a strategy label to the path its
+    augmented per-step frame (the rolling calibration columns) should be written
+    to; without it nothing is written.
 
     All three tables are ordered by ``eval_spec.rank_by`` descending. That column
     usually lives on the relative table only (``Info Ratio``); the absolute and
@@ -314,7 +333,8 @@ def evaluate(all_returns, eval_spec, data, weights_by_strategy=None,
     relative.index.name = "Strategy"
     relative["Benchmark"] = bench.name
 
-    risk = risk_table(all_returns, risk_diag_by_strategy, rebalance_freq_by_strategy)
+    risk = risk_table(all_returns, risk_diag_by_strategy, rebalance_freq_by_strategy,
+                      rolling_paths=rolling_paths)
 
     absolute, relative = _rank(absolute, relative, eval_spec.rank_by)
     return absolute, relative, _follow(risk, absolute.index)

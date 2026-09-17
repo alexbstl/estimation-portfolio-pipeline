@@ -13,6 +13,7 @@ import yaml
 
 from .schema import (
     BacktestSpec,
+    CalibrationSpec,
     ConstraintsSpec,
     CovarianceSpec,
     DataSpec,
@@ -129,6 +130,7 @@ def _build_covariance_spec(d: dict) -> CovarianceSpec:
         exp["method"] = _EXPOSURE_ALIASES.get(exp["method"], exp["method"])
 
     idio = d.pop("idiosyncratic", None) or {}
+    calib = d.pop("calibration", None) or {}
     stress = d.pop("sector_stress", None) or {}
     if stress is True:
         stress = {"enabled": True}
@@ -146,6 +148,7 @@ def _build_covariance_spec(d: dict) -> CovarianceSpec:
         factor_cov=_with_params(FactorCovSpec, fc),
         idiosyncratic=_with_params(IdiosyncraticSpec, idio),
         residual=_with_params(ResidualSpec, res),
+        calibration=_with_params(CalibrationSpec, calib),
         sector_stress=_filtered(SectorStressSpec, stress),
         params=params,
     )

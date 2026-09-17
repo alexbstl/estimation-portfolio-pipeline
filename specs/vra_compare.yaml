@@ -1,0 +1,221 @@
+# Does an historical scale adjustment fix the risk forecast's calibration?
+#
+# The default covariance (`pca`: PCA loadings, sample F, GARCH D on residuals)
+# is calibrated at Vol Bias 0.92-0.98 on the constrained mean-variance rows and
+# 1.4-1.7 on tradable minvar, with Mincer-Zarnowitz slopes of 0.3-0.5: the level
+# is roughly right where the constraints bind and much too low where they do
+# not, and the *timing* is weak everywhere. A 104-week window cannot do better
+# than that on its own -- it learns the level of risk from two years of history.
+#
+# Barra's volatility regime adjustment is the cheap correction: measure the
+# model's own bias over the trailing `window` rebalances on the equal-weight
+# reference portfolio, and scale the covariance by it
+# (`pipeline/estimation/calibration.py`).
+#
+#   none            the model as it is -- the baseline row of each family
+#   vra total w26   one lambda for F and D, half a year of bias
+#   vra total w52   one lambda, a year of bias (slower, steadier)
+#   vra blocks w26  lambda_F on the reference portfolio's factor return and
+#                   lambda_D on the pooled standardised residuals, separately
+#   vra blocks w52  the same over a year
+#
+# Five calibrations x (three tradable mean-variance families at RA 2 + the two
+# tradable minvar blocks) = 25 strategies. Data, returns, backtest defaults and
+# evaluation are copied from specs/dynamic_model_compare.yaml so the `none` rows
+# reproduce its `pca` rows exactly.
+experiment:
+  name: vra_compare
+  output_subdir: vra_compare
+
+  data:
+    source: sp500
+    start_date: "2010-01-01"
+    use_historical_constituents: true
+
+  evaluation:
+    benchmark: spy
+    rank_by: "Info Ratio"
+
+  defaults:
+    covariance:
+      method: pca
+      factor_model:
+        n_factors: 10
+      idiosyncratic:
+        refit_freq: 13
+
+    returns:
+      method: macro_kalman
+      frequency: daily
+      params:
+        q_scale: 1.0e-6
+        burn_in: 26
+        robust: true
+        df: 3.0
+        fit_a: true
+        lasso_alpha: 0.02
+        phi_window: 26
+        phi_decay: 0.05
+        refit_freq: 4
+
+    backtest:
+      strategy: meanvar
+      window_weeks: 104
+      rebalance_freq: 2
+      risk_aversion: 2.0
+      constraints:
+        long_only: false
+        min_position: -0.01
+        max_position: 0.02
+        gross_exposure: 1.25
+
+  strategies:
+
+    # --- Mean-variance, macro_kalman returns, RA 2, gross exposure 1.25 ---
+    "GE 1.25 none": {}
+
+    "GE 1.25 vra total w26":
+      covariance:
+        calibration: { method: vra, window: 26, mode: total }
+
+    "GE 1.25 vra total w52":
+      covariance:
+        calibration: { method: vra, window: 52, mode: total }
+
+    "GE 1.25 vra blocks w26":
+      covariance:
+        calibration: { method: vra, window: 26, mode: blocks }
+
+    "GE 1.25 vra blocks w52":
+      covariance:
+        calibration: { method: vra, window: 52, mode: blocks }
+
+
+    # --- Mean-variance, gross exposure 1.5 ---
+    "GE 1.5 none":
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 vra total w26":
+      covariance:
+        calibration: { method: vra, window: 26, mode: total }
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 vra total w52":
+      covariance:
+        calibration: { method: vra, window: 52, mode: total }
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 vra blocks w26":
+      covariance:
+        calibration: { method: vra, window: 26, mode: blocks }
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 vra blocks w52":
+      covariance:
+        calibration: { method: vra, window: 52, mode: blocks }
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+
+    # --- Mean-variance, long only ---
+    "LO none":
+      backtest:
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO vra total w26":
+      covariance:
+        calibration: { method: vra, window: 26, mode: total }
+      backtest:
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO vra total w52":
+      covariance:
+        calibration: { method: vra, window: 52, mode: total }
+      backtest:
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO vra blocks w26":
+      covariance:
+        calibration: { method: vra, window: 26, mode: blocks }
+      backtest:
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO vra blocks w52":
+      covariance:
+        calibration: { method: vra, window: 52, mode: blocks }
+      backtest:
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+
+    # --- Tradable long-only minvar (pure covariance model, no return signal) ---
+    "LO minvar none":
+      returns: { method: risk_only, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar vra total w26":
+      covariance:
+        calibration: { method: vra, window: 26, mode: total }
+      returns: { method: risk_only, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar vra total w52":
+      covariance:
+        calibration: { method: vra, window: 52, mode: total }
+      returns: { method: risk_only, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar vra blocks w26":
+      covariance:
+        calibration: { method: vra, window: 26, mode: blocks }
+      returns: { method: risk_only, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar vra blocks w52":
+      covariance:
+        calibration: { method: vra, window: 52, mode: blocks }
+      returns: { method: risk_only, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+
+    # --- Tradable long-short minvar, gross exposure 1.25 ---
+    "LS minvar none":
+      returns: { method: risk_only, params: {} }
+      backtest: { strategy: minvar }
+
+    "LS minvar vra total w26":
+      covariance:
+        calibration: { method: vra, window: 26, mode: total }
+      returns: { method: risk_only, params: {} }
+      backtest: { strategy: minvar }
+
+    "LS minvar vra total w52":
+      covariance:
+        calibration: { method: vra, window: 52, mode: total }
+      returns: { method: risk_only, params: {} }
+      backtest: { strategy: minvar }
+
+    "LS minvar vra blocks w26":
+      covariance:
+        calibration: { method: vra, window: 26, mode: blocks }
+      returns: { method: risk_only, params: {} }
+      backtest: { strategy: minvar }
+
+    "LS minvar vra blocks w52":
+      covariance:
+        calibration: { method: vra, window: 52, mode: blocks }
+      returns: { method: risk_only, params: {} }
+      backtest: { strategy: minvar }

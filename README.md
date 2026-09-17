@@ -4,7 +4,7 @@ A spec-driven walk-forward backtester for S&P 500 factor portfolios. One YAML fi
 experiment; the runner turns each strategy in it into a covariance estimator, a return estimator and
 a set of backtest settings, then walks forward through history re-estimating everything at every
 rebalance date and solving a constrained mean-variance problem. Covariance is always the factor form
-`Sigma = B F B' + diag(D)`, assembled from five swappable components; expected returns come from a
+`Sigma = B F B' + diag(D)`, assembled from six swappable components; expected returns come from a
 separate registry of estimators that never learn how the covariance was made.
 
 Live execution is a thin layer on top: `trading/` reads the weights the backtest wrote and submits
@@ -90,7 +90,7 @@ strategy, get 1/N over the actives and skip the rest.
 
 **3. `CovEstimate`** — `cov_estimator.fit_window(train_weekly, train_daily, date, step)` produces
 `B`, `F`, `D_diag` plus the factor returns the mu estimators need. Under the composite estimator
-([`pipeline/estimation/composite.py`](pipeline/estimation/composite.py)) that is five components run
+([`pipeline/estimation/composite.py`](pipeline/estimation/composite.py)) that is six components run
 in this order:
 
 1. [`FactorModel`](pipeline/estimation/factor_models.py) -> a `FactorFit`: factor returns (T, K),
@@ -103,6 +103,8 @@ in this order:
 4. [`FactorCovEstimator`](pipeline/estimation/factor_cov.py) -> `F` (K, K).
 5. An optional [`ResidualStructure`](pipeline/estimation/residual.py) stacks M extra factors into
    `B` and `F`.
+6. An optional [`Calibration`](pipeline/estimation/calibration.py) rescales `F` and `D_diag` by the
+   model's own recent forecast bias, and records the multiplier in `CovEstimate.meta`.
 
 The idiosyncratic step runs before exposures on purpose: its variance panel is the per-period
 observation noise for the Kalman exposure filter.
@@ -266,8 +268,8 @@ The file on disk still uses the pre-rework spelling (`method: data_factor_model`
 `backtest.warmup_weeks` (with a deprecation warning, unless `backtest.warmup_weeks` is already set
 explicitly), and `price_source: ibkr` -> `yfinance` with a warning. Unrecognised keys under
 `covariance:` are collected into `covariance.params`, and
-those under each of its five component blocks (`factor_model`, `exposure`, `factor_cov`,
-`idiosyncratic`, `residual`) into that block's own `params` — both are handed to the custom
+those under each of its six component blocks (`factor_model`, `exposure`, `factor_cov`,
+`idiosyncratic`, `residual`, `calibration`) into that block's own `params` — both are handed to the custom
 implementation's `__init__`, and a key it does not accept is dropped with a warning naming it.
 Unrecognised keys under `returns:` are folded into `returns.params`; unrecognised keys anywhere else
 are dropped silently (`factors.selection` in `champions.yaml`, for instance, does nothing).
@@ -286,6 +288,7 @@ only what differs.
 | `covariance.factor_cov` | `method: "sample"`, `ledoit_wolf: false`, `lw_alpha: null`, `window: 63`, `n_factors: null`, `ridge_alpha: 0.0`, `half_life: 26`, `p: 1`, `o: 1`, `q: 1`, `refit_freq: 13`, `weekly_scale: null`, `params: {}` |
 | `covariance.idiosyncratic` | `method: "garch"`, `p: 1`, `o: 1`, `q: 1`, `refit_freq: 13`, `weekly_scale: null`, `n_jobs: -1`, `params: {}` |
 | `covariance.residual` | `method: "none"`, `C: 0.5`, `n_factors: null`, `params: {}` |
+| `covariance.calibration` | `method: "none"`, `window: 26`, `mode: "total"`, `floor: 0.5`, `cap: 2.0`, `params: {}` |
 | `covariance.sector_stress` | `enabled: false`, `lookback: 52`, `scale: 1.0`, `cap: 3.0` |
 | `returns` | `method: "bl"`, `frequency: "weekly"`, `params: {}` |
 | `backtest` | `strategy: "meanvar"`, `window_type: "rolling"`, `window_weeks: 260`, `rebalance_freq: 1`, `warmup_weeks: 104`, `risk_aversion: 3.0`, `tc_penalty: 0.0`, `l2_reg: 0.0`, `tax_multiplier: 1.0`, `holding_threshold_weeks: 52` |
@@ -344,7 +347,7 @@ measured on moves 80% of the variance into the factor block and shrinks `D` by 2
 part a 650-name minvar portfolio cannot diversify away. `half_life` keeps `D` intact and is the only
 variant calibrated at `Vol Bias` ~1.02 on the mean-variance rows, at a cost of ~0.06 Sharpe.
 
-### The five components
+### The components
 
 Each has its own registry and its own block in `CovarianceSpec`.
 
@@ -355,6 +358,7 @@ Each has its own registry and its own block in `CovarianceSpec`.
 | `FactorCovEstimator` | `factor_cov` | `sample`, `macro`, `ewma`, `ogarch`, `dcc` | Estimates `F` |
 | `IdioVarEstimator` | `idiosyncratic` | `garch`, `sample` | Estimates `D_diag` and the weekly residual-variance panel |
 | `ResidualStructure` | `residual` | `none`, `poet` | Optionally absorbs residual structure into extra stacked factors |
+| `Calibration` | `calibration` | `none`, `vra` | Optionally rescales `F` and `D` by the model's own recent forecast bias |
 
 - **`pca`** runs PCA on demeaned weekly returns and keeps `n_factors` components, optionally with
   James-Stein eigenvector shrinkage (`jse_pc1`, `shrink_all_pcs`). Following Goldberg & Kercheval
@@ -433,6 +437,30 @@ Each has its own registry and its own block in `CovarianceSpec`.
 - **`poet`** soft-thresholds the residual *correlation* matrix (Fan, Liao & Mincheva 2013, matching
   the R CRAN POET defaults) and absorbs the surviving structure into M extra factors. See
   [`docs/poet_math.md`](docs/poet_math.md).
+- **`vra`** is Barra's volatility regime adjustment, the last step and the only one that looks at
+  how the model has actually been doing ([`calibration.py`](pipeline/estimation/calibration.py)).
+  Every rebalance the estimator records what it forecast; one step later the week it forecast has
+  happened and the record is scored against the training window's own returns. Over the trailing
+  `window` realised steps, `lambda = sqrt(mean(realized^2 / predicted))` — Barra's bias statistic,
+  as a root mean square because each ratio is already a squared return — clipped to `[floor, cap]`
+  and applied as `F *= lambda^2`, `D *= lambda^2`. `mode: total` measures one lambda on the
+  reference portfolio's total return `w' r` against `w' Sigma w`, so only the *level* of risk moves
+  and a mean-variance portfolio sees it as a time-varying risk aversion. `mode: blocks` measures
+  `lambda_F` on the reference portfolio's factor return `(w' B)(L' r)` against `w' B F B' w` and
+  `lambda_D` on the pooled standardised residuals `mean_i((r - L L' r)_i^2 / D_i)`, so the balance
+  between systematic and idiosyncratic risk moves too. Until `window` records have been realised
+  lambda is 1. The forecast recorded is always the *unadjusted* one, so lambda measures the raw
+  model's bias rather than the bias of its own previous correction.
+
+  The reference portfolio is equal weight over the step's active names — a *model-level* choice, not
+  the optimizer's. Scoring the model on the weights the optimizer picked would be circular: those
+  weights were chosen by minimising this very covariance, so its errors would be measured on exactly
+  the portfolio its errors produced. Equal weight depends on the universe and on nothing else, so
+  lambda describes the covariance rather than the strategy. The residual half of `blocks` is
+  cross-sectional for a related reason: the equal-weight portfolio lies almost entirely inside the
+  factor span (the leading principal component is close to uniform), so the projection absorbs most
+  of its idiosyncratic return and a residual-of-the-portfolio bias would sit on its floor whatever
+  D did.
 
 `sector_stress` is a post-processor on `D_diag`, not a component: it multiplies each GICS sector's
 idiosyncratic variance by `1 + scale * max(z, 0)` capped at `cap`, where `z` is the rolling z-score
@@ -727,6 +755,19 @@ right on average but moves one-for-one with realized variance as conditions chan
 below 1 means the model's variation over time is mostly noise — its level may be fine while its
 timing is not. `Log Var Ratio`, the mean of `log(realized^2 / predicted)`, is the same average bias
 in log space, where over- and under-forecasts weigh symmetrically.
+
+**Rolling calibration** (`Roll Bias Last`, `Roll Bias Min`, `Roll Bias Max`, `% Out [0.8,1.25]`).
+The three scores above judge a whole run at once, which hides a model that was calibrated in 2018
+and is not in 2025. `add_rolling_calibration` recomputes the bias statistic over the trailing 52
+*rebalance rows* (not weeks) and writes the augmented per-step frame to
+`backtest/risk_diagnostics_rolling.parquet` — `rolling_bias_52` for the portfolio and
+`rolling_factor_bias_52` for the primary factors pooled, both NaN until 52 scored rows exist. The
+four table columns are where that series stands now, how far it wandered, and the share of steps
+outside `[0.8, 1.25]` (symmetric in the ratio: `1 / 0.8 = 1.25`). It runs in the evaluation step,
+not the backtest, because it needs the realized OOS returns; the `risk_diagnostics.parquet` the
+backtest wrote is never rewritten, which is what keeps the regression gate on it meaningful.
+`run_experiment.py` prints the same four numbers as a one-line-per-strategy **Calibration** block
+under the risk table, on the cached path as well as after a live run.
 
 **Horizon convention.** `pred_var_port` is a *one-week* variance formed at a rebalance date, but the
 weights are held for `rebalance_freq` weeks. It is scored against the first held week — the week
