@@ -9,9 +9,11 @@ import pytest
 
 from pipeline.backtest import run_walk_forward
 from pipeline.estimation import build_covariance_estimator
+from pipeline.estimation.factor_models import build_factor_model
 from pipeline.returns import build_return_estimator
 from pipeline.specs.schema import (
-    BacktestSpec, ConstraintsSpec, CovarianceSpec, DynamicRASpec, IdiosyncraticSpec,
+    BacktestSpec, ConstraintsSpec, CovarianceSpec, DynamicRASpec, FactorModelSpec,
+    IdiosyncraticSpec,
 )
 
 N_TICKERS = 40
@@ -171,3 +173,121 @@ class TestWalkForward:
         assert np.allclose(weights.sum(axis=1).values, 1.0, atol=1e-6)
         assert weights.values.max() <= MAX_POSITION + 1e-6
         assert len(result["oos_returns"]) > 0
+
+
+# ---------------------------------------------------------------------------
+# A separately configured alpha basis
+# ---------------------------------------------------------------------------
+
+class TestAlphaBasis:
+    """``returns.basis`` gives the alpha model a factor space of its own."""
+
+    def test_pca_basis_on_a_characteristic_risk_model(self, tmp_path):
+        """The comparison this exists for: the same 3-PCA alpha, a char Sigma.
+
+        The controller's covariance channel then cannot reach ``F`` (wrong
+        space), so it travels as ``Sigma_correction`` and the loop stacks it.
+        """
+        from tests.test_characteristics import _make_data
+
+        data = _make_data(n_tickers=36, t_history=180)
+        data["universe"] = pd.Index(data["weekly_ret"].columns)
+        data["hist_constituents"] = None
+        data["macro"] = pd.DataFrame(
+            {"vix": 15.0, "treasury_10y": 2.0}, index=data["daily_ret"].index)
+
+        cov = build_covariance_estimator(CovarianceSpec(
+            method="characteristic",
+            factor_model=FactorModelSpec(method="characteristic", n_factors=3),
+            idiosyncratic=IdiosyncraticSpec(method="sample")))
+        alpha = build_factor_model("pca", FactorModelSpec(method="pca", n_factors=3))
+
+        bt = _backtest_spec(
+            # The characteristic model's market column is 1 for every stock, so
+            # ||B'w||_inf >= sum(w) = 1 and any finite limit is infeasible.
+            constraints=ConstraintsSpec(max_position=MAX_POSITION,
+                                        factor_exp_limit=None))
+        result = run_walk_forward(
+            bt, data, tmp_path, cov,
+            build_return_estimator("adaptive_filter", {
+                "inner_method": "robust_kalman", "burn_in": 2,
+                "cov_correction": True, "adaptive_ra": True}),
+            alpha_factor_model=alpha, alpha_basis_name="pca",
+            warmup_weeks=0, suppress_dpp_warning=True, label="AF", verbose=False)
+
+        weights = result["oos_weights"]
+        assert np.allclose(weights.sum(axis=1).values, 1.0, atol=1e-6)
+        assert result["n_solver_fallbacks"] == 0
+
+        # The basis is recorded, and it is the alpha model's, not the risk one's.
+        mu_diag = pd.read_parquet(tmp_path / "backtest" / "mu_diagnostics.parquet")
+        assert set(mu_diag["alpha_basis"]) == {"pca"}
+        assert set(mu_diag["alpha_basis_k"]) == {3}
+
+        # The stacked correction does not leak into the risk diagnostics: those
+        # still report the characteristic model's own K_primary factors, which
+        # for this fixture (6 sectors, 4 styles, 3 residual PCs) is the nominal
+        # count the model advertises.
+        risk = pd.read_parquet(tmp_path / "backtest" / "risk_diagnostics.parquet")
+        n_factor_cols = len([c for c in risk.columns if c.startswith("pred_var_factor_")])
+        assert n_factor_cols == cov.factor_model.n_factors == 1 + 6 + 4 + 3
+
+    def test_default_basis_is_recorded_as_nothing(self, data, cov_estimator, tmp_path):
+        """With no alpha basis the mu diagnostics keep exactly their old columns."""
+        _run(_backtest_spec(), data, cov_estimator, tmp_path, "bl")
+        mu_diag = pd.read_parquet(tmp_path / "backtest" / "mu_diagnostics.parquet")
+        assert "alpha_basis" not in mu_diag.columns
+
+
+# ---------------------------------------------------------------------------
+# The infeasibility guard
+# ---------------------------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def market_data():
+    """A one-factor market panel: every beta positive, so PC1 is all one sign."""
+    rng = np.random.RandomState(7)
+    tickers = [f"M{i:02d}" for i in range(N_TICKERS)]
+    weekly_idx = pd.date_range("2016-01-01", periods=N_WEEKS, freq="W-FRI")
+    daily_idx = pd.date_range("2016-01-01", periods=N_WEEKS * 5, freq="B")
+    beta = 0.8 + 0.4 * np.abs(rng.randn(N_TICKERS))
+
+    weekly = pd.DataFrame(np.outer(rng.randn(N_WEEKS) * 0.02, beta)
+                          + rng.randn(N_WEEKS, N_TICKERS) * 0.003,
+                          index=weekly_idx, columns=tickers)
+    daily = pd.DataFrame(np.outer(rng.randn(len(daily_idx)) * 0.009, beta)
+                         + rng.randn(len(daily_idx), N_TICKERS) * 0.0015,
+                         index=daily_idx, columns=tickers)
+    return {"universe": pd.Index(tickers), "weekly_ret": weekly, "daily_ret": daily,
+            "macro": None, "hist_constituents": None}
+
+
+class TestSolverFallbacks:
+    """Every solver failing is reported and counted, not swallowed."""
+
+    def _infeasible_spec(self):
+        # PC1 of a market panel has entries of one sign around 1/sqrt(N) ~ 0.16,
+        # so with sum(w) = 1 and w >= 0 the exposure |PC1'w| cannot fall below
+        # roughly that. A limit of 0.01 is therefore infeasible at every step.
+        return _backtest_spec(constraints=ConstraintsSpec(
+            long_only=True, max_position=1.0, factor_exp_limit=0.01,
+            turnover_limit=None))
+
+    def test_infeasible_problem_warns_and_is_counted(self, market_data, tmp_path):
+        cov = build_covariance_estimator(CovarianceSpec(
+            factor_model=FactorModelSpec(n_factors=3),
+            idiosyncratic=IdiosyncraticSpec(method="sample")))
+        with pytest.warns(UserWarning, match="Every solver failed"):
+            result = run_walk_forward(
+                self._infeasible_spec(), market_data, tmp_path, cov,
+                build_return_estimator("risk_only"),
+                warmup_weeks=0, suppress_dpp_warning=True, verbose=False)
+
+        n_steps = len(result["oos_weights"])
+        assert result["n_solver_fallbacks"] == n_steps
+        # The fallback is the previous step's weights, so they still sum to one.
+        assert np.allclose(result["oos_weights"].sum(axis=1).values, 1.0, atol=1e-6)
+
+    def test_feasible_problem_reports_no_fallbacks(self, data, cov_estimator, tmp_path):
+        result = _run(_backtest_spec(), data, cov_estimator, tmp_path, "bl")
+        assert result["n_solver_fallbacks"] == 0

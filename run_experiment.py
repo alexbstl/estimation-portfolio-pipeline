@@ -26,6 +26,7 @@ from tqdm import tqdm
 from pipeline.specs import load_spec, resolve_strategy
 from pipeline.returns import build_return_estimator
 from pipeline.estimation import build_covariance_estimator
+from pipeline.estimation.factor_models import build_factor_model
 from pipeline.backtest import run_walk_forward
 from pipeline.cache import DiskCache
 from pipeline.data import DataConfig, load_data, collect_data, update_data
@@ -45,6 +46,17 @@ def _build_ret_estimator(ret_spec):
     if "frequency" not in params and ret_spec.frequency:
         params["frequency"] = ret_spec.frequency
     return build_return_estimator(ret_spec.method, params)
+
+
+def _build_alpha_factor_model(ret_spec):
+    """The alpha model's own factor space, as ``(model, name)``.
+
+    ``(None, "alpha")`` when ``returns.basis`` is unset, which leaves the return
+    estimator forecasting in the risk model's factors — the historical behaviour.
+    """
+    if ret_spec.basis is None:
+        return None, "alpha"
+    return build_factor_model(ret_spec.basis.method, ret_spec.basis), ret_spec.basis.method
 
 
 def _data_config(data_spec) -> DataConfig:
@@ -247,6 +259,7 @@ def run_strategy(spec_path, strategy_name: str, output_dir: Path, flags: dict,
                                                  n_jobs=flags["garch_jobs"]))
     cov_estimator = build_covariance_estimator(cov_spec)
     ret_estimator = _build_ret_estimator(ret_spec)
+    alpha_factor_model, alpha_basis_name = _build_alpha_factor_model(ret_spec)
 
     # Each process opens its own handle on the shared on-disk cache.
     garch_cache = DiskCache(flags["cache_dir"]) if flags["cache_dir"] else None
@@ -254,8 +267,9 @@ def run_strategy(spec_path, strategy_name: str, output_dir: Path, flags: dict,
     verbose = flags["verbose"]
     if verbose:
         tqdm.write(f"\n{'='*60}")
+        basis_note = "" if ret_spec.basis is None else f", basis={ret_spec.basis.method}"
         tqdm.write(f"Running: {strategy_name}  "
-                   f"(ret={ret_spec.method}, window={bt_spec.window_weeks}w)")
+                   f"(ret={ret_spec.method}{basis_note}, window={bt_spec.window_weeks}w)")
         if hasattr(cov_estimator, "describe"):
             tqdm.write(f"  cov: {cov_spec.method} [{cov_estimator.describe()}]")
         else:
@@ -266,6 +280,8 @@ def run_strategy(spec_path, strategy_name: str, output_dir: Path, flags: dict,
     result = run_walk_forward(
         bt_spec, data, _compare_dir(spec, output_dir) / _label_to_dirname(strategy_name),
         cov_estimator, ret_estimator,
+        alpha_factor_model=alpha_factor_model,
+        alpha_basis_name=alpha_basis_name,
         warmup_weeks=bt_spec.warmup_weeks,
         max_weekly_return=spec.data.max_weekly_return,
         garch_cache=garch_cache,
@@ -285,6 +301,7 @@ def run_strategy(spec_path, strategy_name: str, output_dir: Path, flags: dict,
         "rp_bench": (oos["RP_Bench"].rename("RP Benchmark")
                      if "RP_Bench" in oos.columns else None),
         "elapsed": elapsed,
+        "n_solver_fallbacks": result["n_solver_fallbacks"],
     }
 
 
@@ -387,10 +404,12 @@ def run_experiment(spec_path: Path, force_redownload=False, force_backtest=False
     ew_bench = None
     rp_bench = None
     timings = {}
+    fallbacks = {}
     has_ew = any(k.startswith("EW") for k in strategy_names)
     for result in results:
         oos_returns[result["name"]] = result["returns"]
         timings[result["name"]] = result["elapsed"]
+        fallbacks[result["name"]] = result.get("n_solver_fallbacks", 0)
         if ew_bench is None and not has_ew:
             ew_bench = result["ew_bench"]
         if rp_bench is None and result["rp_bench"] is not None:
@@ -435,6 +454,18 @@ def run_experiment(spec_path: Path, force_redownload=False, force_backtest=False
     for label, t in sorted(timings.items(), key=lambda x: x[1], reverse=True):
         print(f"  {label:30s} {t:6.1f}s")
     print(f"  {'TOTAL':30s} {t_total:6.1f}s")
+
+    # A strategy whose optimizer never solved would otherwise look like any
+    # other row in the metrics table, so say so here.
+    failed = {label: n for label, n in fallbacks.items() if n}
+    if failed:
+        print(f"\n{'='*60}")
+        print("SOLVER FALLBACKS (steps that kept the previous weights)")
+        print("=" * 60)
+        for label, n in sorted(failed.items(), key=lambda x: -x[1]):
+            print(f"  {label:30s} {n:5d} steps")
+    else:
+        print("\nSolver fallbacks: none.")
 
     _print_metrics(metrics, relative, risk)
 

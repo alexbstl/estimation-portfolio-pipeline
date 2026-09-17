@@ -6,7 +6,10 @@ Every covariance estimator produces a ``CovEstimate`` for a training window:
     Sigma_t = B_t F_t B_t' + diag(D_diag)
 
 Return estimators consume the ``CovEstimate`` blindly — they never know which
-factor model, exposure filter, or variance model produced it.
+factor model, exposure filter, or variance model produced it. Nor do they take
+their *own* factor space from it: that arrives separately as an ``AlphaBasis``
+(``pipeline/returns/basis.py``), which is built from this estimate by default
+and from a factor model of the alpha model's own when ``returns.basis`` is set.
 
 Two ways to plug in:
 
@@ -40,7 +43,9 @@ class CovEstimate:
     """Components of the factor-model covariance at time t.
 
     Core fields (B, F, D_diag) define Sigma = B F B' + diag(D_diag).
-    The remaining fields carry what return estimators need.
+    The remaining fields describe the factor space those were built in, and are
+    what ``AlphaBasis.from_cov_estimate`` reads to make the *default* alpha
+    basis — the one that reproduces the pre-``returns.basis`` behaviour.
     """
     B: np.ndarray               # (N, K) factor exposures at t
     F: np.ndarray               # (K, K) factor covariance

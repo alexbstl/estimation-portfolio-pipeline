@@ -24,6 +24,7 @@ import pandas as pd
 from numba import njit
 
 from . import ReturnEstimate, ReturnEstimator, register_return_estimator
+from .basis import basis_for
 
 
 DAILY_TO_WEEKLY = 5.0
@@ -455,12 +456,16 @@ class MacroKalmanEstimator(ReturnEstimator):
         return macro_input
 
     def estimate(self, cov_est, train_weekly, train_daily=None, date=None, step=0, **kwargs):
-        K_total = cov_est.F.shape[0]
-        # Use only primary factors for dynamics (Kalman, Phi).
-        # Covariance estimators that stack extra factors (e.g., POET) set K_primary
-        # to indicate how many factors have meaningful return dynamics.
-        K = cov_est.K_primary if cov_est.K_primary is not None else K_total
-        F_diag = np.diag(cov_est.F)[:K]
+        # Everything about the factor space comes from the alpha basis (see
+        # ``basis.py``) — by default the risk model's own, optionally a factor
+        # model of the alpha model's own choosing.
+        basis = basis_for(cov_est, kwargs)
+        K_total = basis.K_total
+        # Use only primary factors for dynamics (Kalman, Phi). Models that stack
+        # extra factors (POET, the hybrids) set K_primary to indicate how many
+        # factors have meaningful return dynamics.
+        K = basis.K_primary
+        F_diag = basis.factor_var[:K]
         macro = kwargs.get("macro")
 
         # Get macro data
@@ -478,16 +483,16 @@ class MacroKalmanEstimator(ReturnEstimator):
         )
         if should_fit:
             # Fit Phi on primary factors only
-            self._fit_phi(macro_weekly, cov_est.factor_returns[:, :K], train_weekly)
+            self._fit_phi(macro_weekly, basis.factor_returns[:, :K], train_weekly)
 
         # Run Kalman on primary factor returns only
         if self.frequency == "daily" and train_daily is not None:
-            factor_arr = cov_est.get_daily_factor_returns(train_daily)[:, :K]
+            factor_arr = basis.daily_factor_returns(train_daily)[:, :K]
             freq_scale = DAILY_TO_WEEKLY
             # For daily, use daily dates for macro alignment
             daily_dates = train_daily.index
         else:
-            factor_arr = cov_est.factor_returns[:, :K]
+            factor_arr = basis.factor_returns[:, :K]
             freq_scale = 1.0
             daily_dates = None
 
@@ -535,8 +540,8 @@ class MacroKalmanEstimator(ReturnEstimator):
         else:
             mu_factor = mu_factor_primary
 
-        # Project to asset space with frozen B (full K_total columns)
-        mu = cov_est.B @ mu_factor
+        # Project to asset space through the basis (full K_total columns)
+        mu = basis.loadings @ mu_factor
 
         meta = {
             "mu_factor": mu_factor,

@@ -18,8 +18,9 @@ steps, to track PCA rotation and pick up macro series that start late.
 
 Channels emitted (see ``adaptive_channels.AdaptiveChannels`` for the laws):
 
-* mu — corrected by ``B_primary @ c_t``;
-* ``F_correction`` / ``D_correction`` — estimation risk from the error
+* mu — corrected by ``L_primary @ c_t``, the alpha basis's loadings;
+* ``F_correction`` (or ``Sigma_correction``, when the alpha basis is not the
+  risk model's) and ``D_correction`` — estimation risk from the error
   covariance (needs ``cov_correction``);
 * ``ra_multiplier`` — raises risk aversion when macro innovations spike above
   their own baseline (needs ``adaptive_ra``).
@@ -41,7 +42,8 @@ from . import (
     register_return_estimator,
     build_return_estimator,
 )
-from .adaptive_channels import AdaptiveChannels
+from .adaptive_channels import AdaptiveChannels, covariance_channel
+from .basis import basis_for
 
 
 def _standardize(x: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -396,9 +398,9 @@ class L1AdaptiveEstimator(ReturnEstimator):
         return self._Phi @ e_macro                          # (K,)
 
     def estimate(self, cov_est, train_weekly, train_daily=None, date=None, step=0, **kwargs):
-        K_total = cov_est.F.shape[0]
-        K = cov_est.K_primary if cov_est.K_primary is not None else K_total
-        B_primary = cov_est.B[:, :K]
+        basis = basis_for(cov_est, kwargs)
+        K = basis.K_primary
+        L_primary = basis.loadings[:, :K]
         self.channels.start(K)
 
         macro = kwargs.get("macro")
@@ -407,7 +409,7 @@ class L1AdaptiveEstimator(ReturnEstimator):
         # Fit/refit the reference model periodically after burn-in (~1 year).
         if (step >= self.burn_in and macro_weekly is not None
                 and (not self._fitted or step % self.burn_in == 0)):
-            self._fit_reference_model(macro_weekly, cov_est.factor_returns[:, :K], train_weekly)
+            self._fit_reference_model(macro_weekly, basis.factor_returns[:, :K], train_weekly)
 
         e_factor = None
         if self._fitted and self._prev_z is not None and macro_weekly is not None:
@@ -417,11 +419,12 @@ class L1AdaptiveEstimator(ReturnEstimator):
         base_est = self.inner.estimate(cov_est, train_weekly, train_daily, date, step, **kwargs)
 
         live = self._fitted and step >= self.burn_in
-        mu = base_est.mu + self.channels.mu_correction(B_primary) if live else base_est.mu
+        mu = base_est.mu + self.channels.mu_correction(L_primary) if live else base_est.mu
 
-        F_correction = D_correction = None
+        F_correction = Sigma_correction = D_correction = None
         if self.cov_correction and live:
-            F_correction, D_correction = self.channels.cov_corrections(B_primary)
+            F_correction, Sigma_correction, D_correction = covariance_channel(
+                self.channels, L_primary, basis.is_risk_model)
 
         ra_multiplier = None
         if self.adaptive_ra and live and e_factor is not None:
@@ -445,4 +448,5 @@ class L1AdaptiveEstimator(ReturnEstimator):
             F_correction=F_correction,
             D_correction=D_correction,
             ra_multiplier=ra_multiplier,
+            Sigma_correction=Sigma_correction,
         )

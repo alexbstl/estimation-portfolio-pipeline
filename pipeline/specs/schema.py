@@ -219,9 +219,22 @@ class CovarianceSpec:
 
 @dataclass
 class ReturnSpec:
-    """Return estimation specification. ``method`` is a registered return estimator."""
+    """Return estimation specification. ``method`` is a registered return estimator.
+
+    ``basis`` is the factor space the alpha model forecasts in — a factor model
+    of its own, fitted on the same training window as the risk model but
+    otherwise independent of it. ``None`` (the default) means "use the risk
+    model's own factors", which is what every estimator did before the key
+    existed. Set it to hold the alpha model fixed while the covariance changes::
+
+        returns: { method: macro_kalman, basis: { method: pca, n_factors: 10 } }
+
+    The sub-spec is a ``FactorModelSpec``, so anything ``covariance.factor_model``
+    accepts works here too. See ``pipeline/returns/basis.py``.
+    """
     method: str = "bl"
     frequency: Literal["weekly", "daily"] = "weekly"
+    basis: Optional[FactorModelSpec] = None
     params: Dict[str, Any] = field(default_factory=dict)
 
 

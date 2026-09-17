@@ -3,10 +3,13 @@ Return estimation module.
 
 Provides:
   - ReturnEstimator ABC: base class for all return estimators
-  - ReturnEstimate: output dataclass (mu vector)
+  - ReturnEstimate: output dataclass (mu vector + the correction channels)
+  - AlphaBasis: the factor space an estimator forecasts in, a separate input
+    from the risk model's CovEstimate (see ``basis.py``)
   - Registry: @register_return_estimator / build_return_estimator
   - Concrete implementations for all mu_source types
 """
+import warnings
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Any, Dict, Optional
@@ -20,10 +23,52 @@ import pandas as pd
 # ---------------------------------------------------------------------------
 
 @dataclass
+class RankKCorrection:
+    """An asset-space covariance correction, kept factored as ``L C L'``.
+
+    A controller measures its error in the *alpha* basis. When that basis is
+    the risk model's own (the default), the error covariance can simply be
+    added to ``F`` — same space, same columns. When the alpha basis is a
+    different factor model, it cannot: ``F_correction`` would be a (K_alpha,
+    K_alpha) block added to a (K_risk, K_risk) matrix whose columns mean
+    something else. The honest statement is then in asset space, and this is
+    it: ``Sigma += L C L'`` with ``L`` the alpha basis's loadings.
+
+    It is kept in factored form rather than as the dense (N, N) product because
+    the optimizer's objective is written on ``(B, F, D_diag)``, not on Sigma:
+    ``pipeline.backtest.stack_correction`` reaches it by widening ``B`` with
+    ``L`` and ``F`` with ``C``, which needs exactly these two pieces.
+
+    ``C`` is projected to the nearest PSD matrix on construction — a covariance
+    correction that lowered risk in some direction would hand the optimizer a
+    free lunch — and says so when that changes anything.
+    """
+
+    L: np.ndarray            # (N, K_alpha) alpha-basis loadings
+    C: np.ndarray            # (K_alpha, K_alpha) symmetric PSD
+
+    def __post_init__(self):
+        C = (np.asarray(self.C, dtype=float) + np.asarray(self.C, dtype=float).T) / 2
+        eigvals, eigvecs = np.linalg.eigh(C)
+        if eigvals.min() < -1e-12:
+            warnings.warn(
+                f"Sigma_correction is not PSD (min eigenvalue "
+                f"{eigvals.min():.3e}) — clipping its negative eigenvalues at 0.",
+                UserWarning, stacklevel=3,
+            )
+            C = (eigvecs * np.maximum(eigvals, 0.0)) @ eigvecs.T
+        self.C = C
+
+    def to_dense(self) -> np.ndarray:
+        """The (N, N) term itself. For diagnostics; the loop uses the factors."""
+        return self.L @ self.C @ self.L.T
+
+
+@dataclass
 class ReturnEstimate:
     """Output of a return estimator.
 
-    Besides mu, an estimator may steer the three other inputs of the optimizer
+    Besides mu, an estimator may steer the other inputs of the optimizer
     objective. Those travel as named fields, not as dictionary keys — the
     backtest loop reads them directly (see ``pipeline.backtest``).
 
@@ -33,9 +78,17 @@ class ReturnEstimate:
     meta : diagnostics only (``a_used``, ``phi_norm``, filtered series, ...).
         Nothing in the pipeline changes behaviour based on ``meta``.
     F_correction : (K, K) additive term for the factor covariance, or None.
-        The backtest applies ``F += F_correction`` before building Sigma.
+        The backtest applies ``F += F_correction`` before building Sigma. It is
+        in the *risk* model's factor space, so an estimator may only emit it
+        when it forecast in that space — i.e. when ``basis.is_risk_model``.
+    Sigma_correction : a ``RankKCorrection``, or None. The same estimation risk
+        stated in asset space, for a controller whose alpha basis is *not* the
+        risk model's. The backtest stacks it into ``(B, F)``, which adds
+        ``L C L'`` to Sigma exactly. An estimator emits one or the other, never
+        both.
     D_correction : (N,) additive term for the idiosyncratic variances, or None.
-        The backtest applies ``D_diag += D_correction``.
+        The backtest applies ``D_diag += D_correction``. Already asset-space,
+        so it is the same either way.
     ra_multiplier : scalar multiplying the risk aversion for this step, or None.
         Composes with the VIX-conditioned dynamic RA: ``RA *= ra_multiplier``.
     """
@@ -45,6 +98,7 @@ class ReturnEstimate:
     F_correction: Optional[np.ndarray] = None
     D_correction: Optional[np.ndarray] = None
     ra_multiplier: Optional[float] = None
+    Sigma_correction: Optional[RankKCorrection] = None
 
 
 # ---------------------------------------------------------------------------
@@ -54,10 +108,13 @@ class ReturnEstimate:
 class ReturnEstimator(ABC):
     """Base class for return estimators.
 
-    Each estimator takes a CovEstimate (covariance output) plus training data
-    and produces a ReturnEstimate (expected asset returns mu).
+    Each estimator takes a CovEstimate (covariance output), an ``AlphaBasis``
+    (the factor space to forecast in) and training data, and produces a
+    ReturnEstimate (expected asset returns mu).
 
-    The estimator is blind to how the covariance was produced.
+    The estimator is blind to how the covariance was produced — and, since the
+    basis arrives separately, it no longer has to take its factor space from it
+    either. See ``pipeline/returns/basis.py``.
     """
 
     @property
@@ -94,7 +151,13 @@ class ReturnEstimator(ABC):
         step : int
             Walk-forward step index.
         **kwargs
-            Additional data (e.g., macro=DataFrame for macro-aware estimators).
+            ``basis`` : AlphaBasis — the factor space to forecast in: factor
+                returns, loadings, observation noise, ``K_primary`` and the
+                daily projection. The backtest loop always passes one; when it
+                is absent (a direct call) ``basis_for`` falls back to the risk
+                model's own factors, which is what the estimators read off the
+                ``CovEstimate`` before the basis existed.
+            ``macro`` : DataFrame or None, for the macro-aware estimators.
 
         Returns
         -------
@@ -164,6 +227,7 @@ def list_return_estimators() -> list:
 # Import concrete estimators to trigger registration
 # ---------------------------------------------------------------------------
 
+from .basis import AlphaBasis, basis_for
 from .factor_state import FactorStateEstimator
 from .factor_kalman import FactorKalmanEstimator
 from .robust_kalman import RobustKalmanEstimator
@@ -177,6 +241,9 @@ from .l1_adaptive import L1AdaptiveEstimator
 from .macro_kalman import MacroKalmanEstimator
 
 __all__ = [
+    "AlphaBasis",
+    "basis_for",
+    "RankKCorrection",
     "ReturnEstimate",
     "ReturnEstimator",
     "register_return_estimator",

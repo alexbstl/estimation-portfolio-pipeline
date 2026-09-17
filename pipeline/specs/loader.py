@@ -178,6 +178,12 @@ def _lift_legacy_warmup(cov: dict, bt: dict) -> None:
 
 
 def _build_return_spec(d: dict) -> ReturnSpec:
+    """Build a ReturnSpec; ``basis`` becomes a FactorModelSpec, the rest params.
+
+    ``basis`` arrives either as a raw YAML mapping or, on the ``resolve_strategy``
+    path, as the ``asdict`` of a previously built sub-spec — the same shape
+    either way. ``null`` (or absent) means the risk model's own factors.
+    """
     known = set(ReturnSpec.__dataclass_fields__.keys())
     top = {k: v for k, v in d.items() if k in known}
     # Anything outside known fields goes into params
@@ -185,6 +191,8 @@ def _build_return_spec(d: dict) -> ReturnSpec:
     params = dict(top.pop("params", {}))
     params.update(extra)
     top["params"] = params
+    basis = top.pop("basis", None)
+    top["basis"] = _with_params(FactorModelSpec, basis) if basis else None
     return ReturnSpec(**top)
 
 

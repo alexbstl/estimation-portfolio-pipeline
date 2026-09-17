@@ -102,9 +102,10 @@ Part A's stationarity/lag/transform findings apply directly here — the return 
 ### Controller abstraction (return + covariance feedback)
 
 - [x] **Named correction fields**: the meta-dict channel is gone. `ReturnEstimate` now carries
-  `F_correction`, `D_correction` and `ra_multiplier` as declared fields, `meta` is diagnostics only,
-  and `pipeline/backtest.py::apply_cov_corrections` applies them in the loop. Both controllers share
-  `pipeline/returns/adaptive_channels.py::AdaptiveChannels`.
+  `F_correction`, `D_correction`, `Sigma_correction` and `ra_multiplier` as declared fields, `meta`
+  is diagnostics only, and `pipeline/backtest.py::apply_cov_corrections` applies them in the loop.
+  Both controllers share `pipeline/returns/adaptive_channels.py::AdaptiveChannels`. The *other*
+  direction is decoupled too since the alpha-basis rework — see the Completed entry.
 
 The remaining coupling is conceptual, not structural: a return estimator still has to know covariance
 semantics to emit an F/D correction at all.
@@ -210,6 +211,19 @@ not keep yet.
 
 ## Completed
 
+- [x] **Alpha basis decoupled from the risk model (2026-09)**: `returns.basis` gives the return
+      estimator a factor model of its own (`AlphaBasis`, `pipeline/returns/basis.py`), handed to
+      `estimate` as `basis=` instead of being read off the `CovEstimate`. Swapping the covariance no
+      longer silently swaps the alpha model; `null` (the default) keeps the risk model's factors and
+      is numerically identical to the old behaviour. A controller whose basis differs from the risk
+      model emits `Sigma_correction` (a rank-K asset-space term) instead of `F_correction`, and the
+      loop stacks it into `(B, F)`. `solve_optimization` now warns and counts solver fallbacks
+      (`n_solver_fallbacks`, printed per strategy) instead of failing silently. The comparison this
+      unblocked is `specs/characteristic_compare_fixed_alpha.yaml`: with the alpha model held at
+      10-PCA `macro_kalman`, the characteristic Sigma is roughly Sharpe-neutral on the mean-variance
+      rows (0.75-0.84 vs 0.78-0.82) but clearly better calibrated (Vol Bias 0.99-1.01 vs 0.92-0.94,
+      7-8% of steps outside the band vs 17-22%), and the halved volatility and drawdown the coupled
+      comparison showed were an alpha effect, not a risk-model one.
 - [x] **Risk-forecast calibration (2026-09)**: the risk table now carries `Roll Bias
       Last/Min/Max` and `% Out [0.8,1.25]` — the bias statistic over the trailing 52 rebalance rows,
       written per step to `backtest/risk_diagnostics_rolling.parquet` by the evaluation step and

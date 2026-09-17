@@ -3,8 +3,11 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from pipeline.backtest import apply_cov_corrections
 from pipeline.estimation import CovEstimate
+from pipeline.portfolio import factor_model_cov
 from pipeline.returns import (
+    AlphaBasis,
     ReturnEstimate,
     ReturnEstimator,
     build_return_estimator,
@@ -202,3 +205,165 @@ class TestCorrectionChannels:
         assert result.F_correction is None
         assert result.D_correction is None
         assert result.ra_multiplier is None
+
+
+# ---------------------------------------------------------------------------
+# The alpha basis
+# ---------------------------------------------------------------------------
+
+# Every estimator that forecasts in factor space. bl and risk_only are absent
+# on purpose: they work in asset space and take no basis.
+FACTOR_BASIS_ESTIMATORS = [
+    ("factor_kalman", {}),
+    ("robust_kalman", {}),
+    ("dual_kalman", {}),
+    ("robust_dual_kalman", {}),
+    ("luenberger", {}),
+    ("macro_kalman", {"burn_in": 0}),
+    ("adaptive_filter", {"inner_method": "robust_kalman", "burn_in": 0}),
+    ("l1_adaptive", {"inner_method": "robust_kalman", "burn_in": 0}),
+]
+
+
+def _characteristic_cov_estimate(n_resid_pcs=3, n_tickers=36, t_window=60):
+    """A CovEstimate from the characteristic model — 1 + sectors + styles + k factors.
+
+    The point of the fixture is that its factor space is nothing like a
+    10-factor PCA: a different K, non-orthonormal loadings, a market column of
+    ones, and its own daily projection.
+    """
+    from pipeline.estimation import build_covariance_estimator
+    from pipeline.specs.schema import CovarianceSpec, FactorModelSpec, IdiosyncraticSpec
+    from tests.test_characteristics import _make_data
+
+    data = _make_data(n_tickers=n_tickers)
+    cov = build_covariance_estimator(CovarianceSpec(
+        method="characteristic",
+        factor_model=FactorModelSpec(method="characteristic", n_factors=n_resid_pcs),
+        idiosyncratic=IdiosyncraticSpec(method="sample"),
+    ))
+    cov.prepare_walk_forward(data)
+    weekly = data["weekly_ret"].iloc[-t_window:]
+    daily = data["daily_ret"].loc[:weekly.index[-1]].iloc[-t_window * 5:]
+    return cov.fit_window(weekly, daily, weekly.index[-1], 0), weekly, daily
+
+
+class TestAlphaBasis:
+    """The basis is a separate input, and the default one changes no number."""
+
+    @pytest.fixture
+    def setup(self):
+        N, K, T_w = 50, 5, 100
+        return _make_cov_estimate(N, K, T_w), *_make_train_data(N, T_w), N, K
+
+    def test_default_basis_matches_the_cov_estimate(self, setup):
+        cov_est, weekly, daily, N, K = setup
+        basis = AlphaBasis.from_cov_estimate(cov_est)
+
+        assert basis.is_risk_model
+        assert basis.K_total == K
+        assert basis.K_primary == K              # K_primary None -> K_total
+        assert basis.N == N
+        assert basis.loadings is cov_est.B       # mu = B @ mu_factor, as before
+        assert np.array_equal(basis.factor_var, np.diag(cov_est.F))
+        assert np.array_equal(basis.factor_returns, cov_est.factor_returns)
+        assert np.array_equal(basis.daily_factor_returns(daily),
+                              cov_est.get_daily_factor_returns(daily))
+
+    @pytest.mark.parametrize("method,params", FACTOR_BASIS_ESTIMATORS)
+    @pytest.mark.parametrize("frequency", ["weekly", "daily"])
+    def test_explicit_default_basis_is_a_no_op(self, setup, method, params, frequency):
+        """Passing the risk model's own basis is exactly passing none."""
+        cov_est, weekly, daily, N, K = setup
+        date = weekly.index[-1]
+
+        without = build_return_estimator(method, {**params, "frequency": frequency})
+        with_basis = build_return_estimator(method, {**params, "frequency": frequency})
+        for step in range(3):
+            a = without.estimate(cov_est, weekly, daily, date, step)
+            b = with_basis.estimate(cov_est, weekly, daily, date, step,
+                                    basis=AlphaBasis.from_cov_estimate(cov_est))
+            assert a.mu.shape == (N,)
+            assert np.any(a.mu != 0.0)      # not two zero vectors agreeing
+            np.testing.assert_array_equal(a.mu, b.mu)
+
+    def test_basis_from_a_pca_fit(self):
+        """A basis built from a factor model's fit reports that model's space."""
+        from pipeline.estimation.factor_models import PCAFactorModel
+
+        weekly, _ = _make_train_data(N=40, T_w=120)
+        fit = PCAFactorModel(n_factors=4).fit(weekly)
+        basis = AlphaBasis.from_fit(fit, name="pca")
+
+        assert not basis.is_risk_model
+        assert basis.name == "pca"
+        assert (basis.K_total, basis.K_primary, basis.N) == (4, 4, 40)
+        # The observation noise is diag of what factor_cov: sample would build.
+        np.testing.assert_allclose(basis.factor_var,
+                                   np.diag(np.cov(fit.factor_returns.values.T)))
+
+    def test_pca_basis_on_a_characteristic_risk_model(self):
+        """The case the decoupling exists for: 10 PCA alpha factors, a char Sigma."""
+        from pipeline.estimation.factor_models import PCAFactorModel
+
+        cov_est, weekly, daily = _characteristic_cov_estimate()
+        N = len(weekly.columns)
+        assert cov_est.F.shape[0] > 10          # the char model's own K, not 10
+
+        basis = AlphaBasis.from_fit(PCAFactorModel(n_factors=10).fit(weekly), name="pca")
+        est = build_return_estimator("macro_kalman", {"burn_in": 0, "frequency": "weekly"})
+        result = est.estimate(cov_est, weekly, daily, weekly.index[-1], 0, basis=basis)
+
+        assert result.mu.shape == (N,)
+        assert np.isfinite(result.mu).all()
+        assert result.meta["mu_factor"].shape == (10,)
+
+    @pytest.mark.parametrize("method", ["adaptive_filter", "l1_adaptive"])
+    def test_controller_emits_F_correction_on_the_risk_basis(self, setup, method):
+        cov_est, weekly, daily, N, K = setup
+        est = build_return_estimator(method, {
+            "inner_method": "risk_only", "burn_in": 1, "macro_cols": ["treasury_10y"]})
+        macro = pd.DataFrame({"treasury_10y": np.linspace(1, 3, len(weekly))},
+                             index=weekly.index)
+        for step in range(4):
+            result = est.estimate(cov_est, weekly, daily, weekly.index[-1], step,
+                                  macro=macro)
+        assert result.F_correction is not None
+        assert result.F_correction.shape == (K, K)
+        assert result.Sigma_correction is None
+
+    @pytest.mark.parametrize("method", ["adaptive_filter", "l1_adaptive"])
+    def test_controller_emits_Sigma_correction_on_a_different_basis(self, method):
+        """A different alpha basis moves the covariance channel into asset space."""
+        from pipeline.estimation.factor_models import PCAFactorModel
+
+        cov_est, weekly, daily = _characteristic_cov_estimate()
+        N, K_risk = len(weekly.columns), cov_est.F.shape[0]
+        basis = AlphaBasis.from_fit(PCAFactorModel(n_factors=3).fit(weekly), name="pca")
+        macro = pd.DataFrame({"treasury_10y": np.linspace(1, 3, len(weekly))},
+                             index=weekly.index)
+
+        est = build_return_estimator(method, {
+            "inner_method": "risk_only", "burn_in": 1, "macro_cols": ["treasury_10y"]})
+        for step in range(4):
+            result = est.estimate(cov_est, weekly, daily, weekly.index[-1], step,
+                                  macro=macro, basis=basis)
+
+        assert result.F_correction is None          # would be the wrong space
+        assert result.Sigma_correction is not None
+        assert result.Sigma_correction.L.shape == (N, 3)
+        assert result.Sigma_correction.C.shape == (3, 3)
+        assert result.D_correction.shape == (N,)
+        # PSD, and the dense form is the rank-3 term itself.
+        assert np.linalg.eigvalsh(result.Sigma_correction.C).min() >= -1e-12
+        dense = result.Sigma_correction.to_dense()
+        assert dense.shape == (N, N)
+        np.testing.assert_allclose(np.diag(dense), result.D_correction, rtol=1e-10)
+
+        # The backtest's stacking reproduces Sigma + L C L' exactly.
+        Sigma_before = factor_model_cov(cov_est.B, cov_est.F, cov_est.D_diag)
+        Sigma_after = apply_cov_corrections(cov_est, result)
+        assert cov_est.F.shape == (K_risk + 3, K_risk + 3)
+        np.testing.assert_allclose(
+            Sigma_after - np.diag(result.D_correction), Sigma_before + dense,
+            atol=1e-10)

@@ -1,0 +1,165 @@
+# The characteristic model as a *risk* model, with the alpha model held fixed.
+#
+# `specs/characteristic_compare.yaml` was unreadable on its mean-variance rows,
+# and the reason was a coupling that no longer exists: the return estimator took
+# its factor space from whatever `CovEstimate` the risk model produced. Swapping
+# `pca` for `characteristic` therefore swapped the alpha model too — macro_kalman
+# went from filtering 10 PCA factors to filtering 17-27 mixed characteristic
+# ones — so the rows differed in two things at once and neither could be read.
+#
+# `returns.basis` decouples them. Every mean-variance row here forecasts mu with
+# the same 10-factor PCA macro_kalman, whatever Sigma is:
+#
+#     returns: { method: macro_kalman, basis: { method: pca, n_factors: 10 } }
+#
+# so the only difference between a `pca` row and a `char k5` row is the
+# covariance. That is the verdict this spec exists to give.
+#
+#   pca        the default: 10 estimated PCA factors
+#   char k5    market + GICS sectors + 4 styles (known exposures, factor returns
+#              by weighted cross-sectional regression) + 5 residual PCs
+#
+# The two tradable minvar blocks are carried over unchanged from
+# `characteristic_compare.yaml` as the reference: `risk_only` has no factor
+# space to hold fixed, so they need no basis and are already a clean read of the
+# covariance model on its own.
+#
+# **Why the characteristic rows set `factor_exp_limit: null`.** The optimizer's
+# factor-exposure constraint is `||B' w||_inf <= factor_exp_limit` and the
+# budget constraint is `sum(w) = 1`. The characteristic model's first column is
+# the market, which is 1 for every stock, so `B' w` has an entry equal to
+# `sum(w) = 1` and the default limit of 0.20 makes the problem infeasible at
+# every step. The limit is calibrated for unit-norm PCA eigenvectors — measured
+# on a real window it binds at `max|B' w| = 0.023` for `pca` against a limit of
+# 0.20, and dropping it leaves the `pca` solution unchanged — so turning it off
+# on the characteristic rows costs the comparison nothing and is the only way to
+# run them. (The runner now prints a solver-fallback count per strategy, so an
+# infeasible row of this kind announces itself instead of silently freezing.)
+#
+# 6 mean-variance rows (3 families x 2 covariances) + 4 minvar reference rows.
+# Data, returns, backtest defaults and evaluation are those of
+# `specs/characteristic_compare.yaml`, so the `pca` rows are directly comparable
+# with it: an explicit `basis: { method: pca, n_factors: 10 }` on a `pca` risk
+# model rebuilds the factor space that model already had, and those rows do
+# reproduce its `GE 1.25 pca` / `GE 1.5 pca` / `LO pca` numbers — mu agrees to
+# ~1e-18, which the solver turns into ~3e-5 in weights and ~5e-6 in weekly
+# returns, and every reported metric to three decimals. (Not bit-identical only
+# because the basis refits the PCA itself and takes its observation noise as
+# `var(f, ddof=1)` rather than `diag(cov(f))` — the same number by a different
+# route.) The minvar rows use `risk_only` and set `basis: null`, so they are
+# literally the same runs.
+experiment:
+  name: characteristic_compare_fixed_alpha
+  output_subdir: characteristic_compare_fixed_alpha
+
+  data:
+    source: sp500
+    start_date: "2010-01-01"
+    use_historical_constituents: true
+
+  evaluation:
+    benchmark: spy
+    rank_by: "Info Ratio"
+
+  defaults:
+    covariance:
+      method: pca
+      factor_model:
+        n_factors: 10
+      idiosyncratic:
+        refit_freq: 13
+
+    returns:
+      method: macro_kalman
+      frequency: daily
+      # The alpha model's own factor space, independent of the risk model's.
+      basis:
+        method: pca
+        n_factors: 10
+      params:
+        q_scale: 1.0e-6
+        burn_in: 26
+        robust: true
+        df: 3.0
+        fit_a: true
+        lasso_alpha: 0.02
+        phi_window: 26
+        phi_decay: 0.05
+        refit_freq: 4
+
+    backtest:
+      strategy: meanvar
+      window_weeks: 104
+      rebalance_freq: 2
+      risk_aversion: 2.0
+      constraints:
+        long_only: false
+        min_position: -0.01
+        max_position: 0.02
+        gross_exposure: 1.25
+
+  strategies:
+    # --- Mean-variance, gross exposure 1.25, RA 2 ---
+    "GE 1.25 pca": {}
+
+    "GE 1.25 char k5":
+      covariance:
+        method: characteristic
+        factor_model: { n_factors: 5 }
+      backtest:
+        constraints: { factor_exp_limit: null }
+
+    # --- Mean-variance, gross exposure 1.5, RA 2 ---
+    "GE 1.5 pca":
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 char k5":
+      covariance:
+        method: characteristic
+        factor_model: { n_factors: 5 }
+      backtest:
+        constraints: { gross_exposure: 1.5, factor_exp_limit: null }
+
+    # --- Mean-variance, long only, RA 2 ---
+    "LO pca":
+      backtest:
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO char k5":
+      covariance:
+        method: characteristic
+        factor_model: { n_factors: 5 }
+      backtest:
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null, factor_exp_limit: null }
+
+    # --- Tradable long-only minvar (pure covariance model, no return signal) ---
+    "LO minvar pca":
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar char k5":
+      covariance:
+        method: characteristic
+        factor_model: { n_factors: 5 }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null, factor_exp_limit: null }
+
+    # --- Tradable long-short minvar, gross exposure 1.25 ---
+    "LS minvar pca":
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+
+    "LS minvar char k5":
+      covariance:
+        method: characteristic
+        factor_model: { n_factors: 5 }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { factor_exp_limit: null }

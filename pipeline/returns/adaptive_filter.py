@@ -4,18 +4,19 @@ What it does: it watches whether last step's mu ranked the assets correctly and
 feeds that error back. The error signal is the cross-sectional forecast error,
 
     e_t        = demean(mu_{t-1}) - demean(realized returns)     (N,)
-    e_factor_t = lstsq(B_primary, e_t)                           (K,)
+    e_factor_t = lstsq(L_primary, e_t)                           (K,)
 
-projected into factor space. Demeaning is the point: predicting the level of a
-PCA factor return is meaningless (the sign is a rotation artifact), predicting
-which assets beat which is not — so the error measures relative ranking quality,
-much like an IC.
+projected into the alpha basis's factor space (``L_primary`` = its loadings).
+Demeaning is the point: predicting the level of a PCA factor return is
+meaningless (the sign is a rotation artifact), predicting which assets beat
+which is not — so the error measures relative ranking quality, much like an IC.
 
 Channels emitted (see ``adaptive_channels.AdaptiveChannels`` for the laws):
 
-* mu — corrected in place by ``B_primary @ c_t``;
-* ``F_correction`` / ``D_correction`` — estimation risk from the error
-  covariance, applied by the backtest to F and D_diag (needs ``cov_correction``);
+* mu — corrected in place by ``L_primary @ c_t``;
+* ``F_correction`` (or ``Sigma_correction``, when the alpha basis is not the
+  risk model's) and ``D_correction`` — estimation risk from the error
+  covariance, applied by the backtest to Sigma (needs ``cov_correction``);
 * ``ra_multiplier`` — raises risk aversion when errors spike above their own
   baseline, so positions shrink in high-uncertainty periods (``adaptive_ra``).
 
@@ -33,7 +34,8 @@ from . import (
     register_return_estimator,
     build_return_estimator,
 )
-from .adaptive_channels import AdaptiveChannels
+from .adaptive_channels import AdaptiveChannels, covariance_channel
+from .basis import basis_for
 
 
 def _demean(x: np.ndarray) -> np.ndarray:
@@ -127,38 +129,39 @@ class AdaptiveFilterEstimator(ReturnEstimator):
     def requires_factors(self) -> bool:
         return self.inner.requires_factors
 
-    def _prediction_error(self, B_primary, train_weekly) -> np.ndarray:
+    def _prediction_error(self, L_primary, train_weekly) -> np.ndarray:
         """Cross-sectional error of last step's mu, projected to factor space.
 
-        Realized returns are the actual ones, not B @ f_realized, so the error
+        Realized returns are the actual ones, not L @ f_realized, so the error
         captures everything the model gets wrong: the factor return forecast,
-        the factor structure B, and idiosyncratic moves.
+        the factor structure, and idiosyncratic moves.
         """
         n = min(self.rebalance_freq, len(train_weekly))
         r_realized = train_weekly.iloc[-n:].mean().values            # (N,)
         e_asset = _demean(self._prev_mu_asset) - _demean(r_realized)  # (N,)
-        return np.linalg.lstsq(B_primary, e_asset, rcond=None)[0]     # (K,)
+        return np.linalg.lstsq(L_primary, e_asset, rcond=None)[0]     # (K,)
 
     def estimate(self, cov_est, train_weekly, train_daily=None, date=None, step=0, **kwargs):
-        K_total = cov_est.F.shape[0]
-        K = cov_est.K_primary if cov_est.K_primary is not None else K_total
-        B_primary = cov_est.B[:, :K]
+        basis = basis_for(cov_est, kwargs)
+        K = basis.K_primary
+        L_primary = basis.loadings[:, :K]
         self.channels.start(K)
 
         e_factor = None
         if self._prev_mu_asset is not None and step > 0:
-            e_factor = self._prediction_error(B_primary, train_weekly)
+            e_factor = self._prediction_error(L_primary, train_weekly)
             self.channels.update(e_factor)
 
         base_est = self.inner.estimate(cov_est, train_weekly, train_daily, date, step, **kwargs)
         self._prev_mu_asset = base_est.mu.copy()
 
         live = step >= self.burn_in
-        mu = base_est.mu + self.channels.mu_correction(B_primary) if live else base_est.mu
+        mu = base_est.mu + self.channels.mu_correction(L_primary) if live else base_est.mu
 
-        F_correction = D_correction = None
+        F_correction = Sigma_correction = D_correction = None
         if self.cov_correction and live:
-            F_correction, D_correction = self.channels.cov_corrections(B_primary)
+            F_correction, Sigma_correction, D_correction = covariance_channel(
+                self.channels, L_primary, basis.is_risk_model)
 
         ra_multiplier = None
         if self.adaptive_ra and live and e_factor is not None:
@@ -177,4 +180,5 @@ class AdaptiveFilterEstimator(ReturnEstimator):
             F_correction=F_correction,
             D_correction=D_correction,
             ra_multiplier=ra_multiplier,
+            Sigma_correction=Sigma_correction,
         )

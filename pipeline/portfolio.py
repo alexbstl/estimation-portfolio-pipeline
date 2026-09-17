@@ -10,6 +10,34 @@ import cvxpy as cp
 from scipy.linalg import cholesky
 
 
+class SolverStats:
+    """How often a step fell back because every solver failed.
+
+    A silent fallback is the dangerous failure mode: the step keeps last week's
+    weights, the backtest runs to completion, and nothing in the output says the
+    optimizer never solved anything. So each one warns — once per distinct
+    reason, since the message carries the dimensions and the constraint set and
+    Python's warning registry deduplicates by message — and is counted here.
+    The count travels out of ``run_walk_forward`` as ``n_solver_fallbacks`` and
+    is printed by the runner, so a strategy with any is visible.
+    """
+
+    def __init__(self):
+        self.n_fallbacks = 0
+
+    def record_fallback(self, N: int, K: int, constraints: dict) -> None:
+        self.n_fallbacks += 1
+        active = {k: v for k, v in (constraints or {}).items() if v not in (None, False)}
+        warnings.warn(
+            f"Every solver failed on an N={N}, K={K} problem — falling back to the "
+            f"previous weights. Active constraints: {active}. An infeasible "
+            f"constraint set does this at every step; check factor_exp_limit "
+            f"against the factor model's exposures, and gross_exposure and "
+            f"turnover_limit against sum(w) = 1.",
+            UserWarning, stacklevel=3,
+        )
+
+
 def factor_model_cov(B, F, D_diag):
     """Σ = BFBᵀ + D, with PD enforcement."""
     N = B.shape[0]
@@ -91,8 +119,13 @@ def make_parametric_problem(N, K, constraints_dict, lambda_ra=3.0, tc_penalty=0.
 def solve_optimization(prob, params, mu, B_t, F, D_diag, w_prev, N, K,
                        max_position=0.05, min_position=None, constituent_mask=None,
                        suppress_dpp_warning=False, sell_penalty_vec=None,
-                       ra_t=None):
-    """Update parameters and solve. Returns weight vector."""
+                       ra_t=None, constraints_dict=None, stats=None):
+    """Update parameters and solve. Returns weight vector.
+
+    When every solver fails the previous weights are returned, and that is
+    reported rather than swallowed: ``stats`` (a ``SolverStats``) counts it and
+    warns, naming the dimensions and ``constraints_dict``.
+    """
     # Per-asset upper bound: max_position for members, 0 for non-members
     ub = np.full(N, max_position if max_position is not None else 1.0)
     if constituent_mask is not None:
@@ -180,4 +213,8 @@ def solve_optimization(prob, params, mu, B_t, F, D_diag, w_prev, N, K,
             return None, "failed"
 
     result, _solver_used = _solve_with_fallbacks(suppress_dpp_warning)
-    return result if result is not None else fallback
+    if result is None:
+        if stats is not None:
+            stats.record_fallback(N, K, constraints_dict)
+        return fallback
+    return result

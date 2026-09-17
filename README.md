@@ -110,16 +110,22 @@ The idiosyncratic step runs before exposures on purpose: its variance panel is t
 observation noise for the Kalman exposure filter.
 
 **4. `ReturnEstimate`** — `ret_estimator.estimate(cov_est, train_weekly, train_daily, date, step,
-macro=...)` produces `mu` (N,), always in asset space. It sees only the `CovEstimate`, so it is
-blind to which factor model, exposure filter or variance model produced it. Besides `mu` the
-estimate may carry `F_correction` (K, K), `D_correction` (N,) and `ra_multiplier` (scalar) — the
-three ways a return estimator is allowed to steer the rest of the objective. `meta` is diagnostics
-only; nothing in the pipeline changes behaviour based on it.
+basis=..., macro=...)` produces `mu` (N,), always in asset space. It is blind to which factor model,
+exposure filter or variance model produced the covariance, and it takes its own factor space from
+the `AlphaBasis` rather than from the `CovEstimate` (see [*Why the alpha basis is separate*](#why-the-alpha-basis-is-separate)).
+Besides `mu` the estimate may carry `F_correction` (K, K), `D_correction` (N,), `ra_multiplier`
+(scalar) and `Sigma_correction` — the ways a return estimator is allowed to steer the rest of the
+objective. `meta` is diagnostics only; nothing in the pipeline changes behaviour based on it.
 
 **5. Sigma** — `apply_cov_corrections` adds `F_correction` to `F` and `D_correction` to `D_diag`
 when present, then returns `Sigma_t = B F B' + diag(D)` with a small ridge if the smallest eigenvalue
 falls below 1e-8. Doing it here, in the loop, is what keeps the two estimators ignorant of each
-other.
+other. A controller that forecast in a *different* factor space from the risk model cannot add to
+`F` — the columns mean different things — so it emits `Sigma_correction`, a rank-K asset-space term
+`L C L'`, and `stack_correction` widens the inputs to `B_ext = [B | L]`, `F_ext = blockdiag(F, C)`.
+That adds exactly `L C L'` to Sigma and carries it to the optimizer, whose objective is written on
+`(B, F, D_diag)` and could not take a dense matrix. One side effect: `factor_exp_limit` then also
+caps exposure to the alpha basis's factors.
 
 **6. Risk aversion** — `risk_aversion_for_step` applies two multiplicative channels on top of the
 configured `risk_aversion`: VIX relative to its in-window median raised to `dynamic_ra.gamma` and
@@ -151,7 +157,11 @@ why the contract is `(B, F, D_diag)` with `D_diag` a vector. The transaction-cos
 penalty plus a per-asset sell penalty that decays linearly from `tc_penalty * tax_multiplier` at
 age 0 to plain `tc_penalty` once a position has been held `holding_threshold_weeks`. Risk aversion
 is a `cp.Parameter`, updated per step. Solver order is CLARABEL warm-started, CLARABEL cold, SCS;
-if all three fail the step falls back to the previous weights (1/N on the first step).
+if all three fail the step falls back to the previous weights (1/N on the first step), and says so:
+each distinct failure warns once with the step's N/K and the active constraint set, the count comes
+back as `n_solver_fallbacks`, and the runner prints a per-strategy `SOLVER FALLBACKS` block. An
+infeasible constraint set — `factor_exp_limit` against a factor model with a market column, say —
+therefore announces itself instead of quietly freezing the portfolio.
 
 **8. Record** — the step stores the optimal weights, an inverse-volatility (risk-parity) benchmark
 computed from the same `Sigma_t`, one row of mu diagnostics, a risk-diagnostics row (what `Sigma_t`
@@ -168,21 +178,59 @@ same way, and [`pipeline/metrics.py`](pipeline/metrics.py) turns each series int
 ```
 ExperimentSpec (YAML)  ->  resolve_strategy  ->  (CovarianceSpec, ReturnSpec, BacktestSpec)
   |
-  +--> CovarianceEstimator.fit_window(train_weekly, train_daily, date, step)
+  +--> CovarianceEstimator.fit_window(train_weekly, train_daily, date, step)     [the RISK model]
   |      -> CovEstimate(B, F, D_diag, factor_returns, loadings, exposures, universe, K_primary)
   |
-  +--> ReturnEstimator.estimate(cov_est, train_weekly, train_daily, date, step, macro=...)
-  |      -> ReturnEstimate(mu, meta, F_correction, D_correction, ra_multiplier)
-  |             mu is required; the three corrections are optional named fields;
-  |             meta is diagnostics only
+  +--> alpha_basis_for_step(est, train_weekly, alpha_factor_model)              [the ALPHA basis]
+  |      -> AlphaBasis(factor_returns, loadings, factor_var, K_primary, universe, exposures)
+  |             from the risk model's own CovEstimate by default;
+  |             from returns.basis's FactorModel.fit(train_weekly) when set
   |
-  +--> apply_cov_corrections:  F += F_correction,  D_diag += D_correction  ->  Sigma_t
+  +--> ReturnEstimator.estimate(cov_est, train_weekly, train_daily, date, step,
+  |                             basis=..., macro=...)
+  |      -> ReturnEstimate(mu, meta, F_correction, D_correction, ra_multiplier,
+  |                        Sigma_correction)
+  |             mu is required and comes out of the basis; the corrections are
+  |             optional named fields; meta is diagnostics only
+  |
+  +--> apply_cov_corrections:  F += F_correction,  D_diag += D_correction,
+  |                            (B, F) widened by Sigma_correction               ->  Sigma_t
   +--> risk_aversion_for_step: RA = base_ra * vix_channel * ra_multiplier
   |
   +--> solve_step -> weights on the active sub-universe -> scattered to the full universe
          |
          +--> forward-filled weights x realized returns -> OOS series -> performance_metrics
 ```
+
+The alpha basis is an *input* to the return estimator, not something it reads off the risk model.
+The corrections channel is the one deliberate path the other way, and is unchanged.
+
+### Why the alpha basis is separate
+
+The alpha model says what each stock is expected to return. The risk model says how stocks co-move.
+Both are statements about assets, and they should meet only at the optimizer.
+
+They used not to. Every factor-space return estimator took its factor returns, its loadings, its
+`K_primary`, its daily projection and its Kalman observation noise (`diag(F)`) from the `CovEstimate`
+the risk model had just produced. Changing `covariance.method` therefore silently changed the alpha
+model too: `pca` -> `characteristic` moved `macro_kalman` from filtering 10 PCA factors to filtering
+17-27 mixed characteristic ones. The resulting comparison could not be read, because two things had
+moved at once — and, as it turned out, most of what looked like a better risk model was a different
+(weaker, lower-volatility) alpha model. See `specs/characteristic_compare_fixed_alpha.yaml`.
+
+`returns.basis` fixes that. It names a factor model of the alpha model's own, fitted on the same
+training window and otherwise independent of the risk model:
+
+```yaml
+returns:
+  method: macro_kalman
+  basis: { method: pca, n_factors: 10 }   # the alpha model's factor space
+```
+
+Anything `covariance.factor_model` accepts works here. The default is `null`, which means "use the
+risk model's own factors" — bit-for-bit what every estimator did before the key existed, so no
+existing spec changes. `bl` and `risk_only` work in asset space and ignore the basis entirely.
+The dataclass is [`AlphaBasis`](pipeline/returns/basis.py).
 
 ---
 
@@ -224,6 +272,7 @@ experiment:
     returns:
       method: macro_kalman
       frequency: daily
+      basis: null             # the alpha model's own factor space; null = the risk model's
       params:
         q_scale: 1.0e-6
         burn_in: 26
@@ -290,7 +339,8 @@ only what differs.
 | `covariance.residual` | `method: "none"`, `C: 0.5`, `n_factors: null`, `params: {}` |
 | `covariance.calibration` | `method: "none"`, `window: 26`, `mode: "total"`, `floor: 0.5`, `cap: 2.0`, `params: {}` |
 | `covariance.sector_stress` | `enabled: false`, `lookback: 52`, `scale: 1.0`, `cap: 3.0` |
-| `returns` | `method: "bl"`, `frequency: "weekly"`, `params: {}` |
+| `returns` | `method: "bl"`, `frequency: "weekly"`, `basis: null`, `params: {}` |
+| `returns.basis` | `null` = the risk model's own factors. Otherwise a `FactorModelSpec`, same keys as `covariance.factor_model` |
 | `backtest` | `strategy: "meanvar"`, `window_type: "rolling"`, `window_weeks: 260`, `rebalance_freq: 1`, `warmup_weeks: 104`, `risk_aversion: 3.0`, `tc_penalty: 0.0`, `l2_reg: 0.0`, `tax_multiplier: 1.0`, `holding_threshold_weeks: 52` |
 | `backtest.constraints` | `long_only: true`, `dollar_neutral: false`, `max_position: 0.05`, `min_position: null`, `gross_exposure: null`, `factor_exp_limit: 0.2`, `turnover_limit: 0.3` |
 | `backtest.dynamic_ra` | `enabled: false`, `gamma: 2.0`, `cap: 20.0`, `floor: 0.0` |
@@ -586,10 +636,14 @@ Every estimator subclasses `ReturnEstimator` and registers with
 | `adaptive_filter` | inherited | Controller wrapping any inner estimator, driven by its own forecast error |
 | `l1_adaptive` | inherited | Controller wrapping any inner estimator, driven by macro surprises |
 
-Every Kalman-family estimator reads only `diag(F)` from the covariance, as observation noise, so a
-richer factor covariance reaches the optimizer in full but reaches `mu` only through its variances:
-`F`'s correlations never affect the filtered state (see
-[`factor_state.py`](pipeline/returns/factor_state.py) and
+Every factor-space estimator takes its factor returns, loadings, `K_primary`, daily projection and
+observation noise from the [`AlphaBasis`](pipeline/returns/basis.py) it is handed, never from the
+`CovEstimate` — that is the decoupling described in [*Why the alpha basis is separate*](#why-the-alpha-basis-is-separate).
+With the default basis those are the risk model's own, so a Kalman-family estimator still reads only
+`diag(F)` as observation noise: a richer factor covariance reaches the optimizer in full but reaches
+`mu` only through its variances, and `F`'s correlations never affect the filtered state. With an
+explicit `returns.basis` the observation noise is the sample variance of *that* model's factor
+returns instead (see [`factor_state.py`](pipeline/returns/factor_state.py) and
 [`macro_kalman.py`](pipeline/returns/macro_kalman.py)).
 
 ### The `FactorStateEstimator` boilerplate rule
@@ -620,8 +674,8 @@ barely moves the state. `dual_kalman` makes the observation map `C_t` part of th
 they measure the error:
 
 - **`adaptive_filter`** compares last step's mu against what actually happened, cross-sectionally
-  demeaned: `e_asset = demean(mu_{t-1}) - demean(r_realized)`, then `e_factor = lstsq(B_primary,
-  e_asset)`. Demeaning is the point — the level of a PCA factor return is a rotation artifact, the
+  demeaned: `e_asset = demean(mu_{t-1}) - demean(r_realized)`, then `e_factor = lstsq(L_primary,
+  e_asset)` with `L_primary` the alpha basis's loadings. Demeaning is the point — the level of a PCA factor return is a rotation artifact, the
   relative ranking is not, so the error reads like an information coefficient.
   [`docs/adaptive_filter_math.md`](docs/adaptive_filter_math.md).
 - **`l1_adaptive`** compares the standardized macro state against a diagonal AR(1) reference model
@@ -634,11 +688,15 @@ From `e_factor` onward they are the same controller,
 
 1. **Return** — an integral adaptation law with projection bounds, smoothed by a first-order
    low-pass filter: `sigma_hat_t = clip(sigma_hat_{t-1} - Gamma e_factor_t, +/- sigma_max)`,
-   `c_t = alpha c_{t-1} + (1 - alpha) sigma_hat_t`. The caller adds `B_primary @ c_t` to the inner
+   `c_t = alpha c_{t-1} + (1 - alpha) sigma_hat_t`. The caller adds `L_primary @ c_t` to the inner
    mu. `alpha` is the bandwidth knob; stability wants `Gamma * (1 - alpha)` below roughly 0.1.
 2. **Covariance** — an EMA of the error outer product is estimation risk, so it inflates the factor
    covariance and its asset-space image inflates the idiosyncratic variances: `F += scale * Sigma_e`,
-   `D += diag(B scale Sigma_e B')`. Emitted as `F_correction` / `D_correction`.
+   `D += diag(L scale Sigma_e L')`, with `L` the alpha basis's loadings. Emitted as `F_correction` /
+   `D_correction` when the alpha basis *is* the risk model's factor space. When it is not, the same
+   statement cannot be added to `F`, so it travels as `Sigma_correction` — the rank-K asset-space
+   term `L C L'`, which the loop stacks into `(B, F)`. Either way the total added to Sigma is
+   `L C L' + diag(L C L')`.
 3. **Risk aversion** — current error energy against its own EMA baseline:
    `ra_multiplier = clip((||e_factor||^2 / baseline)^ra_sensitivity, ra_floor, ra_cap)`, so risk
    aversion rises exactly when the model has started getting things wrong.

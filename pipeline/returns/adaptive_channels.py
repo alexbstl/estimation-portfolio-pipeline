@@ -15,7 +15,7 @@ Given ``e_factor`` each step, three channels come out of the same state:
       sigma_hat_t = clip(sigma_hat_{t-1} - Gamma * e_factor_t, +/- sigma_max)
       c_t         = alpha * c_{t-1} + (1 - alpha) * sigma_hat_t
 
-  The caller adds ``B_primary @ c_t`` to the inner estimator's mu. The filter
+  The caller adds ``L_primary @ c_t`` to the inner estimator's mu. The filter
   bandwidth ``alpha`` is the tuning parameter: 0 adapts fast and trusts the
   latest error, 1 barely moves. Stability wants ``Gamma * (1 - alpha) < ~0.1``.
 
@@ -24,7 +24,13 @@ Given ``e_factor`` each step, three channels come out of the same state:
   idiosyncratic variances (cf. Garlappi, Uppal & Wang 2007)::
 
       Sigma_e_t = EMA(e_factor e_factor')
-      F += scale * Sigma_e_t     D += diag(B scale*Sigma_e_t B')
+      F += scale * Sigma_e_t     D += diag(L scale*Sigma_e_t L')
+
+  ``L`` is the *alpha basis*'s loadings, the space the error was measured in.
+  When that is the risk model's own factor space the first term is literally
+  ``F += ...``; when it is not, the caller states the same thing in asset space
+  instead (``ReturnEstimate.Sigma_correction``). Either way the total added to
+  Sigma is ``L C L' + diag(L C L')``.
 
 * **risk aversion** — current error energy against its own EMA baseline, so RA
   spikes exactly when the model has started getting things wrong::
@@ -79,17 +85,40 @@ class AdaptiveChannels:
         self.error_norm_ema = (self.cov_error_alpha * self.error_norm_ema
                                + (1.0 - self.cov_error_alpha) * float(np.dot(e_factor, e_factor)))
 
-    def mu_correction(self, B_primary: np.ndarray) -> np.ndarray:
+    def mu_correction(self, L_primary: np.ndarray) -> np.ndarray:
         """Return channel: the asset-space term to add to the inner mu."""
-        return B_primary @ self.correction
+        return L_primary @ self.correction
 
-    def cov_corrections(self, B_primary: np.ndarray):
-        """Covariance channel: the (F_correction, D_correction) pair."""
-        F_correction = self.cov_correction_scale * self.error_cov
-        D_correction = np.sum((B_primary @ F_correction) * B_primary, axis=1)
-        return F_correction, D_correction
+    def cov_corrections(self, L_primary: np.ndarray):
+        """Covariance channel: the (error covariance, D_correction) pair.
+
+        The first is the factor-space term ``C = scale * EMA(e e')``, in
+        whatever factor space ``L_primary`` belongs to; the caller decides
+        whether that space is the risk model's (so ``F += C``) or not (so
+        ``Sigma += L C L'``). The second is already asset-space either way.
+        """
+        C = self.cov_correction_scale * self.error_cov
+        D_correction = np.sum((L_primary @ C) * L_primary, axis=1)
+        return C, D_correction
 
     def ra_multiplier(self, e_factor: np.ndarray) -> float:
         """Risk-aversion channel: this step's multiplier on the base RA."""
         ratio = float(np.dot(e_factor, e_factor)) / max(self.error_norm_ema, 1e-12)
         return min(self.ra_cap, max(self.ra_floor, ratio ** self.ra_sensitivity))
+
+
+def covariance_channel(channels: AdaptiveChannels, L_primary: np.ndarray,
+                       is_risk_basis: bool):
+    """The covariance channel as the fields ``ReturnEstimate`` declares.
+
+    Returns ``(F_correction, Sigma_correction, D_correction)``. The factor-space
+    term ``C`` can be added to the risk model's ``F`` only when the error was
+    measured in that same space; otherwise it is stated in asset space as
+    ``L C L'``. Exactly one of the first two is ever not None.
+    """
+    from . import RankKCorrection
+
+    C, D_correction = channels.cov_corrections(L_primary)
+    if is_risk_basis:
+        return C, None, D_correction
+    return None, RankKCorrection(L=L_primary, C=C), D_correction

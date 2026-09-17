@@ -14,8 +14,9 @@ The contract the whole pipeline is built on:
 
 ```
 cov_est = cov_estimator.fit_window(train_weekly, train_daily, date, step)   -> CovEstimate
-ret_est = ret_estimator.estimate(cov_est, train_weekly, train_daily, date, step, macro=...)
-                                                                            -> ReturnEstimate
+basis   = AlphaBasis.from_cov_estimate(cov_est)      # or from a returns.basis fit
+ret_est = ret_estimator.estimate(cov_est, train_weekly, train_daily, date, step,
+                                 basis=basis, macro=...)                    -> ReturnEstimate
 Sigma   = B F B' + diag(D_diag)
 ```
 
@@ -212,7 +213,9 @@ which composes with any factor model, over hard-coding it into one estimator.
 ```python
 # pipeline/returns/exp_momentum.py
 import numpy as np
-from pipeline.returns import ReturnEstimate, ReturnEstimator, register_return_estimator
+from pipeline.returns import (
+    ReturnEstimate, ReturnEstimator, basis_for, register_return_estimator,
+)
 
 
 @register_return_estimator("exp_momentum")
@@ -228,10 +231,11 @@ class ExpMomentumEstimator(ReturnEstimator):
         return True          # False for asset-space estimators (bl, risk_only)
 
     def estimate(self, cov_est, train_weekly, train_daily=None, date=None, step=0, **kwargs):
-        f = cov_est.factor_returns                       # (T, K)
+        basis = basis_for(cov_est, kwargs)               # the factor space to forecast in
+        f = basis.factor_returns                         # (T, K)
         w = np.exp(-self.decay * np.arange(len(f))[::-1])
         mu_factor = self.scale * (w / w.sum()) @ f       # (K,)
-        return ReturnEstimate(mu=cov_est.B @ mu_factor,  # (N,) asset space — always
+        return ReturnEstimate(mu=basis.loadings @ mu_factor,   # (N,) asset space — always
                               meta={"mu_factor": mu_factor})
 ```
 
@@ -247,13 +251,24 @@ returns:
 block is safe across strategies that use different estimators. Unlike the estimation registries,
 registering the same return-estimator name twice silently replaces the first.
 
+The `basis=` keyword is the factor space to forecast in — an
+[`AlphaBasis`](pipeline/returns/basis.py) carrying `factor_returns` (T, K), `loadings` (N, K, the
+asset <- factor projection), `factor_var` (K, the Kalman observation noise), `K_primary`,
+`universe`, an optional `exposures` path and `daily_factor_returns(train_daily)`. Take it with
+`basis_for(cov_est, kwargs)`, which falls back to the risk model's own factors when the caller
+passed none, and read **everything about the factor space from it** — never from `cov_est`, whose
+factor space is the risk model's and may be a different one entirely (see the README's *Why the
+alpha basis is separate*). The spec key is `returns.basis`.
+
 Things that bite:
 
-- `mu` must be `(N,)` in **asset** space. Estimate in factor space and project with `cov_est.B @ ...`.
+- `mu` must be `(N,)` in **asset** space. Estimate in factor space and project with
+  `basis.loadings @ ...`.
 - `N` changes between steps (the active universe moves). Never cache an array sized to a previous step.
-- `cov_est.factor_returns` has K columns, which may exceed `factor_model.n_factors` if a residual
-  step stacked extras. Daily factor returns come from `cov_est.get_daily_factor_returns(train_daily)`.
-- `kwargs` carries `macro=DataFrame` (or None).
+- `basis.factor_returns` has `basis.K_total` columns, which may exceed `basis.K_primary` if the
+  model stacked extra factors with no return dynamics. Daily factor returns come from
+  `basis.daily_factor_returns(train_daily)`.
+- `kwargs` carries `basis=AlphaBasis` and `macro=DataFrame` (or None).
 
 ### The `FactorStateEstimator` route
 
@@ -292,28 +307,33 @@ divide process noise by it and multiply the filtered state by it, as above.
 
 ### Emitting corrections
 
-A return estimator may also steer the covariance and the risk aversion, through three **named
-fields** on `ReturnEstimate` (not through `meta`, which is diagnostics only):
+A return estimator may also steer the covariance and the risk aversion, through **named fields** on
+`ReturnEstimate` (not through `meta`, which is diagnostics only):
 
 | Field | Shape | The backtest does |
 | --- | --- | --- |
 | `F_correction` | (K, K) | `F += F_correction` |
+| `Sigma_correction` | `RankKCorrection(L, C)` | widens `B` with `L` and `F` with `C`, i.e. `Sigma += L C L'` |
 | `D_correction` | (N,) | `D_diag += D_correction` |
 | `ra_multiplier` | scalar | `RA *= ra_multiplier`, composing with the VIX channel |
 
 ```python
+L_primary = basis.loadings[:, :basis.K_primary]
 return ReturnEstimate(
     mu=mu,
-    F_correction=scale * error_cov,                                  # (K, K) or None
-    D_correction=np.sum((B_primary @ (scale * error_cov)) * B_primary, axis=1),
-    ra_multiplier=1.5,                                               # or None
+    F_correction=scale * error_cov,          # (K, K), risk basis only, or None
+    D_correction=np.sum((L_primary @ (scale * error_cov)) * L_primary, axis=1),
+    ra_multiplier=1.5,                       # or None
     meta={"error_norm": float(np.linalg.norm(e))},
 )
 ```
 
-Shapes must match the `CovEstimate` you were handed: `F_correction` is `K_total x K_total`, not
-`K_primary`. [`adaptive_channels.py`](pipeline/returns/adaptive_channels.py) is the reference
-implementation of all three.
+`F_correction` lives in the **risk** model's factor space, so it may only be emitted when you
+forecast in that space — `basis.is_risk_model`. Otherwise the same estimation risk has to be stated
+in asset space as `Sigma_correction=RankKCorrection(L=basis.loadings[:, :K], C=error_cov)`; emit one
+or the other, never both. `D_correction` is asset-space already and is the same either way.
+[`adaptive_channels.py`](pipeline/returns/adaptive_channels.py) is the reference implementation —
+`covariance_channel(channels, L_primary, basis.is_risk_model)` returns the right triple.
 
 ---
 

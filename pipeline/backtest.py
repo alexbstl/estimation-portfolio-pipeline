@@ -9,17 +9,19 @@ One step of ``run_walk_forward``, in the order the loop reads:
    to the full universe only for storage.
 2. Degenerate cases short-circuit: fewer active names than factors, or the
    ``equal`` benchmark strategy, both get 1/N over the actives.
-3. ``cov_estimator.fit_window`` produces the ``CovEstimate`` (B, F, D_diag, and
-   the factor returns the mu estimators need).
-4. ``ret_estimator.estimate`` produces mu from that estimate. It never learns how
+3. ``cov_estimator.fit_window`` produces the ``CovEstimate`` (B, F, D_diag).
+4. ``alpha_basis_for_step`` produces the ``AlphaBasis`` — the factor space mu is
+   forecast in. By default it is the risk model's own; with ``returns.basis``
+   set it is a factor model of the alpha model's own, fitted on the same window.
+5. ``ret_estimator.estimate`` produces mu from the basis. It never learns how
    the covariance was made.
-5. ``apply_cov_corrections`` folds in the F/D corrections an adaptive controller
-   may have emitted, and returns Sigma_t = B F B' + diag(D).
-6. ``risk_aversion_for_step`` conditions RA on VIX and applies the controller's
+6. ``apply_cov_corrections`` folds in the F/D/Sigma corrections an adaptive
+   controller may have emitted, and returns Sigma_t = B F B' + diag(D).
+7. ``risk_aversion_for_step`` conditions RA on VIX and applies the controller's
    ra_multiplier on top.
-7. ``solve_step`` maps last step's weights onto the active names, builds the
+8. ``solve_step`` maps last step's weights onto the active names, builds the
    tax-aware sell penalty, and solves the cached CVXPY problem.
-8. The step records weights, the risk-parity benchmark, a mu diagnostic row, a
+9. The step records weights, the risk-parity benchmark, a mu diagnostic row, a
    risk diagnostic row (predicted variances now, realized ones next week), and
    holding-age statistics.
 
@@ -35,7 +37,10 @@ from tqdm import tqdm
 
 from .data import get_constituent_mask
 from .metrics import performance_metrics
-from .portfolio import factor_model_cov, make_parametric_problem, solve_optimization
+from .portfolio import (
+    SolverStats, factor_model_cov, make_parametric_problem, solve_optimization,
+)
+from .returns.basis import AlphaBasis
 from .specs import BacktestSpec
 
 # Minimum data coverage in a training window for a ticker to count as active.
@@ -114,18 +119,63 @@ def equal_weights(active_mask, n_full) -> np.ndarray:
 # The per-step pieces
 # ---------------------------------------------------------------------------
 
+def alpha_basis_for_step(est, train_weekly, alpha_factor_model, alpha_basis_name):
+    """The factor space this step's mu is forecast in.
+
+    Without ``alpha_factor_model`` it is the risk model's own — exactly what the
+    return estimators used to read off the ``CovEstimate``. With one, that model
+    is fitted on the same training window and the basis comes from its fit, so
+    changing the risk model leaves the alpha model alone. The fit is done here,
+    once per step, and lives no longer than the step.
+    """
+    if alpha_factor_model is None:
+        return AlphaBasis.from_cov_estimate(est)
+    return AlphaBasis.from_fit(alpha_factor_model.fit(train_weekly),
+                               name=alpha_basis_name)
+
+
+def stack_correction(est, correction):
+    """Widen ``(B, F)`` so Sigma gains the asset-space term ``L C L'``.
+
+    The optimizer's objective is written on ``(B, F, D_diag)``, not on Sigma, so
+    an asset-space correction cannot reach it as a matrix addition. Stacking is
+    the plain way through: ``B_ext = [B | L]`` and ``F_ext = blockdiag(F, C)``
+    give ``B_ext F_ext B_ext' = B F B' + L C L'`` exactly, and the CVXPY problem
+    cache already keys on K, so a wider one is just another cache entry.
+
+    One visible side effect: ``factor_exp_limit`` constrains ``||B' w||_inf``,
+    so with the correction stacked it also caps the portfolio's exposure to the
+    alpha basis's factors. That is defensible — they are factors the model
+    believes carry risk — but it is a change to the constraint set, and it is
+    why the fixed-alpha comparison runs the characteristic rows with
+    ``factor_exp_limit: null`` anyway.
+    """
+    K, M = est.F.shape[0], correction.C.shape[0]
+    F_ext = np.zeros((K + M, K + M))
+    F_ext[:K, :K] = est.F
+    F_ext[K:, K:] = correction.C
+    return np.hstack([est.B, correction.L]), F_ext
+
+
 def apply_cov_corrections(est, ret_est) -> np.ndarray:
-    """Fold the return estimator's F/D corrections into ``est``; return Sigma_t.
+    """Fold the return estimator's corrections into ``est``; return Sigma_t.
 
     Adaptive controllers report estimation risk as additive terms on the factor
     covariance and the idiosyncratic variances (see ``ReturnEstimate``). They are
     applied here, in the loop, so that the covariance and return estimators stay
     ignorant of each other.
+
+    ``F_correction`` is in the risk model's factor space and is added to F.
+    ``Sigma_correction`` is the same statement in asset space, for a controller
+    that forecast in a different basis; it is stacked into ``(B, F)``, which
+    adds ``L C L'`` to Sigma and carries it through to the optimizer unchanged.
     """
     if ret_est.F_correction is not None:
         est.F = est.F + ret_est.F_correction
     if ret_est.D_correction is not None:
         est.D_diag = est.D_diag + ret_est.D_correction
+    if ret_est.Sigma_correction is not None:
+        est.B, est.F = stack_correction(est, ret_est.Sigma_correction)
     return factor_model_cov(est.B, est.F, est.D_diag)
 
 
@@ -186,7 +236,8 @@ def sell_penalty_vector(bt: BacktestSpec, holding_age, active_tickers):
 
 
 def solve_step(problems: ProblemCache, bt: BacktestSpec, est, mu, window: Window,
-               w_prev_series, holding_age, ra_t, tax_aware, suppress_dpp_warning):
+               w_prev_series, holding_age, ra_t, tax_aware, suppress_dpp_warning,
+               stats=None):
     """Solve the mean-variance problem on the active sub-universe."""
     w_prev_active = (w_prev_series.reindex(window.active_tickers, fill_value=0.0).values
                      if w_prev_series is not None else None)
@@ -203,7 +254,9 @@ def solve_step(problems: ProblemCache, bt: BacktestSpec, est, mu, window: Window
         constituent_mask=None,  # already filtered to active members
         suppress_dpp_warning=suppress_dpp_warning,
         sell_penalty_vec=sell_penalty,
-        ra_t=ra_t)
+        ra_t=ra_t,
+        constraints_dict=bt.constraints.to_dict(),
+        stats=stats)
 
 
 def risk_parity_weights(Sigma_t) -> np.ndarray:
@@ -213,8 +266,14 @@ def risk_parity_weights(Sigma_t) -> np.ndarray:
     return w_rp / w_rp.sum()
 
 
-def mu_diagnostics_row(date, step, n_active, ret_est, Sigma_t, base_ra) -> dict:
-    """One row of the per-step mu summary written to mu_diagnostics.parquet."""
+def mu_diagnostics_row(date, step, n_active, ret_est, Sigma_t, base_ra,
+                       basis=None) -> dict:
+    """One row of the per-step mu summary written to mu_diagnostics.parquet.
+
+    ``alpha_basis`` / ``alpha_basis_k`` appear only when the alpha basis was
+    configured explicitly — with the default basis the frame's columns are
+    exactly what they were before ``returns.basis`` existed.
+    """
     mu = ret_est.mu
     mu_abs = np.abs(mu)
     diag_sigma = np.sqrt(np.diag(Sigma_t))
@@ -231,6 +290,9 @@ def mu_diagnostics_row(date, step, n_active, ret_est, Sigma_t, base_ra) -> dict:
     for key in ("a_used", "phi_norm", "phi_nonzero"):
         if key in ret_est.meta:
             row[key] = ret_est.meta[key]
+    if basis is not None and not basis.is_risk_model:
+        row["alpha_basis"] = basis.name
+        row["alpha_basis_k"] = basis.K_primary
     return row
 
 
@@ -354,6 +416,7 @@ def backtest_returns(weights_df, returns_df) -> pd.Series:
 
 def run_walk_forward(bt: BacktestSpec, data: dict, output_dir: Path,
                      cov_estimator, ret_estimator, *,
+                     alpha_factor_model=None, alpha_basis_name: str = "alpha",
                      warmup_weeks: int = 0, max_weekly_return: float = 1.0,
                      garch_cache=None, suppress_dpp_warning: bool = False,
                      label: str = None, verbose: bool = True):
@@ -367,6 +430,10 @@ def run_walk_forward(bt: BacktestSpec, data: dict, output_dir: Path,
     output_dir : Path — results are written to ``output_dir/backtest/``
     cov_estimator : CovarianceEstimator — produces (B, F, D_diag) per window
     ret_estimator : ReturnEstimator — produces mu per window (required)
+    alpha_factor_model : FactorModel or None — the alpha model's own factor
+        space (``returns.basis`` in the spec). None means the alpha model
+        forecasts in the risk model's factors, as it always did.
+    alpha_basis_name : str — what to call that basis in the mu diagnostics
     warmup_weeks : int — weeks skipped before the first rebalance (filter burn-in)
     max_weekly_return : float — clip weekly/daily returns to +/- this (0 = off)
     garch_cache : dict-like or None — shared GARCH fit cache (a dict, or
@@ -374,7 +441,7 @@ def run_walk_forward(bt: BacktestSpec, data: dict, output_dir: Path,
     label : str or None — name used for the strategy return column
 
     Returns dict with keys: oos_weights, oos_weights_smoothed, oos_returns,
-    metrics, holding_stats.
+    metrics, holding_stats, n_solver_fallbacks.
     """
     if ret_estimator is None:
         raise ValueError("run_walk_forward requires a return estimator (ret_estimator=None)")
@@ -401,6 +468,7 @@ def run_walk_forward(bt: BacktestSpec, data: dict, output_dir: Path,
 
     tax_aware = bt.tax_multiplier > 1.0 and bt.tc_penalty > 0
     problems = ProblemCache(bt, bt.constraints.to_dict(), tax_aware)
+    solver_stats = SolverStats()
 
     # Dynamic risk aversion from VIX
     dra = bt.dynamic_ra
@@ -422,8 +490,13 @@ def run_walk_forward(bt: BacktestSpec, data: dict, output_dir: Path,
         if vix_weekly is not None:
             print(f"  Dynamic RA: gamma={dra.gamma}, floor={dra.floor}, "
                   f"cap={dra.cap}, base_ra={bt.risk_aversion}")
+        if alpha_factor_model is not None:
+            print(f"  Alpha basis:    {alpha_basis_name} "
+                  f"({alpha_factor_model.n_factors} factors), separate from the risk model")
 
     cov_estimator.prepare_walk_forward(data, garch_cache=garch_cache)
+    if alpha_factor_model is not None:
+        alpha_factor_model.prepare(data)
 
     # Storage — w_prev and holding_age are indexed by ticker, since the active
     # sub-universe changes from step to step.
@@ -454,17 +527,20 @@ def run_walk_forward(bt: BacktestSpec, data: dict, output_dir: Path,
         else:
             est = cov_estimator.fit_window(window.train_weekly, window.train_daily,
                                            date, step)
+            basis = alpha_basis_for_step(est, window.train_weekly,
+                                         alpha_factor_model, alpha_basis_name)
             ret_est = ret_estimator.estimate(est, window.train_weekly, window.train_daily,
-                                             date, step, macro=macro)
+                                             date, step, macro=macro, basis=basis)
             Sigma_t = apply_cov_corrections(est, ret_est)
             ra_t = risk_aversion_for_step(bt.risk_aversion, dra, vix_weekly,
                                           window.train_dates, date, ret_est.ra_multiplier)
             mu_diagnostics.append(mu_diagnostics_row(date, step, window.n_active,
-                                                     ret_est, Sigma_t, bt.risk_aversion))
+                                                     ret_est, Sigma_t, bt.risk_aversion,
+                                                     basis))
 
             w_opt_active = solve_step(problems, bt, est, ret_est.mu, window,
                                       w_prev_series, holding_age, ra_t,
-                                      tax_aware, suppress_dpp_warning)
+                                      tax_aware, suppress_dpp_warning, solver_stats)
             risk_diagnostics.append(risk_diagnostics_row(
                 date, step, window.n_active, est, Sigma_t, w_opt_active,
                 next_week_returns(weekly_ret_full, date, window.active_tickers)))
@@ -501,6 +577,9 @@ def run_walk_forward(bt: BacktestSpec, data: dict, output_dir: Path,
     if verbose and n_active_history:
         print(f"  Active universe: {min(n_active_history)}-{max(n_active_history)} tickers "
               f"(mean {np.mean(n_active_history):.0f})")
+    if verbose and solver_stats.n_fallbacks:
+        print(f"  Solver fallbacks: {solver_stats.n_fallbacks} of "
+              f"{len(rebalance_dates)} steps kept the previous weights")
 
     strategy_col = f"{label}_OOS" if label else f"{bt.strategy}_OOS"
     ret_raw = backtest_returns(oos_weights, weekly_ret_full)
@@ -528,4 +607,5 @@ def run_walk_forward(bt: BacktestSpec, data: dict, output_dir: Path,
         "oos_returns":          results,
         "metrics":              metrics,
         "holding_stats":        holding_stats,
+        "n_solver_fallbacks":   solver_stats.n_fallbacks,
     }

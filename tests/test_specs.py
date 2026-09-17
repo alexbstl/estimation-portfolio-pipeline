@@ -10,12 +10,14 @@ from pipeline.specs import (
     DataSpec,
     EvaluationSpec,
     ExperimentSpec,
+    FactorModelSpec,
     ReturnSpec,
     deep_merge,
     load_spec,
     load_spec_from_dict,
     resolve_strategy,
 )
+from pipeline.specs.loader import _build_return_spec
 
 
 # ---------------------------------------------------------------------------
@@ -600,3 +602,54 @@ experiment:
         spec = load_spec_from_dict({"name": "t", "defaults": {"covariance": {
             "calibration": {"method": "vra", "something_custom": 3}}}})
         assert spec.covariance.calibration.params == {"something_custom": 3}
+
+
+# ---------------------------------------------------------------------------
+# returns.basis — the alpha model's own factor space
+# ---------------------------------------------------------------------------
+
+class TestReturnBasis:
+    def test_default_is_none(self):
+        assert ReturnSpec().basis is None
+        assert _build_return_spec({"method": "macro_kalman"}).basis is None
+        assert _build_return_spec({"method": "macro_kalman", "basis": None}).basis is None
+
+    def test_built_as_a_factor_model_spec(self):
+        spec = _build_return_spec({
+            "method": "macro_kalman",
+            "basis": {"method": "pca", "n_factors": 10, "half_life": 52},
+        })
+        assert isinstance(spec.basis, FactorModelSpec)
+        assert (spec.basis.method, spec.basis.n_factors, spec.basis.half_life) \
+            == ("pca", 10, 52)
+        assert "basis" not in spec.params        # not folded into params
+
+    def test_unknown_basis_key_goes_to_its_own_params(self):
+        spec = _build_return_spec({"basis": {"method": "custom", "widget": 3}})
+        assert spec.basis.params == {"widget": 3}
+
+    def test_yaml_round_trip(self, tmp_path):
+        path = tmp_path / "basis.yaml"
+        path.write_text(
+            "experiment:\n"
+            "  name: basis_test\n"
+            "  defaults:\n"
+            "    returns:\n"
+            "      method: macro_kalman\n"
+            "      basis: { method: pca, n_factors: 10 }\n"
+            "  strategies:\n"
+            '    "char": { covariance: { method: characteristic } }\n'
+            '    "own factors": { returns: { basis: null } }\n'
+        )
+        spec = load_spec(path)
+        assert spec.returns.basis.method == "pca"
+        assert spec.returns.basis.n_factors == 10
+
+        # A strategy that only changes the covariance inherits the alpha basis.
+        _, ret_char, _ = resolve_strategy(spec, "char")
+        assert isinstance(ret_char.basis, FactorModelSpec)
+        assert (ret_char.basis.method, ret_char.basis.n_factors) == ("pca", 10)
+
+        # ... and one that sets it back to null forecasts in the risk model's.
+        _, ret_own, _ = resolve_strategy(spec, "own factors")
+        assert ret_own.basis is None
