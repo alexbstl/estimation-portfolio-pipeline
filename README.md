@@ -41,7 +41,8 @@ Data is refreshed automatically when the cached parquet is more than 7 days old,
 results younger than 1 day are reused unless `--force-backtest` is given.
 
 Everything lands under `output/` (gitignored): market data in `output/data/`, results in
-`output/backtest_compare/<output_subdir>/`, GARCH fits in `output/cache/garch/`.
+`output/backtest_compare/<output_subdir>/`, cached fits in `output/cache/` (GARCH parameters under
+`garch/`, characteristic panels under `characteristic/`).
 
 ### Tests and the regression gate
 
@@ -562,7 +563,7 @@ Sigma = X F_char X'  +  L F_pca L'  +  diag(D)
 | Column | What it is |
 | --- | --- |
 | `market` | 1 for every stock |
-| `sector_*` | one 0/1 dummy per GICS sector present in the window's universe, from `constituents`; stocks with no sector share an `Unknown` column, which exists only if there are any. On the real universe that is 12 columns — the 11 GICS sectors plus `Unknown`, because the active universe carries historical index members that are not in today's `constituents`. |
+| `sector_*` | twelve 0/1 dummies, always: the 11 GICS sectors from `constituents` plus `Unknown`, which takes the historical index members that are not in today's `constituents`. The column set is fixed rather than "the sectors present", so `K_char` is 17 at every date and a factor return means the same thing across dates; a sector with nobody in it on some date is simply an all-zero column with a factor return of exactly 0, and the regression that estimates the factor returns drops it for that date only. |
 | `beta` | slope of the stock's weekly return on SPY over 52 weeks, shrunk toward 1 by `beta_shrink` (0.5 = halfway) |
 | `momentum` | cumulative return over weeks t-52 .. t-5 — twelve months skipping the last one |
 | `reversal` | cumulative return over the last 4 weeks |
@@ -584,8 +585,8 @@ being the sector counts. Market and sector dummies are collinear by construction
 constraint is exactly what removes the redundancy: the market factor carries the universe's average
 return and a sector factor is a deviation from it. It is imposed by substituting the last sector's
 factor return out (`restriction_matrix` in
-[`factor_models.py`](pipeline/estimation/factor_models.py)), which leaves the residual identical to
-the unconstrained fit and only picks which coefficient vector is reported.
+[`characteristic_panel.py`](pipeline/estimation/characteristic_panel.py)), which leaves the residual
+identical to the unconstrained fit and only picks which coefficient vector is reported.
 
 **L (N, k)** is PCA on what X leaves — `n_factors` residual factors, FWL-style, so the two blocks
 are orthogonal by construction and `F = blockdiag(F_char, diag(F_pca))` under every `factor_cov`
@@ -593,8 +594,39 @@ method. `n_factors: 0` is allowed and leaves the characteristic block alone.
 
 The fit reports `B = [X_T | L]`, `K_primary = K_char + k` (so the return estimators model every
 factor) and, in `meta`, `r2_char` and `r2_total` — the share of the window's total weekly return
-variation the characteristic block explains, and the share after the residual PCA. Those land in
-`backtest/risk_diagnostics.parquet` as `r2_char` / `r2_total`.
+variation the characteristic block explains, and the share after the residual PCA — plus
+`r2_cross_section`, the median over the window's dates of the per-date regressions' own R², which is
+measured on the full cross-section rather than on the window (a median because a handful of weeks
+have a corrupt price series behind one name, and the enormous residual that leaves would set a
+mean). All three land in `backtest/risk_diagnostics.parquet`.
+
+**Everything before the residual PCA is computed per date, once.** X_t, f_t, e_t and that week's
+daily regressions depend on the date, not on the window, and a 104-week window rebalanced every
+week or two used to rebuild each of them about fifty times over a run.
+[`characteristic_panel.py`](pipeline/estimation/characteristic_panel.py) computes a date's panel
+once and `fit` stacks the cached pieces into a window, which brings the model's cost down to
+roughly the PCA one's. Two consequences worth knowing:
+
+* The factor returns are estimated on the **full valid cross-section** at each date — every
+  point-in-time index member with a return that week, about 500 of them — not on the window's
+  active sub-universe (about 460). Both halves of that rule depend only on the date, which is what
+  makes a date's panel window-independent; what it drops relative to the actives is the window's
+  own eligibility rule (data for at least half of *these* 104 weeks), so the cross-section is
+  larger and the factor returns no longer move when a *portfolio's* eligibility rule does. The
+  membership test is load-bearing, not a formality: the return panel keeps every ticker ever
+  downloaded, and a reused symbol leaves a price series that alternates between two instruments
+  (TIE's 2016 prices swing between $2 and $11,700), which without it would enter the
+  standardization of every style column. A name the window holds but that date's cross-section does
+  not gets an all-zero exposure row and a zero residual — its return in the window is a filled 0
+  for the same reason — and `meta["n_absent"]` counts those entries. Returns entering the
+  regression are clipped to `data.max_weekly_return`, the same clip the backtest applies, because
+  the raw panel holds a few hundred-fold penny-stock artefacts.
+* The panels are memoised in the shared on-disk fit cache, one entry per date under
+  `output/cache/characteristic/` (~105 KB each, ~80 MB for the full history), alongside
+  `output/cache/garch/`. They are deterministic, so parallel workers racing on the same date is
+  harmless. `--no-cache` turns the disk cache off; the model then keeps its panels in memory for
+  the run instead, so each date is still computed once rather than once per rebalance. Deleting
+  `output/cache/characteristic/` forces a recompute without touching the GARCH fits.
 
 **`factor_exp_limit` has to be off**, and is, by default. The optimizer constrains `||B' w||_inf <=
 factor_exp_limit` alongside `sum(w) = 1`. The market column is 1 for every stock, so `B' w` contains
@@ -607,10 +639,10 @@ against the old default of 0.20 on a real window, and dropping it leaves the `pc
 unchanged).
 
 Two things to know about the daily path. X is neither orthonormal nor constant, so
-`daily @ loadings` is *not* a valid projection: `daily_factor_returns` instead re-runs the same
-constrained weighted regression on each trading day, with the exposures of the week that day falls
-in (the characteristics are weekly, so X is held fixed inside a week), and projects the daily
-residuals onto L. But `GarchIdioVar` forms its daily residuals as
+`daily @ loadings` is *not* a valid projection: `daily_factor_returns` instead reads each day's
+factor returns off the panel of the week it falls in — the same constrained weighted regression,
+run on that day with the exposures held fixed inside the week, since the characteristics are
+weekly — and projects the daily residuals onto L. But `GarchIdioVar` forms its daily residuals as
 `daily - daily_factor_returns @ loadings.T`, i.e. against `X_T` rather than each day's own week;
 the market and sector columns are constant and the standardized styles drift slowly, so the two
 differ only in the style columns, and that is the one place the model's exposures are treated as
@@ -790,11 +822,14 @@ model, then scales the filtered state back up by 5. More responsive, noisier.
   already cached, re-scrapes the current constituents every run, refreshes the historical snapshots
   on their monthly gate, backfills full history for any ticker that has newly entered the superset,
   then recomputes returns and re-fetches macro and ETF data.
-- **GARCH cache** — [`pipeline/cache.py`](pipeline/cache.py) is a dict-like on-disk cache under
-  `output/cache/garch/`. Values are written to a temp file and moved into place with `os.replace`,
+- **Fit cache** — [`pipeline/cache.py`](pipeline/cache.py) is a dict-like on-disk cache under
+  `output/cache/`. Values are written to a temp file and moved into place with `os.replace`,
   so a reader never sees a half-written entry, and the file name is a sha1 of a canonical key string
-  (never `hash()`, which Python randomises per process). That makes fits shared across `--jobs`
-  workers and reused on later runs. `--no-cache` turns it off.
+  (never `hash()`, which Python randomises per process). A tuple key's first part names a
+  subdirectory, so each kind of entry has a folder of its own — `garch/` (idiosyncratic GARCH
+  parameters per window), `factor_garch/` (the O-GARCH/DCC factor fits) and `characteristic/` (one
+  panel per weekly date) — and one kind can be dropped without touching the others. That makes fits
+  shared across `--jobs` workers and reused on later runs. `--no-cache` turns it off.
 
 Known data-layer issues that are documented rather than fixed are listed in [`TODO.md`](TODO.md).
 
@@ -817,7 +852,10 @@ output/                                  (gitignored in full)
 │   ├── benchmark_prices.parquet         # SPY/QQQ — evaluation only, never a factor
 │   ├── benchmark_returns_daily.parquet
 │   └── benchmark_returns_weekly.parquet
-├── cache/garch/                         # one pickle per cached window fit
+├── cache/                               # one pickle per cached fit, a folder per kind
+│   ├── garch/                           #   idiosyncratic GARCH parameters, per window
+│   ├── factor_garch/                    #   factor GARCH fits (ogarch / dcc)
+│   └── characteristic/                  #   characteristic panel, per weekly date
 ├── regression_baseline/<experiment>/    # frozen comparison target + baseline.json
 └── backtest_compare/<output_subdir>/
     ├── all_oos_returns.parquet          # weekly OOS returns, all strategies + benchmarks

@@ -5,7 +5,10 @@ directly: shape, column names, the cross-sectional properties the styles are
 built to have, and the short-history rule. The model side
 (``CharacteristicFactorModel``) is checked on the algebra it promises: the
 sector identification constraint, the weighted orthogonality of the residuals,
-and the block structure it hands to the factor covariance.
+and the block structure it hands to the factor covariance. ``TestDatePanel``
+covers the per-date layer underneath it (``characteristic_panel.py``): that a
+date is computed once, cached, shared between overlapping windows, and stacked
+back into a window unchanged.
 """
 import numpy as np
 import pandas as pd
@@ -13,20 +16,27 @@ import pytest
 
 from pipeline.estimation.characteristics import (
     ALL_STYLES,
+    GICS_SECTORS,
+    SECTOR_COLUMNS,
     UNKNOWN_SECTOR,
     exposure_panel,
     raw_styles,
     sector_dummies,
     winsorize_and_standardize,
 )
+from pipeline.estimation import characteristic_panel, factor_models
 from pipeline.estimation.factor_cov import SampleFactorCov
 from pipeline.estimation.factor_models import CharacteristicFactorModel
 
 N_TICKERS = 36
 T_HISTORY = 200          # weeks of history in the panel
 T_WINDOW = 60            # weeks in the training window
+# Six of the eleven GICS sectors: the fixture deliberately leaves five of the
+# fixed columns empty, which is the case the per-date regression has to drop.
 SECTORS = ["Energy", "Financials", "Health Care", "Industrials",
            "Information Technology", "Utilities"]
+N_SECTOR_COLS = len(SECTOR_COLUMNS)          # always 12: 11 GICS + Unknown
+K_CHAR = 1 + N_SECTOR_COLS + len(ALL_STYLES)  # market + sectors + styles = 17
 
 
 # ---------------------------------------------------------------------------
@@ -93,28 +103,34 @@ def _panel(data, styles=None, t_window=T_WINDOW):
 # ---------------------------------------------------------------------------
 
 class TestSectorDummies:
-    def test_one_column_per_sector_present(self, data):
+    def test_the_column_set_is_fixed(self, data):
+        """Always the eleven GICS sectors plus Unknown, whatever the universe holds."""
         universe = list(data["weekly_ret"].columns)
         names, D = sector_dummies(data["constituents"], universe)
-        assert names == sorted(SECTORS)
-        assert D.shape == (len(universe), len(SECTORS))
-        # Exactly one sector per stock, and no empty column.
-        assert np.all(D.sum(axis=1) == 1)
-        assert np.all(D.sum(axis=0) > 0)
+        assert names == SECTOR_COLUMNS == GICS_SECTORS + [UNKNOWN_SECTOR]
+        assert D.shape == (len(universe), N_SECTOR_COLS)
+        assert np.all(D.sum(axis=1) == 1)          # exactly one sector per stock
+        # The fixture only uses six of them; the rest are legitimately empty.
+        assert (D.sum(axis=0) > 0).sum() == len(SECTORS)
 
-    def test_absent_sector_gets_no_column(self, data):
-        """A sector with nobody in the window's universe would be an all-zero column."""
+    def test_absent_sector_keeps_an_empty_column(self, data):
+        """A sector with nobody in it is all-zero, not dropped: K_char is constant."""
         universe = [t for t, s in zip(data["constituents"]["ticker"],
                                       data["constituents"]["sector"]) if s != "Utilities"]
         names, D = sector_dummies(data["constituents"], universe)
-        assert "Utilities" not in names
-        assert np.all(D.sum(axis=0) > 0)
+        assert names == SECTOR_COLUMNS
+        assert D[:, names.index("Utilities")].sum() == 0.0
 
     def test_missing_sector_becomes_unknown(self, data):
         universe = list(data["weekly_ret"].columns) + ["NOT_IN_INDEX"]
         names, D = sector_dummies(data["constituents"], universe)
-        assert UNKNOWN_SECTOR in names
         assert D[-1, names.index(UNKNOWN_SECTOR)] == 1.0
+
+    def test_a_non_gics_sector_raises(self, data):
+        broken = data["constituents"].copy()
+        broken.loc[0, "sector"] = "Widgets"
+        with pytest.raises(ValueError, match="Widgets"):
+            sector_dummies(broken, list(data["weekly_ret"].columns))
 
 
 # ---------------------------------------------------------------------------
@@ -124,11 +140,10 @@ class TestSectorDummies:
 class TestExposurePanel:
     def test_shape_and_column_names(self, data):
         X, names, counts, vol = _panel(data)
-        K_char = 1 + len(SECTORS) + len(ALL_STYLES)
-        assert X.shape == (T_WINDOW, N_TICKERS, K_char)
-        assert names == (["market"] + [f"sector_{s}" for s in sorted(SECTORS)]
+        assert X.shape == (T_WINDOW, N_TICKERS, K_CHAR)
+        assert names == (["market"] + [f"sector_{s}" for s in SECTOR_COLUMNS]
                          + ALL_STYLES)
-        assert counts.shape == (len(SECTORS),)
+        assert counts.shape == (N_SECTOR_COLS,)
         assert counts.sum() == N_TICKERS
         assert vol.shape == (T_WINDOW, N_TICKERS)
         assert np.all(vol > 0)
@@ -136,20 +151,20 @@ class TestExposurePanel:
     def test_market_and_sector_columns(self, data):
         X, names, _, _ = _panel(data)
         assert np.all(X[:, :, 0] == 1.0)
-        n_sec = len(SECTORS)
+        n_sec = N_SECTOR_COLS
         # The sector dummies are constant over the window and sum to the market.
         assert np.allclose(X[:, :, 1:1 + n_sec].sum(axis=2), 1.0)
         assert np.allclose(X[0, :, 1:1 + n_sec], X[-1, :, 1:1 + n_sec])
 
     def test_styles_are_standardized(self, data):
         X, names, _, _ = _panel(data)
-        styles = X[:, :, 1 + len(SECTORS):]
+        styles = X[:, :, 1 + N_SECTOR_COLS:]
         assert np.allclose(styles.mean(axis=1), 0.0, atol=1e-10)
         assert np.allclose(styles.std(axis=1), 1.0, atol=1e-10)
 
     def test_styles_orthogonal_to_sectors(self, data):
         X, names, _, _ = _panel(data)
-        n_sec = len(SECTORS)
+        n_sec = N_SECTOR_COLS
         sectors = X[:, :, 1:1 + n_sec]
         styles = X[:, :, 1 + n_sec:]
         for t in range(X.shape[0]):
@@ -157,7 +172,7 @@ class TestExposurePanel:
 
     def test_styles_orthogonal_to_preceding_styles(self, data):
         X, _, _, _ = _panel(data)
-        styles = X[:, :, 1 + len(SECTORS):]
+        styles = X[:, :, 1 + N_SECTOR_COLS:]
         for t in range(X.shape[0]):
             gram = styles[t].T @ styles[t]
             np.fill_diagonal(gram, 0.0)
@@ -166,7 +181,7 @@ class TestExposurePanel:
     def test_dropping_a_style_drops_its_column(self, data):
         X, names, _, _ = _panel(data, styles=["beta", "volatility"])
         assert names[-2:] == ["beta", "volatility"]
-        assert X.shape[2] == 1 + len(SECTORS) + 2
+        assert X.shape[2] == 1 + N_SECTOR_COLS + 2
 
 
 # ---------------------------------------------------------------------------
@@ -231,7 +246,7 @@ def _fit(data, **kw):
 class TestCharacteristicFactorModel:
     def test_nominal_factor_count(self, data):
         model, fit, _ = _fit(data, n_factors=4)
-        assert model.n_factors == 1 + len(SECTORS) + len(ALL_STYLES) + 4
+        assert model.n_factors == K_CHAR + 4
         assert fit.K == model.n_factors
         assert fit.K_primary == fit.K
 
@@ -255,7 +270,7 @@ class TestCharacteristicFactorModel:
             assert np.abs(score).max() < 1e-6 * scale / vol[t].min()
 
     def test_blocks_and_loadings(self, data):
-        K_char = 1 + len(SECTORS) + len(ALL_STYLES)
+        K_char = K_CHAR
         _, fit, _ = _fit(data, n_factors=5)
         assert fit.blocks == [(slice(0, K_char), False),
                               (slice(K_char, K_char + 5), True)]
@@ -265,7 +280,7 @@ class TestCharacteristicFactorModel:
         assert np.allclose(fit.exposure_path[-1], fit.loadings)
 
     def test_sample_factor_cov_zeroes_the_off_block(self, data):
-        K_char = 1 + len(SECTORS) + len(ALL_STYLES)
+        K_char = K_CHAR
         _, fit, _ = _fit(data, n_factors=5)
         F = SampleFactorCov().estimate(fit, fit.factor_returns.index[-1])
         assert np.abs(F[:K_char, K_char:]).max() == 0.0
@@ -275,7 +290,7 @@ class TestCharacteristicFactorModel:
         assert np.abs(pca_block).max() == 0.0
 
     def test_no_residual_pca(self, data):
-        K_char = 1 + len(SECTORS) + len(ALL_STYLES)
+        K_char = K_CHAR
         _, fit, _ = _fit(data, n_factors=0)
         assert fit.K == K_char
         assert fit.blocks == [(slice(0, K_char), False)]
@@ -289,7 +304,7 @@ class TestCharacteristicFactorModel:
         assert fit0.meta["r2_total"] == pytest.approx(fit0.meta["r2_char"])
 
     def test_daily_factor_returns_shape(self, data):
-        K_char = 1 + len(SECTORS) + len(ALL_STYLES)
+        K_char = K_CHAR
         _, fit, train_weekly = _fit(data, n_factors=3)
         train_daily = data["daily_ret"].loc[:train_weekly.index[-1]]
         daily = fit.daily_factor_returns(train_daily)
@@ -315,3 +330,208 @@ class TestCharacteristicFactorModel:
         broken["constituents"] = data["constituents"][["ticker"]]
         with pytest.raises(ValueError, match="sector"):
             CharacteristicFactorModel().prepare(broken)
+
+
+# ---------------------------------------------------------------------------
+# Per-date panels: computed once, cached, and stacked into a window
+# ---------------------------------------------------------------------------
+
+def _counting_compute(monkeypatch):
+    """Replace ``compute_panel`` with a counting wrapper -> the list of dates it ran on."""
+    calls = []
+    real = characteristic_panel.compute_panel
+
+    def counted(date, *args, **kwargs):
+        calls.append(date)
+        return real(date, *args, **kwargs)
+
+    monkeypatch.setattr(factor_models, "compute_panel", counted)
+    return calls
+
+
+class TestDatePanel:
+    def test_shapes_and_fixed_width(self, data):
+        weekly = data["weekly_ret"]
+        date = weekly.index[-1]
+        panel = characteristic_panel.compute_panel(
+            date, weekly, data["daily_ret"], data["benchmark_weekly_ret"]["SPY"],
+            data["constituents"])
+
+        assert panel.tickers == list(weekly.columns)
+        assert panel.X.shape == (N_TICKERS, K_CHAR)
+        assert panel.f.shape == (K_CHAR,)
+        assert panel.e.shape == (N_TICKERS,)
+        assert panel.f_daily.shape[1] == K_CHAR
+        assert panel.e_daily.shape == (len(panel.f_daily), N_TICKERS)
+        assert list(panel.X.columns) == list(panel.f.index) == list(panel.f_daily.columns)
+        assert 0.0 <= panel.r2 <= 1.0
+
+    def test_empty_sectors_keep_a_column_with_a_zero_factor_return(self, data):
+        """The fixture uses six of the twelve sector columns; the others must be 0."""
+        weekly = data["weekly_ret"]
+        panel = characteristic_panel.compute_panel(
+            weekly.index[-1], weekly, data["daily_ret"],
+            data["benchmark_weekly_ret"]["SPY"], data["constituents"])
+
+        empty = [f"sector_{s}" for s in SECTOR_COLUMNS if s not in SECTORS]
+        assert len(empty) == N_SECTOR_COLS - len(SECTORS)
+        assert (panel.X[empty].to_numpy() == 0.0).all()
+        assert (panel.f[empty].to_numpy() == 0.0).all()
+        assert (panel.f_daily[empty].to_numpy() == 0.0).all()
+        # ...and the populated ones are not all zero, so this is not vacuous.
+        assert np.abs(panel.f[[f"sector_{s}" for s in SECTORS]]).max() > 0
+
+    def test_only_names_with_a_return_that_week_are_in_the_cross_section(self, data):
+        weekly = data["weekly_ret"].copy()
+        date = weekly.index[-1]
+        gone = list(weekly.columns[:2])
+        weekly.loc[date, gone] = np.nan
+
+        panel = characteristic_panel.compute_panel(
+            date, weekly, data["daily_ret"], data["benchmark_weekly_ret"]["SPY"],
+            data["constituents"])
+        assert set(panel.tickers) == set(weekly.columns) - set(gone)
+        assert panel.X.shape == (N_TICKERS - 2, K_CHAR)
+
+    def test_deterministic(self, data):
+        weekly = data["weekly_ret"]
+        args = (weekly, data["daily_ret"], data["benchmark_weekly_ret"]["SPY"],
+                data["constituents"])
+        a = characteristic_panel.compute_panel(weekly.index[-1], *args)
+        b = characteristic_panel.compute_panel(weekly.index[-1], *args)
+        pd.testing.assert_series_equal(a.f, b.f)
+        pd.testing.assert_frame_equal(a.X, b.X)
+        pd.testing.assert_frame_equal(a.e_daily, b.e_daily)
+
+    def test_a_date_is_computed_once_per_model(self, data, monkeypatch):
+        calls = _counting_compute(monkeypatch)
+        model = CharacteristicFactorModel(n_factors=2)
+        model.prepare(data)                      # no cache: the in-memory fallback
+
+        train = data["weekly_ret"].iloc[-T_WINDOW:]
+        model.fit(train)
+        assert len(calls) == T_WINDOW
+        model.fit(train)                         # the same window again
+        assert len(calls) == T_WINDOW
+
+    def test_overlapping_windows_share_their_dates(self, data, monkeypatch):
+        calls = _counting_compute(monkeypatch)
+        model = CharacteristicFactorModel(n_factors=2)
+        model.prepare(data)
+
+        weekly = data["weekly_ret"]
+        model.fit(weekly.iloc[-T_WINDOW - 4:-4])
+        model.fit(weekly.iloc[-T_WINDOW - 2:-2])
+        model.fit(weekly.iloc[-T_WINDOW:])
+        # Three 60-week windows, each shifted two weeks: 64 distinct dates.
+        assert len(calls) == T_WINDOW + 4
+        assert len(set(calls)) == len(calls)
+
+    def test_the_disk_cache_is_shared_across_models(self, data, tmp_path, monkeypatch):
+        from pipeline.cache import DiskCache
+
+        calls = _counting_compute(monkeypatch)
+        train = data["weekly_ret"].iloc[-T_WINDOW:]
+
+        first = CharacteristicFactorModel(n_factors=2)
+        first.prepare(data, DiskCache(tmp_path))
+        fit_a = first.fit(train)
+        assert len(calls) == T_WINDOW
+        assert len(DiskCache(tmp_path)) == T_WINDOW
+        assert (tmp_path / "characteristic").is_dir()
+
+        # A fresh model and a fresh handle, as a second worker process opens it.
+        second = CharacteristicFactorModel(n_factors=2)
+        second.prepare(data, DiskCache(tmp_path))
+        fit_b = second.fit(train)
+        assert len(calls) == T_WINDOW                 # nothing recomputed
+        pd.testing.assert_frame_equal(fit_a.factor_returns, fit_b.factor_returns)
+
+    def test_assembled_factor_returns_are_the_per_date_rows(self, data):
+        model, fit, train_weekly = _fit(data, n_factors=3)
+        K_char = K_CHAR
+        for date in train_weekly.index[[0, 7, -1]]:
+            panel = model._panel(date)
+            assert np.allclose(fit.factor_returns.loc[date].values[:K_char],
+                               panel.f.values)
+
+    def test_residuals_and_exposures_are_the_per_date_rows_sliced(self, data):
+        """The window takes the rows of the active names out of the date's panel."""
+        weekly = data["weekly_ret"]
+        active = list(weekly.columns[::2])            # half the names
+        model = CharacteristicFactorModel(n_factors=0)
+        model.prepare(data)
+        train = weekly.iloc[-T_WINDOW:][active]
+        fit = model.fit(train)
+
+        for t, date in enumerate(train.index):
+            panel = model._panel(date)
+            assert np.allclose(np.asarray(fit.residuals)[t], panel.e[active].values)
+            assert np.allclose(fit.exposure_path[t], panel.X.loc[active].values)
+
+    def test_a_name_absent_from_a_date_is_zero_filled_and_counted(self, data):
+        weekly = data["weekly_ret"].copy()
+        absent_date, absent_name = weekly.index[-3], weekly.columns[0]
+        weekly.loc[absent_date, absent_name] = np.nan
+        patched = {**data, "weekly_ret": weekly}
+
+        model = CharacteristicFactorModel(n_factors=0)
+        model.prepare(patched)
+        train = weekly.iloc[-T_WINDOW:].fillna(0.0)
+        fit = model.fit(train)
+
+        t = list(train.index).index(absent_date)
+        assert fit.meta["n_absent"] == 1
+        assert np.asarray(fit.residuals)[t, 0] == 0.0
+        assert np.all(fit.exposure_path[t, 0] == 0.0)
+
+    def test_daily_factor_returns_come_from_the_weeks_panels(self, data):
+        model, fit, train_weekly = _fit(data, n_factors=0)
+        train_daily = data["daily_ret"].loc[:train_weekly.index[-1]]
+        daily = fit.daily_factor_returns(train_daily)
+        assert daily.shape == (len(train_daily), K_CHAR)
+
+        last_week = model._panel(train_weekly.index[-1])
+        for day in last_week.f_daily.index:
+            if day in train_daily.index:
+                row = list(train_daily.index).index(day)
+                assert np.allclose(daily[row], last_week.f_daily.loc[day].values)
+
+    def test_cache_key_depends_on_the_date_the_names_and_the_config(self, data):
+        key = characteristic_panel.panel_cache_key(
+            data["weekly_ret"].index[-1], ["A", "B"], ALL_STYLES, 0.5, 1.0, "sec")
+        assert key[0] == "characteristic"          # the cache subdirectory
+        same = characteristic_panel.panel_cache_key(
+            data["weekly_ret"].index[-1], ["A", "B"], list(ALL_STYLES), 0.5, 1.0, "sec")
+        assert key == same
+        for changed in (
+            characteristic_panel.panel_cache_key(
+                data["weekly_ret"].index[-2], ["A", "B"], ALL_STYLES, 0.5, 1.0, "sec"),
+            characteristic_panel.panel_cache_key(
+                data["weekly_ret"].index[-1], ["A", "C"], ALL_STYLES, 0.5, 1.0, "sec"),
+            characteristic_panel.panel_cache_key(
+                data["weekly_ret"].index[-1], ["A", "B"], ["beta"], 0.5, 1.0, "sec"),
+            characteristic_panel.panel_cache_key(
+                data["weekly_ret"].index[-1], ["A", "B"], ALL_STYLES, 0.25, 1.0, "sec"),
+            characteristic_panel.panel_cache_key(
+                data["weekly_ret"].index[-1], ["A", "B"], ALL_STYLES, 0.5, 0.5, "sec"),
+            characteristic_panel.panel_cache_key(
+                data["weekly_ret"].index[-1], ["A", "B"], ALL_STYLES, 0.5, 1.0, "other"),
+        ):
+            assert changed != key
+
+    def test_returns_are_clipped_like_the_backtest_clips_them(self, data):
+        """A penny-stock print in the response would otherwise set the week's factors."""
+        weekly = data["weekly_ret"].copy()
+        date = weekly.index[-1]
+        weekly.loc[date, weekly.columns[0]] = 5000.0
+
+        args = (weekly, data["daily_ret"], data["benchmark_weekly_ret"]["SPY"],
+                data["constituents"])
+        clipped = characteristic_panel.compute_panel(date, *args)          # max_return 1.0
+        unclipped = characteristic_panel.compute_panel(date, *args, max_return=1e9)
+
+        # Same exposures either way — the clip is on the response only.
+        pd.testing.assert_frame_equal(clipped.X, unclipped.X)
+        assert np.abs(clipped.f["market"]) < 0.1
+        assert np.abs(unclipped.f["market"]) > 10.0

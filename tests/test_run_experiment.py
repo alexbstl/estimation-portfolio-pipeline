@@ -82,7 +82,7 @@ def experiment(tmp_path_factory):
     spec_path = root / "worker_test.yaml"
     spec_path.write_text(SPEC_YAML)
 
-    flags = {"cache_dir": output_dir / "cache" / "garch", "garch_jobs": 1,
+    flags = {"cache_dir": output_dir / "cache", "garch_jobs": 1,
              "verbose": False}
     return spec_path, output_dir, flags
 

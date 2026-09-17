@@ -119,8 +119,9 @@ A `FactorFit` may also carry `exposure_path` (T, N, K), the model's own path of 
 onto `CovEstimate.meta` — the backtest writes its `r2_*` keys into the risk diagnostics
 (`characteristic` reports the explained variance of its cross-sectional regression there).
 
-`FactorModel` gets an optional `prepare(data)`; `FactorCovEstimator` and `IdioVarEstimator` get
-`prepare(data, cache=None)`, where `cache` is the shared GARCH-style fit cache. Registering the same name
+`FactorModel`, `FactorCovEstimator` and `IdioVarEstimator` all get an optional
+`prepare(data, cache=None)`, where `cache` is the shared fit cache (`pipeline/cache.py`); a tuple
+key's first part names the subdirectory the entries are filed under. Registering the same name
 twice in any of these six registries raises `ValueError`.
 
 ---
@@ -148,7 +149,7 @@ class DiagonalCov(CovarianceEstimator):
         """Nominal factor count — used only for the minimum-universe check."""
         return self._K
 
-    def prepare_walk_forward(self, data: dict, garch_cache=None) -> None:
+    def prepare_walk_forward(self, data: dict, cache=None) -> None:
         """Optional. Called once with the full data dict and the shared fit cache."""
 
     def fit_window(self, train_weekly, train_daily, date, step) -> CovEstimate:

@@ -34,7 +34,7 @@ from pipeline.evaluation import evaluate
 
 
 OUTPUT_DIR = Path("output")
-GARCH_CACHE_SUBDIR = Path("cache/garch")   # relative to the output dir
+CACHE_SUBDIR = Path("cache")   # relative to the output dir; one folder per kind of fit
 SUPPRESS_DPP_WARNING = True
 MAX_DATA_AGE_DAYS = 7
 MAX_BACKTEST_AGE_DAYS = 1
@@ -261,8 +261,10 @@ def run_strategy(spec_path, strategy_name: str, output_dir: Path, flags: dict,
     ret_estimator = _build_ret_estimator(ret_spec)
     alpha_factor_model, alpha_basis_name = _build_alpha_factor_model(ret_spec)
 
-    # Each process opens its own handle on the shared on-disk cache.
-    garch_cache = DiskCache(flags["cache_dir"]) if flags["cache_dir"] else None
+    # Each process opens its own handle on the shared on-disk cache. It holds
+    # every expensive fit — GARCH parameters per window, characteristic panels
+    # per date — each kind in its own subdirectory (see ``pipeline/cache.py``).
+    cache = DiskCache(flags["cache_dir"]) if flags["cache_dir"] else None
 
     verbose = flags["verbose"]
     if verbose:
@@ -284,7 +286,7 @@ def run_strategy(spec_path, strategy_name: str, output_dir: Path, flags: dict,
         alpha_basis_name=alpha_basis_name,
         warmup_weeks=bt_spec.warmup_weeks,
         max_weekly_return=spec.data.max_weekly_return,
-        garch_cache=garch_cache,
+        cache=cache,
         suppress_dpp_warning=SUPPRESS_DPP_WARNING,
         label=strategy_name,
         verbose=verbose,
@@ -385,7 +387,7 @@ def run_experiment(spec_path: Path, force_redownload=False, force_backtest=False
             return compare_dir
 
     # Run backtests
-    cache_dir = output_dir / GARCH_CACHE_SUBDIR if use_cache else None
+    cache_dir = output_dir / CACHE_SUBDIR if use_cache else None
     flags = {
         "cache_dir": cache_dir,
         # One strategy per process still leaves the GARCH fits all the cores.
@@ -445,9 +447,9 @@ def run_experiment(spec_path: Path, force_redownload=False, force_backtest=False
     print(f"\n{'='*60}")
     print(f"All {len(strategy_names)} backtests complete in {t_total:.1f}s ({t_total/60:.1f}min)")
     if cache_dir is not None:
-        print(f"GARCH cache: {len(DiskCache(cache_dir))} cached window fits in {cache_dir}")
+        print(f"Fit cache: {len(DiskCache(cache_dir))} entries in {cache_dir}")
     else:
-        print("GARCH cache: disabled (--no-cache)")
+        print("Fit cache: disabled (--no-cache)")
     print("=" * 60)
 
     print(f"\nPer-strategy timings:")
@@ -493,8 +495,9 @@ def main():
                         help="Run this many strategies in parallel processes "
                              "(default 1 = sequential)")
     parser.add_argument("--no-cache", action="store_true",
-                        help="Do not read or write the on-disk GARCH fit cache "
-                             f"({OUTPUT_DIR / GARCH_CACHE_SUBDIR})")
+                        help="Do not read or write the on-disk fit cache "
+                             f"({OUTPUT_DIR / CACHE_SUBDIR}): the GARCH fits and "
+                             "the characteristic panels are recomputed in-process")
     args = parser.parse_args()
 
     run_experiment(args.spec, args.force_redownload,

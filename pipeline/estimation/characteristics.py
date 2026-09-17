@@ -5,13 +5,16 @@ The exposure matrix at a weekly date t is (N, K_char), one row per stock in the
 window's universe, with the columns in this fixed order:
 
     market          1 for every stock
-    sector dummies  one column per GICS sector present in the universe, from
-                    ``data["constituents"]``; a stock whose sector is missing
-                    goes into an "Unknown" column, which exists only when at
-                    least one such stock is in the universe. Sectors with no
-                    stock in the window's universe get no column (an all-zero
-                    column would make X singular), so K_char is a property of
-                    the window, not a constant.
+    sector dummies  twelve columns, always: the eleven GICS sectors and
+                    "Unknown", which takes any stock whose sector is missing
+                    from ``data["constituents"]`` (a historical index member
+                    that is no longer listed there). The column set is *fixed*
+                    rather than "the sectors present", so K_char is the same
+                    number at every date and a factor return means the same
+                    thing across dates; a sector with nobody in it on some date
+                    simply has an all-zero column, and the regression that
+                    estimates the factor returns drops it for that date only
+                    (see ``characteristic_panel.py``).
     styles          beta, momentum, reversal, volatility -- in that order, and
                     a spec may drop any of them.
 
@@ -87,6 +90,16 @@ MOMENTUM_WEEKS = BETA_WEEKS - MOMENTUM_SKIP_WEEKS + 1   # 48 weeks, t-52 .. t-5
 # The label a stock with no sector in ``constituents`` is filed under.
 UNKNOWN_SECTOR = "Unknown"
 
+# The sector dummy columns, always all of them and always in this order, so
+# K_char does not depend on which names happen to be in the cross-section. The
+# eleven GICS sectors as ``constituents`` spells them, plus the Unknown bucket.
+GICS_SECTORS = [
+    "Communication Services", "Consumer Discretionary", "Consumer Staples",
+    "Energy", "Financials", "Health Care", "Industrials",
+    "Information Technology", "Materials", "Real Estate", "Utilities",
+]
+SECTOR_COLUMNS = GICS_SECTORS + [UNKNOWN_SECTOR]
+
 # Floor on the trailing 26-week volatility used for the regression weights
 # 1/sigma_i. 0.1% weekly volatility is two orders of magnitude below a normal
 # stock's week, so it only ever catches a degenerate series (a name whose
@@ -100,27 +113,36 @@ VOL_FLOOR = 1e-3
 # ---------------------------------------------------------------------------
 
 def sector_dummies(constituents: pd.DataFrame, universe: list):
-    """Sector dummy block for a universe -> ``(names, D)`` with D (N, S) of 0/1.
+    """Sector dummy block for a universe -> ``(names, D)`` with D (N, 12) of 0/1.
 
     ``constituents`` is the ``ticker`` / ``sector`` frame from the data dict.
-    Sector names are sorted, and only sectors actually present in ``universe``
-    get a column -- an all-zero column would make the cross-sectional
-    regression singular. Stocks missing from ``constituents``, or with a null
-    sector, share an ``Unknown`` column, which exists only if there is at least
-    one such stock.
+    The columns are always ``SECTOR_COLUMNS`` -- the eleven GICS sectors and
+    ``Unknown`` -- whatever the universe holds, so the exposure matrix has the
+    same width and the same meaning at every date. Stocks missing from
+    ``constituents``, or with a null sector, land in ``Unknown``; a sector with
+    nobody in this universe gets an all-zero column, which the caller drops
+    from the regression for that date (an all-zero column would make X
+    singular) but keeps in X.
+
+    A sector name in ``constituents`` that is not one of the eleven is an error
+    worth hearing about rather than silently bucketing, so it raises.
     """
     lookup = dict(zip(constituents["ticker"], constituents["sector"]))
-    sectors = []
-    for ticker in universe:
-        sector = lookup.get(ticker)
-        sectors.append(UNKNOWN_SECTOR if sector is None or pd.isna(sector) else sector)
+    unknown_sectors = {s for s in lookup.values()
+                       if not (s is None or pd.isna(s)) and s not in SECTOR_COLUMNS}
+    if unknown_sectors:
+        raise ValueError(
+            f"constituents holds sector(s) {sorted(unknown_sectors)} that are not GICS "
+            f"sectors. characteristics.GICS_SECTORS is the fixed column set: {GICS_SECTORS}"
+        )
 
-    names = sorted(set(sectors))
-    index = {name: j for j, name in enumerate(names)}
-    D = np.zeros((len(universe), len(names)))
-    for i, sector in enumerate(sectors):
+    index = {name: j for j, name in enumerate(SECTOR_COLUMNS)}
+    D = np.zeros((len(universe), len(SECTOR_COLUMNS)))
+    for i, ticker in enumerate(universe):
+        sector = lookup.get(ticker)
+        sector = UNKNOWN_SECTOR if sector is None or pd.isna(sector) else sector
         D[i, index[sector]] = 1.0
-    return names, D
+    return list(SECTOR_COLUMNS), D
 
 
 # ---------------------------------------------------------------------------
@@ -277,8 +299,10 @@ def exposure_panel(weekly_history: pd.DataFrame, benchmark_weekly: pd.Series,
       X               (T, N, K_char) -- ``X[t]`` is the exposure matrix at
                       ``dates[t]``, columns ``[market | sectors | styles]``
       names           the K_char column names
-      sector_counts   (S,) number of stocks in each sector column, the ``n_s``
-                      of the identification constraint
+      sector_counts   (12,) number of stocks in each sector column, the ``n_s``
+                      of the identification constraint. A sector with nobody in
+                      this universe counts 0; its column is all-zero, and the
+                      caller leaves it out of the regression.
       vol             (T, N) trailing 26-week volatility, for the 1/sigma
                       regression weights
 

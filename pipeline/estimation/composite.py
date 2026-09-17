@@ -45,10 +45,10 @@ class FactorCovarianceEstimator(CovarianceEstimator):
     def n_factors(self) -> int:
         return self.factor_model.n_factors
 
-    def prepare_walk_forward(self, data: dict, garch_cache=None) -> None:
-        self.factor_model.prepare(data)
-        self.factor_cov.prepare(data, garch_cache)
-        self.idio.prepare(data, garch_cache)
+    def prepare_walk_forward(self, data: dict, cache=None) -> None:
+        self.factor_model.prepare(data, cache)
+        self.factor_cov.prepare(data, cache)
+        self.idio.prepare(data, cache)
         if self.sector_stress is not None:
             self.sector_stress.prepare(data)
         if self.calibration is not None:

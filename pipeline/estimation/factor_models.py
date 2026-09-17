@@ -18,7 +18,10 @@ import pandas as pd
 from sklearn.decomposition import PCA
 
 from .base import make_registry, project_daily
-from .characteristics import ALL_STYLES, BETA_WEEKS, exposure_panel
+from .characteristic_panel import (
+    MAX_RETURN, compute_panel, panel_cache_key, sector_digest, valid_cross_section,
+)
+from .characteristics import ALL_STYLES, SECTOR_COLUMNS
 from .shrinkage import shrink_and_project, shrink_eigenvectors
 
 
@@ -65,8 +68,13 @@ class FactorFit:
 
 
 class FactorModel(ABC):
-    def prepare(self, data: dict) -> None:
-        """Called once before the walk-forward loop (e.g. to grab ETF returns)."""
+    def prepare(self, data: dict, cache=None) -> None:
+        """Called once before the walk-forward loop (e.g. to grab ETF returns).
+
+        ``cache`` is the shared dict-like fit cache (a dict, or
+        ``pipeline.cache.DiskCache``), or None for no caching. Only the
+        characteristic model uses it; the others ignore it.
+        """
 
     @abstractmethod
     def fit(self, train_weekly: pd.DataFrame) -> FactorFit:
@@ -211,7 +219,7 @@ class FWLFactorModel(FactorModel):
         n_etf = 0 if self._etf_weekly is None else self._etf_weekly.shape[1]
         return n_etf + self._K_pca
 
-    def prepare(self, data: dict) -> None:
+    def prepare(self, data: dict, cache=None) -> None:
         etf_wr = data.get("etf_weekly_ret")
         if etf_wr is None or etf_wr.empty:
             raise ValueError(
@@ -372,60 +380,6 @@ class KalmanPCAFactorModel(FactorModel):
 # Characteristic ("small Barra") factors + PCA on the residuals
 # ---------------------------------------------------------------------------
 
-def restriction_matrix(sector_counts: np.ndarray, K_char: int, S: int) -> np.ndarray:
-    """(K_char, K_char - 1) matrix imposing ``sum_s n_s f_s = 0`` by substitution.
-
-    The market column is the sum of the sector dummies, so X has exactly one
-    redundant column and the cross-sectional regression is not identified
-    without a constraint. The standard one is that the sector factor returns,
-    weighted by the number of stocks in each sector, sum to zero: the market
-    factor then carries the universe's average return and a sector factor is a
-    deviation from it.
-
-    The constraint is imposed by substitution rather than with a Lagrangian.
-    Write the last sector's factor return in terms of the others,
-
-        f_S = -(1 / n_S) * sum_{s < S} n_s f_s,
-
-    so the full coefficient vector is ``f = R g`` for the free parameters
-    ``g = (market, sectors 1..S-1, styles)``. ``R`` is the identity on every
-    free coefficient, with one extra row -- the one for sector S -- holding
-    ``-n_s / n_S``. Regressing on ``X R`` and mapping back with ``R`` then gives
-    the constrained fit, and since ``X`` has rank ``K_char - 1`` and ``X R`` has
-    ``K_char - 1`` independent columns, the two span the same space: the
-    residual is exactly the unconstrained one, and the constraint only picks
-    which of the equivalent coefficient vectors is reported.
-    """
-    R = np.zeros((K_char, K_char - 1))
-    last = S                                   # row index of the last sector column
-    free = [j for j in range(K_char) if j != last]
-    for col, row in enumerate(free):
-        R[row, col] = 1.0
-    n_last = sector_counts[-1]
-    for s in range(S - 1):                     # sector columns 1 .. S-1 live at rows 1..S-1
-        R[last, s + 1] = -sector_counts[s] / n_last
-    return R
-
-
-def constrained_wls_solver(X: np.ndarray, weights: np.ndarray, R: np.ndarray,
-                           ridge: float = 1e-10) -> np.ndarray:
-    """(K_char, N) matrix M with ``f = M r`` for one date's constrained WLS fit.
-
-    Minimises ``sum_i w_i (r_i - x_i' f)^2`` subject to the sector constraint
-    ``f = R g``, with ``w_i = 1 / sigma_i``:
-
-        g = ((XR)' W (XR))^{-1} (XR)' W r,    f = R g,
-        M = R ((XR)' W (XR))^{-1} (XR)' W.
-
-    Returning the matrix rather than the fit lets the same date's weights and
-    exposures be reused for every trading day inside the week.
-    """
-    XR = X @ R                                    # (N, K_char - 1)
-    WXR = XR * weights[:, None]
-    gram = XR.T @ WXR + ridge * np.eye(XR.shape[1])
-    return R @ np.linalg.solve(gram, WXR.T)
-
-
 @register_factor_model("characteristic")
 class CharacteristicFactorModel(FactorModel):
     """Characteristic factors + PCA on what they leave: an FWL hybrid.
@@ -444,7 +398,30 @@ class CharacteristicFactorModel(FactorModel):
     with ``sigma_i`` the stock's trailing 26-week volatility (floored) -- the
     usual weighting, which stops the noisiest names from setting the factor
     returns. The regression is identified by ``sum_s n_s f_s = 0`` over the
-    sector factors (``restriction_matrix``).
+    sector factors (``characteristic_panel.restriction_matrix``).
+
+    **None of stage 1 depends on the training window**, so none of it is done
+    here: ``characteristic_panel.compute_panel`` builds X_t, f_t, e_t and that
+    week's daily regressions once per *date*, on the full cross-section at that
+    date, and ``fit`` stacks the cached pieces into a window. What that buys and
+    what it changes:
+
+    * A week of history used to be rebuilt once per rebalance that saw it --
+      about fifty times over a run -- and now once, so the model costs roughly
+      what the PCA one does.
+    * The factor returns are estimated on every index member at that date with a
+      return that week (~500), not on the window's active sub-universe (~460):
+      a bigger cross-section, and one number per date rather than one per
+      (date, window) pair.
+    * A name the window holds but that date's cross-section does not gets an
+      all-zero exposure row and a zero residual. Its return
+      in ``train_weekly`` is a filled 0 for the same reason, so the residual is
+      right; ``meta["n_absent"]`` counts the entries.
+
+    The panels are memoised in the shared fit cache (``prepare``'s ``cache``,
+    one entry per date under ``<output>/cache/characteristic``) and in a dict
+    on the model, which is what makes a run with no disk cache still compute
+    each date once.
 
     Stage 2 is PCA on the residual panel E (T, N): the top ``n_factors``
     eigenvectors L of its covariance, residual factor returns ``E L``, and the
@@ -460,10 +437,10 @@ class CharacteristicFactorModel(FactorModel):
     * The daily factor returns are **not** ``daily @ loadings``. That projection
       inverts a factor model only when the loadings are orthonormal; here the
       characteristic block is neither orthonormal nor constant. ``daily_factor_fn``
-      instead re-runs the same constrained weighted cross-sectional regression on
-      each trading day, using the exposures of the week that day falls in (X is
-      held fixed within a week, since the characteristics are weekly), and
-      projects the daily residuals onto L for the PCA block.
+      instead reads each day's factor returns off the panel of the week it falls
+      in -- the same constrained weighted regression, run on that day with X
+      held fixed within the week -- and projects the daily residuals onto L for
+      the PCA block.
     * ``GarchIdioVar`` forms its daily residuals as
       ``daily - daily_factor_returns @ loadings.T``, i.e. against ``X_T`` rather
       than against each day's own week. That is an approximation -- the sector
@@ -490,23 +467,25 @@ class CharacteristicFactorModel(FactorModel):
                             "ledoit_wolf": False}
         self._constituents = None
         self._benchmark_weekly = None
-        self._benchmark_daily = None
         self._weekly_ret = None
-        self._n_sectors = 11          # GICS has 11; corrected once prepare() has run
+        self._daily_ret = None
+        self._hist_constituents = None
+        self._max_return = MAX_RETURN
+        self._sector_digest = None
+        self._cache = None
+        self._panels = {}
 
     @property
     def n_factors(self) -> int:
-        """Nominal K = market + sectors + styles + residual PCs.
+        """K = market + the twelve sector columns + styles + residual PCs.
 
-        Only the backtest's minimum-universe check reads this, and it is only
-        approximate: the true sector count is a property of each window's
-        universe, which may drop a sector or add the ``Unknown`` bucket. Before
-        ``prepare`` it is GICS's 11, after it the number of sectors in
-        ``constituents``.
+        Exact, and the same at every date: the sector column set is fixed
+        (``characteristics.SECTOR_COLUMNS``), so this no longer depends on
+        which names a window happens to hold.
         """
-        return 1 + self._n_sectors + len(self.styles) + self._K_pca
+        return 1 + len(SECTOR_COLUMNS) + len(self.styles) + self._K_pca
 
-    def prepare(self, data: dict) -> None:
+    def prepare(self, data: dict, cache=None) -> None:
         constituents = data.get("constituents")
         if constituents is None or "sector" not in constituents:
             raise ValueError(
@@ -522,43 +501,74 @@ class CharacteristicFactorModel(FactorModel):
             )
         self._constituents = constituents
         self._benchmark_weekly = benchmark["SPY"]
-        # Kept for symmetry with the weekly benchmark; the daily step needs no
-        # benchmark, because beta is a weekly exposure held fixed within a week.
-        self._benchmark_daily = data.get("benchmark_daily_ret")
-        self._weekly_ret = data["weekly_ret"]
-        self._n_sectors = int(constituents["sector"].nunique(dropna=False))
+        # The cross-section each date is fitted on starts from the *clean*
+        # universe (``data['universe']``, ~672 names) rather than every column
+        # of the return panel: the columns the universe filter rejected are the
+        # short, illiquid, penny-priced ones the rest of the pipeline never
+        # looks at either. Point-in-time membership narrows it further, per
+        # date — see ``characteristic_panel``.
+        universe = data.get("universe")
+        self._weekly_ret = data["weekly_ret"] if universe is None \
+            else data["weekly_ret"][universe]
+        self._daily_ret = data["daily_ret"]
+        self._hist_constituents = data.get("hist_constituents")
+        self._max_return = float(data.get("max_weekly_return", MAX_RETURN))
+        self._sector_digest = sector_digest(constituents)
+        self._cache = cache
+        self._panels = {}
 
-    def _history(self, universe: list, dates: pd.Index) -> pd.DataFrame:
-        """The window's weekly returns plus the 52 weeks of lookback the styles need."""
-        cols = [c for c in universe if c in self._weekly_ret.columns]
-        history = self._weekly_ret.loc[:dates[-1], cols]
-        history = history.iloc[-(len(dates) + BETA_WEEKS + 1):]
-        # A name with no history at all in the panel still needs a column.
-        return history.reindex(columns=universe)
+    # -- per-date panels ----------------------------------------------------
+
+    def _panel(self, date):
+        """This date's panel: the model's own dict, then the shared cache, then computed."""
+        if date in self._panels:
+            return self._panels[date]
+
+        tickers = valid_cross_section(self._weekly_ret, date, self._hist_constituents)
+        key = panel_cache_key(date, tickers, self.styles, self.beta_shrink,
+                              self._max_return, self._sector_digest)
+        panel = self._cache.get(key) if self._cache is not None else None
+        if panel is None:
+            panel = compute_panel(
+                date, self._weekly_ret, self._daily_ret, self._benchmark_weekly,
+                self._constituents, self._hist_constituents, styles=self.styles,
+                beta_shrink=self.beta_shrink, max_return=self._max_return,
+            )
+            if self._cache is not None:
+                self._cache[key] = panel
+        self._panels[date] = panel
+        return panel
+
+    def _window_panels(self, dates) -> list:
+        """The window's panels, each date computed or loaded at most once.
+
+        The dict is pruned to the window first. The walk-forward only ever
+        moves forward, so a date that has left the window never comes back, and
+        pruning keeps what the model holds one window wide (~13 MB) instead of
+        growing to the whole history. Fitting an *earlier* window than the last
+        one is therefore correct but not free -- it recomputes.
+        """
+        wanted = set(dates)
+        self._panels = {d: p for d, p in self._panels.items() if d in wanted}
+        return [self._panel(d) for d in dates]
+
+    # -- the window ---------------------------------------------------------
 
     def fit(self, train_weekly: pd.DataFrame) -> FactorFit:
         universe = list(train_weekly.columns)
         dates = train_weekly.index
         T, N = train_weekly.shape
 
-        X, char_names, sector_counts, vol = exposure_panel(
-            self._history(universe, dates), self._benchmark_weekly,
-            self._constituents, universe, dates,
-            styles=self.styles, beta_shrink=self.beta_shrink,
-        )
-        K_char = X.shape[2]
-        S = len(sector_counts)
-        R_constraint = restriction_matrix(sector_counts, K_char, S)
-        weights = 1.0 / vol                                # (T, N), sigma already floored
+        panels = self._window_panels(dates)
+        char_names = list(panels[-1].f.index)
+        K_char = len(char_names)
 
-        # One constrained weighted cross-sectional regression per week.
-        Y = train_weekly.fillna(0).values                  # (T, N)
-        solvers = np.empty((T, K_char, N))
-        f_char = np.empty((T, K_char))
-        for t in range(T):
-            solvers[t] = constrained_wls_solver(X[t], weights[t], R_constraint)
-            f_char[t] = solvers[t] @ Y[t]
-        E = Y - np.einsum("tnk,tk->tn", X, f_char)         # (T, N) weekly residuals
+        f_char = np.array([p.f.to_numpy() for p in panels])              # (T, K_char)
+        X = np.stack([p.X.reindex(universe).fillna(0.0).to_numpy()
+                      for p in panels])                                  # (T, N, K_char)
+        E = np.array([p.e.reindex(universe).to_numpy() for p in panels])  # (T, N), NaN = absent
+        n_absent = int(np.isnan(E).sum())
+        E = np.nan_to_num(E)
 
         # Residual PCA: k factors orthogonal to the characteristic block by
         # construction, because they are fitted on what it left over.
@@ -588,32 +598,43 @@ class CharacteristicFactorModel(FactorModel):
         exposure_path = np.concatenate(
             [X, np.broadcast_to(L, (T, N, L.shape[1]))], axis=2)
 
+        Y = train_weekly.fillna(0).values                  # (T, N)
         total = float(np.sum(Y ** 2))
         meta = {
+            # On the window's own names, so the two stay comparable and
+            # ``r2_total`` is what the residual PCA adds to ``r2_char``.
             "r2_char": 1.0 - float(np.sum(E ** 2)) / total if total > 0 else np.nan,
             "r2_total": 1.0 - float(np.sum(residuals ** 2)) / total if total > 0 else np.nan,
+            # ...and the R^2 of the per-date regressions themselves, which are
+            # fitted on the full cross-section rather than on this window. The
+            # *median* over the window's dates: a handful of weeks in the panel
+            # have a corrupt price series behind one name (a reused ticker whose
+            # prices alternate between two instruments), and the one enormous
+            # residual that leaves would set a mean.
+            "r2_cross_section": float(np.nanmedian([p.r2 for p in panels])),
+            "n_absent": n_absent,
         }
 
         def daily_factor_fn(train_daily: pd.DataFrame) -> np.ndarray:
-            """Per-day constrained WLS on the exposures of that day's week.
+            """Each day's factor returns, off the panel of the week it falls in.
 
             ``daily @ loadings`` is not a valid projection here (see the class
-            docstring), so each day is re-fitted with the solver matrix of the
-            week it belongs to -- the first weekly date at or after the day,
-            clipped to the window -- and the PCA block is the daily residual
-            projected on L.
+            docstring). The week a day belongs to is the first weekly date at or
+            after it, clipped to the window -- the same rule the panels are built
+            on -- and the PCA block is that day's residual projected on L.
             """
             week = np.clip(dates.searchsorted(train_daily.index), 0, T - 1)
-            Rd = train_daily[universe].fillna(0).values    # (T_d, N)
-            f_daily = np.empty((len(Rd), K_char))
-            resid_daily = np.empty_like(Rd)
+            f_daily = np.zeros((len(train_daily), K_char))
+            pca_block = np.zeros((len(train_daily), k))
             for t in np.unique(week):
-                rows = week == t
-                f_daily[rows] = Rd[rows] @ solvers[t].T
-                resid_daily[rows] = Rd[rows] - f_daily[rows] @ X[t].T
-            if k == 0:
-                return f_daily
-            return np.hstack([f_daily, resid_daily @ L])
+                rows = np.flatnonzero(week == t)
+                days = train_daily.index[rows]
+                panel = panels[t]
+                f_daily[rows] = panel.f_daily.reindex(days).fillna(0.0).to_numpy()
+                if k > 0:
+                    resid = panel.e_daily.reindex(index=days, columns=universe)
+                    pca_block[rows] = resid.fillna(0.0).to_numpy() @ L
+            return np.hstack([f_daily, pca_block]) if k > 0 else f_daily
 
         return FactorFit(
             factor_returns=pd.DataFrame(factor_values, index=dates, columns=names),

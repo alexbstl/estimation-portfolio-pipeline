@@ -26,6 +26,7 @@ from pipeline.estimation import (
     register_residual_structure,
 )
 from pipeline.estimation.calibration import VolatilityRegimeAdjustment
+from pipeline.estimation.characteristics import SECTOR_COLUMNS
 from pipeline.estimation.factor_cov import build_factor_cov
 from pipeline.estimation.garch import fit_garch_single, forecast_next_variance
 from pipeline.specs import (
@@ -47,6 +48,9 @@ K_DEFAULT = 10
 
 SECTORS = ["Information Technology", "Energy", "Financials", "Utilities",
            "Health Care", "Materials"]
+# The characteristic model's sector block is the fixed 11 GICS sectors plus
+# Unknown, whatever a fixture's constituents happen to hold.
+N_SECTOR_COLS = len(SECTOR_COLUMNS)
 
 
 # ---------------------------------------------------------------------------
@@ -260,8 +264,10 @@ class TestPresets:
         est.prepare_walk_forward(data)
         tw, td, date = _window(data)
         out = est.fit_window(tw, td, date, 0)
-        # market + one dummy per sector in the fixture + four styles + k PCs.
-        K_char = 1 + len(SECTORS) + 4
+        # market + the twelve fixed sector columns + four styles + k PCs. The
+        # fixture only populates six of the sectors; the other six are all-zero
+        # columns with a factor return of exactly 0.
+        K_char = 1 + N_SECTOR_COLS + 4
         K_total = K_char + k
         assert est.n_factors == K_total
         _assert_valid(out, N_TICKERS, K_total, K_total, T_WEEKLY)
@@ -280,7 +286,7 @@ class TestPresets:
         est.prepare_walk_forward(data)
         tw, td, date = _window(data)
         out = est.fit_window(tw, td, date, 0)
-        K_total = 1 + len(SECTORS) + 2 + 2
+        K_total = 1 + N_SECTOR_COLS + 2 + 2
         assert est.n_factors == K_total
         _assert_valid(out, N_TICKERS, K_total, K_total, T_WEEKLY)
 
@@ -289,6 +295,29 @@ class TestPresets:
         with pytest.raises(ValueError, match="SPY"):
             est.prepare_walk_forward({k: v for k, v in data.items()
                                       if k != "benchmark_weekly_ret"})
+
+    def test_characteristic_panels_ride_the_shared_cache(self, data):
+        """``prepare_walk_forward`` hands the fit cache to the factor model too."""
+        K_char = 1 + N_SECTOR_COLS + 4
+        spec = _spec("characteristic", factor_model=FactorModelSpec(n_factors=2))
+        cache = {}
+
+        est = build_covariance_estimator(spec)
+        est.prepare_walk_forward(data, cache=cache)
+        tw, td, date = _window(data)
+        first = est.fit_window(tw, td, date, 0)
+        _assert_valid(first, N_TICKERS, K_char + 2, K_char + 2, T_WEEKLY)
+        # One entry per weekly date, all of them filed under "characteristic".
+        assert len(cache) == T_WEEKLY
+        assert {key[0] for key in cache} == {"characteristic"}
+
+        # A second estimator over the same window reads them back and agrees.
+        est_b = build_covariance_estimator(spec)
+        est_b.prepare_walk_forward(data, cache=cache)
+        second = est_b.fit_window(tw, td, date, 0)
+        assert len(cache) == T_WEEKLY               # nothing recomputed
+        assert np.allclose(first.factor_returns, second.factor_returns)
+        assert np.allclose(first.B, second.B)
 
     def test_fwl_without_etf_data_raises(self, data):
         est = build_covariance_estimator(_spec("hybrid_fwl"))
@@ -774,14 +803,14 @@ class TestGarchIdio:
         cache = {}
 
         est_a = build_covariance_estimator(spec)
-        est_a.prepare_walk_forward(small, garch_cache=cache)
+        est_a.prepare_walk_forward(small, cache=cache)
         out0 = est_a.fit_window(tw, td, date, 0)
         assert len(cache) == 1
         params_first = est_a.idio._params
 
         # A second estimator over the identical window must hit the cache
         est_b = build_covariance_estimator(spec)
-        est_b.prepare_walk_forward(small, garch_cache=cache)
+        est_b.prepare_walk_forward(small, cache=cache)
         out1 = est_b.fit_window(tw, td, date, 1)
         assert len(cache) == 1                       # no new fit was stored
         assert set(est_b.idio._params) == set(params_first)
@@ -812,7 +841,7 @@ class TestGarchIdio:
         cache = DiskCache(tmp_path)
 
         est_a = build_covariance_estimator(spec)
-        est_a.prepare_walk_forward(small, garch_cache=cache)
+        est_a.prepare_walk_forward(small, cache=cache)
         out0 = est_a.fit_window(tw, td, date, 0)
         assert len(cache) == 1
         assert len(n_fits) == 1
@@ -820,7 +849,7 @@ class TestGarchIdio:
         # A second estimator — and, in a parallel run, a second process — sees
         # the same key and reads the fit back off disk instead of refitting.
         est_b = build_covariance_estimator(spec)
-        est_b.prepare_walk_forward(small, garch_cache=DiskCache(tmp_path))
+        est_b.prepare_walk_forward(small, cache=DiskCache(tmp_path))
         out1 = est_b.fit_window(tw, td, date, 1)
         assert len(cache) == 1
         assert len(n_fits) == 1                        # no second fit
@@ -849,7 +878,7 @@ class TestGarchIdio:
             method="pca_kalman",
             factor_model=FactorModelSpec(n_factors=2),
             idiosyncratic=IdiosyncraticSpec(method="garch", refit_freq=13)))
-        est.prepare_walk_forward(small, garch_cache=None)
+        est.prepare_walk_forward(small, cache=None)
         est.fit_window(tw, td, date, 0)
         params = est.idio._params
         est.fit_window(tw, td, date, 1)     # within the refit interval
@@ -864,7 +893,7 @@ class TestGarchIdio:
             method="hybrid_fwl",
             factor_model=FactorModelSpec(n_factors=3),
             idiosyncratic=IdiosyncraticSpec(method="garch", refit_freq=13, n_jobs=1)))
-        est.prepare_walk_forward(small, garch_cache=None)
+        est.prepare_walk_forward(small, cache=None)
         out = est.fit_window(tw, td, date, 0)
 
         k_total = out.B.shape[1]
@@ -1132,7 +1161,7 @@ class TestFactorGarchCov:
         try:
             cache = {}
             est_a = build_covariance_estimator(self._spec_for("ogarch"))
-            est_a.prepare_walk_forward(small, garch_cache=cache)
+            est_a.prepare_walk_forward(small, cache=cache)
             F0 = est_a.fit_window(tw, td, date, 0).F
             assert len(cache) == 1 and len(n_fits) == 1
 
@@ -1142,7 +1171,7 @@ class TestFactorGarchCov:
 
             # A second estimator over the identical window reads the cache.
             est_b = build_covariance_estimator(self._spec_for("ogarch"))
-            est_b.prepare_walk_forward(small, garch_cache=cache)
+            est_b.prepare_walk_forward(small, cache=cache)
             F1 = est_b.fit_window(tw, td, date, 1).F
             assert len(cache) == 1 and len(n_fits) == 1
             assert np.allclose(F0, F1)

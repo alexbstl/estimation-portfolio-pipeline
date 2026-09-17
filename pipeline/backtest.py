@@ -418,7 +418,7 @@ def run_walk_forward(bt: BacktestSpec, data: dict, output_dir: Path,
                      cov_estimator, ret_estimator, *,
                      alpha_factor_model=None, alpha_basis_name: str = "alpha",
                      warmup_weeks: int = 0, max_weekly_return: float = 1.0,
-                     garch_cache=None, suppress_dpp_warning: bool = False,
+                     cache=None, suppress_dpp_warning: bool = False,
                      label: str = None, verbose: bool = True):
     """
     Run walk-forward OOS backtest.
@@ -436,7 +436,7 @@ def run_walk_forward(bt: BacktestSpec, data: dict, output_dir: Path,
     alpha_basis_name : str — what to call that basis in the mu diagnostics
     warmup_weeks : int — weeks skipped before the first rebalance (filter burn-in)
     max_weekly_return : float — clip weekly/daily returns to +/- this (0 = off)
-    garch_cache : dict-like or None — shared GARCH fit cache (a dict, or
+    cache : dict-like or None — the shared fit cache (a dict, or
         ``pipeline.cache.DiskCache`` to share fits across processes/runs)
     label : str or None — name used for the strategy return column
 
@@ -458,6 +458,11 @@ def run_walk_forward(bt: BacktestSpec, data: dict, output_dir: Path,
     if max_weekly_return > 0:  # clip penny-stock artifacts and data errors
         weekly_ret_full = weekly_ret_full.clip(-max_weekly_return, max_weekly_return)
         daily_ret_full = daily_ret_full.clip(-max_weekly_return, max_weekly_return)
+    # An estimator that reads the *raw* panels out of the data dict rather than
+    # the window it is handed — the characteristic factor model, whose per-date
+    # panels are deliberately window-independent — has to apply the same clip,
+    # so the number travels with the data.
+    data = {**data, "max_weekly_return": max_weekly_return}
     hist_constituents = data.get("hist_constituents")
     macro = data.get("macro")
 
@@ -494,9 +499,9 @@ def run_walk_forward(bt: BacktestSpec, data: dict, output_dir: Path,
             print(f"  Alpha basis:    {alpha_basis_name} "
                   f"({alpha_factor_model.n_factors} factors), separate from the risk model")
 
-    cov_estimator.prepare_walk_forward(data, garch_cache=garch_cache)
+    cov_estimator.prepare_walk_forward(data, cache=cache)
     if alpha_factor_model is not None:
-        alpha_factor_model.prepare(data)
+        alpha_factor_model.prepare(data, cache)
 
     # Storage — w_prev and holding_age are indexed by ticker, since the active
     # sub-universe changes from step to step.

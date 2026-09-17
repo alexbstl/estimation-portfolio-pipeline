@@ -39,6 +39,33 @@ class TestRoundTrip:
         assert cache[KEY] == 2 and len(cache) == 1
 
 
+class TestKinds:
+    """A tuple key's first part files the entry in a subdirectory of its own."""
+
+    def test_first_part_names_a_subdirectory(self, tmp_path):
+        cache = DiskCache(tmp_path)
+        cache[KEY] = 1
+        cache[("characteristic", "panel", "2020-01-03")] = 2
+        assert cache.path_for(KEY).parent == tmp_path / "garch"
+        assert sorted(p.name for p in tmp_path.iterdir()) == ["characteristic", "garch"]
+        assert len(cache) == 2                      # len counts every kind
+
+    def test_one_kind_can_be_dropped(self, tmp_path):
+        import shutil
+        cache = DiskCache(tmp_path)
+        cache[KEY] = 1
+        cache[("characteristic", "panel", "2020-01-03")] = 2
+        shutil.rmtree(tmp_path / "characteristic")
+        assert KEY in cache
+        assert ("characteristic", "panel", "2020-01-03") not in cache
+
+    def test_plain_key_stays_at_the_root(self, tmp_path):
+        cache = DiskCache(tmp_path)
+        cache["plain"] = 1
+        assert cache.path_for("plain").parent == tmp_path
+        assert cache["plain"] == 1
+
+
 class TestKeys:
     def test_equal_content_maps_to_same_file(self, tmp_path):
         cache = DiskCache(tmp_path)
@@ -69,8 +96,8 @@ class TestDurability:
         cache = DiskCache(tmp_path)
         for i in range(5):
             cache[("k", i)] = np.arange(i + 1)
-        assert list(tmp_path.glob("*.tmp")) == []
-        assert len(list(tmp_path.glob("*.pkl"))) == 5
+        assert list(tmp_path.rglob("*.tmp")) == []
+        assert len(list(tmp_path.rglob("*.pkl"))) == 5
 
     def test_second_cache_sees_the_first_entries(self, tmp_path):
         first = DiskCache(tmp_path)
@@ -82,8 +109,8 @@ class TestDurability:
         assert len(second) == 1
 
     def test_directory_is_created(self, tmp_path):
-        nested = tmp_path / "output" / "cache" / "garch"
+        nested = tmp_path / "output" / "cache"
         cache = DiskCache(nested)
         assert nested.is_dir()
         cache[KEY] = 1
-        assert nested.joinpath(cache.path_for(KEY).name).exists()
+        assert cache.path_for(KEY).exists()

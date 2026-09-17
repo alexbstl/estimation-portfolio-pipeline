@@ -211,6 +211,26 @@ not keep yet.
 
 ## Completed
 
+- [x] **Characteristic panels computed per date and cached (2026-09)**: X_t, f_t, e_t and the week's
+      daily regressions depend on the date, not the training window, so
+      `pipeline/estimation/characteristic_panel.py` computes each weekly date once and
+      `CharacteristicFactorModel.fit` stacks the cached pieces into a window — a 104-week window
+      rebalanced fortnightly used to rebuild every week of history about fifty times a run. One
+      `DiskCache` entry per date under `output/cache/characteristic/` (a tuple key's first part now
+      names a cache subdirectory, so the GARCH fits are untouched), plus an in-memory dict pruned to
+      the window so `--no-cache` still computes each date once. The deliberate behaviour change: the
+      factor returns are estimated on the **full valid cross-section** at each date (~500 names:
+      every point-in-time index member with a return that week) rather than on the window's active
+      sub-universe (~460), which is what makes a date window-independent, and the sector dummy block is the fixed
+      11 GICS sectors + Unknown at every date (K_char = 17 always; an empty sector's column is
+      dropped from that date's regression and its factor return is 0). The membership test is what
+      keeps the wider cross-section honest: the return panel keeps every ticker ever downloaded, and
+      a reused symbol (TIE's 2016 prices alternate between $2 and $11,700) would otherwise enter the
+      standardization of every style column. `regression_small`: the seven PCA rows byte-identical,
+      `char macro` Sharpe 0.809 -> 0.814, Vol Bias 1.066 -> 1.063. `specs/champions.yaml`
+      (`GE 1.25 RA3`, the live champion): Sharpe 0.771 -> 0.769, Vol Bias 1.008 -> 1.004; every row
+      moves by less than 0.015 Sharpe except `LS minvar unconstrained` (0.900 -> 0.831). Mean
+      per-strategy runtime at `--jobs 4` 60.2s -> 45.8s warm (55.9s on a cold cache).
 - [x] **Characteristic model becomes the default risk model (2026-09)**: `CovarianceSpec.method`
       defaults to `characteristic` (`factor_model.n_factors` defaults to 5 residual PCA factors —
       that field is now K for `pca`-family models and k for `characteristic`, so every existing spec
