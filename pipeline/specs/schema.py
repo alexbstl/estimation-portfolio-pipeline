@@ -187,10 +187,9 @@ class CalibrationSpec:
 class FrameSpec:
     """Optional k-frame presentation of the finished factor block.
 
-    ``enabled: false`` (the default) skips the step entirely and Sigma is
-    exactly what the components built. With it on, ``B F B'`` is rewritten in
-    its own orthonormal eigenframe ``Q Lambda Q'`` — the same matrix to machine
-    precision — after which:
+    On by default (2026-09), with ``rank: mp`` and ``shrink: jse_pc1``:
+    ``B F B'`` is rewritten in its own orthonormal eigenframe ``Q Lambda Q'``
+    — the same matrix to machine precision — after which:
 
     ``rank: mp``   drops the frame directions whose eigenvalue falls below the
                    Marchenko-Pastur noise edge ``mean(D) (1 + sqrt(N/T))^2 *
@@ -199,13 +198,20 @@ class FrameSpec:
                    ``rank: none`` keeps every direction.
     ``shrink``     names a registered frame shrinkage — ``none`` or ``jse_pc1``
                    (James-Stein on the leading frame vector), or one registered
-                   from a notebook. It runs after rank selection.
+                   from a notebook. It runs after rank selection. The leading
+                   frame vector is the leading direction of the *whole model's*
+                   eigenframe — the market-like direction of ``B F B'`` as a
+                   whole, not a PCA eigenvector living inside the residual
+                   block of a hybrid model.
+
+    ``frame: {enabled: false}`` restores the plain named model: the step is
+    skipped entirely and Sigma is exactly what the components built.
 
     See ``pipeline/estimation/frame.py``.
     """
-    enabled: bool = False
-    rank: str = "none"            # none | mp
-    shrink: str = "none"          # registered frame shrinkage name
+    enabled: bool = True
+    rank: str = "mp"              # none | mp
+    shrink: str = "jse_pc1"       # registered frame shrinkage name
     mp_scale: float = 1.0         # multiplier on the MP noise edge
 
 

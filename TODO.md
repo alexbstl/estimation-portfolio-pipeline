@@ -215,6 +215,28 @@ not keep yet.
 
 ## Completed
 
+- [x] **k-frame presentation (MP rank + jse_pc1 shrink) becomes the default (2026-09)**:
+      `FrameSpec.enabled` defaults to `true`, `rank` to `"mp"`, `shrink` to `"jse_pc1"` — every
+      covariance estimator now presents `B F B'` in its own orthonormal eigenframe, drops the
+      sub-Marchenko-Pastur directions into D, and applies James-Stein shrinkage to the leading frame
+      vector, unless a spec pins `frame: {enabled: false}`. Every historical comparison spec under
+      `specs/` that predates this default (`frame_compare.yaml`, `jse_ra_sweep.yaml`,
+      `characteristic_compare*.yaml`, `champions_characteristic.yaml`, `exposure_compare.yaml`,
+      `dynamic_model_compare.yaml`, `minvar_cov_compare.yaml`, `vra_compare.yaml`) pins it off
+      explicitly so it keeps reproducing what it produced; `specs/regression_small.yaml` pins its
+      seven legacy rows off and gives `"char macro"` the new default explicitly, and
+      `specs/champions.yaml` takes the new default with no changes (byte-for-byte the plain named
+      model's `factor_exp_limit`/basis decisions carry over unchanged). `regression_small`: seven rows
+      exactly 0 diff, `"char macro"` moves — Sharpe 0.814 -> 0.837, Vol Bias 1.063 -> 1.057, Factor
+      Bias Max 494.2 -> 1.246 (a single named factor's variance estimate, folded into D by the MP
+      rank rule). `specs/champions.yaml`: the live champion (`GE 1.25 RA3`) is essentially unchanged
+      (Sharpe 0.769 -> 0.768, Vol Bias 1.004 -> 1.007); every constrained `GE *`/long-only row moves
+      by less than 0.03 Sharpe, all up; the tradable minvar rows improve materially (`LO minvar
+      unconstrained` Sharpe 0.71 -> 0.90, % of steps outside `[0.8, 1.25]` 68.4% -> 19.3%; `LS minvar
+      GE 1.25` similarly, 73.6% -> 24.5%). The one regression: `LS minvar unconstrained` (no turnover
+      limit, no position caps) — Sharpe 0.83 -> 0.46, Ann. Vol 12.9% -> 16.0%, Avg Turnover 90% ->
+      151%, because with nothing to dampen it the per-window varying active rank amplifies rebalancing
+      swings when nothing bounds them. Solver fallbacks: none on either run.
 - [x] **Characteristic panels computed per date and cached (2026-09)**: X_t, f_t, e_t and the week's
       daily regressions depend on the date, not the training window, so
       `pipeline/estimation/characteristic_panel.py` computes each weekly date once and

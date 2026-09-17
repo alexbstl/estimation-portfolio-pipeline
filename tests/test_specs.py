@@ -612,11 +612,11 @@ experiment:
 
 
 class TestFrameSpec:
-    def test_defaults_are_a_no_op(self):
+    def test_defaults_are_on_with_mp_rank_and_jse_pc1_shrink(self):
         f = FrameSpec()
-        assert f.enabled is False
-        assert f.rank == "none"
-        assert f.shrink == "none"
+        assert f.enabled is True
+        assert f.rank == "mp"
+        assert f.shrink == "jse_pc1"
         assert f.mp_scale == 1.0
 
     def test_it_is_a_covariance_sub_spec(self):
@@ -633,6 +633,7 @@ experiment:
       frame:
         enabled: true
         rank: mp
+        shrink: none
         mp_scale: 1.5
   strategies:
     "Framed": {}

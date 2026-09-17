@@ -233,7 +233,9 @@ def _characteristic_cov_estimate(n_resid_pcs=3, n_tickers=36, t_window=60):
     ones, and its own daily projection.
     """
     from pipeline.estimation import build_covariance_estimator
-    from pipeline.specs.schema import CovarianceSpec, FactorModelSpec, IdiosyncraticSpec
+    from pipeline.specs.schema import (
+        CovarianceSpec, FactorModelSpec, FrameSpec, IdiosyncraticSpec,
+    )
     from tests.test_characteristics import _make_data
 
     data = _make_data(n_tickers=n_tickers)
@@ -241,6 +243,10 @@ def _characteristic_cov_estimate(n_resid_pcs=3, n_tickers=36, t_window=60):
         method="characteristic",
         factor_model=FactorModelSpec(method="characteristic", n_factors=n_resid_pcs),
         idiosyncratic=IdiosyncraticSpec(method="sample"),
+        # Pinned off: the point of this fixture is the named characteristic
+        # model's own (non-orthonormal) loadings, and FrameSpec.enabled now
+        # defaults to true.
+        frame=FrameSpec(enabled=False),
     ))
     cov.prepare_walk_forward(data)
     weekly = data["weekly_ret"].iloc[-t_window:]

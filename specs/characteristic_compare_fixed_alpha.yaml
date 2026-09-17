@@ -68,6 +68,12 @@ experiment:
         n_factors: 10
       idiosyncratic:
         refit_freq: 13
+      # Pinned explicitly: FrameSpec.enabled now defaults to true. This is a
+      # frame-off comparison baseline (pca vs characteristic, fixed alpha
+      # basis), so it stays off on every row here to keep reproducing what it
+      # produced. (frame_compare.yaml's "frame off" rows re-run this spec's
+      # char k5 rows on top of this same baseline.)
+      frame: { enabled: false }
 
     returns:
       method: macro_kalman

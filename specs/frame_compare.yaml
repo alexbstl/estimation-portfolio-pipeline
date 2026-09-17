@@ -69,6 +69,12 @@ experiment:
         n_factors: 5
       idiosyncratic:
         refit_freq: 13
+      # Pinned explicitly: FrameSpec.enabled now defaults to true (rank: mp,
+      # shrink: jse_pc1) -- the very setting this spec is comparing against a
+      # "frame off" baseline, so the default has to be pinned off here for the
+      # "frame off" rows to mean what their name says. The "frame none/mp/mp
+      # jse" rows below override it back on explicitly.
+      frame: { enabled: false }
 
     returns:
       method: macro_kalman

@@ -146,8 +146,14 @@ def _window(data):
 
 
 def _spec(method, **kw):
-    """CovarianceSpec with the fast (non-GARCH) idiosyncratic estimator."""
+    """CovarianceSpec with the fast (non-GARCH) idiosyncratic estimator.
+
+    ``frame`` defaults off: most tests here build the plain named model, and
+    ``FrameSpec.enabled`` now defaults to true. Pass ``frame=FrameSpec(...)``
+    explicitly to test the k-frame presentation itself.
+    """
     kw.setdefault("idiosyncratic", IdiosyncraticSpec(method="sample"))
+    kw.setdefault("frame", FrameSpec(enabled=False))
     return CovarianceSpec(method=method, **kw)
 
 
@@ -270,7 +276,8 @@ class TestPresets:
         est = build_covariance_estimator(CovarianceSpec(
             method="characteristic",
             factor_model=FactorModelSpec(n_factors=k),
-            idiosyncratic=IdiosyncraticSpec(method="sample")))
+            idiosyncratic=IdiosyncraticSpec(method="sample"),
+            frame=FrameSpec(enabled=False)))
         est.prepare_walk_forward(data)
         tw, td, date = _window(data)
         out = est.fit_window(tw, td, date, 0)
@@ -809,7 +816,8 @@ class TestGarchIdio:
 
         spec = CovarianceSpec(method="pca_kalman",
                               factor_model=FactorModelSpec(n_factors=2),
-                              idiosyncratic=IdiosyncraticSpec(method="garch", refit_freq=1))
+                              idiosyncratic=IdiosyncraticSpec(method="garch", refit_freq=1),
+                              frame=FrameSpec(enabled=False))
         cache = {}
 
         est_a = build_covariance_estimator(spec)
@@ -847,7 +855,8 @@ class TestGarchIdio:
 
         spec = CovarianceSpec(method="pca_kalman",
                               factor_model=FactorModelSpec(n_factors=2),
-                              idiosyncratic=IdiosyncraticSpec(method="garch", refit_freq=1))
+                              idiosyncratic=IdiosyncraticSpec(method="garch", refit_freq=1),
+                              frame=FrameSpec(enabled=False))
         cache = DiskCache(tmp_path)
 
         est_a = build_covariance_estimator(spec)
@@ -887,7 +896,8 @@ class TestGarchIdio:
         est = build_covariance_estimator(CovarianceSpec(
             method="pca_kalman",
             factor_model=FactorModelSpec(n_factors=2),
-            idiosyncratic=IdiosyncraticSpec(method="garch", refit_freq=13)))
+            idiosyncratic=IdiosyncraticSpec(method="garch", refit_freq=13),
+            frame=FrameSpec(enabled=False)))
         est.prepare_walk_forward(small, cache=None)
         est.fit_window(tw, td, date, 0)
         params = est.idio._params
@@ -902,7 +912,8 @@ class TestGarchIdio:
         est = build_covariance_estimator(CovarianceSpec(
             method="hybrid_fwl",
             factor_model=FactorModelSpec(n_factors=3),
-            idiosyncratic=IdiosyncraticSpec(method="garch", refit_freq=13, n_jobs=1)))
+            idiosyncratic=IdiosyncraticSpec(method="garch", refit_freq=13, n_jobs=1),
+            frame=FrameSpec(enabled=False)))
         est.prepare_walk_forward(small, cache=None)
         out = est.fit_window(tw, td, date, 0)
 
@@ -1090,7 +1101,8 @@ class TestFactorGarchCov:
             method="factor_model",
             factor_model=FactorModelSpec(method="pca", n_factors=3),
             factor_cov=FactorCovSpec(method=method),
-            idiosyncratic=IdiosyncraticSpec(method="sample"))
+            idiosyncratic=IdiosyncraticSpec(method="sample"),
+            frame=FrameSpec(enabled=False))
 
     @pytest.mark.parametrize("method", ["ogarch", "dcc"])
     def test_builds_a_valid_estimate(self, method):
@@ -1593,7 +1605,15 @@ class TestEigenFrame:
         assert calls[0][2:] == (len(train_weekly), N_TICKERS, N_TICKERS)
         assert np.diag(est.F) == pytest.approx(plain * 2.0)
 
-    def test_the_spec_builds_the_frame_and_it_is_off_by_default(self, data):
+    def test_the_spec_builds_the_frame_by_default(self, data):
+        """``FrameSpec()`` on a bare spec — no override — is on with mp/jse_pc1."""
+        estimator = build_covariance_estimator(
+            CovarianceSpec(method="pca", idiosyncratic=IdiosyncraticSpec(method="sample")))
+        assert isinstance(estimator.frame, EigenFrame)
+        assert (estimator.frame.rank, estimator.frame.shrink_name) == ("mp", "jse_pc1")
+
+    def test_the_frame_can_be_turned_off_or_customised(self, data):
+        # ``_spec`` pins frame off explicitly for the rest of this test module.
         assert build_covariance_estimator(_spec("pca")).frame is None
 
         estimator = build_covariance_estimator(_spec(

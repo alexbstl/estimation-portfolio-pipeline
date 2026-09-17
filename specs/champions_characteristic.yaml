@@ -23,6 +23,10 @@ experiment:
         n_factors: 5
       idiosyncratic:
         refit_freq: 13
+      # Pinned explicitly: FrameSpec.enabled now defaults to true. This is a
+      # frame-off comparison baseline against specs/champions.yaml, so it
+      # stays off here to keep reproducing what it produced.
+      frame: { enabled: false }
 
     returns:
       method: macro_kalman

@@ -320,6 +320,11 @@ experiment:
                        turnover_limit: null, factor_exp_limit: null }
 ```
 
+Neither block above sets `covariance.frame`, so both `covariance` defaults inherit the schema
+default: the k-frame presentation on, with `rank: mp` and `shrink: jse_pc1` (see *The k-frame
+presentation* below) — the live deployment trades the framed champion, not the plain named
+characteristic model.
+
 The file on disk uses current-style keys throughout, as above. Older specs under `specs/` still use
 the pre-rework spelling (`method: data_factor_model`, `factors: { n_factors: 10 }`), which the loader
 maps. The legacy keys it still accepts are `method: data_factor_model` -> `pca`, `factors.n_factors`
@@ -350,7 +355,7 @@ only what differs.
 | `covariance.idiosyncratic` | `method: "garch"`, `p: 1`, `o: 1`, `q: 1`, `refit_freq: 13`, `weekly_scale: null`, `n_jobs: -1`, `params: {}` |
 | `covariance.residual` | `method: "none"`, `C: 0.5`, `n_factors: null`, `params: {}` |
 | `covariance.calibration` | `method: "none"`, `window: 26`, `mode: "total"`, `floor: 0.5`, `cap: 2.0`, `params: {}` |
-| `covariance.frame` | `enabled: false`, `rank: "none"`, `shrink: "none"`, `mp_scale: 1.0` — the k-frame presentation; `rank: mp` picks the active factor count per window off the Marchenko-Pastur edge, `shrink` names a registered frame shrinkage (`jse_pc1`). Off by default, and with it off Sigma is exactly what the components built |
+| `covariance.frame` | `enabled: true`, `rank: "mp"`, `shrink: "jse_pc1"`, `mp_scale: 1.0` — the k-frame presentation; `rank: mp` picks the active factor count per window off the Marchenko-Pastur edge, `shrink` names a registered frame shrinkage (`jse_pc1` is the James-Stein correction of the leading frame vector). **On by default** (2026-09); set `frame: {enabled: false}` to restore the plain named model, in which case Sigma is exactly what the components built |
 | `covariance.sector_stress` | `enabled: false`, `lookback: 52`, `scale: 1.0`, `cap: 3.0` |
 | `returns` | `method: "bl"`, `frequency: "weekly"`, `basis: null`, `params: {}` |
 | `returns.basis` | `null` = the risk model's own factors. Otherwise a `FactorModelSpec`, same keys as `covariance.factor_model` |
@@ -651,6 +656,18 @@ differ only in the style columns, and that is the one place the model's exposure
 static.
 
 ### The k-frame presentation
+
+**On by default** (2026-09), with `rank: mp` and `shrink: jse_pc1` — every covariance estimator gets
+the k-frame presentation, MP rank selection and James-Stein shrinkage of the leading frame vector
+unless a spec says otherwise. Set `covariance.frame.enabled: false` to fall back to the plain named
+model (Sigma exactly what the components built, `B`/`loadings` the named exposures, `K_primary` the
+named factor count); `rank: none` keeps every direction while still presenting the frame; `shrink:
+none` skips the James-Stein step. Every historical comparison spec under `specs/` that predates this
+default (`frame_compare.yaml`, `jse_ra_sweep.yaml`, `characteristic_compare*.yaml`,
+`champions_characteristic.yaml`, `exposure_compare.yaml`, `dynamic_model_compare.yaml`,
+`minvar_cov_compare.yaml`, `vra_compare.yaml`) pins `frame: {enabled: false}` explicitly so its
+numbers keep meaning what they meant; `specs/champions.yaml` and `specs/regression_small.yaml`'s
+`"char macro"` row take the new default.
 
 `covariance.frame.enabled: true` rewrites the finished factor block in the coordinates the matrix
 itself picks out. It is a *presentation*, not a different model: with `rank: none` and

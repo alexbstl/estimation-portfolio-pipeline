@@ -17,6 +17,11 @@ experiment:
       method: data_factor_model
       factors: { n_factors: 10 }
       idiosyncratic: { refit_freq: 13 }
+      # Pinned explicitly: FrameSpec.enabled now defaults to true (rank: mp,
+      # shrink: jse_pc1), so every pre-existing row here pins it back off to
+      # keep its numbers from moving. "char macro" below overrides it back on
+      # to cover the new default.
+      frame: { enabled: false }
 
     returns:
       method: macro_kalman
@@ -53,12 +58,15 @@ experiment:
     "pk macro": {}
 
     # The default path (covariance.method: characteristic, factor_model:
-    # n_factors: 5) with the alpha model held at the same 10-factor PCA basis
-    # every other row here uses, so switching the risk-model default is
-    # covered by the gate. See specs/champions.yaml for why the two factor
-    # spaces are decoupled.
+    # n_factors: 5, frame: {enabled: true, rank: mp, shrink: jse_pc1}) with the
+    # alpha model held at the same 10-factor PCA basis every other row here
+    # uses, so switching the risk-model default is covered by the gate. See
+    # specs/champions.yaml for why the two factor spaces are decoupled.
     "char macro":
-      covariance: { method: characteristic, factor_model: { n_factors: 5 } }
+      covariance:
+        method: characteristic
+        factor_model: { n_factors: 5 }
+        frame: { enabled: true, rank: mp, shrink: jse_pc1 }
       returns: { basis: { method: pca, n_factors: 10 } }
       backtest:
         constraints: { factor_exp_limit: null }

@@ -42,6 +42,10 @@ experiment:
         n_factors: 10
       idiosyncratic:
         refit_freq: 13
+      # Pinned explicitly: FrameSpec.enabled now defaults to true. This is a
+      # historical comparison baseline (dynamic factor models), so it stays
+      # off to keep reproducing what it produced.
+      frame: { enabled: false }
 
     returns:
       method: macro_kalman

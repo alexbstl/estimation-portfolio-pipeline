@@ -52,9 +52,12 @@ def cov_estimator():
 
     Explicit ``method="pca"``: the ``data`` fixture below carries no
     ``benchmark_weekly_ret``, which the ``characteristic`` default requires.
+    ``frame`` is pinned off: most tests using this fixture exercise the plain
+    named model, and ``FrameSpec.enabled`` now defaults to true.
     """
     return build_covariance_estimator(
-        CovarianceSpec(method="pca", idiosyncratic=IdiosyncraticSpec(method="sample")))
+        CovarianceSpec(method="pca", idiosyncratic=IdiosyncraticSpec(method="sample"),
+                       frame=FrameSpec(enabled=False)))
 
 
 def _backtest_spec(**overrides):
@@ -204,7 +207,8 @@ class TestAlphaBasis:
         cov = build_covariance_estimator(CovarianceSpec(
             method="characteristic",
             factor_model=FactorModelSpec(method="characteristic", n_factors=3),
-            idiosyncratic=IdiosyncraticSpec(method="sample")))
+            idiosyncratic=IdiosyncraticSpec(method="sample"),
+            frame=FrameSpec(enabled=False)))
         alpha = build_factor_model("pca", FactorModelSpec(method="pca", n_factors=3))
 
         bt = _backtest_spec(
@@ -281,7 +285,8 @@ class TestSolverFallbacks:
     def test_infeasible_problem_warns_and_is_counted(self, market_data, tmp_path):
         cov = build_covariance_estimator(CovarianceSpec(
             method="pca", factor_model=FactorModelSpec(n_factors=3),
-            idiosyncratic=IdiosyncraticSpec(method="sample")))
+            idiosyncratic=IdiosyncraticSpec(method="sample"),
+            frame=FrameSpec(enabled=False)))
         with pytest.warns(UserWarning, match="Every solver failed"):
             result = run_walk_forward(
                 self._infeasible_spec(), market_data, tmp_path, cov,
@@ -351,8 +356,19 @@ class TestFramePresentation:
         assert table["Gap Share"].sum() == pytest.approx(1.0)
         assert result["oos_returns"].notna().any().any()
 
-    def test_the_frame_is_off_by_default(self, data, cov_estimator, tmp_path):
+    def test_no_direction_columns_when_the_frame_is_off(self, data, cov_estimator, tmp_path):
+        """``cov_estimator`` pins ``frame: {enabled: false}`` explicitly."""
         _run(_backtest_spec(), data, cov_estimator, tmp_path, "risk_only", label="Plain")
         risk = pd.read_parquet(tmp_path / "backtest" / "risk_diagnostics.parquet")
         assert not any(c.startswith(("pred_dir_", "real_dir_")) for c in risk.columns)
         assert "pred_spec" not in risk.columns
+
+    def test_the_frame_is_on_by_default_for_a_bare_spec(self, data, tmp_path):
+        """No ``frame:`` override at all — the schema default (mp/jse_pc1) applies."""
+        cov = build_covariance_estimator(CovarianceSpec(
+            method="pca", factor_model=FactorModelSpec(method="pca", n_factors=6),
+            idiosyncratic=IdiosyncraticSpec(method="sample")))
+        _run(_backtest_spec(), data, cov, tmp_path, "risk_only", label="BareDefault")
+        risk = pd.read_parquet(tmp_path / "backtest" / "risk_diagnostics.parquet")
+        assert any(c.startswith("pred_dir_") for c in risk.columns)
+        assert "pred_spec" in risk.columns
