@@ -1,0 +1,178 @@
+# JSE shrinkage of the leading frame vector x risk-aversion sweep.
+#
+# `specs/frame_compare.yaml` found that James-Stein shrinkage of the leading
+# k-frame vector (after MP rank selection: `frame: {enabled: true, rank: mp,
+# shrink: jse_pc1}`) fixed the tradable minimum-variance rows (LO Sharpe
+# 0.725->0.813, Vol Bias 1.35->1.17) but was neutral on the two mean-variance
+# rows tested there, both at RA 2. As risk aversion rises, the mean-variance
+# solution leans harder on Sigma and moves toward the minvar corner, so if the
+# JSE fix is really a covariance-quality fix rather than a minvar-only
+# artifact, its effect on mean-variance rows should grow with RA and should
+# look more like the minvar result at high RA than at low RA.
+#
+# This sweep holds everything about `frame_compare.yaml` fixed (characteristic
+# risk model k=5, PCA(10) alpha basis, macro_kalman returns, window 104,
+# rebalance_freq 2, `factor_exp_limit: null` throughout — the characteristic
+# model's market column makes any finite limit infeasible, and the frame
+# columns are unit-norm so it stays off purely for comparability) and crosses
+# three constraint families - GE 1.25 (long/short, min -1%, max 2%, gross
+# 1.25x, the deployed champion's own constraints), GE 1.5 (gross 1.5x) and LO
+# (long-only, max 2%) - with RA in {2, 3, 5, 8} and frame `off` vs `mp+jse`.
+# 3 families x 4 RA x 2 frame settings = 24 rows.
+experiment:
+  name: jse_ra_sweep
+  output_subdir: jse_ra_sweep
+
+  data:
+    source: sp500
+    start_date: "2010-01-01"
+    use_historical_constituents: true
+
+  evaluation:
+    benchmark: spy
+    rank_by: "Info Ratio"
+
+  defaults:
+    covariance:
+      method: characteristic
+      factor_model:
+        n_factors: 5
+      idiosyncratic:
+        refit_freq: 13
+
+    returns:
+      method: macro_kalman
+      frequency: daily
+      basis:
+        method: pca
+        n_factors: 10
+      params:
+        q_scale: 1.0e-6
+        burn_in: 26
+        robust: true
+        df: 3.0
+        fit_a: true
+        lasso_alpha: 0.02
+        phi_window: 26
+        phi_decay: 0.05
+        refit_freq: 4
+
+    backtest:
+      strategy: meanvar
+      window_weeks: 104
+      rebalance_freq: 2
+      risk_aversion: 2.0
+      constraints:
+        long_only: false
+        min_position: -0.01
+        max_position: 0.02
+        gross_exposure: 1.25
+        factor_exp_limit: null
+
+  strategies:
+    # --- GE 1.25 (long/short, min -1%, max 2%, gross 1.25x) ---
+    "GE 1.25 RA2 off":
+      backtest: { risk_aversion: 2.0 }
+    "GE 1.25 RA2 jse":
+      covariance: { frame: { enabled: true, rank: mp, shrink: jse_pc1 } }
+      backtest: { risk_aversion: 2.0 }
+
+    "GE 1.25 RA3 off":
+      backtest: { risk_aversion: 3.0 }
+    "GE 1.25 RA3 jse":
+      covariance: { frame: { enabled: true, rank: mp, shrink: jse_pc1 } }
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA5 off":
+      backtest: { risk_aversion: 5.0 }
+    "GE 1.25 RA5 jse":
+      covariance: { frame: { enabled: true, rank: mp, shrink: jse_pc1 } }
+      backtest: { risk_aversion: 5.0 }
+
+    "GE 1.25 RA8 off":
+      backtest: { risk_aversion: 8.0 }
+    "GE 1.25 RA8 jse":
+      covariance: { frame: { enabled: true, rank: mp, shrink: jse_pc1 } }
+      backtest: { risk_aversion: 8.0 }
+
+    # --- GE 1.5 (long/short, min -1%, max 2%, gross 1.5x) ---
+    "GE 1.5 RA2 off":
+      backtest:
+        risk_aversion: 2.0
+        constraints: { gross_exposure: 1.5 }
+    "GE 1.5 RA2 jse":
+      covariance: { frame: { enabled: true, rank: mp, shrink: jse_pc1 } }
+      backtest:
+        risk_aversion: 2.0
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 RA3 off":
+      backtest:
+        risk_aversion: 3.0
+        constraints: { gross_exposure: 1.5 }
+    "GE 1.5 RA3 jse":
+      covariance: { frame: { enabled: true, rank: mp, shrink: jse_pc1 } }
+      backtest:
+        risk_aversion: 3.0
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 RA5 off":
+      backtest:
+        risk_aversion: 5.0
+        constraints: { gross_exposure: 1.5 }
+    "GE 1.5 RA5 jse":
+      covariance: { frame: { enabled: true, rank: mp, shrink: jse_pc1 } }
+      backtest:
+        risk_aversion: 5.0
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 RA8 off":
+      backtest:
+        risk_aversion: 8.0
+        constraints: { gross_exposure: 1.5 }
+    "GE 1.5 RA8 jse":
+      covariance: { frame: { enabled: true, rank: mp, shrink: jse_pc1 } }
+      backtest:
+        risk_aversion: 8.0
+        constraints: { gross_exposure: 1.5 }
+
+    # --- LO (long-only, max 2% position, no gross cap) ---
+    "LO RA2 off":
+      backtest:
+        risk_aversion: 2.0
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+    "LO RA2 jse":
+      covariance: { frame: { enabled: true, rank: mp, shrink: jse_pc1 } }
+      backtest:
+        risk_aversion: 2.0
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO RA3 off":
+      backtest:
+        risk_aversion: 3.0
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+    "LO RA3 jse":
+      covariance: { frame: { enabled: true, rank: mp, shrink: jse_pc1 } }
+      backtest:
+        risk_aversion: 3.0
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO RA5 off":
+      backtest:
+        risk_aversion: 5.0
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+    "LO RA5 jse":
+      covariance: { frame: { enabled: true, rank: mp, shrink: jse_pc1 } }
+      backtest:
+        risk_aversion: 5.0
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO RA8 off":
+      backtest:
+        risk_aversion: 8.0
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+    "LO RA8 jse":
+      covariance: { frame: { enabled: true, rank: mp, shrink: jse_pc1 } }
+      backtest:
+        risk_aversion: 8.0
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
