@@ -22,6 +22,7 @@ from .schema import (
     ExperimentSpec,
     ExposureSpec,
     FactorCovSpec,
+    FrameSpec,
     FactorModelSpec,
     IdiosyncraticSpec,
     ResidualSpec,
@@ -131,6 +132,9 @@ def _build_covariance_spec(d: dict) -> CovarianceSpec:
 
     idio = d.pop("idiosyncratic", None) or {}
     calib = d.pop("calibration", None) or {}
+    frame = d.pop("frame", None) or {}
+    if frame is True:
+        frame = {"enabled": True}
     stress = d.pop("sector_stress", None) or {}
     if stress is True:
         stress = {"enabled": True}
@@ -149,6 +153,7 @@ def _build_covariance_spec(d: dict) -> CovarianceSpec:
         idiosyncratic=_with_params(IdiosyncraticSpec, idio),
         residual=_with_params(ResidualSpec, res),
         calibration=_with_params(CalibrationSpec, calib),
+        frame=_filtered(FrameSpec, frame),
         sector_stress=_filtered(SectorStressSpec, stress),
         params=params,
     )

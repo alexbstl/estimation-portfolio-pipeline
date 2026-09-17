@@ -318,7 +318,7 @@ class TestEvaluateRiskTable:
                                                      "Bad": _risk_diag()},
                               rebalance_freq_by_strategy={"Good": 4, "Bad": 4})
         assert list(risk.index) == ["Good", "Bad"]        # rank_by order, not dict order
-        assert list(risk.columns) == ["Vol Bias", "Log Var Ratio", "MZ Slope",
+        assert list(risk.columns) == ["Vol Bias", "QLIKE", "Log Var Ratio", "MZ Slope",
                                       "MZ Intercept", "Pred Vol", "Realized Vol", "n",
                                       "Factor Bias Min", "Factor Bias Max",
                                       "Factor Bias Median",

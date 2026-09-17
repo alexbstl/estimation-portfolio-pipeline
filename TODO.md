@@ -82,12 +82,12 @@ Part A's stationarity/lag/transform findings apply directly here — the return 
 
 ### Factor count / selection (K=10 is likely too many)
 
-- [ ] **Marchenko-Pastur test**: compare sample eigenvalues against MP upper bound. Only retain eigenvalues exceeding lambda+.
+- [x] **Marchenko-Pastur test**: compare sample eigenvalues against MP upper bound. Only retain eigenvalues exceeding lambda+. → *`covariance: { frame: { enabled: true, rank: mp } }` — the finished factor block is presented as `Q Lambda Q' + D` and every frame direction below `mean(D) (1 + sqrt(N/T))^2 * mp_scale` is folded into D, so K is chosen per window and `trace(Sigma)` is preserved. Off by default; see the README's "k-frame presentation" and `specs/frame_compare.yaml`.*
 - [ ] **Tracy-Widom test**: more refined per-eigenvalue significance test.
 - [ ] **Eigenvalue stability across windows**: measure loadings correlation between adjacent rolling windows.
 - [ ] **Per-factor IC**: compute IC for each factor individually. Drop factors with IC indistinguishable from zero.
-- [ ] **Adaptive K**: let K vary per window based on MP or Tracy-Widom. Note: incompatible with exposure Kalman (state dimension changes break filter continuity).
-- [ ] **Run MP diagnostic first**: log MP-implied K per window across full backtest to see variability.
+- [x] **Adaptive K**: let K vary per window based on MP or Tracy-Widom. → *`frame.rank: mp` does it on the frame rather than on the named factors, so nothing downstream has to know which factor was dropped: B is Q, `K_primary` is the active count, and the CVXPY problem cache simply keys a new (N, k). Still incompatible with the exposure Kalman for the reason noted — the filter's state dimension is fixed — so pair it with `exposure: raw`.*
+- [x] **Run MP diagnostic first**: log MP-implied K per window across full backtest to see variability. → *`meta["frame"]` carries `n_active`, `mp_edge` and the dropped eigenvalues per window, and the count is visible per step as the number of non-NaN `pred_dir_j` columns in `risk_diagnostics.parquet`.*
 
 ### Return estimation (mu)
 
@@ -140,10 +140,13 @@ not keep yet.
 - [ ] **Liquidity and dividend yield**: both need fields the download drops today — daily *volume*
       for turnover/Amihud liquidity, and dividends for the yield. Adding them is a data-layer change
       (`pipeline/data/prices.py`) before it is an estimation one.
-- [ ] **Marchenko-Pastur test for k**: the residual PCA count is currently a spec constant. The
+- [x] **Marchenko-Pastur test for k**: the residual PCA count is currently a spec constant. The
       residual panel after the characteristic block is exactly what an MP eigenvalue test is for —
       keep only the residual eigenvalues above lambda+. (Same test as under "Factor count /
-      selection" above, but on a cleaner residual panel.)
+      selection" above, but on a cleaner residual panel.) → *Done one level up, on the whole model
+      rather than on the residual block: `frame.rank: mp` tests every direction of
+      `X F_char X' + L F_pca L'` at once, so a redundant sector column is as droppable as a noise
+      PC. The spec's `k` is still what gets fitted; the frame decides what survives.*
 - [ ] **Nonlinear eigenvalue shrinkage**: Ledoit-Wolf's nonlinear shrinkage (or Donoho-Gavish
       optimal singular-value shrinkage) on the residual PCA block, instead of keeping k raw
       eigenvalues and JSE-shrinking the eigenvectors.
@@ -192,6 +195,7 @@ not keep yet.
 ## Data Layer — known issues found during the 2026-09 rework (behaviour preserved, not yet fixed)
 
 - [x] `get_clean_universe(max_missing=...)` now filters: it drops tickers whose missing-daily-price fraction *within their own first-to-last valid price span* exceeds the threshold (span-relative so late listings and delistings aren't penalised; a full-history measure would have dropped 111 names instead of 5). Universe 677 → 672 at `max_missing=0.20` (dropped LTR, QCI, HPC, NTH, PBG); `specs/regression_small.yaml` re-baselined, worst Sharpe move 0.011.
+- [ ] Reused ticker symbols with corrupt prices in `prices.parquet`: a symbol retired by one company and later reassigned to another carries both price histories in one column, so the splice between them shows up as an enormous weekly return. `max_weekly_return` clips the worst of it and `get_clean_universe` drops nothing, since both halves are individually well-populated. Needs a point-in-time symbol-to-entity map, or a same-column price-level discontinuity check at the listing gaps.
 - [ ] `merge_price_sources` takes the date index from the yfinance frame, so Alpaca rows on dates yfinance lacks are dropped.
 - [ ] Alpaca bar dates are derived from the UTC timestamp, not exchange-local; works for 05:00Z daily bars but fragile.
 - [ ] yfinance batch download concatenates batches without sorting/deduping index or columns.

@@ -30,7 +30,8 @@ from pipeline.estimation.factor_models import build_factor_model
 from pipeline.backtest import run_walk_forward
 from pipeline.cache import DiskCache
 from pipeline.data import DataConfig, load_data, collect_data, update_data
-from pipeline.evaluation import evaluate
+from pipeline.evaluation import DIRECTION_BIAS_FILE, evaluate
+from pipeline.risk_diagnostics import direction_summary
 
 
 OUTPUT_DIR = Path("output")
@@ -107,7 +108,32 @@ def _print_calibration(risk):
               f"   {out:5.1f}% of steps outside [0.8, 1.25]")
 
 
-def _print_metrics(absolute, relative, risk=None):
+def _print_directions(compare_dir: Path, labels):
+    """One line per k-frame strategy: which frame directions carry its risk gap.
+
+    Read back from the ``direction_bias.parquet`` the evaluation step wrote, so
+    it prints on the cached path as well as after a live run. Strategies with no
+    frame wrote no file and print nothing, which is every strategy by default.
+    """
+    lines = {}
+    for label in labels:
+        path = (compare_dir / _label_to_dirname(label) / "backtest"
+                / DIRECTION_BIAS_FILE)
+        if path.exists():
+            summary = direction_summary(pd.read_parquet(path))
+            if summary:
+                lines[label] = summary
+    if not lines:
+        return
+    print(f"\n{'='*60}")
+    print("FRAME DIRECTIONS (share of the predicted-vs-realized variance gap)")
+    print("=" * 60)
+    width = max(len(str(label)) for label in lines)
+    for label, summary in lines.items():
+        print(f"  {str(label):<{width}}  {summary}")
+
+
+def _print_metrics(absolute, relative, risk=None, compare_dir: Path = None):
     """Print the absolute table, then the benchmark-relative one, then the risk one."""
     print(f"\n{'='*60}")
     print("OOS PERFORMANCE METRICS")
@@ -127,6 +153,8 @@ def _print_metrics(absolute, relative, risk=None):
         print("=" * 60)
         print(risk.to_string())
         _print_calibration(risk)
+        if compare_dir is not None:
+            _print_directions(compare_dir, risk.index)
 
 
 def _rolling_paths(compare_dir: Path, labels) -> dict:
@@ -383,7 +411,7 @@ def run_experiment(spec_path: Path, force_redownload=False, force_backtest=False
             relative = pd.read_parquet(relative_path) if relative_path.exists() else None
             risk_path = compare_dir / "risk_metrics.parquet"
             risk = pd.read_parquet(risk_path) if risk_path.exists() else None
-            _print_metrics(metrics, relative, risk)
+            _print_metrics(metrics, relative, risk, compare_dir)
             return compare_dir
 
     # Run backtests
@@ -469,7 +497,7 @@ def run_experiment(spec_path: Path, force_redownload=False, force_backtest=False
     else:
         print("\nSolver fallbacks: none.")
 
-    _print_metrics(metrics, relative, risk)
+    _print_metrics(metrics, relative, risk, compare_dir)
 
     print(f"\nResults saved to {compare_dir}/")
     return compare_dir

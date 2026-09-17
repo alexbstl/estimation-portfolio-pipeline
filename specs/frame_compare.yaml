@@ -1,0 +1,191 @@
+# The k-frame presentation of the default (characteristic) risk model.
+#
+# `Sigma = X F_char X' + L F_pca L' + diag(D)` is a statement about *named*
+# factors — a market, eleven GICS sectors, four styles, five residual PCs — and
+# the named block is neither orthogonal nor of a single scale. The k-frame
+# presentation rewrites the same matrix in the only coordinates it picks out
+# itself:
+#
+#     Sigma = Q Lambda Q' + diag(D),   Q'Q = I_k
+#
+# Nothing moves: `Q Lambda Q'` is `B F B'` to machine precision, which is what
+# the `rank: none` rows here are for — they must reproduce the `frame off` rows
+# to solver tolerance, and any difference between those two is numerical noise
+# in CVXPY rather than a change of model.
+#
+# On that presentation two things become possible, and each gets a pair of rows:
+#
+#   `rank: mp`        drop the frame directions whose eigenvalue falls below the
+#                     Marchenko-Pastur noise edge `mean(D) (1 + sqrt(N/T))^2`
+#                     and fold their variance back into D, so the active factor
+#                     count is chosen per window instead of being fixed at
+#                     K_char + k, and trace(Sigma) is unchanged.
+#   `shrink: jse_pc1` James-Stein shrinkage of the *leading frame vector* toward
+#                     the uniform direction, then re-orthonormalise. This is the
+#                     Goldberg-Kercheval correction applied to the direction the
+#                     frame says carries the most risk, rather than to a PCA
+#                     eigenvector that only exists inside the residual block.
+#
+# And the per-direction bias decomposition falls out of it: with Q orthonormal
+# the portfolio's predicted variance splits as `sum_j (w'q_j)^2 lambda_j +
+# sum_i w_i^2 D_i` with no cross terms, so the gap between predicted and
+# realized variance is attributable direction by direction. The runner prints a
+# FRAME DIRECTIONS line per row and writes `backtest/direction_bias.parquet`.
+# The minvar rows are the ones to read there: they have no return signal, so
+# every one of their weights comes from Sigma.
+#
+# Four base rows x four frame settings = 16. Data, the fixed 10-factor PCA alpha
+# basis, the backtest defaults and the evaluation block are those of
+# `specs/characteristic_compare_fixed_alpha.yaml`, so the `frame off` rows are
+# that spec's `GE 1.5 char k5`, `LO char k5`, `LO minvar char k5` and
+# `LS minvar char k5` rows, re-run on the current code. (They are not identical
+# to an output of that spec saved before 2026-09-17: the characteristic panels
+# are now estimated on the full valid cross-section per date, which moved those
+# rows deliberately. Re-run that spec if you want the two side by side.)
+#
+# Every row sets `factor_exp_limit: null` for the reason that spec explains: the
+# characteristic model's market column is 1 for every stock, so `||B'w||_inf`
+# always contains `sum(w) = 1` and any finite limit is infeasible. (Under the
+# frame B is Q, whose columns are unit-norm, so the limit would be meaningful
+# again — but it is left off on every row so that the frame rows differ from the
+# `frame off` rows in the presentation and in nothing else.)
+experiment:
+  name: frame_compare
+  output_subdir: frame_compare
+
+  data:
+    source: sp500
+    start_date: "2010-01-01"
+    use_historical_constituents: true
+
+  evaluation:
+    benchmark: spy
+    rank_by: "Info Ratio"
+
+  defaults:
+    covariance:
+      method: characteristic
+      factor_model:
+        n_factors: 5
+      idiosyncratic:
+        refit_freq: 13
+
+    returns:
+      method: macro_kalman
+      frequency: daily
+      # The alpha model's own factor space, independent of the risk model's, so
+      # the frame changes the covariance and nothing else.
+      basis:
+        method: pca
+        n_factors: 10
+      params:
+        q_scale: 1.0e-6
+        burn_in: 26
+        robust: true
+        df: 3.0
+        fit_a: true
+        lasso_alpha: 0.02
+        phi_window: 26
+        phi_decay: 0.05
+        refit_freq: 4
+
+    backtest:
+      strategy: meanvar
+      window_weeks: 104
+      rebalance_freq: 2
+      risk_aversion: 2.0
+      constraints:
+        long_only: false
+        min_position: -0.01
+        max_position: 0.02
+        gross_exposure: 1.5
+        factor_exp_limit: null
+
+  strategies:
+    # --- Mean-variance, gross exposure 1.5, RA 2 ---
+    "GE 1.5 frame off": {}
+
+    "GE 1.5 frame none":
+      covariance: { frame: { enabled: true, rank: none } }
+
+    "GE 1.5 frame mp":
+      covariance: { frame: { enabled: true, rank: mp } }
+
+    "GE 1.5 frame mp jse":
+      covariance: { frame: { enabled: true, rank: mp, shrink: jse_pc1 } }
+
+    # --- Mean-variance, long only, RA 2 ---
+    "LO frame off":
+      backtest:
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO frame none":
+      covariance: { frame: { enabled: true, rank: none } }
+      backtest:
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO frame mp":
+      covariance: { frame: { enabled: true, rank: mp } }
+      backtest:
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO frame mp jse":
+      covariance: { frame: { enabled: true, rank: mp, shrink: jse_pc1 } }
+      backtest:
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    # --- Tradable long-only minvar (pure covariance model, no return signal) ---
+    "LO minvar frame off":
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar frame none":
+      covariance: { frame: { enabled: true, rank: none } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar frame mp":
+      covariance: { frame: { enabled: true, rank: mp } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar frame mp jse":
+      covariance: { frame: { enabled: true, rank: mp, shrink: jse_pc1 } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    # --- Tradable long-short minvar, gross exposure 1.25 ---
+    "LS minvar frame off":
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { gross_exposure: 1.25 }
+
+    "LS minvar frame none":
+      covariance: { frame: { enabled: true, rank: none } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { gross_exposure: 1.25 }
+
+    "LS minvar frame mp":
+      covariance: { frame: { enabled: true, rank: mp } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { gross_exposure: 1.25 }
+
+    "LS minvar frame mp jse":
+      covariance: { frame: { enabled: true, rank: mp, shrink: jse_pc1 } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { gross_exposure: 1.25 }

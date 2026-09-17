@@ -8,7 +8,7 @@ primary factor, plus the squared realized factor return over the following week
 (see ``pipeline/backtest.py::risk_diagnostics_row``). This module turns those
 predictions and the strategy's realized OOS returns into scores.
 
-The three scores, all on a *variance* prediction ``s2_t`` and a realized return
+The four scores, all on a *variance* prediction ``s2_t`` and a realized return
 ``r_t`` over the same week:
 
   * **bias statistic** (Barra's B) — ``std(r_t / sqrt(s2_t))``. Standardise each
@@ -21,8 +21,16 @@ The three scores, all on a *variance* prediction ``s2_t`` and a realized return
   * **Mincer-Zarnowitz** — OLS of ``r_t^2`` on ``s2_t`` with an intercept. A
     slope of 1 with a zero intercept says the prediction is not only unbiased on
     average but tracks the cross-time variation in realized variance.
+  * **QLIKE** — ``mean(r_t^2/s2_t - log(r_t^2/s2_t) - 1)``, the Gaussian
+    quasi-likelihood loss (Patton 2011). Zero when the forecast is exactly the
+    realized variance and positive otherwise, and — unlike the bias statistic —
+    it is *robust to a noisy proxy*: a squared weekly return is an unbiased but
+    very noisy estimate of that week's variance, and QLIKE is one of the two
+    loss functions (with MSE) whose ranking of two models is unchanged by that
+    noise. Lower is better, and it penalises under-forecasting harder than
+    over-forecasting, which is the asymmetry a risk model should be scored on.
 
-Those three score a whole run at once. ``add_rolling_calibration`` is the same
+Those four score a whole run at once. ``add_rolling_calibration`` is the same
 question asked *over time*: the bias statistic over the trailing 52 rebalance
 rows, so a model that was calibrated in 2018 and is not in 2025 is visible as
 such. It writes ``backtest/risk_diagnostics_rolling.parquet`` next to the
@@ -89,6 +97,25 @@ def log_variance_ratio(realized: pd.Series, pred_var: pd.Series) -> float:
     """
     r, s2 = _aligned(realized, pred_var)
     return _mean_log_ratio(r ** 2, s2)
+
+
+def qlike(realized: pd.Series, pred_var: pd.Series) -> float:
+    """``mean(realized^2/pred - log(realized^2/pred) - 1)`` (Patton 2011).
+
+    The Gaussian quasi-likelihood loss, written so that a perfect forecast
+    scores exactly 0: with ``x = realized^2 / pred``, ``x - log x - 1`` is zero
+    at ``x = 1`` and strictly positive everywhere else, steeply so as ``x``
+    grows (an under-forecast) and gently as ``x -> 0`` (an over-forecast).
+
+    Lower is better. The squared realized return is floored at ``VAR_FLOOR``,
+    the same floor ``log_variance_ratio`` uses, so a week with an exactly zero
+    return does not produce ``log 0``.
+    """
+    r, s2 = _aligned(realized, pred_var)
+    if len(r) == 0:
+        return np.nan
+    ratio = np.maximum(r ** 2, VAR_FLOOR) / s2
+    return float((ratio - np.log(ratio) - 1.0).mean())
 
 
 def mincer_zarnowitz(realized: pd.Series, pred_var: pd.Series) -> tuple[float, float]:
@@ -195,6 +222,119 @@ def rolling_calibration_summary(rolling: pd.DataFrame,
 
 
 # ---------------------------------------------------------------------------
+# Per-direction decomposition (k-frame models only)
+# ---------------------------------------------------------------------------
+
+def _direction_numbers(risk_diag: pd.DataFrame) -> list[int]:
+    """The j of every ``pred_dir_j`` column that has a ``real_dir_j`` partner."""
+    numbers = []
+    for column in risk_diag.columns:
+        if column.startswith("pred_dir_"):
+            j = int(column.rsplit("_", 1)[1])
+            if f"real_dir_{j}" in risk_diag.columns:
+                numbers.append(j)
+    return sorted(numbers)
+
+
+def has_directions(risk_diag: pd.DataFrame) -> bool:
+    """True when the frame carries the per-direction columns (``frame.enabled``)."""
+    return bool(_direction_numbers(risk_diag)) and "pred_spec" in risk_diag.columns
+
+
+def direction_bias(risk_diag: pd.DataFrame) -> pd.DataFrame:
+    """Where the portfolio's risk forecast went wrong, direction by direction.
+
+    Only meaningful for a model presented as a k-frame
+    (``covariance.frame.enabled``), which is what writes the ``pred_dir_j`` /
+    ``real_dir_j`` / ``pred_spec`` / ``real_spec`` / ``real_cross`` columns —
+    see ``pipeline/backtest.py::direction_diagnostics``. The predicted pieces
+    sum to ``w' Sigma w`` and the realized ones to ``(w' r)^2``, so their
+    difference is the whole of the portfolio's forecast error and can be split:
+
+        Bias       sqrt(mean(real_j) / mean(pred_j))   1.0 is unbiased, above 1
+                                                       under-forecast — the same
+                                                       root-mean-square ratio
+                                                       ``factor_risk_metrics``
+                                                       uses, the sign having been
+                                                       squared away
+        Pred/Real  the mean predicted and realized contribution, in weekly
+                   variance units
+        Gap        ``mean(real) - mean(pred)``
+        Gap Share  that gap as a share of the total gap, so the rows say which
+                   direction the portfolio-level bias actually came from. Shares
+                   sum to 1 and can be negative: a direction that was
+                   over-forecast offsets the others.
+
+    One row per direction (``Direction 1 .. k``), plus ``Specific`` for the part
+    of the return orthogonal to every direction and ``Cross`` for the cross
+    products between them, which the model predicts as zero (F is diagonal in
+    the frame) and so has no ``Bias``. Directions a step did not have — the
+    active rank varies from window to window under ``rank: mp`` — are simply NaN
+    on that step and are averaged over the steps that did have them, which ``n``
+    counts.
+
+    Returns an empty frame when the columns are absent.
+    """
+    numbers = _direction_numbers(risk_diag)
+    if not numbers or "pred_spec" not in risk_diag.columns:
+        return pd.DataFrame()
+
+    pairs = [(f"Direction {j}", f"pred_dir_{j}", f"real_dir_{j}") for j in numbers]
+    pairs.append(("Specific", "pred_spec", "real_spec"))
+
+    rows = {}
+    for label, pred_col, real_col in pairs:
+        real, pred = _aligned(risk_diag[real_col], risk_diag[pred_col])
+        mean_pred = float(pred.mean()) if len(pred) else np.nan
+        mean_real = float(real.mean()) if len(real) else np.nan
+        rows[label] = pd.Series({
+            "Bias": np.sqrt(mean_real / mean_pred) if len(pred) and mean_pred > 0 else np.nan,
+            "Pred": mean_pred, "Real": mean_real, "Gap": mean_real - mean_pred,
+            "n": int(len(real)),
+        })
+
+    cross = pd.Series(risk_diag.get("real_cross", np.nan)).replace(
+        [np.inf, -np.inf], np.nan).dropna()
+    rows["Cross"] = pd.Series({
+        "Bias": np.nan, "Pred": 0.0,
+        "Real": float(cross.mean()) if len(cross) else np.nan,
+        "Gap": float(cross.mean()) if len(cross) else np.nan,
+        "n": int(len(cross)),
+    })
+
+    table = pd.DataFrame(rows).T
+    total_gap = table["Gap"].sum()
+    table["Gap Share"] = table["Gap"] / total_gap if total_gap != 0 else np.nan
+    table = table[["Bias", "Pred", "Real", "Gap", "Gap Share", "n"]]
+    table["n"] = table["n"].astype(int)
+    table.index.name = "Direction"
+    return table
+
+
+def direction_summary(table: pd.DataFrame, top: int = 3) -> str:
+    """A one-line reading of ``direction_bias``: the ``top`` directions plus the rest.
+
+    The directions are ranked by absolute gap share, so the line names the ones
+    that actually carry the portfolio's forecast error, and ``Specific`` and
+    ``Cross`` are always shown because they are the two places the *factor*
+    story can be wrong without any single direction looking wrong.
+    """
+    if table.empty:
+        return ""
+    directions = table[table.index.str.startswith("Direction")]
+    ranked = directions.reindex(
+        directions["Gap Share"].abs().sort_values(ascending=False).index)[:top]
+    parts = [f"{label} {row['Gap Share']:+.0%} (bias {row['Bias']:.2f})"
+             for label, row in ranked.iterrows()]
+    for label in ("Specific", "Cross"):
+        if label in table.index:
+            row = table.loc[label]
+            bias = f", bias {row['Bias']:.2f}" if np.isfinite(row["Bias"]) else ""
+            parts.append(f"{label} {row['Gap Share']:+.0%}{bias}")
+    return "  |  ".join(parts)
+
+
+# ---------------------------------------------------------------------------
 # Per-strategy tables
 # ---------------------------------------------------------------------------
 
@@ -222,6 +362,11 @@ def portfolio_risk_metrics(oos_returns: pd.Series, risk_diag: pd.DataFrame,
                            rebalance_freq: int) -> pd.Series:
     """Score ``pred_var_port`` against the realized return of the first held week.
 
+    ``QLIKE`` is the Patton (2011) quasi-likelihood loss over the same dates —
+    a *loss*, so lower is better and 0 is unattainable in practice (a squared
+    weekly return is a noisy proxy for the week's variance), useful only for
+    ranking two models on the same returns.
+
     ``Pred Vol`` is the mean predicted weekly volatility annualised
     (``mean(sqrt(pred_var_port)) * sqrt(52)``, in percent) and ``Realized Vol``
     the annualised standard deviation of the same first-held weeks — so the two
@@ -236,6 +381,7 @@ def portfolio_risk_metrics(oos_returns: pd.Series, risk_diag: pd.DataFrame,
     ann = np.sqrt(WEEKLY_FREQ) * 100
     return pd.Series({
         "Vol Bias": round(bias_statistic(realized, pred_var), 3),
+        "QLIKE": round(qlike(realized, pred_var), 3),
         "Log Var Ratio": round(log_variance_ratio(realized, pred_var), 3),
         "MZ Slope": round(slope, 3),
         "MZ Intercept": round(intercept, 6),

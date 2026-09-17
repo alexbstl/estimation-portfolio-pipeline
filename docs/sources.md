@@ -13,7 +13,9 @@ here. Add to this file rather than to the README or the math notes.
   regression on squared returns has low R^2 even for a correct model.
 - Patton, A. J. (2011). "Volatility Forecast Comparison Using Imperfect Volatility Proxies."
   *Journal of Econometrics* 160(1). With a noisy realized-variance proxy only MSE and QLIKE rank
-  models consistently. Start here.
+  models consistently. Start here. QLIKE is now computed: `risk_diagnostics.qlike` is
+  `mean(x - log x - 1)` with `x = realized^2 / predicted`, and it is the `QLIKE` column of
+  `risk_metrics.parquet` for every strategy.
 - Patton, A. J. and Sheppard, K. (2009). "Evaluating Volatility and Correlation Forecasts." In
   *Handbook of Financial Time Series*, Springer. Survey; extends the tools to covariance
   matrices.
@@ -63,6 +65,10 @@ here. Add to this file rather than to the README or the math notes.
   Matrices." *Journal of Multivariate Analysis* 88(2). Linear shrinkage (`ledoit_wolf`).
 - Ledoit, O. and Wolf, M. (2020). "Analytical Nonlinear Shrinkage of Large-Dimensional
   Covariance Matrices." *Annals of Statistics* 48(5). Eigenvalue shrinkage (open TODO).
+- Marchenko, V. A. and Pastur, L. A. (1967). "Distribution of Eigenvalues for Some Sets of Random
+  Matrices." *Matematicheskii Sbornik* 72(4). The noise eigenvalue edge
+  `sigma^2 (1 + sqrt(N/T))^2` that `covariance.frame.rank: mp` keeps directions above
+  (`pipeline/estimation/frame.py`).
 - Engle, R. (2002). "Dynamic Conditional Correlation: A Simple Class of Multivariate GARCH
   Models." *Journal of Business and Economic Statistics* 20(3). `factor_cov: dcc`.
 

@@ -184,6 +184,32 @@ class CalibrationSpec:
 
 
 @dataclass
+class FrameSpec:
+    """Optional k-frame presentation of the finished factor block.
+
+    ``enabled: false`` (the default) skips the step entirely and Sigma is
+    exactly what the components built. With it on, ``B F B'`` is rewritten in
+    its own orthonormal eigenframe ``Q Lambda Q'`` — the same matrix to machine
+    precision — after which:
+
+    ``rank: mp``   drops the frame directions whose eigenvalue falls below the
+                   Marchenko-Pastur noise edge ``mean(D) (1 + sqrt(N/T))^2 *
+                   mp_scale`` and folds their variance into D, so trace(Sigma)
+                   is preserved and the active factor count varies per window.
+                   ``rank: none`` keeps every direction.
+    ``shrink``     names a registered frame shrinkage — ``none`` or ``jse_pc1``
+                   (James-Stein on the leading frame vector), or one registered
+                   from a notebook. It runs after rank selection.
+
+    See ``pipeline/estimation/frame.py``.
+    """
+    enabled: bool = False
+    rank: str = "none"            # none | mp
+    shrink: str = "none"          # registered frame shrinkage name
+    mp_scale: float = 1.0         # multiplier on the MP noise edge
+
+
+@dataclass
 class SectorStressSpec:
     enabled: bool = False
     lookback: int = 52
@@ -216,6 +242,7 @@ class CovarianceSpec:
     idiosyncratic: IdiosyncraticSpec = field(default_factory=IdiosyncraticSpec)
     residual: ResidualSpec = field(default_factory=ResidualSpec)
     calibration: CalibrationSpec = field(default_factory=CalibrationSpec)
+    frame: FrameSpec = field(default_factory=FrameSpec)
     sector_stress: SectorStressSpec = field(default_factory=SectorStressSpec)
 
     # Extra params passed through to custom (registered) estimators

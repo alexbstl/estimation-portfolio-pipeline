@@ -11,9 +11,10 @@ from pipeline.backtest import run_walk_forward
 from pipeline.estimation import build_covariance_estimator
 from pipeline.estimation.factor_models import build_factor_model
 from pipeline.returns import build_return_estimator
+from pipeline.risk_diagnostics import direction_bias, has_directions
 from pipeline.specs.schema import (
     BacktestSpec, ConstraintsSpec, CovarianceSpec, DynamicRASpec, FactorModelSpec,
-    IdiosyncraticSpec,
+    FrameSpec, IdiosyncraticSpec,
 )
 
 N_TICKERS = 40
@@ -295,3 +296,63 @@ class TestSolverFallbacks:
     def test_feasible_problem_reports_no_fallbacks(self, data, cov_estimator, tmp_path):
         result = _run(_backtest_spec(), data, cov_estimator, tmp_path, "bl")
         assert result["n_solver_fallbacks"] == 0
+
+
+class TestFramePresentation:
+    """``covariance.frame`` on: the per-direction columns reach the parquet."""
+
+    @staticmethod
+    def _frame_estimator(**frame_kw):
+        return build_covariance_estimator(CovarianceSpec(
+            method="pca",
+            factor_model=FactorModelSpec(method="pca", n_factors=6),
+            idiosyncratic=IdiosyncraticSpec(method="sample"),
+            frame=FrameSpec(enabled=True, **frame_kw)))
+
+    def test_the_direction_columns_are_written(self, data, tmp_path):
+        bt = _backtest_spec()
+        estimator = self._frame_estimator(rank="mp")
+        result = _run(bt, data, estimator, tmp_path, "risk_only", label="Frame")
+        risk = pd.read_parquet(tmp_path / "backtest" / "risk_diagnostics.parquet")
+
+        assert len(risk) == len(result["oos_weights"])
+        assert {"pred_spec", "real_spec", "real_cross"} <= set(risk.columns)
+        numbers = sorted(int(c.rsplit("_", 1)[1]) for c in risk.columns
+                         if c.startswith("pred_dir_"))
+        assert numbers == list(range(1, len(numbers) + 1))
+        assert 1 <= len(numbers) <= 6            # never more than the named K
+        for j in numbers:
+            assert f"real_dir_{j}" in risk.columns
+
+        # The predicted pieces add up to the portfolio variance the optimizer saw.
+        pred = risk[[f"pred_dir_{j}" for j in numbers]].sum(axis=1) + risk["pred_spec"]
+        assert pred.values == pytest.approx(risk["pred_var_port"].values, rel=1e-8)
+
+    def test_the_active_rank_never_exceeds_the_named_factor_count(self, data, tmp_path):
+        """``rank: mp`` varies K per window; ``n_active`` tracks the columns present."""
+        estimator = self._frame_estimator(rank="mp")
+        _run(_backtest_spec(), data, estimator, tmp_path, "risk_only", label="Frame")
+        risk = pd.read_parquet(tmp_path / "backtest" / "risk_diagnostics.parquet")
+
+        active = risk[[c for c in risk.columns
+                       if c.startswith("pred_dir_")]].notna().sum(axis=1)
+        assert (active >= 1).all()
+        assert (active <= 6).all()
+
+    def test_direction_bias_reads_the_written_frame(self, data, tmp_path):
+        estimator = self._frame_estimator(rank="none", shrink="jse_pc1")
+        result = _run(_backtest_spec(), data, estimator, tmp_path, "risk_only",
+                      label="Frame")
+        risk = pd.read_parquet(tmp_path / "backtest" / "risk_diagnostics.parquet")
+
+        assert has_directions(risk)
+        table = direction_bias(risk)
+        assert list(table.index)[-2:] == ["Specific", "Cross"]
+        assert table["Gap Share"].sum() == pytest.approx(1.0)
+        assert result["oos_returns"].notna().any().any()
+
+    def test_the_frame_is_off_by_default(self, data, cov_estimator, tmp_path):
+        _run(_backtest_spec(), data, cov_estimator, tmp_path, "risk_only", label="Plain")
+        risk = pd.read_parquet(tmp_path / "backtest" / "risk_diagnostics.parquet")
+        assert not any(c.startswith(("pred_dir_", "real_dir_")) for c in risk.columns)
+        assert "pred_spec" not in risk.columns

@@ -25,6 +25,7 @@ return-like figures to two decimals, share-of-weeks figures to one, ratios to
 three.
 """
 import warnings
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -32,11 +33,17 @@ import pandas as pd
 from .metrics import performance_metrics
 from .risk_diagnostics import (
     add_rolling_calibration,
+    direction_bias,
     factor_bias_summary,
     factor_risk_metrics,
     portfolio_risk_metrics,
     rolling_calibration_summary,
 )
+
+# Written next to ``risk_diagnostics_rolling.parquet`` for a strategy whose
+# covariance was presented as a k-frame; ``run_experiment.py`` reads it back to
+# print the per-direction line under the calibration block.
+DIRECTION_BIAS_FILE = "direction_bias.parquet"
 
 # Benchmarks that come from the backtest itself rather than from price data.
 BACKTEST_BENCHMARKS = {"equal": "EW Benchmark", "risk_parity": "RP Benchmark"}
@@ -259,16 +266,22 @@ def risk_table(all_returns, risk_diag_by_strategy, rebalance_freq_by_strategy,
     """One risk-forecast row per strategy that has per-step risk diagnostics.
 
     The columns are ``portfolio_risk_metrics`` (how well ``w' Sigma_t w``
-    predicted the first held week's realized return), the three factor-bias
-    summary columns, and the four ``Roll Bias ...`` columns summarising the
-    trailing-52-step calibration. Benchmark columns of ``all_returns`` have no
-    risk diagnostics and so get no row.
+    predicted the first held week's realized return, ``QLIKE`` among them), the
+    three factor-bias summary columns, and the four ``Roll Bias ...`` columns
+    summarising the trailing-52-step calibration. Benchmark columns of
+    ``all_returns`` have no risk diagnostics and so get no row.
 
     The rolling columns need the realized returns, which the backtest does not
     have when it writes ``risk_diagnostics.parquet`` — so they are computed here
     and, when ``rolling_paths`` maps a label to a path, the augmented per-step
     frame is written there (``backtest/risk_diagnostics_rolling.parquet``). The
     frame the backtest saved is never rewritten.
+
+    A strategy whose covariance was presented as a k-frame also carries the
+    per-direction columns, and its ``direction_bias`` table is written next to
+    the rolling frame as ``direction_bias.parquet``. It is a table per strategy
+    rather than a column per direction, since the number of directions varies
+    by strategy and by window.
     """
     rolling_paths = rolling_paths or {}
     rows = {}
@@ -280,6 +293,10 @@ def risk_table(all_returns, risk_diag_by_strategy, rebalance_freq_by_strategy,
         rolling = add_rolling_calibration(risk_diag, all_returns[label], freq)
         if label in rolling_paths:
             rolling.to_parquet(rolling_paths[label])
+            directions = direction_bias(risk_diag)
+            if not directions.empty:
+                directions.to_parquet(
+                    Path(rolling_paths[label]).with_name(DIRECTION_BIAS_FILE))
         rows[label] = pd.concat([
             portfolio_risk_metrics(all_returns[label], risk_diag, freq),
             factor_bias_summary(factor_risk_metrics(risk_diag)),

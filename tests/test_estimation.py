@@ -28,6 +28,15 @@ from pipeline.estimation import (
 from pipeline.estimation.calibration import VolatilityRegimeAdjustment
 from pipeline.estimation.characteristics import SECTOR_COLUMNS
 from pipeline.estimation.factor_cov import build_factor_cov
+from pipeline.estimation.frame import (
+    EigenFrame,
+    build_frame_shrinkage,
+    eigenframe,
+    list_frame_shrinkages,
+    mp_noise_edge,
+    mp_rank,
+    register_frame_shrinkage,
+)
 from pipeline.estimation.garch import fit_garch_single, forecast_next_variance
 from pipeline.specs import (
     CalibrationSpec,
@@ -35,6 +44,7 @@ from pipeline.specs import (
     ExposureSpec,
     FactorCovSpec,
     FactorModelSpec,
+    FrameSpec,
     IdiosyncraticSpec,
     ResidualSpec,
     SectorStressSpec,
@@ -1459,3 +1469,161 @@ class TestVolatilityRegimeAdjustment:
             lambdas.append(est.meta["vra_lambda"])
         assert lambdas[:5] == [1.0] * 5
         assert all(0.5 <= lam <= 2.0 for lam in lambdas)
+
+
+# ---------------------------------------------------------------------------
+# The k-frame presentation
+# ---------------------------------------------------------------------------
+
+class TestEigenFrame:
+    """Sigma = Q Lambda Q' + D is the same matrix, written in its own directions."""
+
+    @staticmethod
+    def _fitted(data, method, **kw):
+        """One window of a real composite, with the frame step off."""
+        estimator = build_covariance_estimator(_spec(method, **kw))
+        estimator.prepare_walk_forward(data)
+        train_weekly, train_daily, date = _window(data)
+        est = estimator.fit_window(train_weekly, train_daily, date, step=0)
+        return est, train_weekly
+
+    @pytest.mark.parametrize("method,kw", [
+        ("pca", {"factor_model": FactorModelSpec(method="pca", n_factors=6)}),
+        ("characteristic", {"factor_model": FactorModelSpec(method="characteristic",
+                                                            n_factors=3)}),
+    ])
+    def test_the_rotation_reproduces_the_factor_block(self, data, method, kw):
+        est, _ = self._fitted(data, method, **kw)
+        Q, lam = eigenframe(est.B, est.F)
+        assert Q.T @ Q == pytest.approx(np.eye(Q.shape[1]), abs=1e-10)
+        assert Q @ np.diag(lam) @ Q.T == pytest.approx(est.B @ est.F @ est.B.T, abs=1e-10)
+        assert np.all(np.diff(lam) <= 0)          # descending
+
+    def test_the_whole_sigma_is_unchanged(self, data):
+        """The frame step with ``rank: none`` rewrites Sigma without moving it."""
+        est, train_weekly = self._fitted(
+            data, "characteristic",
+            factor_model=FactorModelSpec(method="characteristic", n_factors=3))
+        Sigma_named = est.B @ est.F @ est.B.T + np.diag(est.D_diag)
+
+        EigenFrame().apply(est, train_weekly)
+        Sigma_frame = est.B @ est.F @ est.B.T + np.diag(est.D_diag)
+        assert Sigma_frame == pytest.approx(Sigma_named, abs=1e-10)
+        assert est.F == pytest.approx(np.diag(np.diag(est.F)))     # diagonal
+        assert est.meta["named"]["B"].shape == Sigma_named.shape[:1] + (est.meta["frame"]["frame_K_named"],)
+
+    def test_frame_factor_returns_have_covariance_lambda(self, data):
+        """In-window, cov(f_frame) is exactly Lambda when F is the sample covariance."""
+        est, train_weekly = self._fitted(
+            data, "pca",
+            factor_model=FactorModelSpec(method="pca", n_factors=6),
+            factor_cov=FactorCovSpec(method="sample"))
+        EigenFrame().apply(est, train_weekly)
+        cov = np.cov(est.factor_returns, rowvar=False, ddof=1)
+        assert cov == pytest.approx(est.F, abs=1e-12)
+
+    def test_the_frame_reproduces_the_systematic_return(self, data):
+        """Q f_frame is the same systematic return as B f_named, week by week."""
+        est, train_weekly = self._fitted(
+            data, "pca", factor_model=FactorModelSpec(method="pca", n_factors=6))
+        B_named, f_named = est.B.copy(), np.asarray(est.factor_returns).copy()
+        EigenFrame().apply(est, train_weekly)
+        assert est.factor_returns @ est.B.T == pytest.approx(f_named @ B_named.T, abs=1e-12)
+
+    def test_mp_drops_the_noise_directions_and_keeps_the_trace(self):
+        """Two strong factors and three at the noise level: MP keeps two."""
+        rng = np.random.RandomState(11)
+        N, T = 120, 104
+        d = 4e-4                                  # specific variance level
+        B = rng.randn(N, 5) / np.sqrt(N)
+        # Two factors well above the MP edge, three well below it.
+        edge = mp_noise_edge(d, N, T)
+        lam_true = np.array([50.0, 20.0, 0.3, 0.2, 0.1]) * edge
+        F = np.diag(lam_true)
+        D = np.full(N, d)
+
+        Q, lam = eigenframe(B, F)
+        trace_before = float(np.sum(lam) + D.sum())
+        Q_keep, lam_keep, D_new, info = mp_rank(Q, lam, D, T)
+
+        assert Q_keep.shape[1] == 2
+        assert len(info["dropped"]) == 3
+        assert info["mp_edge"] == pytest.approx(edge)
+        assert float(np.sum(lam_keep) + D_new.sum()) == pytest.approx(trace_before, rel=1e-12)
+        assert np.all(D_new >= D)
+
+    def test_rank_none_keeps_every_direction(self, data):
+        est, train_weekly = self._fitted(
+            data, "pca", factor_model=FactorModelSpec(method="pca", n_factors=6))
+        K = est.F.shape[0]
+        EigenFrame(rank="none").apply(est, train_weekly)
+        assert est.meta["frame"]["n_active"] == K
+        assert est.K_primary == K
+        assert "mp_edge" not in est.meta["frame"]
+
+    def test_jse_pc1_keeps_the_frame_orthonormal_and_moves_only_pc1(self):
+        rng = np.random.RandomState(3)
+        N, T = 80, 104
+        Q, lam = eigenframe(rng.randn(N, 6), np.diag(np.linspace(1.0, 0.2, 6) * 1e-3))
+        D = np.full(N, 1e-4)
+
+        Q_shrunk, lam_shrunk = build_frame_shrinkage("jse_pc1")(Q, lam, T, N, D)
+        assert Q_shrunk.T @ Q_shrunk == pytest.approx(np.eye(6), abs=1e-10)
+        assert lam_shrunk == pytest.approx(lam)
+        assert not np.allclose(Q_shrunk[:, 0], Q[:, 0])
+        assert Q_shrunk[:, 1:] == pytest.approx(Q[:, 1:])
+        # Shrinkage pulls the leading vector toward the uniform direction.
+        assert abs(Q_shrunk[:, 0].std()) < abs(Q[:, 0].std())
+
+    def test_a_custom_hook_registered_in_a_test_is_invoked(self, data):
+        calls = []
+
+        @register_frame_shrinkage("test_double_lambda")
+        def _double(Q, lam, T, N, D):
+            calls.append((Q.shape, len(lam), T, N, len(D)))
+            return Q, lam * 2.0
+
+        assert "test_double_lambda" in list_frame_shrinkages()
+        est, train_weekly = self._fitted(
+            data, "pca", factor_model=FactorModelSpec(method="pca", n_factors=4))
+        plain = eigenframe(est.B, est.F)[1]
+        EigenFrame(shrink="test_double_lambda").apply(est, train_weekly)
+
+        assert len(calls) == 1
+        assert calls[0][2:] == (len(train_weekly), N_TICKERS, N_TICKERS)
+        assert np.diag(est.F) == pytest.approx(plain * 2.0)
+
+    def test_the_spec_builds_the_frame_and_it_is_off_by_default(self, data):
+        assert build_covariance_estimator(_spec("pca")).frame is None
+
+        estimator = build_covariance_estimator(_spec(
+            "pca", frame=FrameSpec(enabled=True, rank="mp", shrink="jse_pc1",
+                                   mp_scale=2.0)))
+        assert isinstance(estimator.frame, EigenFrame)
+        assert (estimator.frame.rank, estimator.frame.mp_scale) == ("mp", 2.0)
+        assert "frame=rank:mp/shrink:jse_pc1" in estimator.describe()
+
+    def test_an_unknown_rank_rule_raises(self):
+        with pytest.raises(ValueError, match="none.*mp"):
+            EigenFrame(rank="tracy_widom")
+
+    def test_an_unknown_shrinkage_raises(self):
+        with pytest.raises(ValueError, match="Unknown frame shrinkage"):
+            EigenFrame(shrink="nope")
+
+    def test_it_runs_inside_the_composite(self, data):
+        """The whole composite with the frame on still produces a valid estimate."""
+        estimator = build_covariance_estimator(_spec(
+            "characteristic",
+            factor_model=FactorModelSpec(method="characteristic", n_factors=3),
+            frame=FrameSpec(enabled=True, rank="mp")))
+        estimator.prepare_walk_forward(data)
+        train_weekly, train_daily, date = _window(data)
+        est = estimator.fit_window(train_weekly, train_daily, date, step=0)
+
+        k = est.meta["frame"]["n_active"]
+        assert 1 <= k <= est.meta["frame"]["frame_K_named"]
+        _assert_valid(est, N_TICKERS, k, k, T_WEEKLY)
+        assert est.B.T @ est.B == pytest.approx(np.eye(k), abs=1e-10)
+        # The daily projection follows the rotation, so it is k-wide too.
+        assert est.get_daily_factor_returns(train_daily).shape[1] == k

@@ -10,6 +10,7 @@ from .composite import FactorCovarianceEstimator
 from .exposures import build_exposure_estimator
 from .factor_cov import build_factor_cov
 from .factor_models import build_factor_model
+from .frame import EigenFrame
 from .idio import SectorStress, build_idio_estimator
 from .residual import build_residual_structure
 
@@ -24,6 +25,10 @@ def compose(spec) -> FactorCovarianceEstimator:
     calibration = None
     if spec.calibration.method not in (None, "none"):
         calibration = build_calibration(spec.calibration.method, spec.calibration)
+    frame = None
+    if spec.frame.enabled:
+        frame = EigenFrame(rank=spec.frame.rank, shrink=spec.frame.shrink,
+                           mp_scale=spec.frame.mp_scale)
     stress = None
     if spec.sector_stress.enabled:
         ss = spec.sector_stress
@@ -36,6 +41,7 @@ def compose(spec) -> FactorCovarianceEstimator:
         idio=build_idio_estimator(spec.idiosyncratic.method, spec.idiosyncratic),
         residual=residual,
         sector_stress=stress,
+        frame=frame,
         calibration=calibration,
     )
 

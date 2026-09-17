@@ -1,6 +1,6 @@
 # Extending the pipeline
 
-Five extension points, each a decorator registry. Nothing else needs editing: no dispatch table, no
+Six extension points, each a decorator registry. Nothing else needs editing: no dispatch table, no
 `if method == ...`.
 
 | What you add | Base class | Decorator | Selected by |
@@ -9,6 +9,7 @@ Five extension points, each a decorator registry. Nothing else needs editing: no
 | A whole covariance estimator | `CovarianceEstimator` | `@register_estimator` | `covariance.method` |
 | A return estimator | `ReturnEstimator` (or `FactorStateEstimator`) | `@register_return_estimator` | `returns.method` |
 | A named preset | — | `@register_estimator` in `presets.py` | `covariance.method` |
+| A frame shrinkage | — (a plain function) | `@register_frame_shrinkage` | `covariance.frame.shrink` |
 
 The contract the whole pipeline is built on:
 
@@ -368,10 +369,59 @@ count, exposure parameters, GARCH order, sector stress — still comes from the 
 
 ---
 
-## 5. Test it
+## 5. Add a frame shrinkage
+
+With `covariance.frame.enabled: true` the finished factor block is presented as
+`Sigma = Q Lambda Q' + diag(D)` with `Q'Q = I` — see the README's *k-frame presentation*. A frame
+shrinkage is a plain function that gets that frame and returns a new one, so a research idea can be
+tried on the model's own orthonormal directions without touching any estimator. Registering one
+from a notebook is enough; the registry is global, so the spec can name it as soon as the cell has
+run.
+
+```python
+from pipeline.estimation import register_frame_shrinkage
+
+
+@register_frame_shrinkage("flatten_tail")
+def _flatten_tail(Q, lam, T, N, D):
+    """Pull every eigenvalue past the second toward their common mean."""
+    out = lam.copy()
+    out[2:] = 0.5 * out[2:] + 0.5 * out[2:].mean()
+    return Q, out
+```
+
+```yaml
+covariance:
+  frame: { enabled: true, rank: mp, shrink: flatten_tail }
+```
+
+The contract:
+
+| Argument | Shape | What it is |
+| --- | --- | --- |
+| `Q` | (N, k) | the orthonormal frame, columns in descending eigenvalue order |
+| `lam` | (k,) | the eigenvalues of `B F B'`, descending |
+| `T` | int | the training window length, in weeks — the sample size behind the estimate |
+| `N` | int | the number of assets |
+| `D` | (N,) | the specific variances, after any dropped directions have been folded in |
+
+Return `(Q', Lambda')` with `Q'` still orthonormal and `Lambda'` still non-negative: whatever comes
+back is used as-is, and a frame that is not orthonormal is no longer a presentation of anything.
+The hook runs *after* rank selection, so `k` is already the window's active count and may vary from
+step to step. If your shrinkage moves a vector, re-orthonormalise — `frame._reorthonormalise_leading`
+is the built-in `jse_pc1` hook's way of doing it for the leading column, projecting the moved vector
+off the others so the rest of the frame is untouched.
+
+To act on a whole *estimate* rather than the frame — a different rank rule, a different
+presentation — subclass nothing: `EigenFrame` is an ordinary object the preset builds, and the step
+that calls it is two lines in `composite.FactorCovarianceEstimator.fit_window`.
+
+---
+
+## 6. Test it
 
 ```bash
-.venv/bin/python -m pytest tests -q            # 124 tests, no network
+.venv/bin/python -m pytest tests -q            # no network
 ```
 
 `tests/test_estimation.py` and `tests/test_returns.py` are the templates for a new component or

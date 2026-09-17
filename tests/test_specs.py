@@ -12,6 +12,7 @@ from pipeline.specs import (
     EvaluationSpec,
     ExperimentSpec,
     FactorModelSpec,
+    FrameSpec,
     ReturnSpec,
     deep_merge,
     load_spec,
@@ -608,6 +609,62 @@ experiment:
         spec = load_spec_from_dict({"name": "t", "defaults": {"covariance": {
             "calibration": {"method": "vra", "something_custom": 3}}}})
         assert spec.covariance.calibration.params == {"something_custom": 3}
+
+
+class TestFrameSpec:
+    def test_defaults_are_a_no_op(self):
+        f = FrameSpec()
+        assert f.enabled is False
+        assert f.rank == "none"
+        assert f.shrink == "none"
+        assert f.mp_scale == 1.0
+
+    def test_it_is_a_covariance_sub_spec(self):
+        assert CovarianceSpec().frame == FrameSpec()
+
+    def test_round_trip_from_yaml(self, tmp_path):
+        p = tmp_path / "frame.yaml"
+        p.write_text("""
+experiment:
+  name: frame_test
+  defaults:
+    covariance:
+      method: characteristic
+      frame:
+        enabled: true
+        rank: mp
+        mp_scale: 1.5
+  strategies:
+    "Framed": {}
+    "Shrunk":
+      covariance:
+        frame: { shrink: jse_pc1 }
+    "Off":
+      covariance:
+        frame: { enabled: false }
+""")
+        spec = load_spec(p)
+        assert spec.covariance.frame.enabled is True
+
+        framed = resolve_strategy(spec, "Framed")[0].frame
+        assert (framed.rank, framed.mp_scale, framed.shrink) == ("mp", 1.5, "none")
+
+        # An override deep-merges, so adding a shrinkage keeps the rank rule.
+        shrunk = resolve_strategy(spec, "Shrunk")[0].frame
+        assert (shrunk.enabled, shrunk.rank, shrunk.shrink) == (True, "mp", "jse_pc1")
+
+        assert resolve_strategy(spec, "Off")[0].frame.enabled is False
+
+    def test_an_absent_block_gives_the_defaults(self):
+        spec = load_spec_from_dict({"name": "t",
+                                    "defaults": {"covariance": {"method": "pca"}}})
+        assert spec.covariance.frame == FrameSpec()
+
+    def test_a_bare_true_turns_it_on(self):
+        """``frame: true`` is the shorthand ``sector_stress`` already accepts."""
+        spec = load_spec_from_dict({"name": "t",
+                                    "defaults": {"covariance": {"frame": True}}})
+        assert spec.covariance.frame.enabled is True
 
 
 # ---------------------------------------------------------------------------

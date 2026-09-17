@@ -350,6 +350,7 @@ only what differs.
 | `covariance.idiosyncratic` | `method: "garch"`, `p: 1`, `o: 1`, `q: 1`, `refit_freq: 13`, `weekly_scale: null`, `n_jobs: -1`, `params: {}` |
 | `covariance.residual` | `method: "none"`, `C: 0.5`, `n_factors: null`, `params: {}` |
 | `covariance.calibration` | `method: "none"`, `window: 26`, `mode: "total"`, `floor: 0.5`, `cap: 2.0`, `params: {}` |
+| `covariance.frame` | `enabled: false`, `rank: "none"`, `shrink: "none"`, `mp_scale: 1.0` — the k-frame presentation; `rank: mp` picks the active factor count per window off the Marchenko-Pastur edge, `shrink` names a registered frame shrinkage (`jse_pc1`). Off by default, and with it off Sigma is exactly what the components built |
 | `covariance.sector_stress` | `enabled: false`, `lookback: 52`, `scale: 1.0`, `cap: 3.0` |
 | `returns` | `method: "bl"`, `frequency: "weekly"`, `basis: null`, `params: {}` |
 | `returns.basis` | `null` = the risk model's own factors. Otherwise a `FactorModelSpec`, same keys as `covariance.factor_model` |
@@ -420,6 +421,7 @@ Each has its own registry and its own block in `CovarianceSpec`.
 | `FactorCovEstimator` | `factor_cov` | `sample`, `macro`, `ewma`, `ogarch`, `dcc` | Estimates `F` |
 | `IdioVarEstimator` | `idiosyncratic` | `garch`, `sample` | Estimates `D_diag` and the weekly residual-variance panel |
 | `ResidualStructure` | `residual` | `none`, `poet` | Optionally absorbs residual structure into extra stacked factors |
+| `EigenFrame` | `frame` | shrink: `none`, `jse_pc1` | Optionally rewrites the finished factor block as `Q Lambda Q'` with Q orthonormal, with a per-window rank rule and a shrinkage hook — see [*The k-frame presentation*](#the-k-frame-presentation) |
 | `Calibration` | `calibration` | `none`, `vra` | Optionally rescales `F` and `D` by the model's own recent forecast bias |
 
 - **`pca`** runs PCA on demeaned weekly returns and keeps `n_factors` components, optionally with
@@ -647,6 +649,74 @@ weekly — and projects the daily residuals onto L. But `GarchIdioVar` forms its
 the market and sector columns are constant and the standardized styles drift slowly, so the two
 differ only in the style columns, and that is the one place the model's exposures are treated as
 static.
+
+### The k-frame presentation
+
+`covariance.frame.enabled: true` rewrites the finished factor block in the coordinates the matrix
+itself picks out. It is a *presentation*, not a different model: with `rank: none` and
+`shrink: none` the covariance is the same matrix to machine precision, and the point of the step is
+what the presentation then makes possible.
+
+```
+Sigma = B F B' + diag(D)   ->   Sigma = Q Lambda Q' + diag(D),   Q'Q = I_k
+```
+
+**The rotation, without an N x N matrix.** `B F B'` is (N, N) with N in the hundreds, but its rank
+is at most K, so its eigenstructure can be read off a K x K matrix. Write `F = C C'` (Cholesky, or
+an eigen square root when F is singular). The nonzero eigenvalues of `(B C)(B C)'` are those of the
+K x K Gram matrix `M = C' B' B C`; with `M = V Lambda V'`,
+
+```
+Q = B C V Lambda^{-1/2}        Q'Q = Lambda^{-1/2} V' M V Lambda^{-1/2} = I
+                               Q Lambda Q' = B C C' B' = B F B'
+```
+
+Only K x K work, never N x N. The factor returns move to the new coordinates as
+`f_frame = f_named @ (B' Q)`, i.e. `f_frame_t = Q' (B f_named_t)`: the projection of the model's own
+systematic return onto each frame direction. That transform reproduces the same systematic return
+(`Q f_frame_t = B f_named_t`) and has in-window covariance exactly Lambda when F is the sample
+covariance, so `AlphaBasis.from_cov_estimate` and every downstream estimator still see a consistent
+factor space. `loadings` becomes Q, `K_primary` becomes the active count k, the daily projection is
+the model's own composed with the same map, and the named `(B, F, names)` is kept in
+`CovEstimate.meta["named"]` so nothing is lost.
+
+**Rank rule (`rank: mp`).** Named factor models fix K by construction — the characteristic model's
+K is `K_char + k`, one column per sector and style whether or not the window has evidence for it.
+On the frame the question becomes answerable per window: a direction whose eigenvalue falls below
+the Marchenko-Pastur upper edge for a pure-noise panel of the same shape is one that noise alone
+would have produced (Marchenko & Pastur 1967),
+
+```
+lambda_+ = sigma^2 (1 + sqrt(N / T))^2 * mp_scale,      sigma^2 = mean(D)
+```
+
+with T the window length in weeks. `sigma^2` is the *specific* variance level, which is the only
+noise scale the model itself states — the level the factor block sits on. Sub-edge directions are
+dropped and their variance folded back into D as `D += diag(Q_drop Lambda_drop Q_drop')`, so
+`trace(Sigma)` is preserved exactly and each asset keeps its total variance; what is given up is
+the correlation those directions implied. The active count, the edge and the dropped eigenvalues
+are recorded in `meta["frame"]`, and `K_primary` follows, so the CVXPY problem cache simply keys a
+new (N, k). The leading direction is never dropped.
+
+**Shrinkage hook (`shrink`).** A registry of callables `(Q, Lambda, T, N, D) -> (Q', Lambda')`, run
+after rank selection, so a research function can act on the frame directly rather than on whatever
+eigenvectors happened to exist inside one block of the named model. `none` is the default;
+`jse_pc1` applies the Goldberg-Kercheval James-Stein correction to the *leading frame vector*,
+shrinking it toward the uniform direction by `c = max(0, 1 - nu^2 / var(q_1))` and leaving the
+eigenvalues alone — a statement about the direction of the leading risk, not about how much of it
+there is. The frame is then re-orthonormalised by projecting the shrunk vector off the other
+columns, which leaves those columns untouched: the replacement is confined to the direction the
+shrinkage was about. Registering one from a notebook is three lines — see
+[`EXTENDING.md`](EXTENDING.md#5-add-a-frame-shrinkage).
+
+**Per-direction bias.** With Q orthonormal and Lambda diagonal the portfolio's predicted variance
+splits with no cross terms, so the forecast error is attributable direction by direction. Writing
+`a_j = w' q_j` and `b_j = q_j' r_next`, each rebalance row of `risk_diagnostics.parquet` carries
+`pred_dir_j = a_j^2 lambda_j`, `real_dir_j = (a_j b_j)^2`, `pred_spec = sum_i w_i^2 D_i`,
+`real_spec = (w'(r - Q Q' r))^2` and `real_cross`, the remainder of `(w' r)^2`. The evaluation step
+turns them into `backtest/direction_bias.parquet` and a **Frame directions** line under the
+calibration block. See *Risk-forecast diagnostics* below. The columns only appear when the frame is
+on, which is what keeps the default run byte-identical.
 
 ### Stacked factors and `K_primary`
 
@@ -929,6 +999,14 @@ a standardised series with unit variance, so 1.0 is unbiased. Above 1 the model 
 Min/Max/Median` are the same statistic per primary factor, computed as `sqrt(mean(realized /
 predicted))` because the realized factor variance is already squared.
 
+**QLIKE** (Patton 2011). `mean(x - log x - 1)` with `x = realized^2 / predicted` — the Gaussian
+quasi-likelihood loss, zero when the forecast equals the realized square and positive otherwise,
+steeply so above 1 (under-forecast) and gently below it (over-forecast). It is here because a
+squared weekly return is an unbiased but very noisy proxy for that week's variance, and QLIKE is
+one of the two loss functions (with MSE) whose *ranking* of two models survives that noise. It is a
+loss, so lower is better, and only comparable across models scored on the same returns — the
+absolute level is dominated by the proxy noise and is never near zero.
+
 **Mincer-Zarnowitz slope** (`MZ Slope`, with `MZ Intercept`). Regress realized squared returns on
 the predicted variance with an intercept. Slope 1 and intercept 0 is ideal: the forecast is not only
 right on average but moves one-for-one with realized variance as conditions change. A slope well
@@ -949,6 +1027,20 @@ backtest wrote is never rewritten, which is what keeps the regression gate on it
 `run_experiment.py` prints the same four numbers as a one-line-per-strategy **Calibration** block
 under the risk table, on the cached path as well as after a live run.
 
+**Per-direction decomposition** (k-frame models only). A model presented as a k-frame
+(`covariance.frame.enabled`, see above) writes `pred_dir_j` / `real_dir_j` per frame direction plus
+`pred_spec` / `real_spec` / `real_cross` into `risk_diagnostics.parquet`. Because Q is orthonormal
+and Lambda diagonal, the predicted pieces sum to `w' Sigma w` with no cross term and the realized
+pieces sum to `(w' r)^2`, so the gap between them is attributable direction by direction.
+`direction_bias(risk_diag)` reports, per direction and for the specific and cross parts, the bias
+`sqrt(mean(real) / mean(pred))` and that piece's share of the total gap; the shares sum to 1 and a
+negative one is a direction that was over-forecast and is offsetting the others. It is written to
+`backtest/direction_bias.parquet` next to the rolling frame, and `run_experiment.py` prints the top
+three directions plus the specific and cross parts as a **Frame directions** line under the
+calibration block. The minvar rows are the ones to read: with no return signal, every weight came
+from Sigma. Under `rank: mp` the active rank varies from window to window, so a direction column is
+NaN on the steps that did not have it and is averaged over the steps that did (`n` counts them).
+
 **Horizon convention.** `pred_var_port` is a *one-week* variance formed at a rebalance date, but the
 weights are held for `rebalance_freq` weeks. It is scored against the first held week — the week
 immediately following the rebalance date — which is the only week it was a forecast for; the later
@@ -958,7 +1050,9 @@ weeks, so they are directly comparable.
 Two caveats. The per-factor rows project the next week's asset returns onto `CovEstimate.loadings`,
 which is exact only for orthonormal PCA loadings; under the FWL model, whose loadings are
 `[B_etf | residual PCA]`, the ETF block is not orthonormal and its factor bias figures are not
-meaningful (they come out in the hundreds). And the diagnostics measure the corrected `Sigma_t`,
+meaningful (they come out in the hundreds), and under the characteristic model they are not even
+indicative. The k-frame presentation is the fix for exactly that: its loadings *are* orthonormal by
+construction, so `Factor Bias` on a framed model is the honest per-direction number. And the diagnostics measure the corrected `Sigma_t`,
 after an adaptive controller's `F_correction` / `D_correction` — deliberately, since that is what
 the optimizer used.
 
