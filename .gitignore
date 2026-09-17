@@ -40,3 +40,9 @@ experiments/
 
 # Secrets (in case someone overrides the default FRED key)
 .secrets
+
+# Quarto / pandoc renders of markdown docs
+*.html
+*_files/
+_site/
+.quarto/
