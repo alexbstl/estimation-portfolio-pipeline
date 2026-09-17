@@ -1,0 +1,268 @@
+# Do known exposures beat estimated ones? A characteristic ("small Barra") model.
+#
+# The default covariance (`pca`) estimates every loading from the same 104
+# weeks it measures the residuals on. On the tradable minvar rows that shows up
+# as a Vol Bias of 1.4-1.7: the fitted loadings absorb variance that then goes
+# missing from D, and D is the part a 500-name minvar portfolio cannot
+# diversify away. The characteristic model replaces the estimated loadings with
+# *known* ones -- market, GICS sector dummies and four styles (beta, momentum,
+# reversal, volatility) built from price history -- and estimates only the
+# factor returns, by a weighted cross-sectional regression each week. What the
+# known block leaves over is then given k PCA factors, FWL-style, so
+#
+#     Sigma = X F_char X' + L F_pca L' + diag(D).
+#
+#   pca        the default: 10 estimated PCA factors
+#   char k0    characteristics only -- 17 known factors, no residual PCA
+#   char k3    ... + 3 residual PCs
+#   char k5    ... + 5
+#   char k10   ... + 10, the same residual-factor budget as the default's total
+#
+# (17, not 16: the active universe carries historical index members that are
+# not in today's `constituents`, so there is an "Unknown" sector column too.)
+#
+# **Why the characteristic rows set `factor_exp_limit: null`.** The optimizer's
+# factor-exposure constraint is `||B' w||_inf <= factor_exp_limit` and the
+# budget constraint is `sum(w) = 1`. The characteristic model's first column is
+# the market, which is 1 for every stock, so `B' w` has an entry equal to
+# `sum(w) = 1` and the default limit of 0.20 makes the problem *infeasible* --
+# every solve fails and the backtest silently falls back to the previous
+# weights. The limit is calibrated for unit-norm PCA eigenvectors: measured on a
+# real window it binds at `max|B' w| = 0.023` for `pca` against a limit of 0.20,
+# and dropping it leaves the `pca` solution unchanged. So turning it off on the
+# characteristic rows costs the comparison nothing and is the only way to run
+# them at all.
+#
+# Five covariance variants x (three tradable mean-variance families at RA 2 +
+# the two tradable minvar blocks) = 25 strategies. Data, returns, backtest
+# defaults and evaluation are copied from specs/vra_compare.yaml, so the `pca`
+# rows reproduce its `none` rows exactly.
+experiment:
+  name: characteristic_compare
+  output_subdir: characteristic_compare
+
+  data:
+    source: sp500
+    start_date: "2010-01-01"
+    use_historical_constituents: true
+
+  evaluation:
+    benchmark: spy
+    rank_by: "Info Ratio"
+
+  defaults:
+    covariance:
+      method: pca
+      factor_model:
+        n_factors: 10
+      idiosyncratic:
+        refit_freq: 13
+
+    returns:
+      method: macro_kalman
+      frequency: daily
+      params:
+        q_scale: 1.0e-6
+        burn_in: 26
+        robust: true
+        df: 3.0
+        fit_a: true
+        lasso_alpha: 0.02
+        phi_window: 26
+        phi_decay: 0.05
+        refit_freq: 4
+
+    backtest:
+      strategy: meanvar
+      window_weeks: 104
+      rebalance_freq: 2
+      risk_aversion: 2.0
+      constraints:
+        long_only: false
+        min_position: -0.01
+        max_position: 0.02
+        gross_exposure: 1.25
+
+  strategies:
+    # --- Mean-variance, macro_kalman returns, RA 2, gross exposure 1.25 ---
+    "GE 1.25 pca": {}
+
+    "GE 1.25 char k0":
+      covariance:
+        method: characteristic
+        factor_model: { n_factors: 0 }
+      backtest:
+        constraints: { factor_exp_limit: null }
+
+    "GE 1.25 char k3":
+      covariance:
+        method: characteristic
+        factor_model: { n_factors: 3 }
+      backtest:
+        constraints: { factor_exp_limit: null }
+
+    "GE 1.25 char k5":
+      covariance:
+        method: characteristic
+        factor_model: { n_factors: 5 }
+      backtest:
+        constraints: { factor_exp_limit: null }
+
+    "GE 1.25 char k10":
+      covariance:
+        method: characteristic
+        factor_model: { n_factors: 10 }
+      backtest:
+        constraints: { factor_exp_limit: null }
+
+    # --- Mean-variance, gross exposure 1.5 ---
+    "GE 1.5 pca":
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 char k0":
+      covariance:
+        method: characteristic
+        factor_model: { n_factors: 0 }
+      backtest:
+        constraints: { gross_exposure: 1.5, factor_exp_limit: null }
+
+    "GE 1.5 char k3":
+      covariance:
+        method: characteristic
+        factor_model: { n_factors: 3 }
+      backtest:
+        constraints: { gross_exposure: 1.5, factor_exp_limit: null }
+
+    "GE 1.5 char k5":
+      covariance:
+        method: characteristic
+        factor_model: { n_factors: 5 }
+      backtest:
+        constraints: { gross_exposure: 1.5, factor_exp_limit: null }
+
+    "GE 1.5 char k10":
+      covariance:
+        method: characteristic
+        factor_model: { n_factors: 10 }
+      backtest:
+        constraints: { gross_exposure: 1.5, factor_exp_limit: null }
+
+    # --- Mean-variance, long only ---
+    "LO pca":
+      backtest:
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO char k0":
+      covariance:
+        method: characteristic
+        factor_model: { n_factors: 0 }
+      backtest:
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null, factor_exp_limit: null }
+
+    "LO char k3":
+      covariance:
+        method: characteristic
+        factor_model: { n_factors: 3 }
+      backtest:
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null, factor_exp_limit: null }
+
+    "LO char k5":
+      covariance:
+        method: characteristic
+        factor_model: { n_factors: 5 }
+      backtest:
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null, factor_exp_limit: null }
+
+    "LO char k10":
+      covariance:
+        method: characteristic
+        factor_model: { n_factors: 10 }
+      backtest:
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null, factor_exp_limit: null }
+
+    # --- Tradable long-only minvar (pure covariance model, no return signal) ---
+    "LO minvar pca":
+      returns: { method: risk_only, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar char k0":
+      covariance:
+        method: characteristic
+        factor_model: { n_factors: 0 }
+      returns: { method: risk_only, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null, factor_exp_limit: null }
+
+    "LO minvar char k3":
+      covariance:
+        method: characteristic
+        factor_model: { n_factors: 3 }
+      returns: { method: risk_only, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null, factor_exp_limit: null }
+
+    "LO minvar char k5":
+      covariance:
+        method: characteristic
+        factor_model: { n_factors: 5 }
+      returns: { method: risk_only, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null, factor_exp_limit: null }
+
+    "LO minvar char k10":
+      covariance:
+        method: characteristic
+        factor_model: { n_factors: 10 }
+      returns: { method: risk_only, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null, factor_exp_limit: null }
+
+    # --- Tradable long-short minvar, gross exposure 1.25 ---
+    "LS minvar pca":
+      returns: { method: risk_only, params: {} }
+      backtest:
+        strategy: minvar
+
+    "LS minvar char k0":
+      covariance:
+        method: characteristic
+        factor_model: { n_factors: 0 }
+      returns: { method: risk_only, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { factor_exp_limit: null }
+
+    "LS minvar char k3":
+      covariance:
+        method: characteristic
+        factor_model: { n_factors: 3 }
+      returns: { method: risk_only, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { factor_exp_limit: null }
+
+    "LS minvar char k5":
+      covariance:
+        method: characteristic
+        factor_model: { n_factors: 5 }
+      returns: { method: risk_only, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { factor_exp_limit: null }
+
+    "LS minvar char k10":
+      covariance:
+        method: characteristic
+        factor_model: { n_factors: 10 }
+      returns: { method: risk_only, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { factor_exp_limit: null }
+

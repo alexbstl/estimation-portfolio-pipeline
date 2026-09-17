@@ -10,7 +10,7 @@ factor space for the window.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Callable, Optional
 
 import numpy as np
@@ -18,6 +18,7 @@ import pandas as pd
 from sklearn.decomposition import PCA
 
 from .base import make_registry, project_daily
+from .characteristics import ALL_STYLES, BETA_WEEKS, exposure_panel
 from .shrinkage import shrink_and_project, shrink_eigenvectors
 
 
@@ -38,6 +39,10 @@ class FactorFit:
     # Optional (T, N, K) path of loadings, for models that estimate one
     # (``pca_kalman``). ``RawExposures`` passes it through as B_t's history.
     exposure_path: Optional[np.ndarray] = None
+    # Whatever the model wants to report about this window, copied onto
+    # ``CovEstimate.meta``. The backtest writes the ``r2_*`` keys (the
+    # characteristic model's explained variance) into the risk diagnostics.
+    meta: dict = field(default_factory=dict)
 
     @property
     def K(self) -> int:
@@ -360,4 +365,259 @@ class KalmanPCAFactorModel(FactorModel):
             loadings=B_T, residuals=residuals, K_primary=K, names=names,
             universe=universe, daily_factor_fn=daily_factor_fn,
             exposure_path=exposures,
+        )
+
+
+# ---------------------------------------------------------------------------
+# Characteristic ("small Barra") factors + PCA on the residuals
+# ---------------------------------------------------------------------------
+
+def restriction_matrix(sector_counts: np.ndarray, K_char: int, S: int) -> np.ndarray:
+    """(K_char, K_char - 1) matrix imposing ``sum_s n_s f_s = 0`` by substitution.
+
+    The market column is the sum of the sector dummies, so X has exactly one
+    redundant column and the cross-sectional regression is not identified
+    without a constraint. The standard one is that the sector factor returns,
+    weighted by the number of stocks in each sector, sum to zero: the market
+    factor then carries the universe's average return and a sector factor is a
+    deviation from it.
+
+    The constraint is imposed by substitution rather than with a Lagrangian.
+    Write the last sector's factor return in terms of the others,
+
+        f_S = -(1 / n_S) * sum_{s < S} n_s f_s,
+
+    so the full coefficient vector is ``f = R g`` for the free parameters
+    ``g = (market, sectors 1..S-1, styles)``. ``R`` is the identity on every
+    free coefficient, with one extra row -- the one for sector S -- holding
+    ``-n_s / n_S``. Regressing on ``X R`` and mapping back with ``R`` then gives
+    the constrained fit, and since ``X`` has rank ``K_char - 1`` and ``X R`` has
+    ``K_char - 1`` independent columns, the two span the same space: the
+    residual is exactly the unconstrained one, and the constraint only picks
+    which of the equivalent coefficient vectors is reported.
+    """
+    R = np.zeros((K_char, K_char - 1))
+    last = S                                   # row index of the last sector column
+    free = [j for j in range(K_char) if j != last]
+    for col, row in enumerate(free):
+        R[row, col] = 1.0
+    n_last = sector_counts[-1]
+    for s in range(S - 1):                     # sector columns 1 .. S-1 live at rows 1..S-1
+        R[last, s + 1] = -sector_counts[s] / n_last
+    return R
+
+
+def constrained_wls_solver(X: np.ndarray, weights: np.ndarray, R: np.ndarray,
+                           ridge: float = 1e-10) -> np.ndarray:
+    """(K_char, N) matrix M with ``f = M r`` for one date's constrained WLS fit.
+
+    Minimises ``sum_i w_i (r_i - x_i' f)^2`` subject to the sector constraint
+    ``f = R g``, with ``w_i = 1 / sigma_i``:
+
+        g = ((XR)' W (XR))^{-1} (XR)' W r,    f = R g,
+        M = R ((XR)' W (XR))^{-1} (XR)' W.
+
+    Returning the matrix rather than the fit lets the same date's weights and
+    exposures be reused for every trading day inside the week.
+    """
+    XR = X @ R                                    # (N, K_char - 1)
+    WXR = XR * weights[:, None]
+    gram = XR.T @ WXR + ridge * np.eye(XR.shape[1])
+    return R @ np.linalg.solve(gram, WXR.T)
+
+
+@register_factor_model("characteristic")
+class CharacteristicFactorModel(FactorModel):
+    """Characteristic factors + PCA on what they leave: an FWL hybrid.
+
+        Sigma = X F_char X' + L F_pca L' + diag(D)
+
+    Stage 1 is a *known-exposure* model. The exposures X_t are built from
+    observable characteristics (market, GICS sector dummies, and the beta /
+    momentum / reversal / volatility styles -- see
+    ``pipeline/estimation/characteristics.py`` for every formula), and the
+    factor returns are what a weighted cross-sectional regression of that
+    week's returns on them gives:
+
+        r_t = X_t f_t + e_t,   weights w_i = 1 / sigma_i,
+
+    with ``sigma_i`` the stock's trailing 26-week volatility (floored) -- the
+    usual weighting, which stops the noisiest names from setting the factor
+    returns. The regression is identified by ``sum_s n_s f_s = 0`` over the
+    sector factors (``restriction_matrix``).
+
+    Stage 2 is PCA on the residual panel E (T, N): the top ``n_factors``
+    eigenvectors L of its covariance, residual factor returns ``E L``, and the
+    final residuals ``E - (E L) L'``. ``n_factors = 0`` skips it, leaving the
+    characteristic block alone.
+
+    The fit reports ``loadings = [X_T | L]``, ``factor_returns = [f | E L]`` and
+    ``K_primary = K_char + k``, with ``blocks`` saying that the two halves are
+    uncorrelated and that the PCA half is diagonal -- so every ``factor_cov``
+    method keeps ``F = blockdiag(F_char, diag(F_pca))``. Unlike PCA, the
+    exposures here are *not* orthonormal and they change from week to week, so:
+
+    * The daily factor returns are **not** ``daily @ loadings``. That projection
+      inverts a factor model only when the loadings are orthonormal; here the
+      characteristic block is neither orthonormal nor constant. ``daily_factor_fn``
+      instead re-runs the same constrained weighted cross-sectional regression on
+      each trading day, using the exposures of the week that day falls in (X is
+      held fixed within a week, since the characteristics are weekly), and
+      projects the daily residuals onto L for the PCA block.
+    * ``GarchIdioVar`` forms its daily residuals as
+      ``daily - daily_factor_returns @ loadings.T``, i.e. against ``X_T`` rather
+      than against each day's own week. That is an approximation -- the sector
+      and market columns are constant and the standardized styles drift slowly,
+      so the two differ only in the style columns -- and it is the one place in
+      the pipeline where this model's exposures are treated as static.
+
+    Parameters: ``n_factors`` is the number of *residual PCA* factors k (0 is
+    allowed); ``jse_pc1`` and ``shrink_all_pcs`` apply James-Stein eigenvector
+    shrinkage to that PCA block only; ``beta_shrink`` is how far the raw
+    52-week beta is shrunk toward 1 (0.5 = halfway); ``styles`` selects which of
+    ``characteristics.ALL_STYLES`` to include, and is always ordered as that
+    list orders them, because the styles are orthogonalized against their
+    predecessors.
+    """
+
+    def __init__(self, n_factors: int = 5, jse_pc1: bool = False,
+                 shrink_all_pcs: bool = False, beta_shrink: float = 0.5,
+                 styles: Optional[list] = None):
+        self._K_pca = int(n_factors)
+        self.beta_shrink = beta_shrink
+        self.styles = [s for s in ALL_STYLES if styles is None or s in styles]
+        self._shrink_cfg = {"jse_pc1": jse_pc1, "shrink_all_pcs": shrink_all_pcs,
+                            "ledoit_wolf": False}
+        self._constituents = None
+        self._benchmark_weekly = None
+        self._benchmark_daily = None
+        self._weekly_ret = None
+        self._n_sectors = 11          # GICS has 11; corrected once prepare() has run
+
+    @property
+    def n_factors(self) -> int:
+        """Nominal K = market + sectors + styles + residual PCs.
+
+        Only the backtest's minimum-universe check reads this, and it is only
+        approximate: the true sector count is a property of each window's
+        universe, which may drop a sector or add the ``Unknown`` bucket. Before
+        ``prepare`` it is GICS's 11, after it the number of sectors in
+        ``constituents``.
+        """
+        return 1 + self._n_sectors + len(self.styles) + self._K_pca
+
+    def prepare(self, data: dict) -> None:
+        constituents = data.get("constituents")
+        if constituents is None or "sector" not in constituents:
+            raise ValueError(
+                "The characteristic factor model needs data['constituents'] with a "
+                "'sector' column for the sector dummies."
+            )
+        benchmark = data.get("benchmark_weekly_ret")
+        if benchmark is None or "SPY" not in getattr(benchmark, "columns", []):
+            raise ValueError(
+                "The characteristic factor model needs SPY in "
+                "data['benchmark_weekly_ret'] for the beta style. Run collect_data(), "
+                "or check that benchmark_returns_weekly.parquet exists."
+            )
+        self._constituents = constituents
+        self._benchmark_weekly = benchmark["SPY"]
+        # Kept for symmetry with the weekly benchmark; the daily step needs no
+        # benchmark, because beta is a weekly exposure held fixed within a week.
+        self._benchmark_daily = data.get("benchmark_daily_ret")
+        self._weekly_ret = data["weekly_ret"]
+        self._n_sectors = int(constituents["sector"].nunique(dropna=False))
+
+    def _history(self, universe: list, dates: pd.Index) -> pd.DataFrame:
+        """The window's weekly returns plus the 52 weeks of lookback the styles need."""
+        cols = [c for c in universe if c in self._weekly_ret.columns]
+        history = self._weekly_ret.loc[:dates[-1], cols]
+        history = history.iloc[-(len(dates) + BETA_WEEKS + 1):]
+        # A name with no history at all in the panel still needs a column.
+        return history.reindex(columns=universe)
+
+    def fit(self, train_weekly: pd.DataFrame) -> FactorFit:
+        universe = list(train_weekly.columns)
+        dates = train_weekly.index
+        T, N = train_weekly.shape
+
+        X, char_names, sector_counts, vol = exposure_panel(
+            self._history(universe, dates), self._benchmark_weekly,
+            self._constituents, universe, dates,
+            styles=self.styles, beta_shrink=self.beta_shrink,
+        )
+        K_char = X.shape[2]
+        S = len(sector_counts)
+        R_constraint = restriction_matrix(sector_counts, K_char, S)
+        weights = 1.0 / vol                                # (T, N), sigma already floored
+
+        # One constrained weighted cross-sectional regression per week.
+        Y = train_weekly.fillna(0).values                  # (T, N)
+        solvers = np.empty((T, K_char, N))
+        f_char = np.empty((T, K_char))
+        for t in range(T):
+            solvers[t] = constrained_wls_solver(X[t], weights[t], R_constraint)
+            f_char[t] = solvers[t] @ Y[t]
+        E = Y - np.einsum("tnk,tk->tn", X, f_char)         # (T, N) weekly residuals
+
+        # Residual PCA: k factors orthogonal to the characteristic block by
+        # construction, because they are fitted on what it left over.
+        k = max(min(self._K_pca, min(T, N) - 1), 0)
+        if k > 0:
+            pca = PCA(n_components=k)
+            pca.fit(E - E.mean(axis=0))
+            L, _ = shrink_eigenvectors(pca.components_, pca.explained_variance_, T,
+                                       cfg=self._shrink_cfg, verbose=False)
+            L = L.T                                        # (N, k)
+            f_pca = E @ L                                  # (T, k)
+            residuals = E - f_pca @ L.T
+            loadings = np.hstack([X[-1], L])
+            factor_values = np.hstack([f_char, f_pca])
+            names = char_names + [f"ResidPC{i+1}" for i in range(k)]
+            blocks = [(slice(0, K_char), False), (slice(K_char, K_char + k), True)]
+        else:
+            L = np.zeros((N, 0))
+            residuals = E
+            loadings = X[-1]
+            factor_values = f_char
+            names = char_names
+            blocks = [(slice(0, K_char), False)]
+
+        # The exposure path B_t = [X_t | L]: X really does move within the
+        # window, and ``RawExposures`` passes the path through unchanged.
+        exposure_path = np.concatenate(
+            [X, np.broadcast_to(L, (T, N, L.shape[1]))], axis=2)
+
+        total = float(np.sum(Y ** 2))
+        meta = {
+            "r2_char": 1.0 - float(np.sum(E ** 2)) / total if total > 0 else np.nan,
+            "r2_total": 1.0 - float(np.sum(residuals ** 2)) / total if total > 0 else np.nan,
+        }
+
+        def daily_factor_fn(train_daily: pd.DataFrame) -> np.ndarray:
+            """Per-day constrained WLS on the exposures of that day's week.
+
+            ``daily @ loadings`` is not a valid projection here (see the class
+            docstring), so each day is re-fitted with the solver matrix of the
+            week it belongs to -- the first weekly date at or after the day,
+            clipped to the window -- and the PCA block is the daily residual
+            projected on L.
+            """
+            week = np.clip(dates.searchsorted(train_daily.index), 0, T - 1)
+            Rd = train_daily[universe].fillna(0).values    # (T_d, N)
+            f_daily = np.empty((len(Rd), K_char))
+            resid_daily = np.empty_like(Rd)
+            for t in np.unique(week):
+                rows = week == t
+                f_daily[rows] = Rd[rows] @ solvers[t].T
+                resid_daily[rows] = Rd[rows] - f_daily[rows] @ X[t].T
+            if k == 0:
+                return f_daily
+            return np.hstack([f_daily, resid_daily @ L])
+
+        return FactorFit(
+            factor_returns=pd.DataFrame(factor_values, index=dates, columns=names),
+            loadings=loadings, residuals=residuals, K_primary=K_char + k,
+            names=names, universe=universe, blocks=blocks,
+            daily_factor_fn=daily_factor_fn, exposure_path=exposure_path, meta=meta,
         )

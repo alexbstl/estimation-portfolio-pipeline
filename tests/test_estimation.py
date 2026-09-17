@@ -78,6 +78,14 @@ def _make_data(n_tickers=N_TICKERS, t_weekly=T_WEEKLY, t_daily=T_DAILY, seed=0):
     etf_daily = pd.DataFrame(rng.randn(t_daily, 3) * 0.009,
                              index=daily_idx, columns=etf_names)
 
+    # Benchmarks: the real data dict holds SPY and QQQ here, and the
+    # characteristic factor model reads SPY for its beta style.
+    bench_names = ["SPY", "QQQ"]
+    bench_weekly = pd.DataFrame(rng.randn(t_weekly, 2) * 0.02,
+                                index=weekly_idx, columns=bench_names)
+    bench_daily = pd.DataFrame(rng.randn(t_daily, 2) * 0.009,
+                               index=daily_idx, columns=bench_names)
+
     constituents = pd.DataFrame({
         "ticker": tickers,
         "sector": [SECTORS[i % len(SECTORS)] for i in range(n_tickers)],
@@ -102,6 +110,8 @@ def _make_data(n_tickers=N_TICKERS, t_weekly=T_WEEKLY, t_daily=T_DAILY, seed=0):
         "daily_ret": daily_ret,
         "etf_weekly_ret": etf_weekly,
         "etf_daily_ret": etf_daily,
+        "benchmark_weekly_ret": bench_weekly,
+        "benchmark_daily_ret": bench_daily,
         "constituents": constituents,
         "macro": macro,
         "prices": pd.DataFrame(100.0, index=daily_idx, columns=tickers),
@@ -155,8 +165,9 @@ class TestRegistries:
 
         assert builtin(list_covariance_estimators()) == {
             "factor_model", "pca", "data_factor_model", "pca_kalman",
-            "pca_kalman_consistent", "poet", "hybrid_fwl"}
-        assert set(list_factor_models()) == {"pca", "pca_kalman", "fwl"}
+            "pca_kalman_consistent", "poet", "hybrid_fwl", "characteristic"}
+        assert set(list_factor_models()) == {"pca", "pca_kalman", "fwl",
+                                             "characteristic"}
         assert set(list_exposure_estimators()) == {"kalman", "ols", "raw"}
         assert builtin(list_factor_covs()) == {"sample", "macro", "ewma", "ogarch", "dcc"}
         assert set(list_idio_estimators()) == {"garch", "sample"}
@@ -236,6 +247,46 @@ class TestPresets:
         # FWL has no "primary" sub-block: every factor is modelled
         _assert_valid(out, N_TICKERS, K_total, K_total, T_WEEKLY)
         assert out.get_daily_factor_returns(td).shape == (len(td), K_total)
+
+    @pytest.mark.parametrize("k", [0, 3, 5])
+    def test_characteristic(self, data, k):
+        """The characteristic preset: X_t | L in B, blockdiag F, r2 in meta."""
+        est = build_covariance_estimator(CovarianceSpec(
+            method="characteristic",
+            factor_model=FactorModelSpec(n_factors=k),
+            idiosyncratic=IdiosyncraticSpec(method="sample")))
+        est.prepare_walk_forward(data)
+        tw, td, date = _window(data)
+        out = est.fit_window(tw, td, date, 0)
+        # market + one dummy per sector in the fixture + four styles + k PCs.
+        K_char = 1 + len(SECTORS) + 4
+        K_total = K_char + k
+        assert est.n_factors == K_total
+        _assert_valid(out, N_TICKERS, K_total, K_total, T_WEEKLY)
+        assert out.exposures.shape == (T_WEEKLY, N_TICKERS, K_total)
+        assert out.get_daily_factor_returns(td).shape == (len(td), K_total)
+        assert out.meta["r2_char"] <= out.meta["r2_total"]
+        if k:
+            # The characteristic and residual-PCA blocks are uncorrelated in F.
+            assert np.abs(out.F[:K_char, K_char:]).max() == 0.0
+
+    def test_characteristic_styles_can_be_dropped(self, data):
+        est = build_covariance_estimator(
+            _spec("characteristic",
+                  factor_model=FactorModelSpec(n_factors=2,
+                                               styles=["momentum", "volatility"])))
+        est.prepare_walk_forward(data)
+        tw, td, date = _window(data)
+        out = est.fit_window(tw, td, date, 0)
+        K_total = 1 + len(SECTORS) + 2 + 2
+        assert est.n_factors == K_total
+        _assert_valid(out, N_TICKERS, K_total, K_total, T_WEEKLY)
+
+    def test_characteristic_without_benchmark_raises(self, data):
+        est = build_covariance_estimator(_spec("characteristic"))
+        with pytest.raises(ValueError, match="SPY"):
+            est.prepare_walk_forward({k: v for k, v in data.items()
+                                      if k != "benchmark_weekly_ret"})
 
     def test_fwl_without_etf_data_raises(self, data):
         est = build_covariance_estimator(_spec("hybrid_fwl"))

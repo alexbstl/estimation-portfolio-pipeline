@@ -113,8 +113,10 @@ The other five components follow the same shape:
 | `Calibration` | `apply(est, train_weekly, date) -> None` (rescales `est.F` / `est.D_diag` in place, records in `est.meta`) |
 
 A `FactorFit` may also carry `exposure_path` (T, N, K), the model's own path of loadings, which the
-`raw` exposure estimator passes through instead of broadcasting the final ones (`pca_kalman` does
-this), and `daily_factor_fn`, its own daily projection.
+`raw` exposure estimator passes through instead of broadcasting the final ones (`pca_kalman` and
+`characteristic` do this), `daily_factor_fn`, its own daily projection, and `meta`, a dict copied
+onto `CovEstimate.meta` — the backtest writes its `r2_*` keys into the risk diagnostics
+(`characteristic` reports the explained variance of its cross-sectional regression there).
 
 `FactorModel` gets an optional `prepare(data)`; `FactorCovEstimator` and `IdioVarEstimator` get
 `prepare(data, cache=None)`, where `cache` is the shared GARCH-style fit cache. Registering the same name

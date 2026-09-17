@@ -41,8 +41,12 @@ class DataSpec:
 @dataclass
 class FactorModelSpec:
     """Defines the factor space for each window."""
-    method: str = "pca"           # pca | pca_kalman | fwl (ETF factors + PCA on residuals)
-    n_factors: int = 10           # PCA factors (for fwl: residual PCA factors)
+    method: str = "pca"           # pca | pca_kalman | fwl | characteristic
+    # PCA factors. For the hybrid models (``fwl``, ``characteristic``) this is
+    # the number of *residual* PCA factors stacked on the observable block —
+    # k in Sigma = X F_char X' + L F_pca L' + D; 0 is allowed for
+    # ``characteristic`` and leaves the characteristic block alone.
+    n_factors: int = 10
     jse_pc1: bool = False         # JSE shrinkage of the leading eigenvector
     shrink_all_pcs: bool = False  # JSE shrinkage of every eigenvector
     # pca/pca_kalman: recency weighting of the decomposition, in weeks.
@@ -51,6 +55,13 @@ class FactorModelSpec:
     # pca_kalman only: the exposure filter's process noise and state decay.
     q_scale: float = 1e-4
     a_diag: float = 1.0
+    # characteristic only: which style factors to include, from
+    # ["beta", "momentum", "reversal", "volatility"]. None = all four. They are
+    # always built in that order, whatever order the list gives.
+    styles: Optional[list] = None
+    # characteristic only: how far the raw 52-week beta is shrunk toward 1
+    # (0.5 = halfway, 0 = the raw regression slope).
+    beta_shrink: float = 0.5
 
     # Extra keyword arguments for custom implementations; built-in settings
     # have their own fields above.
@@ -185,6 +196,8 @@ class CovarianceSpec:
         factor returns re-estimated on them) with raw exposures
       - "poet":       pca + POET residual factors
       - "hybrid_fwl": FWL factor model with raw exposures
+      - "characteristic": characteristic ("small Barra") exposures + residual
+        PCA, with raw exposures
       - "factor_model": fully explicit composition from the sub-specs
     """
     method: str = "pca"

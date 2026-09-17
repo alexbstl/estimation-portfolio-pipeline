@@ -248,6 +248,11 @@ def risk_diagnostics_row(date, step, n_active, est, Sigma_t, w_opt_active,
                                 realized return of factor k over the week after
                                 ``date`` (NaN on the last step, which has no
                                 next week)
+      * ``r2_*``                what the factor model explained on this window,
+                                when it reports it: the characteristic model's
+                                ``r2_char`` (the weekly cross-sectional
+                                regression) and ``r2_total`` (after the residual
+                                PCA). Absent for models that report neither.
       * ``vra_*``               whatever a calibration step recorded in
                                 ``est.meta`` — the volatility regime
                                 adjustment's ``vra_lambda`` (``mode: total``) or
@@ -266,6 +271,11 @@ def risk_diagnostics_row(date, step, n_active, est, Sigma_t, w_opt_active,
     orthonormal PCA loadings. For the FWL model, whose loadings are
     ``[B_etf | residual PCA]``, it is an approximation — the ETF block is not
     orthonormal — and the factor rows there are indicative rather than exact.
+    For the characteristic model they are not even indicative: its market
+    column is 1 for every stock, so ``r_next @ loadings[:, 0]`` is the *sum* of
+    several hundred weekly returns while ``F[0, 0]`` is the variance of one
+    cross-sectional regression coefficient, and the two are orders of magnitude
+    apart. Read the portfolio rows there, not the per-factor ones.
 
     Predicted variances are weekly, in squared decimal return units. The
     realized *portfolio* variance is not computed here: it comes from the saved
@@ -290,7 +300,7 @@ def risk_diagnostics_row(date, step, n_active, est, Sigma_t, w_opt_active,
             row[f"realized_var_factor_{k}"] = float(
                 (r_next_active @ loadings[:, k - 1]) ** 2)
     for key, value in est.meta.items():
-        if key.startswith("vra_"):
+        if key.startswith(("vra_", "r2_")):
             row[key] = float(value)
     return row
 

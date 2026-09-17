@@ -124,8 +124,28 @@ semantics to emit an F/D correction at all.
 ### New covariance estimators
 
 - [x] **Shrunk sample covariance**: implemented in Tutorial notebook as demo.
-- [ ] **Structural factor model**: named/economic factors loaded externally (Fama-French, sector, macro). → *Subsumed by B2 (hybrid_fwl) above.*
-- [ ] **Hybrid factor model**: structural factors + PCA on residuals. → *See B2 (hybrid_fwl) above.*
+- [x] **Structural factor model**: named/economic factors loaded externally. → *`covariance: { method: characteristic }` — market + GICS sector dummies + beta/momentum/reversal/volatility styles, factor returns by constrained weighted cross-sectional regression. See the README's "characteristic (small Barra) model" and `pipeline/estimation/characteristics.py`; compared against the default in `specs/characteristic_compare.yaml`.*
+- [x] **Hybrid factor model**: structural factors + PCA on residuals. → *Two of them: `hybrid_fwl` (ETF block) and `characteristic` (known characteristic block), both `Sigma = X F_x X' + L F_pca L' + D` with the blocks orthogonal by construction.*
+
+#### Characteristic model, v2
+
+The v1 factors are the ones price history alone can produce. The rest need data the pipeline does
+not keep yet.
+
+- [ ] **Fundamental styles from EDGAR**: size (log market cap), book-to-price, earnings yield,
+      leverage, growth. All are quarterly filing data joined to the weekly panel with a reporting
+      lag; EDGAR's company-facts API is the free source. Size is the one Barra factor whose absence
+      is most likely to be showing up as unexplained residual correlation.
+- [ ] **Liquidity and dividend yield**: both need fields the download drops today — daily *volume*
+      for turnover/Amihud liquidity, and dividends for the yield. Adding them is a data-layer change
+      (`pipeline/data/prices.py`) before it is an estimation one.
+- [ ] **Marchenko-Pastur test for k**: the residual PCA count is currently a spec constant. The
+      residual panel after the characteristic block is exactly what an MP eigenvalue test is for —
+      keep only the residual eigenvalues above lambda+. (Same test as under "Factor count /
+      selection" above, but on a cleaner residual panel.)
+- [ ] **Nonlinear eigenvalue shrinkage**: Ledoit-Wolf's nonlinear shrinkage (or Donoho-Gavish
+      optimal singular-value shrinkage) on the residual PCA block, instead of keeping k raw
+      eigenvalues and JSE-shrinking the eigenvectors.
 
 ---
 

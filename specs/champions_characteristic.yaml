@@ -1,0 +1,134 @@
+# The champions rows with the covariance default switched to the characteristic
+# ("small Barra") model with 5 residual PCA factors, for a side-by-side against
+# specs/champions.yaml. Everything else -- data, returns, backtest, every
+# strategy override -- is identical to that file, except that
+# `factor_exp_limit` is off: the characteristic model's market column is 1 for
+# every stock, so `||B' w||_inf <= 0.20` contradicts `sum(w) = 1` and the
+# optimizer is infeasible. The limit never binds for the PCA default either
+# (max |B' w| = 0.023 on a real window), so the two runs stay comparable. See
+# specs/characteristic_compare.yaml for the longer note.
+experiment:
+  name: champions_characteristic
+  output_subdir: champions_characteristic
+
+  data:
+    source: sp500
+    start_date: "2010-01-01"
+    use_historical_constituents: true
+
+  defaults:
+    covariance:
+      method: characteristic
+      factor_model:
+        n_factors: 5
+      idiosyncratic:
+        refit_freq: 13
+
+    returns:
+      method: macro_kalman
+      frequency: daily
+      params:
+        q_scale: 1.0e-6
+        burn_in: 26
+        robust: true
+        df: 3.0
+        fit_a: true
+        lasso_alpha: 0.02
+        phi_window: 26
+        phi_decay: 0.05
+        refit_freq: 4
+
+    backtest:
+      strategy: meanvar
+      window_weeks: 104
+      rebalance_freq: 2
+      risk_aversion: 2.0
+      constraints:
+        long_only: false
+        min_position: -0.01
+        max_position: 0.02
+        gross_exposure: 1.25
+        factor_exp_limit: null
+
+  strategies:
+    # Top configs from refine5
+    "GE unconstrained RA2":
+      backtest:
+        constraints:
+          gross_exposure: null
+
+    "GE 1.5 RA3":
+      backtest:
+        risk_aversion: 3.0
+        constraints:
+          gross_exposure: 1.5
+
+    "GE 2.0 RA2":
+      backtest:
+        constraints:
+          gross_exposure: 2.0
+
+    "GE 1.25 RA3":
+      backtest:
+        risk_aversion: 3.0
+
+    "GE 1.25 RA2":
+      {}
+
+    # Long-only baseline
+    "Long-only max2%":
+      backtest:
+        constraints:
+          long_only: true
+          max_position: 0.02
+          gross_exposure: null
+    # Unconstrained minvar baselines — pure covariance model, no return signal
+    "LS minvar unconstrained":
+      returns:
+        method: risk_only
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "LO minvar unconstrained":
+      returns:
+        method: risk_only
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: true
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    # Tradable minvar baselines — same constraints as the live strategies, isolating
+    # what the covariance model alone delivers under real position/turnover limits.
+    # Long-only, max 2% position, no gross cap: exactly "Long-only max2%" minus the return signal.
+    "LO minvar tradable":
+      returns:
+        method: risk_only
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: true
+          max_position: 0.02
+          gross_exposure: null
+
+    # Long/short minvar with the deployed strategy's own constraint block (min -1%, max 2%, gross 1.25x).
+    "LS minvar GE 1.25":
+      returns:
+        method: risk_only
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: -0.01
+          max_position: 0.02
+          gross_exposure: 1.25

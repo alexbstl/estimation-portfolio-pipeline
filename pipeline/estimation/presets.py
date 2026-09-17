@@ -110,3 +110,21 @@ def _hybrid_fwl(spec):
         factor_model=replace(spec.factor_model, method="fwl"),
         exposure=replace(spec.exposure, method="raw"),
     ))
+
+
+@register_estimator("characteristic")
+def _characteristic(spec):
+    """Characteristic ("small Barra") exposures + PCA on the residuals.
+
+    ``factor_model=characteristic`` builds X_t from market / sector / style
+    characteristics and fits the factor returns by constrained weighted
+    cross-sectional regression, then stacks ``n_factors`` residual PCA factors
+    on top (see ``factor_models.CharacteristicFactorModel``). The exposure step
+    is ``raw``, which passes ``[X_T | L]`` and the exposure path straight
+    through.
+    """
+    return compose(replace(
+        spec,
+        factor_model=replace(spec.factor_model, method="characteristic"),
+        exposure=replace(spec.exposure, method="raw"),
+    ))

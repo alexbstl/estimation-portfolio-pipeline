@@ -535,6 +535,14 @@ factor) and, in `meta`, `r2_char` and `r2_total` — the share of the window's t
 variation the characteristic block explains, and the share after the residual PCA. Those land in
 `backtest/risk_diagnostics.parquet` as `r2_char` / `r2_total`.
 
+**`factor_exp_limit` has to be off.** The optimizer constrains `||B' w||_inf <= factor_exp_limit`
+(default 0.20) alongside `sum(w) = 1`. The market column is 1 for every stock, so `B' w` contains
+`sum(w) = 1` and the constraint is *infeasible* — every solve fails and the backtest falls back to
+the previous weights, silently. The limit is calibrated for unit-norm PCA eigenvectors, where it
+never binds anyway (`max |B' w| = 0.023` against a limit of 0.20 on a real window, and dropping it
+leaves the `pca` solution unchanged), so set `backtest.constraints.factor_exp_limit: null` on any
+row using this model — `specs/characteristic_compare.yaml` does.
+
 Two things to know about the daily path. X is neither orthonormal nor constant, so
 `daily @ loadings` is *not* a valid projection: `daily_factor_returns` instead re-runs the same
 constrained weighted regression on each trading day, with the exposures of the week that day falls

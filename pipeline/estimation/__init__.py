@@ -2,7 +2,7 @@
 Covariance estimation: Sigma_t = B_t F_t B_t' + diag(D_t).
 
 Components (each with its own registry):
-  factor_models  -> FactorModel      (pca, pca_kalman, fwl)
+  factor_models  -> FactorModel      (pca, pca_kalman, fwl, characteristic)
   exposures      -> ExposureEstimator (raw, ols, kalman)
   factor_cov     -> FactorCovEstimator (sample, macro, ewma, ogarch, dcc)
   idio           -> IdioVarEstimator  (garch, sample) + SectorStress
@@ -25,7 +25,7 @@ from .idio import IdioVarEstimator, SectorStress, register_idio_estimator, list_
 from .residual import ResidualStructure, register_residual_structure, list_residual_structures
 from .calibration import Calibration, register_calibration, list_calibrations
 # noqa: F401 — registers pca / pca_kalman / pca_kalman_consistent / poet /
-# hybrid_fwl / factor_model
+# hybrid_fwl / characteristic / factor_model
 from . import presets  # noqa: F401
 
 __all__ = [
