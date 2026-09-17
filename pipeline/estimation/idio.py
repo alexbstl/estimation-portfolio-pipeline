@@ -11,11 +11,15 @@ from typing import Optional
 
 import numpy as np
 import pandas as pd
-from arch import arch_model
-from joblib import Parallel, delayed
 
-from .base import make_registry
+from .base import DAILY_TO_WEEKLY, make_registry
 from .factor_models import FactorFit
+from .garch import MIN_OBSERVATIONS, fit_garch_parallel, garch_variance_paths
+
+# Floor on any weekly idiosyncratic variance: 1e-6 is a 0.1% weekly volatility,
+# orders of magnitude below any real stock, so it only ever catches a degenerate
+# estimate. Shared by both estimators so D means the same thing either way.
+VAR_FLOOR = 1e-6
 
 
 class IdioVarEstimator(ABC):
@@ -31,8 +35,14 @@ class IdioVarEstimator(ABC):
                  fit: FactorFit, date, step: int) -> tuple[np.ndarray, Optional[pd.DataFrame]]:
         """Return (D_diag (N,), weekly variance panel (T, N) or None).
 
-        The panel, when available, is used by filter-based exposure estimators as
-        per-period observation noise.
+        ``D_diag`` is the *forecast weekly variance of the factor model's
+        residuals* at ``date`` — the diagonal of Sigma = B F B' + diag(D), on the
+        same weekly scale as F.
+
+        The panel is the weekly residual variance over each week of the window,
+        used by filter-based exposure estimators as per-period observation
+        noise. It covers the whole window (``train_weekly.index``), not only the
+        part a refit happened to see.
         """
 
 
@@ -40,53 +50,61 @@ register_idio_estimator, build_idio_estimator, list_idio_estimators = make_regis
 
 
 # ---------------------------------------------------------------------------
-# GARCH
+# GARCH on the factor model's residuals
 # ---------------------------------------------------------------------------
 
-def fit_garch_single(ticker, daily_returns, p=1, o=0, q=1, starting_values=None):
-    try:
-        r = daily_returns[ticker].dropna() * 100
-        if len(r) < 100:
-            return ticker, None, None
-        model = arch_model(r, vol="GARCH", p=p, o=o, q=q, rescale=False)
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            res = model.fit(disp="off", show_warning=False, starting_values=starting_values)
-        cond_var = res.conditional_volatility ** 2 / 100 ** 2
-        return ticker, cond_var, res.params.values.copy()
-    except Exception:
-        return ticker, None, None
+def daily_residuals(train_daily: pd.DataFrame, fit: FactorFit) -> pd.DataFrame:
+    """The window's daily residual returns, ``r_d - B f_d``, as a (T_d, N) frame.
+
+    ``fit.daily_factor_returns`` projects the daily asset returns onto the
+    window's factors (through the model's own projection, which for FWL runs
+    the ETF block), and ``fit.loadings`` maps them back to asset space, so
+    ``daily_factor_returns @ loadings.T`` is the fitted part of every daily
+    return. What is left is what D is supposed to measure: the part of a stock's
+    move that B F B' does *not* already account for.
+    """
+    universe = fit.universe if fit.universe is not None else list(train_daily.columns)
+    fitted = fit.daily_factor_returns(train_daily) @ np.asarray(fit.loadings).T
+    return pd.DataFrame(train_daily[universe].fillna(0).values - fitted,
+                        index=train_daily.index, columns=universe)
 
 
-def fit_garch_parallel(tickers, daily_returns, p=1, o=0, q=1, n_jobs=-1, prev_params=None):
-    """Fit per-asset GARCH in parallel. ``prev_params`` warm-starts each fit."""
-    prev = prev_params or {}
-    results = Parallel(n_jobs=n_jobs, verbose=0)(
-        delayed(fit_garch_single)(t, daily_returns, p, o, q, prev.get(t))
-        for t in tickers
-    )
-    garch_vars, new_params = {}, {}
-    for ticker, cond_var, params in results:
-        if cond_var is not None:
-            garch_vars[ticker] = cond_var
-            new_params[ticker] = params
-    return pd.DataFrame(garch_vars), new_params
-
-
-def aggregate_garch_weekly(garch_daily: pd.DataFrame, weekly_index) -> pd.DataFrame:
-    return garch_daily.resample("W-FRI").mean().reindex(weekly_index).ffill()
+def weekly_residual_variance(fit: FactorFit, universe: list) -> pd.Series:
+    """Sample variance of each asset's weekly residuals over the window."""
+    return pd.Series(np.var(np.asarray(fit.residuals), axis=0, ddof=1), index=universe)
 
 
 @register_idio_estimator("garch")
 class GarchIdioVar(IdioVarEstimator):
-    """Per-asset (GJR-)GARCH on daily returns, aggregated to weekly variance.
+    """Per-asset (GJR-)GARCH on the factor model's *daily residual* returns.
 
-    Refit every ``refit_freq`` walk-forward steps; between refits the last
-    fitted panel is reused. Fits are memoised in a cache keyed by the GARCH
-    order and the exact training window (dates + universe) so strategies that
-    share a window share the fits. The cache is any dict-like object — a plain
-    dict, or ``pipeline.cache.DiskCache`` to share fits across processes and
-    across runs.
+    D must be the variance Sigma = B F B' + diag(D) has not already accounted
+    for, so the model is fitted on residuals, not on total returns; and it must
+    be on F's weekly scale, so the daily one-step-ahead forecast is multiplied
+    by 5:
+
+        D_i = 5 * h_i,{T+1},   h from GJR-GARCH(p, o, q) on r_i,d - B_i f_d
+
+    Optimising the parameters is the expensive part, so it happens only every
+    ``refit_freq`` walk-forward steps. *Evaluating* the recursion is cheap, and
+    happens at every step: the stored parameters are re-run over the current
+    window's residuals (``garch.garch_variance_paths``), so the variance path
+    always ends at today's rebalance date rather than at the last refit.
+
+    The weekly panel handed to the exposure filter is the same daily path summed
+    within each W-FRI week — a sum, because it is the variance of that week's
+    return — reindexed to the window's weekly dates.
+
+    Assets with no usable fit (fewer than ``MIN_OBSERVATIONS`` residual
+    observations, a fit that did not converge, or a name that joined the
+    universe since the last refit and so has no stored parameters yet) fall back
+    to the sample variance of their weekly residuals, with a warning counting
+    them.
+
+    Fits are memoised in a cache keyed by the GARCH order and the exact training
+    window (dates + universe) so strategies that share a window share them. The
+    cache is any dict-like object — a plain dict, or ``pipeline.cache.DiskCache``
+    to share fits across processes and across runs.
     """
 
     def __init__(self, p: int = 1, o: int = 1, q: int = 1, refit_freq: int = 13, n_jobs: int = -1):
@@ -95,13 +113,11 @@ class GarchIdioVar(IdioVarEstimator):
         self.n_jobs = n_jobs
         self._cache = None
         self._params = None
-        self._weekly = None
         self._last_refit = -refit_freq
 
     def prepare(self, data, cache=None):
         self._cache = cache
         self._params = None
-        self._weekly = None
         self._last_refit = -self.refit_freq
 
     def _cache_key(self, train_daily, universe):
@@ -109,42 +125,66 @@ class GarchIdioVar(IdioVarEstimator):
 
         ``hash()`` of the universe is not: Python randomises string hashing per
         interpreter, so a disk cache written by one worker would miss in the next.
+        The ``"resid"`` marker records *what* was fitted; entries written when
+        the models were fitted on total returns are a different key and are
+        simply never read again.
         """
         universe_digest = hashlib.sha1("|".join(universe).encode("utf-8")).hexdigest()
-        return ("garch", self.p, self.o, self.q,
+        return ("garch", "resid", self.p, self.o, self.q,
                 train_daily.index[0], train_daily.index[-1], universe_digest)
+
+    def _refit(self, resid_daily, universe, train_daily):
+        """Re-optimise the per-asset parameters on this window's residuals."""
+        key = self._cache_key(train_daily, universe) if self._cache is not None else None
+        if key is not None and key in self._cache:
+            self._params = self._cache[key]
+            return
+        _, self._params = fit_garch_parallel(
+            universe, resid_daily, p=self.p, o=self.o, q=self.q,
+            n_jobs=self.n_jobs, prev_params=self._params,
+        )
+        if key is not None:
+            self._cache[key] = self._params
 
     def estimate(self, train_weekly, train_daily, fit, date, step):
         universe = list(train_weekly.columns)
-        N = len(universe)
+        resid_daily = daily_residuals(train_daily, fit)
+        fallback = weekly_residual_variance(fit, universe)
 
         if step - self._last_refit >= self.refit_freq:
-            key = self._cache_key(train_daily, universe) if self._cache is not None else None
-            if key is not None and key in self._cache:
-                self._params, self._weekly = self._cache[key]
-            else:
-                garch_daily, self._params = fit_garch_parallel(
-                    universe, train_daily, p=self.p, o=self.o, q=self.q,
-                    n_jobs=self.n_jobs, prev_params=self._params,
-                )
-                self._weekly = aggregate_garch_weekly(garch_daily, train_weekly.index)
-                if key is not None:
-                    self._cache[key] = (self._params, self._weekly)
+            self._refit(resid_daily, universe, train_daily)
             self._last_refit = step
 
-        if self._weekly is not None and date in self._weekly.index:
-            common = self._weekly.columns.intersection(universe)
-            D_diag = self._weekly.loc[date, common].reindex(universe).fillna(1e-4).values
-        else:
-            D_diag = np.ones(N) * 1e-4
-        return D_diag, self._weekly
+        paths = garch_variance_paths(resid_daily, self._params or {},
+                                     p=self.p, o=self.o, q=self.q)
+
+        missing = [t for t in universe if t not in paths.next_var.index]
+        if missing:
+            warnings.warn(
+                f"No GARCH fit for {len(missing)} of {len(universe)} assets "
+                f"(needs >= {MIN_OBSERVATIONS} daily residuals and a converged fit) — "
+                f"using the sample variance of their weekly residuals instead.",
+                UserWarning,
+            )
+
+        D = DAILY_TO_WEEKLY * paths.next_var.reindex(universe)
+        D_diag = np.maximum(D.fillna(fallback).values, VAR_FLOOR)
+
+        weekly = (paths.daily_var.resample("W-FRI").sum()
+                  .reindex(index=train_weekly.index, columns=universe).ffill())
+        panel = weekly.fillna(fallback).clip(lower=VAR_FLOOR)
+        return D_diag, panel
 
 
 @register_idio_estimator("sample")
 class SampleIdioVar(IdioVarEstimator):
-    """Sample variance of the factor model's weekly residuals over the window."""
+    """Sample variance of the factor model's weekly residuals over the window.
 
-    def __init__(self, floor: float = 1e-6):
+    Already on the weekly scale D is defined on, and already a residual
+    variance; the panel is that same constant repeated over the window.
+    """
+
+    def __init__(self, floor: float = VAR_FLOOR):
         self.floor = floor
 
     def estimate(self, train_weekly, train_daily, fit, date, step):

@@ -176,6 +176,15 @@ semantics to emit an F/D correction at all.
 
 ## Completed
 
+- [x] **GARCH idiosyncratic variance fixed (2026-09)**: `garch` fitted on *total* daily returns
+      (so D double-counted factor variance) and aggregated by taking the *mean* daily conditional
+      variance within a week (a daily-scale number sitting next to a weekly `F`) — together, D was
+      ~0.43x the weekly residual variance. Worse, only the refit step built a panel, so with
+      `refit_freq: 13` / `rebalance_freq: 2` twelve of every thirteen steps fell through to a
+      constant `D = 1e-4` for every name. It now fits on daily residuals, forecasts one step ahead
+      and scales by 5, re-runs the recursion at fixed parameters every step, and falls back to the
+      weekly residual variance (not 1e-4) when an asset has no fit. The fitting and recursion code
+      is shared with the factor GARCH in `pipeline/estimation/garch.py`.
 - [x] **Estimation rework (2026-09)**: covariance is `pipeline/estimation/` — a `FactorModel`,
       `ExposureEstimator`, `FactorCovEstimator`, `IdioVarEstimator` and optional `ResidualStructure`,
       each with its own registry, chained by `FactorCovarianceEstimator`. `pca_kalman` / `poet` /

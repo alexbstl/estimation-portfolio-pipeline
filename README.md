@@ -95,8 +95,9 @@ in this order:
 
 1. [`FactorModel`](pipeline/estimation/factor_models.py) -> a `FactorFit`: factor returns (T, K),
    loadings (N, K), residuals (T, N), `K_primary`.
-2. [`IdioVarEstimator`](pipeline/estimation/idio.py) -> `D_diag` (N,) and a weekly variance panel
-   (T, N), which an optional `SectorStress` then rescales per GICS sector.
+2. [`IdioVarEstimator`](pipeline/estimation/idio.py) -> `D_diag` (N,), the forecast weekly
+   *residual* variance, and a weekly residual-variance panel (T, N), which an optional
+   `SectorStress` then rescales per GICS sector.
 3. [`ExposureEstimator`](pipeline/estimation/exposures.py) -> `B_t` (N, K), and the (T, N, K) path
    when it has one.
 4. [`FactorCovEstimator`](pipeline/estimation/factor_cov.py) -> `F` (K, K).
@@ -331,7 +332,7 @@ Each has its own registry and its own block in `CovarianceSpec`.
 | `FactorModel` | `factor_model` | `pca`, `fwl` | Defines the factor space for the window: factor returns, loadings, residuals |
 | `ExposureEstimator` | `exposure` | `kalman`, `ols`, `raw` | Turns those factor returns into `B_t` |
 | `FactorCovEstimator` | `factor_cov` | `sample`, `macro`, `ewma`, `ogarch`, `dcc` | Estimates `F` |
-| `IdioVarEstimator` | `idiosyncratic` | `garch`, `sample` | Estimates `D_diag` and the weekly variance panel |
+| `IdioVarEstimator` | `idiosyncratic` | `garch`, `sample` | Estimates `D_diag` and the weekly residual-variance panel |
 | `ResidualStructure` | `residual` | `none`, `poet` | Optionally absorbs residual structure into extra stacked factors |
 
 - **`pca`** runs PCA on demeaned weekly returns and keeps `n_factors` components, optionally with
@@ -362,12 +363,22 @@ Each has its own registry and its own block in `CovarianceSpec`.
   Gaussian QMLE and correlation targeting. The `arch` package ships no multivariate models, so DCC is
   implemented in [`factor_cov.py`](pipeline/estimation/factor_cov.py); if its optimiser does not
   converge the estimator falls back to `ogarch`'s correlations with a warning. Both GARCH estimators
-  refit every `refit_freq` steps and share their fits through the same on-disk cache as the
-  idiosyncratic GARCH.
-- **`garch`** fits a per-asset (GJR-)GARCH on daily returns — `sigma^2_t = omega + alpha e^2_{t-1} +
-  gamma e^2_{t-1} I[e<0] + beta sigma^2_{t-1}`, with `o: 1` enabling the leverage term — aggregates
-  to weekly, and refits every `refit_freq` steps. Fits are memoised by (GARCH order, window dates,
-  universe). **`sample`** is the variance of the factor model's weekly residuals.
+  refit every `refit_freq` steps and share their fits — and the fitting and recursion code in
+  [`garch.py`](pipeline/estimation/garch.py) — with the idiosyncratic GARCH, through the same
+  on-disk cache.
+- **`garch`** fits a per-asset (GJR-)GARCH — `sigma^2_t = omega + alpha e^2_{t-1} +
+  gamma e^2_{t-1} I[e<0] + beta sigma^2_{t-1}`, with `o: 1` enabling the leverage term — on the
+  factor model's *daily residual* returns `r_d - B f_d`, not on total returns: D is what
+  `B F B'` has not already accounted for. `D_i = 5 x h_i,{T+1}`, five daily variances to a week, so
+  it is on the same weekly scale as `F`. The parameters are re-optimised every `refit_freq` steps
+  and memoised by (GARCH order, window dates, universe); the *variance path* is re-run at those
+  fixed parameters at **every** step ([`garch.py`](pipeline/estimation/garch.py)), so D always ends
+  at today's rebalance date instead of freezing between refits. The weekly panel the exposure
+  Kalman uses as observation noise is that daily path summed within each W-FRI week — a sum,
+  because it is the variance of the week's return. An asset with fewer than 100 residual
+  observations, or a fit that did not converge, falls back to the sample variance of its weekly
+  residuals with a warning. **`sample`** is that fallback for every asset: the variance of the
+  factor model's weekly residuals.
 - **`poet`** soft-thresholds the residual *correlation* matrix (Fan, Liao & Mincheva 2013, matching
   the R CRAN POET defaults) and absorbs the surviving structure into M extra factors. See
   [`docs/poet_math.md`](docs/poet_math.md).

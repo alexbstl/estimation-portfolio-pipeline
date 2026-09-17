@@ -20,9 +20,9 @@ import pandas as pd
 from scipy.optimize import minimize
 from sklearn.linear_model import LinearRegression, Ridge
 
-from .base import make_registry
+from .base import DAILY_TO_WEEKLY, make_registry
 from .factor_models import FactorFit
-from .idio import fit_garch_single
+from .garch import fit_garch_single, forecast_next_variance
 from .shrinkage import ledoit_wolf_from_returns
 
 
@@ -195,10 +195,6 @@ class MacroConditionedFactorCov(SampleFactorCov):
 # Time-varying F: shared helpers
 # ---------------------------------------------------------------------------
 
-# A weekly variance is five daily variances — the convention
-# ``pipeline/returns/factor_state.py`` uses when it reads daily factor returns.
-DAILY_TO_WEEKLY = 5.0
-
 VAR_FLOOR = 1e-12
 
 
@@ -275,42 +271,12 @@ class FactorGarchFits:
     names: list                 # factor names, in column order
 
 
-def forecast_next_variance(params, r_pct, h_pct, p: int, o: int, q: int) -> float:
-    """One-step-ahead variance of a constant-mean GJR-GARCH(p, o, q).
-
-    ``arch`` orders such a model's parameters as
-    ``[mu, omega, alpha_1..alpha_p, gamma_1..gamma_o, beta_1..beta_q]`` and
-    ``fit_garch_single`` fits it on returns scaled by 100, so ``r_pct`` (returns)
-    and ``h_pct`` (conditional variances) must be on that same percent scale.
-    With ``e_t = r_t - mu``:
-
-        h_{T+1} = omega + Σ_i alpha_i e²_{T+1-i}
-                        + Σ_j gamma_j e²_{T+1-j} 1[e_{T+1-j} < 0]
-                        + Σ_k beta_k h_{T+1-k}
-
-    Returns the forecast on the percent² scale it was given.
-    """
-    mu, omega = params[0], params[1]
-    alpha = params[2:2 + p]
-    gamma = params[2 + p:2 + p + o]
-    beta = params[2 + p + o:2 + p + o + q]
-
-    e = np.asarray(r_pct, dtype=float) - mu
-    h = float(omega)
-    for i, a in enumerate(alpha):
-        h += a * e[-1 - i] ** 2
-    for j, g in enumerate(gamma):
-        h += g * e[-1 - j] ** 2 * (e[-1 - j] < 0)
-    for k, b in enumerate(beta):
-        h += b * h_pct[-1 - k]
-    return h
-
-
 def fit_factor_garch(daily_factors: pd.DataFrame, p: int, o: int, q: int) -> FactorGarchFits:
     """Fit one GJR-GARCH per factor column of a daily factor-return frame.
 
-    Uses ``fit_garch_single`` — the same routine the idiosyncratic GARCH uses,
-    which needs at least 100 observations and returns None when the fit fails.
+    Uses ``garch.fit_garch_single`` — the same routine the idiosyncratic GARCH
+    fits with, which needs at least 100 observations and returns None when the
+    fit fails.
     Those factors come back with ``fitted=False``; the caller fills their
     variance in from the EWMA estimate.
     """

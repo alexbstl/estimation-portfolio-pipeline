@@ -25,8 +25,8 @@ from pipeline.estimation import (
     register_idio_estimator,
     register_residual_structure,
 )
-from pipeline.estimation.factor_cov import build_factor_cov, forecast_next_variance
-from pipeline.estimation.idio import fit_garch_single
+from pipeline.estimation.factor_cov import build_factor_cov
+from pipeline.estimation.garch import fit_garch_single, forecast_next_variance
 from pipeline.specs import (
     CovarianceSpec,
     ExposureSpec,
@@ -346,10 +346,115 @@ class TestSectorStress:
 
 
 # ---------------------------------------------------------------------------
-# (f) GARCH idiosyncratic variance + refit caching
+# (f) GARCH idiosyncratic variance: residuals, weekly scale, per-step path
 # ---------------------------------------------------------------------------
 
+def _resid_fit(weekly: pd.DataFrame) -> FactorFit:
+    """A FactorFit with a zero factor, so the residuals *are* the returns.
+
+    That makes the GARCH idiosyncratic estimator readable in isolation: the
+    daily residuals it models are exactly the daily returns handed to it, and
+    the weekly residual variance it falls back on is exactly the weekly sample
+    variance.
+    """
+    T, N = weekly.shape
+    return FactorFit(
+        factor_returns=pd.DataFrame(np.zeros((T, 1)), index=weekly.index, columns=["F1"]),
+        loadings=np.zeros((N, 1)), residuals=weekly.fillna(0).values,
+        K_primary=1, names=["F1"], universe=list(weekly.columns),
+    )
+
+
+def _daily_and_weekly(n_tickers=6, n_days=320, seed=7, sigma=0.01, regime=None):
+    """Daily returns and the W-FRI weekly returns they sum to.
+
+    Building the weekly frame by resampling the daily one means the two indices
+    line up exactly, so a within-week aggregation can be checked without any
+    reindex slack. ``regime`` (day, sigma) switches the volatility part-way.
+    """
+    rng = np.random.RandomState(seed)
+    idx = pd.bdate_range("2019-01-04", periods=n_days)
+    scale = np.full(n_days, sigma)
+    if regime is not None:
+        cut, sigma_late = regime
+        scale[cut:] = sigma_late
+    values = rng.standard_normal((n_days, n_tickers)) * scale[:, None]
+    tickers = [f"TICK{i:03d}" for i in range(n_tickers)]
+    daily = pd.DataFrame(values, index=idx, columns=tickers)
+    return daily, daily.resample("W-FRI").sum()
+
+
+def _garch_idio(refit_freq=13, **kw):
+    from pipeline.estimation.idio import GarchIdioVar
+    return GarchIdioVar(refit_freq=refit_freq, n_jobs=1, **kw)
+
+
 class TestGarchIdio:
+    def test_tracks_the_recent_regime_and_is_five_times_the_daily_forecast(self):
+        """Quiet then loud residuals: D follows the loud regime, on the weekly scale."""
+        from pipeline.estimation.garch import garch_variance_paths
+
+        daily, weekly = _daily_and_weekly(n_days=400, regime=(260, 0.03), sigma=0.005)
+        est = _garch_idio()
+        D, panel = est.estimate(weekly, daily, _resid_fit(weekly), weekly.index[-1], 0)
+
+        # The weekly variance of the loud regime is 5 x 0.03^2; of the quiet one
+        # 5 x 0.005^2. D must be much nearer the regime the window ends in.
+        loud, quiet = 5 * 0.03 ** 2, 5 * 0.005 ** 2
+        assert np.all(D > 10 * quiet)
+        assert np.all((D > loud / 3) & (D < loud * 3))
+
+        # D is exactly 5 x the one-step-ahead daily conditional variance.
+        paths = garch_variance_paths(daily, est._params, p=1, o=1, q=1)
+        assert np.allclose(D, 5.0 * paths.next_var.reindex(weekly.columns).values)
+        assert panel.shape == (len(weekly), len(weekly.columns))
+
+    def test_the_path_is_updated_between_refits(self):
+        """refit_freq=13: steps 1 and 2 re-filter, they do not freeze on a constant."""
+        daily, weekly = _daily_and_weekly(n_days=400, regime=(260, 0.03), sigma=0.005)
+        est = _garch_idio(refit_freq=13)
+
+        seen = []
+        for step in range(3):
+            train_weekly = weekly.iloc[:len(weekly) - 2 + step]
+            train_daily = daily.loc[:train_weekly.index[-1]]
+            D, panel = est.estimate(train_weekly, train_daily, _resid_fit(train_weekly),
+                                    train_weekly.index[-1], step)
+            assert len(np.unique(D)) == len(D)          # a per-stock number, not a constant
+            assert not np.allclose(D, 1e-4)             # never the old constant fallback
+            assert panel.index.equals(train_weekly.index)
+            assert panel.notna().all().all()
+            seen.append(D)
+
+        assert est._last_refit == 0                     # only one refit happened
+        for earlier, later in zip(seen, seen[1:]):
+            assert not np.allclose(earlier, later)      # but D moved at every step
+
+    def test_the_panel_is_the_within_week_sum_of_the_daily_path(self):
+        """The observation noise is a *weekly* variance: days add up, they do not average."""
+        from pipeline.estimation.garch import garch_variance_paths
+
+        daily, weekly = _daily_and_weekly(n_days=320)
+        est = _garch_idio()
+        _, panel = est.estimate(weekly, daily, _resid_fit(weekly), weekly.index[-1], 0)
+
+        paths = garch_variance_paths(daily, est._params, p=1, o=1, q=1)
+        expected = paths.daily_var.resample("W-FRI").sum()
+        pd.testing.assert_frame_equal(panel, expected[panel.columns], check_freq=False)
+
+    def test_too_few_observations_warns_and_falls_back_to_weekly_variance(self):
+        """Below 100 daily residuals nothing can be fitted; 1e-4 is not the answer."""
+        daily, weekly = _daily_and_weekly(n_days=60)
+        fit = _resid_fit(weekly)
+        est = _garch_idio()
+
+        with pytest.warns(UserWarning, match="No GARCH fit for 6 of 6 assets"):
+            D, panel = est.estimate(weekly, daily, fit, weekly.index[-1], 0)
+
+        expected = np.var(fit.residuals, axis=0, ddof=1)
+        assert np.allclose(D, expected)
+        assert np.allclose(panel.values, np.broadcast_to(expected, panel.shape))
+
     def test_refit_cache_is_shared(self):
         small = _make_data(n_tickers=6, t_weekly=60, t_daily=400, seed=1)
         tw, td, date = _window(small)
@@ -363,18 +468,17 @@ class TestGarchIdio:
         est_a.prepare_walk_forward(small, garch_cache=cache)
         out0 = est_a.fit_window(tw, td, date, 0)
         assert len(cache) == 1
-        panel_first = est_a.idio._weekly
+        params_first = est_a.idio._params
 
         # A second estimator over the identical window must hit the cache
         est_b = build_covariance_estimator(spec)
         est_b.prepare_walk_forward(small, garch_cache=cache)
         out1 = est_b.fit_window(tw, td, date, 1)
         assert len(cache) == 1                       # no new fit was stored
-        assert est_b.idio._weekly is panel_first     # the cached panel was reused
+        assert set(est_b.idio._params) == set(params_first)
         assert np.allclose(out0.D_diag, out1.D_diag)
 
         _assert_valid(out0, 6, 2, 2, 60)
-        assert panel_first.shape[0] == 60
 
     def test_disk_cache_is_shared_across_instances(self, tmp_path, monkeypatch):
         """A DiskCache key must survive a new estimator instance (and a new process)."""
@@ -412,9 +516,8 @@ class TestGarchIdio:
         assert len(cache) == 1
         assert len(n_fits) == 1                        # no second fit
         assert np.allclose(out0.D_diag, out1.D_diag)   # identical to a fresh fit
-        pd.testing.assert_frame_equal(est_a.idio._weekly, est_b.idio._weekly)
 
-    def test_cache_key_is_stable_and_universe_sensitive(self):
+    def test_cache_key_is_stable_universe_sensitive_and_marks_the_residuals(self):
         from pipeline.estimation.idio import GarchIdioVar
 
         small = _make_data(n_tickers=6, t_weekly=60, t_daily=400, seed=1)
@@ -425,6 +528,9 @@ class TestGarchIdio:
         assert key == GarchIdioVar()._cache_key(td, list(universe))
         assert all(isinstance(part, (str, int, pd.Timestamp)) for part in key)
         assert key != GarchIdioVar()._cache_key(td, universe[::-1])
+        # What was fitted is part of the key, so entries written when the models
+        # were fitted on total returns are never read back.
+        assert "resid" in key
 
     def test_no_refit_between_intervals(self):
         small = _make_data(n_tickers=6, t_weekly=60, t_daily=400, seed=1)
@@ -436,9 +542,40 @@ class TestGarchIdio:
             idiosyncratic=IdiosyncraticSpec(method="garch", refit_freq=13)))
         est.prepare_walk_forward(small, garch_cache=None)
         est.fit_window(tw, td, date, 0)
-        panel = est.idio._weekly
+        params = est.idio._params
         est.fit_window(tw, td, date, 1)     # within the refit interval
-        assert est.idio._weekly is panel    # same panel object: no refit happened
+        assert est.idio._params is params   # same parameters: no refit happened
+
+    def test_fwl_residuals_go_through_the_model_projection(self):
+        """FWL: loadings are [B_etf | pca] and the daily factors [etf | resid pca]."""
+        small = _make_data(n_tickers=20, t_weekly=80, t_daily=400, seed=3)
+        tw, td, date = _window(small)
+
+        est = build_covariance_estimator(CovarianceSpec(
+            method="hybrid_fwl",
+            factor_model=FactorModelSpec(n_factors=3),
+            idiosyncratic=IdiosyncraticSpec(method="garch", refit_freq=13, n_jobs=1)))
+        est.prepare_walk_forward(small, garch_cache=None)
+        out = est.fit_window(tw, td, date, 0)
+
+        k_total = out.B.shape[1]
+        _assert_valid(out, 20, k_total, k_total, 80)
+        assert len(np.unique(out.D_diag)) == 20
+
+    def test_residuals_are_smaller_than_total_returns(self):
+        """D models what B F B' does not: the residual, not the whole return."""
+        from pipeline.estimation.idio import daily_residuals
+
+        small = _make_data(n_tickers=20, t_weekly=80, t_daily=400, seed=3)
+        tw, td, _ = _window(small)
+        fit = build_covariance_estimator(_spec("pca_kalman")).factor_model.fit(tw)
+
+        resid = daily_residuals(td, fit)
+        assert resid.shape == td.shape
+        # The factor block carries most of the variance, so what is left over is
+        # a fraction of it. (Per name it is only *usually* smaller: the loadings
+        # are fitted weekly and applied daily.)
+        assert resid.var().sum() < 0.7 * td.var().sum()
 
 
 # ---------------------------------------------------------------------------

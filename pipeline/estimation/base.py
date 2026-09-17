@@ -74,6 +74,12 @@ class CovEstimate:
         return project_daily(train_daily, self.universe, self.loadings)
 
 
+# A weekly variance is five daily variances. Every component that reads daily
+# data and reports a weekly one (factor GARCH, idiosyncratic GARCH) scales by
+# this; it is the convention ``pipeline/returns/factor_state.py`` uses too.
+DAILY_TO_WEEKLY = 5.0
+
+
 def project_daily(train_daily: pd.DataFrame, universe, loadings) -> np.ndarray:
     """The default daily projection: ``train_daily[universe].fillna(0) @ loadings``.
 
