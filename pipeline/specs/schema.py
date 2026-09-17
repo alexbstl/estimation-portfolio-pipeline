@@ -83,6 +83,9 @@ class FactorCovSpec:
     o: int = 1                    # ogarch/dcc: GJR leverage order
     q: int = 1                    # ogarch/dcc: GARCH order
     refit_freq: int = 13          # ogarch/dcc: refit interval (walk-forward steps)
+    # ogarch/dcc: daily -> weekly variance multiplier for the GARCH forecast.
+    # None measures it on the window, per factor (5.0 is the i.i.d. convention).
+    weekly_scale: Optional[float] = None
 
     # Extra keyword arguments for custom implementations; built-in settings
     # have their own fields above.
@@ -97,6 +100,10 @@ class IdiosyncraticSpec:
     o: int = 1                    # GJR leverage order
     q: int = 1
     refit_freq: int = 13          # GARCH refit interval (walk-forward steps)
+    # Daily -> weekly variance multiplier for the GARCH forecast. None measures
+    # it on the window, per stock, shrunk toward the cross-sectional median
+    # (5.0 is the i.i.d. convention; the shrink weight is ``params.scale_shrink``).
+    weekly_scale: Optional[float] = None
     # Cores for the GARCH fits (-1 = all). The runner lowers it when it is
     # already running strategies in parallel, so the two levels do not fight.
     n_jobs: int = -1

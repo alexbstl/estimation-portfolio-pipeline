@@ -20,7 +20,7 @@ import pandas as pd
 from scipy.optimize import minimize
 from sklearn.linear_model import LinearRegression, Ridge
 
-from .base import DAILY_TO_WEEKLY, make_registry
+from .base import empirical_weekly_scale, make_registry
 from .factor_models import FactorFit
 from .garch import fit_garch_single, forecast_next_variance
 from .shrinkage import ledoit_wolf_from_returns
@@ -41,8 +41,9 @@ class FactorCovEstimator(ABC):
         """Return F (K, K) for the window ``fit`` describes.
 
         Estimators that need daily data for dynamics use
-        ``fit.daily_factor_returns(train_daily)``; weekly variance = 5 x daily
-        variance (the convention used by ``pipeline/returns/factor_state.py``).
+        ``fit.daily_factor_returns(train_daily)`` and report a weekly variance;
+        how many daily variances that is worth is measured on the window (see
+        ``base.empirical_weekly_scale``).
         """
 
 
@@ -306,8 +307,16 @@ class OGarchFactorCov(FactorCovEstimator):
 
     Diagonal: one GJR-GARCH(p, o, q) per factor, fitted on the window's daily
     factor returns (``fit.daily_factor_returns(train_daily)``, about five times
-    as many observations as the weekly panel), one-step-ahead conditional
-    variance x 5 for the weekly scale.
+    as many observations as the weekly panel), the one-step-ahead conditional
+    variance put on the weekly scale F lives on:
+
+        F_kk = scale_k * h_k,{T+1}
+
+    ``scale_k`` is ``var(weekly f_k) / var(daily f_k)`` measured on the window
+    and clipped to ``base.WEEKLY_SCALE_BOUNDS`` — the daily factor returns are
+    mildly mean-reverting, so a fixed five over-states the level of the weekly
+    forecast. Set ``weekly_scale`` to a number to use that fixed multiplier for
+    every factor instead (5.0 is the i.i.d. convention).
 
     Off-diagonal: the correlations of the EWMA covariance of the *weekly* factor
     returns. For PCA factors the in-window sample correlation is exactly zero by
@@ -321,10 +330,11 @@ class OGarchFactorCov(FactorCovEstimator):
     """
 
     def __init__(self, half_life: int = 26, p: int = 1, o: int = 1, q: int = 1,
-                 refit_freq: int = 13):
+                 refit_freq: int = 13, weekly_scale: Optional[float] = None):
         self.half_life = half_life
         self.p, self.o, self.q = p, o, q
         self.refit_freq = refit_freq
+        self.weekly_scale = weekly_scale
         self._cache = None
         self._fits = None
         self._step = -1
@@ -348,20 +358,18 @@ class OGarchFactorCov(FactorCovEstimator):
                 daily_factors.index[0], daily_factors.index[-1],
                 names_digest, daily_factors.shape[1])
 
-    def _garch_fits(self, fit: FactorFit, train_daily: pd.DataFrame) -> FactorGarchFits:
+    def _garch_fits(self, daily_factors: pd.DataFrame) -> FactorGarchFits:
         """This window's per-factor fits: refit, or the last ones reused.
 
         Called exactly once per ``estimate``, which is what makes the internal
         step counter a walk-forward step counter.
         """
         self._step += 1
-        stale = self._fits is None or len(self._fits.next_var) != fit.K
+        stale = self._fits is None or len(self._fits.next_var) != daily_factors.shape[1]
         due = self._last_refit is None or self._step - self._last_refit >= self.refit_freq
         if not (stale or due):
             return self._fits
 
-        daily_factors = pd.DataFrame(fit.daily_factor_returns(train_daily),
-                                     index=train_daily.index, columns=fit.names)
         key = self._cache_key(daily_factors) if self._cache is not None else None
         if key is not None and key in self._cache:
             self._fits = self._cache[key]
@@ -372,9 +380,20 @@ class OGarchFactorCov(FactorCovEstimator):
         self._last_refit = self._step
         return self._fits
 
-    def _weekly_variances(self, fits: FactorGarchFits, F_ewma: np.ndarray) -> np.ndarray:
-        """(K,) weekly factor variances: 5 x the GARCH forecast, EWMA where it failed."""
-        var = DAILY_TO_WEEKLY * fits.next_var
+    def _scales(self, weekly_factors: np.ndarray, daily_factors: np.ndarray) -> np.ndarray:
+        """(K,) daily-to-weekly variance scale, one per factor.
+
+        Empirical by default; a ``weekly_scale`` given in the spec overrides it
+        with the same fixed multiplier for every factor.
+        """
+        if self.weekly_scale is not None:
+            return np.full(daily_factors.shape[1], float(self.weekly_scale))
+        return empirical_weekly_scale(weekly_factors, daily_factors)
+
+    def _weekly_variances(self, fits: FactorGarchFits, F_ewma: np.ndarray,
+                          scale: np.ndarray) -> np.ndarray:
+        """(K,) weekly factor variances: the scaled GARCH forecast, EWMA where it failed."""
+        var = scale * fits.next_var
         failed = ~fits.fitted
         if failed.any():
             failed_names = [n for n, bad in zip(fits.names, failed) if bad]
@@ -397,8 +416,11 @@ class OGarchFactorCov(FactorCovEstimator):
                           f"falling back to the EWMA covariance.", UserWarning)
             return _ensure_psd(_apply_blocks(F_ewma, fit.blocks))
 
-        fits = self._garch_fits(fit, train_daily)
-        sd = np.sqrt(self._weekly_variances(fits, F_ewma))
+        daily_factors = pd.DataFrame(fit.daily_factor_returns(train_daily),
+                                     index=train_daily.index, columns=fit.names)
+        fits = self._garch_fits(daily_factors)
+        sd = np.sqrt(self._weekly_variances(
+            fits, F_ewma, self._scales(fit.factor_returns.values, daily_factors.values)))
         F = np.outer(sd, sd) * self._correlations(fits, F_ewma)
         return _ensure_psd(_apply_blocks(F, fit.blocks))
 
@@ -469,10 +491,11 @@ class DCCFactorCov(OGarchFactorCov):
     """O-GARCH variances with DCC(1, 1) correlations.
 
     The variances are exactly ``ogarch``'s — one GJR-GARCH per factor on daily
-    factor returns, one-step-ahead forecast x 5. The correlations come from a
-    DCC(1, 1) recursion on the same fits' standardized residuals rather than
-    from an EWMA of weekly returns, so they move with the daily data too:
-    ``F = D R_{T+1} D`` with ``D = diag(sqrt(5 h_{T+1}))``.
+    factor returns, the one-step-ahead forecast on the same empirical weekly
+    scale. The correlations come from a DCC(1, 1) recursion on the same fits'
+    standardized residuals rather than from an EWMA of weekly returns, so they
+    move with the daily data too: ``F = D R_{T+1} D`` with
+    ``D = diag(sqrt(scale_k h_k,{T+1}))``.
 
     The installed ``arch`` (8.0) ships no multivariate models, so the DCC step
     is the plain implementation in ``dcc_correlation_forecast`` above. If its

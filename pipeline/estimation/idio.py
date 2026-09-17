@@ -12,7 +12,7 @@ from typing import Optional
 import numpy as np
 import pandas as pd
 
-from .base import DAILY_TO_WEEKLY, make_registry
+from .base import empirical_weekly_scale, make_registry
 from .factor_models import FactorFit
 from .garch import MIN_OBSERVATIONS, fit_garch_parallel, garch_variance_paths
 
@@ -80,37 +80,57 @@ class GarchIdioVar(IdioVarEstimator):
 
     D must be the variance Sigma = B F B' + diag(D) has not already accounted
     for, so the model is fitted on residuals, not on total returns; and it must
-    be on F's weekly scale, so the daily one-step-ahead forecast is multiplied
-    by 5:
+    be on F's weekly scale, so the daily one-step-ahead forecast is scaled up:
 
-        D_i = 5 * h_i,{T+1},   h from GJR-GARCH(p, o, q) on r_i,d - B_i f_d
+        D_i = scale_i * h_i,{T+1},   h from GJR-GARCH(p, o, q) on r_i,d - B_i f_d
 
-    Optimising the parameters is the expensive part, so it happens only every
-    ``refit_freq`` walk-forward steps. *Evaluating* the recursion is cheap, and
-    happens at every step: the stored parameters are re-run over the current
-    window's residuals (``garch.garch_variance_paths``), so the variance path
-    always ends at today's rebalance date rather than at the last refit.
+    **The weekly scale.** Five daily variances make a weekly one only if daily
+    returns are serially uncorrelated; residual daily returns are mildly
+    mean-reverting, and a fixed five over-states D by about 20% on real 2025
+    windows. The window says what the right number is —
+    ``var(weekly resid_i) / var(daily resid_i)`` — but on 104 weekly points a
+    per-stock ratio is itself noisy, so it is shrunk halfway toward the
+    cross-sectional median of the same ratio:
+
+        scale_i = scale_shrink * ratio_i + (1 - scale_shrink) * median(ratio)
+
+    ``scale_shrink = 0.5`` splits the difference between the stock's own
+    measurement and the panel's; the ratios are clipped to
+    ``base.WEEKLY_SCALE_BOUNDS`` before the shrink, so the result is inside
+    those bounds too. Passing ``weekly_scale`` a number replaces the whole
+    measurement with that fixed multiplier (5.0 is the i.i.d. convention).
+
+    Optimising the parameters is the expensive part, so a full refit happens
+    only every ``refit_freq`` walk-forward steps. *Evaluating* the recursion is
+    cheap, and happens at every step: the stored parameters are re-run over the
+    current window's residuals (``garch.garch_variance_paths``), so the variance
+    path always ends at today's rebalance date rather than at the last refit.
+    Names that joined the universe since the last refit are fitted at the step
+    they appear (see ``_fit_newcomers``), so no name waits for a refit.
 
     The weekly panel handed to the exposure filter is the same daily path summed
     within each W-FRI week — a sum, because it is the variance of that week's
-    return — reindexed to the window's weekly dates.
+    return — reindexed to the window's weekly dates. It is already weekly, so
+    the scale above does not apply to it.
 
     Assets with no usable fit (fewer than ``MIN_OBSERVATIONS`` residual
-    observations, a fit that did not converge, or a name that joined the
-    universe since the last refit and so has no stored parameters yet) fall back
-    to the sample variance of their weekly residuals, with a warning counting
-    them.
+    observations, or a fit that did not converge) fall back to the sample
+    variance of their weekly residuals, with a warning counting them.
 
-    Fits are memoised in a cache keyed by the GARCH order and the exact training
-    window (dates + universe) so strategies that share a window share them. The
-    cache is any dict-like object — a plain dict, or ``pipeline.cache.DiskCache``
-    to share fits across processes and across runs.
+    Full refits are memoised in a cache keyed by the GARCH order and the exact
+    training window (dates + universe) so strategies that share a window share
+    them. The cache is any dict-like object — a plain dict, or
+    ``pipeline.cache.DiskCache`` to share fits across processes and across runs.
     """
 
-    def __init__(self, p: int = 1, o: int = 1, q: int = 1, refit_freq: int = 13, n_jobs: int = -1):
+    def __init__(self, p: int = 1, o: int = 1, q: int = 1, refit_freq: int = 13,
+                 n_jobs: int = -1, weekly_scale: Optional[float] = None,
+                 scale_shrink: float = 0.5):
         self.p, self.o, self.q = p, o, q
         self.refit_freq = refit_freq
         self.n_jobs = n_jobs
+        self.weekly_scale = weekly_scale
+        self.scale_shrink = scale_shrink
         self._cache = None
         self._params = None
         self._last_refit = -refit_freq
@@ -146,6 +166,36 @@ class GarchIdioVar(IdioVarEstimator):
         if key is not None:
             self._cache[key] = self._params
 
+    def _fit_newcomers(self, resid_daily, universe) -> int:
+        """Fit the names that joined the universe since the last refit.
+
+        A name new to the window has no stored parameters, and without this it
+        would sit on the weekly-variance fallback until the next refit — up to
+        ``refit_freq`` steps. There are only ever a handful of them (1-37 of
+        ~460 on the real universe), so fitting them here is cheap. No warm
+        start, because there is nothing to warm-start from; no cache entry,
+        because the key is the whole window's universe and this set of names is
+        particular to one step, so it would never be read back.
+
+        Returns how many fits succeeded.
+        """
+        params = self._params or {}
+        newcomers = [t for t in universe if t not in params]
+        if not newcomers:
+            return 0
+        _, fitted = fit_garch_parallel(newcomers, resid_daily, p=self.p, o=self.o,
+                                       q=self.q, n_jobs=self.n_jobs)
+        # A new dict, so a cached refit's parameters are not mutated in place.
+        self._params = {**params, **fitted}
+        return len(fitted)
+
+    def _scales(self, fit: FactorFit, resid_daily: pd.DataFrame) -> np.ndarray:
+        """(N,) daily-to-weekly variance scale, one per asset — see the class docstring."""
+        if self.weekly_scale is not None:
+            return np.full(resid_daily.shape[1], float(self.weekly_scale))
+        ratio = empirical_weekly_scale(fit.residuals, resid_daily.values)
+        return self.scale_shrink * ratio + (1 - self.scale_shrink) * np.median(ratio)
+
     def estimate(self, train_weekly, train_daily, fit, date, step):
         universe = list(train_weekly.columns)
         resid_daily = daily_residuals(train_daily, fit)
@@ -154,6 +204,8 @@ class GarchIdioVar(IdioVarEstimator):
         if step - self._last_refit >= self.refit_freq:
             self._refit(resid_daily, universe, train_daily)
             self._last_refit = step
+        else:
+            self._fit_newcomers(resid_daily, universe)
 
         paths = garch_variance_paths(resid_daily, self._params or {},
                                      p=self.p, o=self.o, q=self.q)
@@ -167,7 +219,8 @@ class GarchIdioVar(IdioVarEstimator):
                 UserWarning,
             )
 
-        D = DAILY_TO_WEEKLY * paths.next_var.reindex(universe)
+        D = pd.Series(self._scales(fit, resid_daily), index=universe) * \
+            paths.next_var.reindex(universe)
         D_diag = np.maximum(D.fillna(fallback).values, VAR_FLOOR)
 
         weekly = (paths.daily_var.resample("W-FRI").sum()

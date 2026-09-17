@@ -131,6 +131,10 @@ class TestLegacyPriceSource:
         assert c.factor_cov.refit_freq == 13
         assert c.idiosyncratic.method == "garch"
         assert c.idiosyncratic.refit_freq == 13
+        # None on both = measure the daily -> weekly variance scale on the
+        # window; a number would pin it (5.0 is the i.i.d. convention).
+        assert c.factor_cov.weekly_scale is None
+        assert c.idiosyncratic.weekly_scale is None
         assert c.residual.method == "none"
         assert c.sector_stress.enabled is False
 

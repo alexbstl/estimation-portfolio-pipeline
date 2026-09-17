@@ -74,10 +74,41 @@ class CovEstimate:
         return project_daily(train_daily, self.universe, self.loadings)
 
 
-# A weekly variance is five daily variances. Every component that reads daily
-# data and reports a weekly one (factor GARCH, idiosyncratic GARCH) scales by
-# this; it is the convention ``pipeline/returns/factor_state.py`` uses too.
+# A weekly variance is five daily variances *if* daily returns are serially
+# uncorrelated. That is the fixed reference scale, used directly wherever a
+# daily quantity has to be reported weekly with no window to measure on — the
+# return estimators (``pipeline/returns/factor_state.py``, ``macro_kalman``,
+# which scale a mean, not a variance) and as the fallback below.
 DAILY_TO_WEEKLY = 5.0
+
+# Bounds on a *measured* daily-to-weekly variance scale. Real daily returns are
+# mildly mean-reverting, so a week of them adds up to less than five daily
+# variances: on 2025 windows the realised ratio is around 4. The floor of 1
+# says a week cannot be less variable than one day of it; the ceiling of 10 is
+# twice the i.i.d. value, past which the ratio is a short-sample artefact
+# rather than serial correlation.
+WEEKLY_SCALE_BOUNDS = (1.0, 10.0)
+
+
+def empirical_weekly_scale(weekly, daily, bounds=WEEKLY_SCALE_BOUNDS) -> np.ndarray:
+    """Per-column ``var(weekly) / var(daily)`` over one window, clipped to ``bounds``.
+
+    The GARCH components forecast a *daily* variance and have to report a
+    weekly one. Multiplying by ``DAILY_TO_WEEKLY`` assumes the five daily
+    returns in a week are uncorrelated; measuring the ratio on the window
+    instead lets the data say how much of a week's variance the daily series
+    actually accumulates, which corrects the level of the forecast without
+    touching its timing.
+
+    ``weekly`` is (T_w, n) and ``daily`` (T_d, n) — the same n series, the same
+    window. A column whose daily variance is zero (a constant series) gets
+    ``DAILY_TO_WEEKLY``, there being nothing to measure.
+    """
+    var_weekly = np.var(np.asarray(weekly, dtype=float), axis=0, ddof=1)
+    var_daily = np.var(np.asarray(daily, dtype=float), axis=0, ddof=1)
+    ratio = np.where(var_daily > 0, var_weekly / np.where(var_daily > 0, var_daily, 1.0),
+                     DAILY_TO_WEEKLY)
+    return np.clip(ratio, *bounds)
 
 
 def project_daily(train_daily: pd.DataFrame, universe, loadings) -> np.ndarray:

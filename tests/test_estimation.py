@@ -384,19 +384,39 @@ def _daily_and_weekly(n_tickers=6, n_days=320, seed=7, sigma=0.01, regime=None):
     return daily, daily.resample("W-FRI").sum()
 
 
+def _mean_reverting_daily_and_weekly(n_tickers=20, n_days=520, seed=11,
+                                     theta=0.5, sigma=0.01):
+    """Daily returns that partly cancel within the week, and their weekly sums.
+
+    Each column is an MA(1), ``x_t = z_t - theta z_{t-1}``, so consecutive days
+    are negatively correlated and a week of them adds up to *less* than five
+    daily variances: for theta = 0.5 the ratio is ``(5 + 5 theta^2 - 8 theta) /
+    (1 + theta^2) = 1.8``, not 5. That is the same defect real daily residuals
+    have, exaggerated enough to be visible in one window.
+    """
+    rng = np.random.RandomState(seed)
+    z = rng.standard_normal((n_days + 1, n_tickers)) * sigma
+    idx = pd.bdate_range("2019-01-07", periods=n_days)   # a Monday: whole weeks
+    daily = pd.DataFrame(z[1:] - theta * z[:-1], index=idx,
+                         columns=[f"TICK{i:03d}" for i in range(n_tickers)])
+    return daily, daily.resample("W-FRI").sum()
+
+
 def _garch_idio(refit_freq=13, **kw):
     from pipeline.estimation.idio import GarchIdioVar
     return GarchIdioVar(refit_freq=refit_freq, n_jobs=1, **kw)
 
 
 class TestGarchIdio:
-    def test_tracks_the_recent_regime_and_is_five_times_the_daily_forecast(self):
+    def test_tracks_the_recent_regime_and_is_the_scaled_daily_forecast(self):
         """Quiet then loud residuals: D follows the loud regime, on the weekly scale."""
         from pipeline.estimation.garch import garch_variance_paths
+        from pipeline.estimation.idio import daily_residuals
 
         daily, weekly = _daily_and_weekly(n_days=400, regime=(260, 0.03), sigma=0.005)
+        fit = _resid_fit(weekly)
         est = _garch_idio()
-        D, panel = est.estimate(weekly, daily, _resid_fit(weekly), weekly.index[-1], 0)
+        D, panel = est.estimate(weekly, daily, fit, weekly.index[-1], 0)
 
         # The weekly variance of the loud regime is 5 x 0.03^2; of the quiet one
         # 5 x 0.005^2. D must be much nearer the regime the window ends in.
@@ -404,10 +424,91 @@ class TestGarchIdio:
         assert np.all(D > 10 * quiet)
         assert np.all((D > loud / 3) & (D < loud * 3))
 
-        # D is exactly 5 x the one-step-ahead daily conditional variance.
+        # D is the one-step-ahead daily conditional variance on the weekly
+        # scale measured for that stock — the draws here are independent, so
+        # that scale lands near the i.i.d. 5.
+        paths = garch_variance_paths(daily, est._params, p=1, o=1, q=1)
+        scale = est._scales(fit, daily_residuals(daily, fit))
+        assert np.allclose(D, scale * paths.next_var.reindex(weekly.columns).values)
+        assert np.all((scale > 4.0) & (scale < 6.0))
+        assert panel.shape == (len(weekly), len(weekly.columns))
+
+    def test_a_fixed_weekly_scale_is_the_old_five_times_rule(self):
+        """``weekly_scale=5.0`` pins the multiplier back to the i.i.d. convention."""
+        from pipeline.estimation.garch import garch_variance_paths
+
+        daily, weekly = _daily_and_weekly(n_days=400, regime=(260, 0.03), sigma=0.005)
+        est = _garch_idio(weekly_scale=5.0)
+        D, _ = est.estimate(weekly, daily, _resid_fit(weekly), weekly.index[-1], 0)
+
         paths = garch_variance_paths(daily, est._params, p=1, o=1, q=1)
         assert np.allclose(D, 5.0 * paths.next_var.reindex(weekly.columns).values)
-        assert panel.shape == (len(weekly), len(weekly.columns))
+        # Pinned, so a change to the recursion or the fit cannot pass silently
+        # (rel=1e-6 leaves room for the optimiser's last digits).
+        assert D[0] == pytest.approx(0.00272321426, rel=1e-6)
+
+    def test_the_empirical_scale_corrects_the_level_of_D(self):
+        """Daily residuals that cancel within the week: a fixed 5 over-states D.
+
+        The scale is measured per stock and shrunk toward the panel median, so
+        it is the *level across names* that is being checked — a single
+        stock's one-step GARCH forecast at the end of a window is noisy enough
+        to sit well away from its own window variance either way.
+        """
+        daily, weekly = _mean_reverting_daily_and_weekly()
+        fit = _resid_fit(weekly)
+        weekly_var = np.var(fit.residuals, axis=0, ddof=1)
+
+        D, _ = _garch_idio().estimate(weekly, daily, fit, weekly.index[-1], 0)
+        D_fixed, _ = _garch_idio(weekly_scale=5.0).estimate(
+            weekly, daily, fit, weekly.index[-1], 0)
+
+        assert np.all(D < D_fixed)
+        assert 0.8 <= np.median(D / weekly_var) <= 1.3      # the right level
+        assert np.median(D_fixed / weekly_var) > 2.0        # the old one, ~2.5x too high
+
+    def test_the_empirical_scale_is_shrunk_toward_the_cross_sectional_median(self):
+        """``scale_shrink`` moves each stock's own ratio toward the panel's."""
+        from pipeline.estimation.idio import daily_residuals
+
+        daily, weekly = _mean_reverting_daily_and_weekly()
+        fit = _resid_fit(weekly)
+        resid = daily_residuals(daily, fit)
+
+        own = _garch_idio(scale_shrink=1.0)._scales(fit, resid)
+        shrunk = _garch_idio(scale_shrink=0.5)._scales(fit, resid)
+        flat = _garch_idio(scale_shrink=0.0)._scales(fit, resid)
+
+        assert np.all(own < 5.0)                              # below the i.i.d. 5
+        assert np.allclose(flat, np.median(own))              # all one number
+        assert np.allclose(shrunk, 0.5 * own + 0.5 * np.median(own))
+        assert shrunk.std() < own.std()
+
+    def test_newcomers_are_fitted_at_the_step_they_appear(self):
+        """A name that joins the universe between refits is fitted now, not in 13 steps."""
+        daily, weekly = _daily_and_weekly(n_tickers=10, n_days=400)
+        first, joined = list(weekly.columns[:6]), list(weekly.columns[6:])
+
+        est = _garch_idio(refit_freq=13)
+        est.estimate(weekly[first], daily[first], _resid_fit(weekly[first]),
+                     weekly.index[-1], 0)
+        assert set(est._params) == set(first)
+
+        # Step 1 is inside the refit interval, so the six originals keep the
+        # parameters fitted at step 0 and only the four newcomers are fitted.
+        params_before = dict(est._params)
+        fit_all = _resid_fit(weekly)
+        D, panel = est.estimate(weekly, daily, fit_all, weekly.index[-1], 1)
+
+        assert est._last_refit == 0                          # no full refit
+        assert set(est._params) == set(weekly.columns)       # newcomers have parameters
+        for ticker in first:
+            assert np.array_equal(est._params[ticker], params_before[ticker])
+
+        # And none of them fell back to the sample variance of weekly residuals.
+        fallback = np.var(fit_all.residuals, axis=0, ddof=1)
+        assert not np.any(np.isclose(D, fallback))
+        assert panel.notna().all().all()
 
     def test_the_path_is_updated_between_refits(self):
         """refit_freq=13: steps 1 and 2 re-filter, they do not freeze on a constant."""
@@ -837,6 +938,32 @@ class TestFactorGarchCov:
             assert np.allclose(F0, F1)
         finally:
             fc.fit_factor_garch = real_fit
+
+    def test_the_weekly_scale_is_measured_per_factor_and_clipped(self):
+        """One factor per regime: i.i.d., mean-reverting, and trending past the cap."""
+        from pipeline.estimation.factor_cov import OGarchFactorCov
+
+        rng = np.random.RandomState(4)
+        n_days, n_weeks = 500, 100
+        z = rng.standard_normal(n_days + 1)
+        daily = np.column_stack([
+            rng.standard_normal(n_days),              # i.i.d.: ratio near 5
+            z[1:] - 0.5 * z[:-1],                     # MA(1): ratio near 1.8
+            rng.standard_normal(n_days) * 0.01,       # tiny daily moves, large
+        ])                                            # weekly ones -> above the cap
+        weekly = np.column_stack([
+            daily[:n_weeks * 5, 0].reshape(n_weeks, 5).sum(axis=1),
+            daily[:n_weeks * 5, 1].reshape(n_weeks, 5).sum(axis=1),
+            rng.standard_normal(n_weeks),
+        ])
+
+        scale = OGarchFactorCov()._scales(weekly, daily)
+        assert 4.0 < scale[0] < 6.0
+        assert 1.2 < scale[1] < 2.6
+        assert scale[2] == 10.0                       # clipped at the upper bound
+
+        # A number in the spec replaces the measurement for every factor.
+        assert np.allclose(OGarchFactorCov(weekly_scale=5.0)._scales(weekly, daily), 5.0)
 
     def test_cache_key_is_stable_and_name_sensitive(self):
         from pipeline.estimation.factor_cov import OGarchFactorCov

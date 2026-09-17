@@ -176,6 +176,14 @@ semantics to emit an F/D correction at all.
 
 ## Completed
 
+- [x] **Empirical daily->weekly variance scale (2026-09)**: the GARCH components forecast a daily
+      variance and report a weekly one. A fixed x5 assumes serially uncorrelated daily returns; the
+      scale is now measured on each window instead (`var(weekly) / var(daily)`, clipped to [1, 10]) —
+      per factor for `ogarch`/`dcc`, per stock shrunk toward the cross-sectional median for `garch`.
+      D was 1.16-1.32x the weekly residual variance on 2025 windows and is now 0.88-0.97x. Set
+      `weekly_scale: 5.0` in either sub-spec to pin the old multiplier. `GarchIdioVar` also fits
+      names that join the universe between refits at the step they appear (median 3, max 28 per
+      step on the regression grid) instead of leaving them on the fallback.
 - [x] **GARCH idiosyncratic variance fixed (2026-09)**: `garch` fitted on *total* daily returns
       (so D double-counted factor variance) and aggregated by taking the *mean* daily conditional
       variance within a week (a daily-scale number sitting next to a weekly `F`) — together, D was

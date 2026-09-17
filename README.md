@@ -283,8 +283,8 @@ only what differs.
 | `covariance` | `method: "pca_kalman"`, `params: {}` |
 | `covariance.factor_model` | `method: "pca"`, `n_factors: 10`, `jse_pc1: false`, `shrink_all_pcs: false`, `params: {}` |
 | `covariance.exposure` | `method: "kalman"`, `q_scale: 0.0001`, `a_diag: 1.0`, `params: {}` |
-| `covariance.factor_cov` | `method: "sample"`, `ledoit_wolf: false`, `lw_alpha: null`, `window: 63`, `n_factors: null`, `ridge_alpha: 0.0`, `half_life: 26`, `p: 1`, `o: 1`, `q: 1`, `refit_freq: 13`, `params: {}` |
-| `covariance.idiosyncratic` | `method: "garch"`, `p: 1`, `o: 1`, `q: 1`, `refit_freq: 13`, `n_jobs: -1`, `params: {}` |
+| `covariance.factor_cov` | `method: "sample"`, `ledoit_wolf: false`, `lw_alpha: null`, `window: 63`, `n_factors: null`, `ridge_alpha: 0.0`, `half_life: 26`, `p: 1`, `o: 1`, `q: 1`, `refit_freq: 13`, `weekly_scale: null`, `params: {}` |
+| `covariance.idiosyncratic` | `method: "garch"`, `p: 1`, `o: 1`, `q: 1`, `refit_freq: 13`, `weekly_scale: null`, `n_jobs: -1`, `params: {}` |
 | `covariance.residual` | `method: "none"`, `C: 0.5`, `n_factors: null`, `params: {}` |
 | `covariance.sector_stress` | `enabled: false`, `lookback: 52`, `scale: 1.0`, `cap: 3.0` |
 | `returns` | `method: "bl"`, `frequency: "weekly"`, `params: {}` |
@@ -356,9 +356,12 @@ Each has its own registry and its own block in `CovarianceSpec`.
   of 0.04-0.65 on the regression suite). **`ewma`** is the cheap version: the same weekly factor
   returns with weights `0.5 ** ((T - 1 - t) / half_life)`, `half_life` in weeks. **`ogarch`** fits one
   GJR-GARCH(`p`, `o`, `q`) per factor on the *daily* factor returns and puts its one-step-ahead
-  conditional variance x 5 on the diagonal, with the EWMA correlations of the weekly returns
-  off-diagonal (for PCA factors the in-window sample correlation is exactly zero, the EWMA one is
-  not). **`dcc`** keeps those variances and replaces the correlations with a DCC(1,1) forecast on the
+  conditional variance on the diagonal, scaled to the weekly frequency by
+  `scale_k = var(weekly f_k) / var(daily f_k)` measured on the window and clipped to `[1, 10]`
+  (`weekly_scale: 5.0` pins the i.i.d. multiplier instead), with the EWMA correlations of the
+  weekly returns off-diagonal (for PCA factors the in-window sample correlation is exactly zero, the EWMA one is
+  not). **`dcc`** keeps those variances — the same per-factor
+  scale on the `D` of `D R D` — and replaces the correlations with a DCC(1,1) forecast on the
   same fits' standardized residuals: `Q_t = (1 - a - b) Qbar + a e e' + b Q_{t-1}`, with `(a, b)` by
   Gaussian QMLE and correlation targeting. The `arch` package ships no multivariate models, so DCC is
   implemented in [`factor_cov.py`](pipeline/estimation/factor_cov.py); if its optimiser does not
@@ -369,15 +372,22 @@ Each has its own registry and its own block in `CovarianceSpec`.
 - **`garch`** fits a per-asset (GJR-)GARCH — `sigma^2_t = omega + alpha e^2_{t-1} +
   gamma e^2_{t-1} I[e<0] + beta sigma^2_{t-1}`, with `o: 1` enabling the leverage term — on the
   factor model's *daily residual* returns `r_d - B f_d`, not on total returns: D is what
-  `B F B'` has not already accounted for. `D_i = 5 x h_i,{T+1}`, five daily variances to a week, so
-  it is on the same weekly scale as `F`. The parameters are re-optimised every `refit_freq` steps
+  `B F B'` has not already accounted for. `D_i = scale_i x h_i,{T+1}`, on the same weekly scale as
+  `F`. Five daily variances make a weekly one only if daily returns are serially uncorrelated;
+  residual daily returns are mildly mean-reverting, so `scale_i` is measured on the window as
+  `var(weekly resid_i) / var(daily resid_i)`, clipped to `[1, 10]` and shrunk halfway toward the
+  cross-sectional median because 104 weekly points make a per-stock ratio noisy
+  (`params: { scale_shrink: ... }` moves that weight; `weekly_scale: 5.0` pins the old fixed
+  multiplier). On 2025 windows D was 1.16-1.32x the weekly residual variance with the fixed 5 and
+  is 0.88-0.97x with the measured scale. The parameters are re-optimised every `refit_freq` steps
   and memoised by (GARCH order, window dates, universe); the *variance path* is re-run at those
   fixed parameters at **every** step ([`garch.py`](pipeline/estimation/garch.py)), so D always ends
-  at today's rebalance date instead of freezing between refits. The weekly panel the exposure
-  Kalman uses as observation noise is that daily path summed within each W-FRI week — a sum,
-  because it is the variance of the week's return. An asset with fewer than 100 residual
-  observations, or a fit that did not converge, falls back to the sample variance of its weekly
-  residuals with a warning. **`sample`** is that fallback for every asset: the variance of the
+  at today's rebalance date instead of freezing between refits, and a name that joins the universe
+  between refits is fitted at the step it appears rather than waiting for one. The weekly panel the
+  exposure Kalman uses as observation noise is that daily path summed within each W-FRI week — a
+  sum, because it is the variance of the week's return, so the scale above does not apply to it. An
+  asset with fewer than 100 residual observations, or a fit that did not converge, falls back to the
+  sample variance of its weekly residuals with a warning. **`sample`** is that fallback for every asset: the variance of the
   factor model's weekly residuals.
 - **`poet`** soft-thresholds the residual *correlation* matrix (Fan, Liao & Mincheva 2013, matching
   the R CRAN POET defaults) and absorbs the surviving structure into M extra factors. See
