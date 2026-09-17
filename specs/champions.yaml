@@ -98,3 +98,28 @@ experiment:
           gross_exposure: null
           turnover_limit: null
           factor_exp_limit: null
+
+    # Tradable minvar baselines — same constraints as the live strategies, isolating
+    # what the covariance model alone delivers under real position/turnover limits.
+    # Long-only, max 2% position, no gross cap: exactly "Long-only max2%" minus the return signal.
+    "LO minvar tradable":
+      returns:
+        method: risk_only
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: true
+          max_position: 0.02
+          gross_exposure: null
+
+    # Long/short minvar with the deployed strategy's own constraint block (min -1%, max 2%, gross 1.25x).
+    "LS minvar GE 1.25":
+      returns:
+        method: risk_only
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: -0.01
+          max_position: 0.02
+          gross_exposure: 1.25
