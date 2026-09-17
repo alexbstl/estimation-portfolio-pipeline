@@ -1,0 +1,216 @@
+# Exposure-method comparison: does Sigma's factor block agree with itself?
+#
+# A diagnostic found that Sigma's factor block uses the Kalman-filtered exposures
+# while the factor returns, residuals and D are all defined against the PCA
+# loadings -- the two differ by ~49% relative. A minimum-variance portfolio
+# hedges the Kalman exposures it is given but stays exposed through the
+# loadings that actually generated the residuals and factor returns, which is
+# why tradable minvar strategies under-forecast their own risk by roughly 2x;
+# mean-variance strategies, whose objective is dominated by the return signal
+# rather than the residual risk structure, are largely unaffected by the
+# mismatch. Replacing the Kalman exposures with the loadings themselves
+# (`exposure: {method: raw}`) closed 60% of the gap in a replay. This run
+# compares kalman vs ols vs raw exposures on both the tradable mean-variance
+# strategies and the tradable minvar strategies (the latter also against
+# POET-on-raw) to decide the default exposure method going forward.
+experiment:
+  name: exposure_compare
+  output_subdir: exposure_compare
+
+  data:
+    source: sp500
+    start_date: "2010-01-01"
+    use_historical_constituents: true
+
+  evaluation:
+    benchmark: spy
+    rank_by: "Info Ratio"
+
+  defaults:
+    covariance:
+      method: data_factor_model
+      factors:
+        n_factors: 10
+        selection: both
+      idiosyncratic:
+        refit_freq: 13
+
+    returns:
+      method: macro_kalman
+      frequency: daily
+      params:
+        q_scale: 1.0e-6
+        burn_in: 26
+        robust: true
+        df: 3.0
+        fit_a: true
+        lasso_alpha: 0.02
+        phi_window: 26
+        phi_decay: 0.05
+        refit_freq: 4
+
+    backtest:
+      strategy: meanvar
+      window_weeks: 104
+      rebalance_freq: 2
+      risk_aversion: 2.0
+      constraints:
+        long_only: false
+        min_position: -0.01
+        max_position: 0.02
+        gross_exposure: 1.25
+
+  strategies:
+    # --- Mean-variance, macro_kalman returns, RA=2 --- exposure method sweep ---
+    "GE 1.25 RA2 kalman":
+      covariance:
+        exposure: { method: kalman }
+
+    "GE 1.25 RA2 ols":
+      covariance:
+        exposure: { method: ols }
+
+    "GE 1.25 RA2 raw":
+      covariance:
+        exposure: { method: raw }
+
+    "GE 1.5 RA2 kalman":
+      covariance:
+        exposure: { method: kalman }
+      backtest:
+        constraints:
+          gross_exposure: 1.5
+
+    "GE 1.5 RA2 ols":
+      covariance:
+        exposure: { method: ols }
+      backtest:
+        constraints:
+          gross_exposure: 1.5
+
+    "GE 1.5 RA2 raw":
+      covariance:
+        exposure: { method: raw }
+      backtest:
+        constraints:
+          gross_exposure: 1.5
+
+    "LO RA2 kalman":
+      covariance:
+        exposure: { method: kalman }
+      backtest:
+        constraints:
+          long_only: true
+          max_position: 0.02
+          gross_exposure: null
+
+    "LO RA2 ols":
+      covariance:
+        exposure: { method: ols }
+      backtest:
+        constraints:
+          long_only: true
+          max_position: 0.02
+          gross_exposure: null
+
+    "LO RA2 raw":
+      covariance:
+        exposure: { method: raw }
+      backtest:
+        constraints:
+          long_only: true
+          max_position: 0.02
+          gross_exposure: null
+
+    # --- Minvar (pure covariance model, no macro return signal) ---
+    "LO minvar kalman":
+      covariance:
+        exposure: { method: kalman }
+      returns:
+        method: risk_only
+        params: {}
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: true
+          max_position: 0.02
+          gross_exposure: null
+
+    "LO minvar ols":
+      covariance:
+        exposure: { method: ols }
+      returns:
+        method: risk_only
+        params: {}
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: true
+          max_position: 0.02
+          gross_exposure: null
+
+    "LO minvar raw":
+      covariance:
+        exposure: { method: raw }
+      returns:
+        method: risk_only
+        params: {}
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: true
+          max_position: 0.02
+          gross_exposure: null
+
+    "LS minvar GE1.25 kalman":
+      covariance:
+        exposure: { method: kalman }
+      returns:
+        method: risk_only
+        params: {}
+      backtest:
+        strategy: minvar
+
+    "LS minvar GE1.25 ols":
+      covariance:
+        exposure: { method: ols }
+      returns:
+        method: risk_only
+        params: {}
+      backtest:
+        strategy: minvar
+
+    "LS minvar GE1.25 raw":
+      covariance:
+        exposure: { method: raw }
+      returns:
+        method: risk_only
+        params: {}
+      backtest:
+        strategy: minvar
+
+    "LO minvar raw+poet":
+      covariance:
+        method: poet
+        exposure: { method: raw }
+        residual: { C: 0.25, n_factors: 20 }
+      returns:
+        method: risk_only
+        params: {}
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: true
+          max_position: 0.02
+          gross_exposure: null
+
+    "LS minvar GE1.25 raw+poet":
+      covariance:
+        method: poet
+        exposure: { method: raw }
+        residual: { C: 0.25, n_factors: 20 }
+      returns:
+        method: risk_only
+        params: {}
+      backtest:
+        strategy: minvar
