@@ -1,0 +1,142 @@
+# Minimum-variance covariance comparison: isolate the residual-correlation
+# hypothesis behind the tradable minvar risk-forecast miss.
+#
+# On the corrected idiosyncratic-variance model, every constrained mean-variance
+# strategy in champion_sweep forecasts its own risk within 10% (Vol Bias
+# 0.93-1.08), but the two tradable minimum-variance rows under-forecast by
+# 2.0-2.6x (they predict 5-6.5% annual vol and realize 12-13%). D and the
+# per-factor variances F are each calibrated at their own level, so the
+# remaining suspect is the residual correlations that a diagonal D ignores by
+# construction -- exactly what POET's residual-structure step is for. This
+# spec runs the two tradable minvar constraint sets (long-only and long/short)
+# against six covariance variants -- sample F, two POET thresholds, DCC
+# factor-covariance dynamics, POET+DCC together, and OGARCH -- to see whether
+# absorbing residual structure (POET), giving F time variation (DCC/OGARCH),
+# or both closes the gap.
+experiment:
+  name: minvar_cov_compare
+  output_subdir: minvar_cov_compare
+
+  data:
+    source: sp500
+    start_date: "2010-01-01"
+    use_historical_constituents: true
+
+  evaluation:
+    benchmark: spy
+    rank_by: "Info Ratio"
+
+  defaults:
+    covariance:
+      method: pca_kalman
+      factor_model:
+        n_factors: 10
+      idiosyncratic:
+        refit_freq: 13
+
+    returns:
+      method: risk_only
+      params: {}
+
+    backtest:
+      strategy: minvar
+      window_weeks: 104
+      rebalance_freq: 2
+      constraints:
+        long_only: false
+        min_position: -0.01
+        max_position: 0.02
+        gross_exposure: 1.25
+
+  strategies:
+    # --- Long-only, max 2% position, no gross cap ---
+    "LO sample":
+      covariance:
+        factor_cov: { method: sample }
+      backtest:
+        constraints:
+          long_only: true
+          max_position: 0.02
+          gross_exposure: null
+
+    "LO poet":
+      covariance:
+        method: poet
+        residual: { C: 0.5, n_factors: 10 }
+      backtest:
+        constraints:
+          long_only: true
+          max_position: 0.02
+          gross_exposure: null
+
+    "LO poet C0.25 n20":
+      covariance:
+        method: poet
+        residual: { C: 0.25, n_factors: 20 }
+      backtest:
+        constraints:
+          long_only: true
+          max_position: 0.02
+          gross_exposure: null
+
+    "LO dcc":
+      covariance:
+        method: pca_kalman
+        factor_cov: { method: dcc }
+      backtest:
+        constraints:
+          long_only: true
+          max_position: 0.02
+          gross_exposure: null
+
+    "LO poet+dcc":
+      covariance:
+        method: poet
+        residual: { C: 0.5, n_factors: 10 }
+        factor_cov: { method: dcc }
+      backtest:
+        constraints:
+          long_only: true
+          max_position: 0.02
+          gross_exposure: null
+
+    "LO ogarch":
+      covariance:
+        method: pca_kalman
+        factor_cov: { method: ogarch }
+      backtest:
+        constraints:
+          long_only: true
+          max_position: 0.02
+          gross_exposure: null
+
+    # --- Long/short, min -1%, max 2%, gross 1.25x ---
+    "LS sample":
+      covariance:
+        factor_cov: { method: sample }
+
+    "LS poet":
+      covariance:
+        method: poet
+        residual: { C: 0.5, n_factors: 10 }
+
+    "LS poet C0.25 n20":
+      covariance:
+        method: poet
+        residual: { C: 0.25, n_factors: 20 }
+
+    "LS dcc":
+      covariance:
+        method: pca_kalman
+        factor_cov: { method: dcc }
+
+    "LS poet+dcc":
+      covariance:
+        method: poet
+        residual: { C: 0.5, n_factors: 10 }
+        factor_cov: { method: dcc }
+
+    "LS ogarch":
+      covariance:
+        method: pca_kalman
+        factor_cov: { method: ogarch }
