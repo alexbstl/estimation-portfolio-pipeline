@@ -311,6 +311,44 @@ class TestCharacteristicFactorModel:
         assert daily.shape == (len(train_daily), K_char + 3)
         assert np.all(np.isfinite(daily))
 
+    def test_realized_factor_returns_are_the_models_own_regression(self, data):
+        """Fed the window-end week's returns, it reproduces that week's f exactly.
+
+        ``realize_factor_returns`` is the same constrained weighted regression
+        on the same cross-section with the same exposures, so the week the
+        window ends on is the fixed point that pins it down — both blocks of it,
+        the residual PCA included.
+        """
+        _, fit, train_weekly = _fit(data, n_factors=5)
+        week = train_weekly.iloc[-1]
+        assert np.allclose(fit.realize_factor_returns(week),
+                           fit.factor_returns.iloc[-1].values)
+
+    def test_realized_factor_returns_with_no_residual_pca(self, data):
+        _, fit, train_weekly = _fit(data, n_factors=0)
+        realized = fit.realize_factor_returns(train_weekly.iloc[-1])
+        assert realized.shape == (K_CHAR,)
+        assert np.allclose(realized, fit.factor_returns.iloc[-1].values)
+
+    def test_realized_factor_returns_are_not_the_loadings_projection(self, data):
+        """``r @ loadings`` would make the market factor a sum of every return."""
+        _, fit, train_weekly = _fit(data, n_factors=0)
+        week = train_weekly.iloc[-1]
+        naive = week[fit.universe].values @ np.asarray(fit.loadings)
+        realized = fit.realize_factor_returns(week)
+        assert naive[0] == pytest.approx(week.sum())
+        assert abs(naive[0]) > 10 * abs(realized[0])
+
+    def test_a_name_with_no_return_leaves_the_cross_section(self, data):
+        """Not a zero return: the regression runs on whoever has one."""
+        _, fit, train_weekly = _fit(data, n_factors=0)
+        week = train_weekly.iloc[-1].copy()
+        week.iloc[0] = np.nan
+
+        realized = fit.realize_factor_returns(week)
+        assert np.all(np.isfinite(realized))
+        assert not np.allclose(realized, fit.realize_factor_returns(week.fillna(0.0)))
+
     def test_daily_regression_is_not_the_loadings_projection(self, data):
         """The daily block is a regression on X, not ``daily @ loadings``."""
         _, fit, train_weekly = _fit(data, n_factors=0)

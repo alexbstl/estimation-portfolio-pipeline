@@ -109,16 +109,24 @@ The other five components follow the same shape:
 | --- | --- |
 | `FactorModel` | `fit(train_weekly) -> FactorFit`, plus a `n_factors` property |
 | `ExposureEstimator` | `estimate(train_weekly, fit, obs_var_weekly) -> (B_t, exposures_or_None)` |
-| `FactorCovEstimator` | `estimate(fit, date, train_daily=None) -> F` |
+| `FactorCovEstimator` | `estimate(fit, date, train_daily=None) -> F`, and optionally `meta(fit, date) -> dict` for what it did at this step (`vix` reports `vix_ratio` and its log scales) |
 | `IdioVarEstimator` | `estimate(train_weekly, train_daily, fit, date, step) -> (D_diag, panel_or_None)` |
 | `ResidualStructure` | `absorb(fit, B, F) -> (B_aug, F_aug, factor_returns_aug, loadings_aug)` |
 | `Calibration` | `apply(est, train_weekly, date) -> None` (rescales `est.F` / `est.D_diag` in place, records in `est.meta`) |
 
 A `FactorFit` may also carry `exposure_path` (T, N, K), the model's own path of loadings, which the
 `raw` exposure estimator passes through instead of broadcasting the final ones (`pca_kalman` and
-`characteristic` do this), `daily_factor_fn`, its own daily projection, and `meta`, a dict copied
+`characteristic` do this), `daily_factor_fn`, its own daily projection, `realized_factor_fn`, its
+own answer for one week's factor returns (see below), and `meta`, a dict copied
 onto `CovEstimate.meta` — the backtest writes its `r2_*` keys into the risk diagnostics
 (`characteristic` reports the explained variance of its cross-sectional regression there).
+
+`FactorFit.realize_factor_returns(r_next)` is what the risk diagnostics score `diag(F)` against:
+the factor returns *this model* would assign to one week's cross-section with the window-end
+exposures held fixed. The default is the projection `r_next @ loadings`, which is exact for
+orthonormal loadings; a model whose loadings are not orthonormal sets `realized_factor_fn`
+(taking a Series on `universe`) to its own answer, exactly as `daily_factor_fn` overrides the
+daily projection.
 
 `FactorModel`, `FactorCovEstimator` and `IdioVarEstimator` all get an optional
 `prepare(data, cache=None)`, where `cache` is the shared fit cache (`pipeline/cache.py`); a tuple

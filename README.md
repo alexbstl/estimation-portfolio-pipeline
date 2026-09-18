@@ -269,6 +269,7 @@ experiment:
 
   evaluation:
     benchmark: spy            # spy | qqq | equal | risk_parity | a strategy name
+    extra_benchmarks: []      # more of the same, each adding a suffixed column group
     rank_by: "Info Ratio"     # metrics column the printed/saved tables sort on
     risk_free: treasury_3m    # macro column, annualised percent; "" = zero
 
@@ -362,7 +363,7 @@ only what differs.
 | `backtest` | `strategy: "meanvar"`, `window_type: "rolling"`, `window_weeks: 260`, `rebalance_freq: 1`, `warmup_weeks: 104`, `risk_aversion: 3.0`, `tc_penalty: 0.0`, `l2_reg: 0.0`, `tax_multiplier: 1.0`, `holding_threshold_weeks: 52` |
 | `backtest.constraints` | `long_only: true`, `dollar_neutral: false`, `max_position: 0.05`, `min_position: null`, `gross_exposure: null`, `factor_exp_limit: null`, `turnover_limit: 0.3` — `factor_exp_limit` is off by default (meaningless for a factor model with a market intercept column, see below); set it explicitly for a PCA-family model that wants it |
 | `backtest.dynamic_ra` | `enabled: false`, `gamma: 2.0`, `cap: 20.0`, `floor: 0.0` |
-| `evaluation` | `benchmark: "spy"`, `rank_by: "Info Ratio"`, `risk_free: "treasury_3m"` |
+| `evaluation` | `benchmark: "spy"`, `extra_benchmarks: []`, `rank_by: "Info Ratio"`, `risk_free: "treasury_3m"` |
 
 `min_position: null` means `-max_position` when `long_only: false`. Four `DataSpec` fields exist in
 the schema but are not read by `run_experiment.py`: `source`, `path`, `fred_api_key` and
@@ -505,11 +506,14 @@ Each has its own registry and its own block in `CovarianceSpec`.
   owner's later regime analysis on the deployed champion rows bucketed the forecast bias by the VIX
   ratio and found 0.5 under-reacting at both ends — over-forecasting calm weeks (bias 0.6-0.9) and
   under-forecasting the top decile (bias 1.28-1.87) — while 1.0 sits closer to a bias of 1 throughout,
-  which is why 1.0 is the default rather than 0.5. Neither is uniformly right: the raw per-factor
-  regression of realized variance on the VIX ratio gives an exponent near 2
-  (`specs/vix_gamma_compare.yaml`), so the true response looks convex in `r` and a single constant
-  `gamma` can only trade off which part of the range it fits best — which is what the convex option
-  below is for. 1.0 is the best *constant*, not the last word.
+  which is why 1.0 is the default rather than 0.5. The per-factor regression of realized variance on
+  the VIX ratio (`scripts/vix_gamma_fit.py`, `specs/vix_gamma_compare.yaml`) agrees: pooled over the
+  named block it gives 1.28 on the first half of the rebalance dates and 1.26 on the second, and
+  0.86 / 0.67 over the residual PCA block. It used to read "near 2" — that was the *old* realized
+  factor return, `r_next @ loadings`, whose named block was the sum of ~500 stock returns and so
+  moved with market variance rather than with a factor's; re-fitted on the model's own factor
+  returns (2026-09-18) the elasticity is a little above 1 and, for the first time, stable across
+  the COVID split.
 
   One exponent asserts that every factor responds to the VIX the same way, which the named factors
   (market, sectors, styles) and the residual PCA block need not. `gamma_named` and `gamma_resid`
@@ -521,7 +525,10 @@ Each has its own registry and its own block in `CovarianceSpec`.
   off-diagonal entry picks up `r ** ((g_i + g_j) / 2)`, the geometric mean of what its two variances
   picked up, so `F_base`'s correlations are preserved *exactly* whatever the two exponents are;
   every zero still survives, so the blocks do too; and equal exponents reproduce the scalar
-  multiplier term by term. `scripts/vix_gamma_fit.py` estimates the exponents from a finished
+  multiplier term by term. Every step records what it did, in `risk_diagnostics.parquet`:
+  `vix_ratio` and the log multiplier on the factor variances — `vix_scale` when every factor gets
+  the same one, `vix_scale_named` / `vix_scale_resid` when the blocks differ.
+  `scripts/vix_gamma_fit.py` estimates the exponents from a finished
   `sample` run — the slope of `log(realized_var_k / pred_var_k)` on `log r` per factor, pooled per
   block with a factor fixed effect on the first half of the rebalance dates — and
   `specs/vix_gamma_compare.yaml` scores the candidate pairs.
@@ -553,8 +560,11 @@ Each has its own registry and its own block in `CovarianceSpec`.
   convexity, the default, and reproduces the linear estimator *term by term* rather than to rounding.
   `scripts/vix_gamma_fit.py --convex` fits `(g0, g_tail)` over a grid of knots and widths, picked by
   QLIKE, and `specs/vix_convex_compare.yaml` scores the champion rows at the candidate settings.
-  **Whether to adopt it is open** (see `TODO.md`): the tail gain is real and costs nothing in the
-  calm buckets, but the factor-level fit does not independently ask for a knee.
+  **Whether to adopt it is open** (see `TODO.md`): the tail gain is real at the *portfolio* level
+  and costs nothing in the calm buckets, but the factor-level fit argues against it — re-fitted on
+  the corrected realized factor returns it wants a straight line, picking the grid's corner (the
+  lowest knot, the widest width) with a tail slope *below* the body slope, which is a concave bend
+  and the one shape the option forbids.
 - **`garch`** fits a per-asset (GJR-)GARCH — `sigma^2_t = omega + alpha e^2_{t-1} +
   gamma e^2_{t-1} I[e<0] + beta sigma^2_{t-1}`, with `o: 1` enabling the leverage term — on the
   factor model's *daily residual* returns `r_d - B f_d`, not on total returns: D is what
@@ -1139,6 +1149,20 @@ benchmark does not get a row of its own:
 | Active Hit % | Share of weeks with `r > b` |
 | Max Rel DD | Max drawdown of the compounded ratio `(1+r)/(1+b)` |
 
+`evaluation.extra_benchmarks` is a list of further benchmark names, each resolved the same way.
+Each one appends a second copy of those columns to the same table, suffixed with the benchmark's
+resolved name — `Info Ratio vs LO minvar tradable` beside the primary `Info Ratio` — and
+`run_experiment.py` prints it as its own `RELATIVE TO ...` table under the primary one. The primary
+benchmark keeps the unsuffixed columns and stays the one `rank_by` sorts on; a strategy name that
+this experiment does not run warns and is skipped rather than failing the evaluation, and a strategy
+that is its own extra benchmark gets `NaN` (not the degenerate zero-tracking-error self-comparison).
+
+The point is a second question, not a second opinion. `Info Ratio` against SPY asks whether the whole
+apparatus beat owning the market; against the minimum-variance portfolio built from the *same* risk
+model under the *same* constraints (the `LO minvar tradable` row of `specs/champions.yaml`) it asks
+whether the alpha process earns the active risk it takes over the floor the risk model alone already
+reaches. A strategy can pass the first and fail the second.
+
 `evaluation.risk_free` names a macro column holding an annualised yield in percent; it is resampled
 to W-FRI, forward-filled and divided by `100 * 52`. An empty string, a missing column or a column
 with no numeric values (the current `treasury_3m`) means a zero rate — the last two warn. All three
@@ -1209,14 +1233,23 @@ immediately following the rebalance date — which is the only week it was a for
 held weeks are ignored. `Pred Vol` and `Realized Vol` are annualised percentages over exactly those
 weeks, so they are directly comparable.
 
-Two caveats. The per-factor rows project the next week's asset returns onto `CovEstimate.loadings`,
-which is exact only for orthonormal PCA loadings; under the FWL model, whose loadings are
-`[B_etf | residual PCA]`, the ETF block is not orthonormal and its factor bias figures are not
-meaningful (they come out in the hundreds), and under the characteristic model they are not even
-indicative. The k-frame presentation is the fix for exactly that: its loadings *are* orthonormal by
-construction, so `Factor Bias` on a framed model is the honest per-direction number. And the diagnostics measure the corrected `Sigma_t`,
-after an adaptive controller's `F_correction` / `D_correction` — deliberately, since that is what
-the optimizer used.
+**What a realized factor return is** (2026-09-18). The per-factor rows used to *project* the next
+week's asset returns onto `CovEstimate.loadings`, which inverts a factor model only when the
+loadings are orthonormal. It was therefore exact for PCA, wrong in the hundreds for the FWL model's
+non-orthonormal ETF block, and meaningless for the characteristic model, whose market column is all
+ones — the projection was the *sum* of several hundred weekly returns while `F[0, 0]` is the
+variance of one cross-sectional regression coefficient. Each factor model now answers for itself
+(`FactorFit.realize_factor_returns`): PCA still projects, the FWL model reads its ETF block off the
+*observed* ETF returns of that week, `pca_kalman` regresses on its filtered loadings, and the
+characteristic model re-runs its own constrained weighted cross-sectional regression on the week's
+returns with the window-end exposures held fixed. So `Factor Bias` is a real forecast error of
+`diag(F)` under every factor model. What stays approximate is the exposure *timing* — the exposures
+are the window's last, not the ones the model would estimate at the following date. A model
+presented as a k-frame is the exception that needs no model of its own: its factors are the frame's
+directions and its loadings Q are orthonormal by construction, so the realized return of direction
+j is `q_j' r_next`, exactly as in the per-direction decomposition above. And the
+diagnostics measure the corrected `Sigma_t`, after an adaptive controller's `F_correction` /
+`D_correction` — deliberately, since that is what the optimizer used.
 
 ---
 

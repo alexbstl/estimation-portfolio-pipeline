@@ -362,10 +362,10 @@ def risk_diagnostics_row(date, step, n_active, est, Sigma_t, w_opt_active,
       * ``pred_var_ew``         the same for 1/N over the active names
       * ``pred_var_factor_k``   diag(F)[k-1], the predicted weekly variance of
                                 primary factor k
-      * ``realized_var_factor_k``  (r_next' loadings[:, k-1])^2, the squared
-                                realized return of factor k over the week after
-                                ``date`` (NaN on the last step, which has no
-                                next week)
+      * ``realized_var_factor_k``  the squared realized return of factor k over
+                                the week after ``date``, the factor model's own
+                                (``CovEstimate.realize_factor_returns``); NaN on
+                                the last step, which has no next week
       * ``r2_*``                what the factor model explained on this window,
                                 when it reports it: the characteristic model's
                                 ``r2_char`` (the weekly cross-sectional
@@ -402,22 +402,39 @@ def risk_diagnostics_row(date, step, n_active, est, Sigma_t, w_opt_active,
                                 which is not the default. (The *frame's*
                                 ``shrink: jse_pc1`` is a separate step and does
                                 not write these.)
+      * ``vix_*``               where the VIX stood at this step and what it did
+                                to F, when the factor covariance is the ``vix``
+                                estimator: ``vix_ratio`` and the log multiplier
+                                on the factor variances — ``vix_scale`` when
+                                every factor gets the same one, else
+                                ``vix_scale_named`` / ``vix_scale_resid`` per
+                                block. Absent for every other ``factor_cov``.
 
     ``Sigma_t`` and ``est.F`` are the *corrected* ones (after
     ``apply_cov_corrections``), so the row scores what the optimizer actually
     saw. Only the primary factors are recorded: extra factors stacked by a
-    residual step (POET) have no loadings a return can be projected onto in the
-    same sense.
+    residual step (POET) are not part of any factor model's own answer for a
+    week's factor returns.
 
-    The factor projection ``r_next @ loadings[:, k-1]`` is exact only for
-    orthonormal PCA loadings. For the FWL model, whose loadings are
-    ``[B_etf | residual PCA]``, it is an approximation — the ETF block is not
-    orthonormal — and the factor rows there are indicative rather than exact.
-    For the characteristic model they are not even indicative: its market
-    column is 1 for every stock, so ``r_next @ loadings[:, 0]`` is the *sum* of
-    several hundred weekly returns while ``F[0, 0]`` is the variance of one
-    cross-sectional regression coefficient, and the two are orders of magnitude
-    apart. Read the portfolio rows there, not the per-factor ones.
+    **What the realized factor return is.** Each factor model says for itself
+    what factor returns it would have assigned to the next week's cross-section
+    with the window-end exposures held fixed — the plain projection
+    ``r_next @ loadings`` for orthonormal PCA loadings, the observed ETF returns
+    for the FWL model's ETF block, and for the characteristic model its own
+    constrained weighted cross-sectional regression re-run on that week
+    (``FactorFit.realize_factor_returns``). So ``realized_var_factor_k`` is a
+    forecast error of ``F[k, k]`` under every factor model, and not, as it once
+    was, a projection that only the PCA loadings inverted: the characteristic
+    model's market column is all ones, so the projection there was the *sum* of
+    several hundred weekly returns against the variance of one regression
+    coefficient, orders of magnitude apart. What stays approximate is the
+    exposure timing — the exposures are the window's last, not the ones the
+    model would estimate at the following date — and, in the FWL fallback where
+    the next week's ETF returns are missing, the ETF factor returns themselves.
+    A k-frame estimate is the exception that needs no model: its loadings are
+    orthonormal by construction and its factors are the frame's directions, so
+    the realized return of direction j is ``q_j' r_next``, the same projection
+    the direction rows below use.
 
     Predicted variances are weekly, in squared decimal return units. The
     realized *portfolio* variance is not computed here: it comes from the saved
@@ -432,19 +449,20 @@ def risk_diagnostics_row(date, step, n_active, est, Sigma_t, w_opt_active,
         "pred_var_ew": float(w_ew @ Sigma_t @ w_ew),
     }
     F_diag = np.diag(est.F)
-    loadings = est.loadings
     for k in range(1, K_primary + 1):
         row[f"pred_var_factor_{k}"] = float(F_diag[k - 1])
+    realized = None if r_next_active is None else est.realize_factor_returns(r_next_active)
     for k in range(1, K_primary + 1):
-        if r_next_active is None or loadings is None:
-            row[f"realized_var_factor_{k}"] = np.nan
-        else:
-            row[f"realized_var_factor_{k}"] = float(
-                (r_next_active @ loadings[:, k - 1]) ** 2)
+        # A factor the model does not realize — an extra one a residual step
+        # stacked past K if K_primary was never set, or any of them on an
+        # estimate with no factor space — has no realized variance.
+        row[f"realized_var_factor_{k}"] = (
+            float(realized[k - 1] ** 2) if realized is not None and k <= len(realized)
+            else np.nan)
     if "frame" in est.meta:
         row.update(direction_diagnostics(est, w_opt_active, r_next_active))
     for key, value in est.meta.items():
-        if key.startswith(("vra_", "r2_", "dshrink_", "jse_", "pc1_")):
+        if key.startswith(("vra_", "r2_", "dshrink_", "jse_", "pc1_", "vix_")):
             row[key] = float(value)
     return row
 

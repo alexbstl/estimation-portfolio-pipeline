@@ -27,6 +27,7 @@ from pipeline.estimation import (
 )
 from pipeline.estimation.calibration import VolatilityRegimeAdjustment
 from pipeline.estimation.characteristics import SECTOR_COLUMNS
+from pipeline.estimation.factor_models import build_factor_model
 from pipeline.estimation.factor_cov import (
     build_factor_cov,
     convex_log_scale,
@@ -1460,6 +1461,33 @@ class TestVixScaledFactorCov:
         assert np.all(F[3:, :3] == 0)
         assert np.allclose(F[3:, 3:], np.diag(np.diag(F[3:, 3:])))
 
+    # -- what it records per step -------------------------------------------
+
+    def test_meta_records_the_ratio_and_a_single_log_scale(self):
+        """One exponent for every factor: one scale, ``gamma log r``."""
+        fit = self._blocked_fit()
+        est, date = self._prepared(fit, 2.0, gamma=0.5)
+        meta = est.meta(fit, date)
+        assert meta["vix_ratio"] == pytest.approx(2.0)
+        assert meta["vix_scale"] == pytest.approx(0.5 * np.log(2.0))
+        assert "vix_scale_named" not in meta
+        # ...and it is the log of what F was actually multiplied by.
+        base = build_factor_cov("sample", FactorCovSpec()).estimate(fit, None)
+        assert np.exp(meta["vix_scale"]) == pytest.approx(
+            np.diag(est.estimate(fit, date))[0] / np.diag(base)[0])
+
+    def test_meta_splits_by_block_when_the_exponents_differ(self):
+        fit = self._blocked_fit()
+        est, date = self._prepared(fit, 2.0, gamma_named=1.0, gamma_resid=0.25)
+        meta = est.meta(fit, date)
+        assert meta["vix_scale_named"] == pytest.approx(np.log(2.0))
+        assert meta["vix_scale_resid"] == pytest.approx(0.25 * np.log(2.0))
+        assert "vix_scale" not in meta
+
+    def test_meta_is_empty_for_the_estimators_that_have_nothing_to_report(self):
+        fit = self._blocked_fit()
+        assert build_factor_cov("sample", FactorCovSpec()).meta(fit, None) == {}
+
     def test_gamma_named_covers_a_fit_with_no_blocks(self):
         """A plain PCA fit has no residual block to separate off."""
         fit = self._fit(K=3)
@@ -1809,6 +1837,73 @@ class TestDailyFactorReturns:
         assert np.allclose(fit.daily_factor_returns(td), expected)
 
 
+class TestRealizedFactorReturns:
+    """``FactorFit.realize_factor_returns``: next week's factor returns.
+
+    The weekly twin of the daily projection above — what the *model* says the
+    week after the window delivered, which is the object the risk diagnostics
+    score ``diag(F)`` against.
+    """
+
+    @staticmethod
+    def _split(data):
+        """(window, next week's returns) — the panel bar its last week, and it."""
+        weekly = data["weekly_ret"]
+        return weekly.iloc[:-1], weekly.iloc[-1]
+
+    def test_pca_is_the_loadings_projection(self, data):
+        """Orthonormal loadings: unchanged, the projection it always was."""
+        train_weekly, r_next = self._split(data)
+        fit = build_covariance_estimator(_spec("data_factor_model")).factor_model.fit(
+            train_weekly)
+        assert np.allclose(fit.realize_factor_returns(r_next),
+                           r_next[fit.universe].values @ fit.loadings)
+        # An array in the universe's order says the same thing as the Series.
+        assert np.allclose(fit.realize_factor_returns(r_next[fit.universe].values),
+                           fit.realize_factor_returns(r_next))
+
+    def test_fwl_etf_block_is_the_next_weeks_etf_returns(self, data):
+        """Observable factors are observed, not projected; the rest is the PCA block."""
+        train_weekly, r_next = self._split(data)
+        model = build_factor_model("fwl", FactorModelSpec(n_factors=4))
+        model.prepare(data)
+        fit = model.fit(train_weekly)
+
+        etf = data["etf_weekly_ret"]
+        n_etf = etf.shape[1]
+        realized = fit.realize_factor_returns(r_next)
+        assert np.allclose(realized[:n_etf], etf.loc[r_next.name].values)
+
+        B_etf = np.asarray(fit.loadings)[:, :n_etf]
+        resid = r_next[fit.universe].values - B_etf @ realized[:n_etf]
+        assert np.allclose(realized[n_etf:], resid @ np.asarray(fit.loadings)[:, n_etf:])
+
+    def test_kalman_loadings_are_a_cross_sectional_regression(self, data):
+        """``pca_kalman``'s loadings are not orthonormal, so neither is the answer."""
+        train_weekly, r_next = self._split(data)
+        fit = build_factor_model("pca_kalman", FactorModelSpec(n_factors=4)).fit(
+            train_weekly)
+        B = np.asarray(fit.loadings)
+        realized = fit.realize_factor_returns(r_next)
+
+        expected = np.linalg.solve(B.T @ B + 1e-8 * np.eye(B.shape[1]),
+                                   B.T @ r_next[fit.universe].values)
+        assert np.allclose(realized, expected)
+        assert not np.allclose(realized, r_next[fit.universe].values @ B)
+
+    def test_the_estimate_carries_the_fits_answer(self, data):
+        """``CovEstimate`` asks the factor model, not the loadings it was handed."""
+        train_weekly, r_next = self._split(data)
+        estimator = build_covariance_estimator(_spec("hybrid_fwl"))
+        estimator.prepare_walk_forward(data)
+        train_daily = data["daily_ret"].loc[:train_weekly.index[-1]]
+        est = estimator.fit_window(train_weekly, train_daily, train_weekly.index[-1], 0)
+
+        fit = estimator.factor_model.fit(train_weekly)
+        assert np.allclose(est.realize_factor_returns(r_next[est.universe].values),
+                           fit.realize_factor_returns(r_next))
+
+
 # ---------------------------------------------------------------------------
 # (j) Ledoit-Wolf placement
 # ---------------------------------------------------------------------------
@@ -1967,7 +2062,9 @@ class TestVolatilityRegimeAdjustment:
 
         plain.prepare_walk_forward(data)
         est = plain.fit_window(train_weekly, train_daily, date, step=0)
-        assert est.meta == {}
+        # Nothing the calibration would have written. (The default ``vix``
+        # factor covariance writes its own ``vix_*`` keys either way.)
+        assert not [key for key in est.meta if key.startswith("vra_")]
 
         # The same composition with an explicit "none" is the same object graph.
         explicit = build_covariance_estimator(
@@ -2169,3 +2266,24 @@ class TestEigenFrame:
         assert est.B.T @ est.B == pytest.approx(np.eye(k), abs=1e-10)
         # The daily projection follows the rotation, so it is k-wide too.
         assert est.get_daily_factor_returns(train_daily).shape[1] == k
+
+    def test_a_realized_week_is_projected_through_the_frame(self, data):
+        """Not the named model's factor returns: those are in other coordinates.
+
+        The characteristic model has its own answer for a week's factor returns
+        (17 named columns), which says nothing about ``diag(lambda)``. Under the
+        frame the realized return of direction j is the direction's own,
+        ``q_j' r`` — Q being orthonormal, which was the whole point of it.
+        """
+        estimator = build_covariance_estimator(_spec(
+            "characteristic",
+            factor_model=FactorModelSpec(method="characteristic", n_factors=3),
+            frame=FrameSpec(enabled=True, rank="mp")))
+        estimator.prepare_walk_forward(data)
+        train_weekly, train_daily, date = _window(data)
+        est = estimator.fit_window(train_weekly, train_daily, date, step=0)
+
+        r_next = data["weekly_ret"].iloc[-1][est.universe].values
+        realized = est.realize_factor_returns(r_next)
+        assert realized.shape == (est.K_primary,)
+        assert realized == pytest.approx(np.asarray(est.loadings).T @ r_next)

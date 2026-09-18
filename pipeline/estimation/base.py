@@ -71,6 +71,11 @@ class CovEstimate:
     # Optional custom daily projection (e.g. FWL: ETF daily returns + residual PCA).
     _daily_factor_fn: Optional[Callable] = None
 
+    # Optional custom realization of one week's factor returns — the factor
+    # model's own ``FactorFit.realize_factor_returns``, carried through so the
+    # risk diagnostics can score diag(F) against it.
+    _realized_factor_fn: Optional[Callable] = None
+
     def get_daily_factor_returns(self, train_daily: pd.DataFrame) -> np.ndarray:
         """Project daily asset returns -> (T_d, K) daily factor returns.
 
@@ -83,6 +88,29 @@ class CovEstimate:
         if self.loadings is None:
             raise ValueError("CovEstimate has no loadings — cannot compute daily factor returns")
         return project_daily(train_daily, self.universe, self.loadings)
+
+    def realize_factor_returns(self, r_next) -> np.ndarray:
+        """One week of asset returns -> the factor returns the model assigns it.
+
+        The factor model's own ``FactorFit.realize_factor_returns`` when the
+        estimator passed it through (every composed estimator does), so that the
+        risk diagnostics score ``diag(F)`` against the object F is the variance
+        of, whatever the loadings look like. Otherwise the projection
+        ``r_next @ loadings`` — exact for orthonormal loadings, indicative
+        at best for anything else.
+
+        ``r_next`` is aligned to ``universe``; the result is K_primary long for
+        a composed estimator, which may be shorter than ``loadings`` has columns
+        after a residual step (POET) stacked extra factors on. An estimate with
+        neither a callable nor loadings has no factor space to realize into and
+        returns nothing, which leaves those diagnostics columns NaN rather than
+        failing a backtest over a diagnostic.
+        """
+        if self._realized_factor_fn is not None:
+            return np.asarray(self._realized_factor_fn(r_next), dtype=float)
+        if self.loadings is None:
+            return np.zeros(0)
+        return np.nan_to_num(np.asarray(r_next, dtype=float)) @ self.loadings
 
 
 # A weekly variance is five daily variances *if* daily returns are serially

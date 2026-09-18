@@ -50,6 +50,18 @@ class FactorCovEstimator(ABC):
         ``base.empirical_weekly_scale``).
         """
 
+    def meta(self, fit: FactorFit, date) -> dict:
+        """What this estimator did to F at this step, for the risk diagnostics.
+
+        ``composite.FactorCovarianceEstimator`` merges it into
+        ``CovEstimate.meta`` alongside the factor model's own keys, and
+        ``backtest.risk_diagnostics_row`` copies the prefixes it knows into the
+        per-step row. Empty here: an estimator whose answer is fully described
+        by F itself has nothing to add, and an empty dict keeps its diagnostics
+        columns exactly what they were.
+        """
+        return {}
+
 
 register_factor_cov, build_factor_cov, list_factor_covs = make_registry("factor covariance estimator")
 
@@ -527,6 +539,42 @@ class VixScaledFactorCov(SampleFactorCov):
         return self._by_block(fit, tail(g_named, self.gamma_tail_named),
                               tail(g_resid, self.gamma_tail_resid),
                               tail(self.gamma, None))
+
+    def log_scales(self, fit: FactorFit, date) -> np.ndarray:
+        """(K,) log multiplier ``phi_k`` on each factor's *variance* at this step.
+
+        ``exp(phi_k)`` is what ``estimate`` multiplies ``F_base[k, k]`` by, and
+        ``exp((phi_i + phi_j) / 2)`` what it multiplies the off-diagonals by.
+        Written in logs throughout, which on the linear path can differ from
+        ``estimate``'s power-of-r in the last bit — it is a diagnostic, not the
+        multiplier itself, and ``estimate`` keeps the exact path deliberately.
+        """
+        return convex_log_scale(np.log(self.ratio(fit, date)), self.exponents(fit),
+                                self.tail_exponents(fit), self.x0, self.width)
+
+    def meta(self, fit: FactorFit, date) -> dict:
+        """Where the VIX stood and what it did to F, per step.
+
+        ``vix_ratio`` is ``VIX_t / median(VIX over the window)`` — the one input
+        this estimator has that the return panel does not — and the scales are
+        the *log* multipliers on the factor variances above. One number when
+        every factor gets the same one (the scalar path, and any setting whose
+        exponents happen to agree), otherwise one per block: ``vix_scale_named``
+        for the factor model's first block and ``vix_scale_resid`` for its
+        second, which is all the resolution there is, the exponents being
+        constant within a block by construction.
+        """
+        phi = self.log_scales(fit, date)
+        meta = {"vix_ratio": float(self.ratio(fit, date))}
+        blocks = fit.blocks or []
+        named = phi[blocks[0][0]] if len(blocks) > 1 else phi[:0]
+        resid = phi[blocks[1][0]] if len(blocks) > 1 else phi[:0]
+        if len(named) and len(resid) and not np.allclose(phi, phi[0]):
+            meta["vix_scale_named"] = float(named[0])
+            meta["vix_scale_resid"] = float(resid[0])
+        else:
+            meta["vix_scale"] = float(phi[0])
+        return meta
 
     def estimate(self, fit: FactorFit, date, train_daily: pd.DataFrame = None) -> np.ndarray:
         F = self._base(fit, date)

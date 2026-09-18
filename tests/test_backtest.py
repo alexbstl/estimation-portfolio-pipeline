@@ -129,7 +129,10 @@ class TestWalkForward:
         assert risk.index.name == "date"
         assert len(risk) == len(result["oos_weights"])   # no degenerate steps here
         k = cov_estimator.n_factors
-        expected = ({"step", "n_active", "pred_var_port", "pred_var_ew"}
+        # ``factor_cov`` defaults to ``vix``, which records where the VIX stood
+        # and what it did to F at every step (see TestVixDiagnostics below).
+        expected = ({"step", "n_active", "pred_var_port", "pred_var_ew",
+                     "vix_ratio", "vix_scale"}
                     | {f"pred_var_factor_{i}" for i in range(1, k + 1)}
                     | {f"realized_var_factor_{i}" for i in range(1, k + 1)})
         assert set(risk.columns) == expected
@@ -375,3 +378,40 @@ class TestFramePresentation:
         risk = pd.read_parquet(tmp_path / "backtest" / "risk_diagnostics.parquet")
         assert not any(c.startswith("pred_dir_") for c in risk.columns)
         assert "pred_spec" not in risk.columns
+
+
+# ---------------------------------------------------------------------------
+# What the VIX-scaled factor covariance records per step
+# ---------------------------------------------------------------------------
+
+class TestVixDiagnostics:
+    """``factor_cov: vix`` writes ``vix_*`` into every risk diagnostics row."""
+
+    @staticmethod
+    def _cov(gamma):
+        return build_covariance_estimator(CovarianceSpec(
+            method="pca", factor_model=FactorModelSpec(method="pca", n_factors=6),
+            factor_cov=FactorCovSpec(method="vix", gamma=gamma),
+            idiosyncratic=IdiosyncraticSpec(method="sample"),
+            frame=FrameSpec(enabled=False)))
+
+    def test_the_ratio_and_the_log_scale_are_written(self, data, tmp_path):
+        _run(_backtest_spec(), data, self._cov(0.5), tmp_path, "risk_only", label="Vix")
+        risk = pd.read_parquet(tmp_path / "backtest" / "risk_diagnostics.parquet")
+
+        assert {"vix_ratio", "vix_scale"} <= set(risk.columns)
+        assert (risk["vix_ratio"] > 0).all()
+        assert risk["vix_ratio"].std() > 0          # it moves with the window
+        # A plain PCA fit has one block, so there is one exponent and one scale.
+        assert np.allclose(risk["vix_scale"], 0.5 * np.log(risk["vix_ratio"]))
+        assert not any(c.startswith("vix_scale_") for c in risk.columns)
+
+    def test_no_vix_columns_for_another_factor_covariance(self, data, cov_estimator,
+                                                          tmp_path):
+        cov = build_covariance_estimator(CovarianceSpec(
+            method="pca", factor_cov=FactorCovSpec(method="sample"),
+            idiosyncratic=IdiosyncraticSpec(method="sample"),
+            frame=FrameSpec(enabled=False)))
+        _run(_backtest_spec(), data, cov, tmp_path, "risk_only", label="Sample")
+        risk = pd.read_parquet(tmp_path / "backtest" / "risk_diagnostics.parquet")
+        assert not any(c.startswith("vix_") for c in risk.columns)

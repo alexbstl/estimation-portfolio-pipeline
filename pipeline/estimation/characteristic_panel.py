@@ -68,17 +68,23 @@ MAX_RETURN = 1.0
 # rolling counts, plus the 5 momentum skips back to week t-52, plus the date.
 LOOKBACK_WEEKS = BETA_WEEKS + MOMENTUM_SKIP_WEEKS + 1
 
+# Bumped whenever ``DatePanel`` gains or loses a field, so that a cache written
+# by an older version is re-computed rather than read back a field short. The 2
+# is ``weights``, which arrived with ``cross_section_factor_returns``.
+PANEL_VERSION = 2
+
 
 @dataclass
 class DatePanel:
     """Everything the characteristic model needs at one weekly date.
 
     ``X``, ``f`` and ``f_daily`` share the same K_char column labels; ``X``,
-    ``e`` and ``e_daily`` share the same ``tickers``.
+    ``e``, ``weights`` and ``e_daily`` share the same ``tickers``.
     """
     date: pd.Timestamp
     tickers: list                # the valid cross-section at this date, N_t names
     X: pd.DataFrame              # (N_t, K_char) exposures, indexed by ticker
+    weights: pd.Series           # (N_t,) regression weights 1 / sigma_i, by ticker
     f: pd.Series                 # (K_char,) weekly factor returns
     e: pd.Series                 # (N_t,) weekly residuals, indexed by ticker
     f_daily: pd.DataFrame        # (n_days, K_char) factor returns, one row per trading day
@@ -122,9 +128,10 @@ def panel_cache_key(date, tickers, styles, beta_shrink, max_return,
     (see ``pipeline/cache.py``), so the panels can be dropped on their own.
     Everything the panel depends on is in the key: the date, the cross-section
     it was estimated on, the style configuration, the return clip, and the
-    sector mapping.
+    sector mapping — plus ``PANEL_VERSION``, so that entries written before a
+    field was added to ``DatePanel`` are recomputed instead of loaded short.
     """
-    return ("characteristic", "panel", str(date), _digest(*tickers),
+    return ("characteristic", f"panel{PANEL_VERSION}", str(date), _digest(*tickers),
             _digest(*styles, beta_shrink, max_return), sectors)
 
 
@@ -173,6 +180,7 @@ def compute_panel(date, weekly_ret: pd.DataFrame, daily_ret: pd.DataFrame,
     return DatePanel(
         date=date, tickers=tickers,
         X=pd.DataFrame(X, index=tickers, columns=names),
+        weights=pd.Series(weights, index=tickers),
         f=pd.Series(f, index=names),
         e=pd.Series(e, index=tickers),
         f_daily=pd.DataFrame(f_daily, index=days, columns=names),
@@ -194,6 +202,50 @@ def _date_solver(X: np.ndarray, weights: np.ndarray, sector_counts: np.ndarray):
     kept = np.concatenate([[0], 1 + present, np.arange(1 + S, X.shape[1])]).astype(int)
     R = restriction_matrix(sector_counts[present], len(kept), len(present))
     return constrained_wls_solver(X[:, kept], weights, R), kept
+
+
+def cross_section_factor_returns(panel: DatePanel, returns: pd.Series,
+                                 max_return: float = MAX_RETURN) -> np.ndarray:
+    """(K_char,) factor returns for *another* week's returns on this date's exposures.
+
+    ``compute_panel``'s own regression run again with a different response: the
+    same exposures X, the same 1/sigma weights, the same sector constraint,
+    applied to ``returns``. It is the weekly twin of ``f_daily``, which is that
+    same solver applied to each day of the week, and it is what the risk
+    diagnostics need in order to score the F estimated at this date against the
+    week that followed it — the factor returns the model *itself* would have
+    reported for that week with today's exposures held fixed, not a projection
+    ``r @ X`` (whose market column, being all ones, would be the sum of several
+    hundred stock returns).
+
+    Only this date's cross-section is regressed, and within it only the names
+    with a finite return in ``returns`` — the same rule ``valid_cross_section``
+    applies when the panel is built, so a name that has since left the index, or
+    simply has no return that week, is not in the regression. Dropping names
+    re-counts the sectors, so the constraint ``sum_s n_s f_s = 0`` and the set
+    of columns the regression runs on are re-derived here rather than reused
+    from the date itself: a sector left empty gets a factor return of exactly 0,
+    as it does at a date that never had one. Returns are clipped like the
+    panel's own response.
+
+    A cross-section too small to identify K_char coefficients returns all zeros
+    rather than a number read off a ridge; with a real universe of several
+    hundred names against seventeen columns it cannot happen.
+    """
+    names = list(panel.X.columns)
+    f = np.zeros(len(names))
+
+    y = returns.reindex(panel.tickers).to_numpy(dtype=float)
+    ok = np.isfinite(y)
+    if int(ok.sum()) <= len(names):
+        return f
+
+    X = panel.X.to_numpy(dtype=float)[ok]
+    weights = panel.weights.to_numpy(dtype=float)[ok]
+    n_sectors = sum(name.startswith("sector_") for name in names)
+    solver, kept = _date_solver(X, weights, X[:, 1:1 + n_sectors].sum(axis=0))
+    f[kept] = solver @ np.clip(y[ok], -max_return, max_return)
+    return f
 
 
 def _week_days(daily_index: pd.DatetimeIndex, weekly_index: pd.DatetimeIndex,

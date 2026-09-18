@@ -78,6 +78,10 @@ class FactorCovarianceEstimator(CovarianceEstimator):
             D_diag = self.sector_stress.apply(D_diag, universe, date)
         B_t, exposures = self.exposures.estimate(train_weekly, fit, idio_panel)
         F = self.factor_cov.estimate(fit, date, train_daily)
+        # What the factor covariance did to F at this step, for the diagnostics
+        # (the VIX estimator's ratio and log scales); empty for every estimator
+        # that has nothing to report.
+        factor_cov_meta = self.factor_cov.meta(fit, date)
 
         factor_returns = fit.factor_returns.values
         loadings = np.asarray(fit.loadings)
@@ -88,8 +92,9 @@ class FactorCovarianceEstimator(CovarianceEstimator):
             B=B_t, F=F, D_diag=D_diag,
             factor_returns=factor_returns, loadings=loadings, exposures=exposures,
             universe=universe, K_primary=fit.K_primary,
-            meta={**fit.meta, **shrink_meta},
+            meta={**fit.meta, **factor_cov_meta, **shrink_meta},
             _daily_factor_fn=fit.daily_factor_fn,
+            _realized_factor_fn=fit.realize_factor_returns,
         )
         # The frame presentation rewrites the finished factor block in its own
         # eigenframe; the calibration then scales what the optimizer will see.

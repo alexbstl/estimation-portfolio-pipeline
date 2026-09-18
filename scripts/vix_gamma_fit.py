@@ -12,10 +12,15 @@ The model the estimator asserts is
 
 where ``pred_var_k`` is ``diag(F_sample)[k]``, the variance the *unscaled*
 model predicted for factor k at a rebalance date, and ``realized_var_k`` is the
-squared factor return over the week that followed. Both are already written,
-per rebalance step, to ``backtest/risk_diagnostics.parquet`` by any run whose
-``factor_cov`` is ``sample`` — so the exponent can be read off a run that never
-used the VIX at all. Taking logs of (*),
+squared factor return over the week that followed — the factor model's own
+(``FactorFit.realize_factor_returns``: for the characteristic model, its
+constrained weighted cross-sectional regression re-run on that week). Both are
+already written, per rebalance step, to ``backtest/risk_diagnostics.parquet`` by
+any run whose ``factor_cov`` is ``sample`` — so the exponent can be read off a
+run that never used the VIX at all. A run written before 2026-09-18 recorded
+``r_next @ loadings`` instead, which for this factor model was not the factor
+return at all (the market column is all ones, so it was the sum of ~500 stock
+returns): re-run the backtest before fitting on one. Taking logs of (*),
 
     log(realized_k / pred_k) = a_k + gamma_k log r + e_kt
 
@@ -71,9 +76,14 @@ logs, which targets a geometric mean, while the estimator is judged on how well
 ``pred_k * exp(phi(x))`` forecasts the *level* of realized variance. QLIKE
 ``mean(u - log u - 1)`` with ``u = realized / predicted`` is the loss that asks
 that question, and it is steep on under-forecasts, which is where the tail lives.
-The level of ``pred_k`` itself is whatever the unscaled sample F gave, warts and
-all — it shifts every grid point's QLIKE by about the same amount, so the
-comparison is still between curves. Alongside it the per-bucket bias
+The forecast scored is ``pred_k exp(phi(x))`` as the estimator would apply it,
+levels included: with the realized factor returns now being the model's own, the
+ratio ``realized / predicted`` is O(1) per factor (median 0.13-0.57 against the
+0.455 a calibrated factor's median chi^2_1 gives), so QLIKE is a fair score and
+not a contest about a units mismatch. It did once have to be: while the realized
+"factor return" was ``r_next' loadings[:, k]`` the two sides differed by up to
+five orders of magnitude, and each factor had to be levelled by a free constant
+before QLIKE meant anything. Alongside it the per-bucket bias
 ``sqrt(mean(realized / predicted))`` by quintile of r shows *where* a curve is
 right, which is the whole reason for wanting a knee.
 
@@ -279,28 +289,22 @@ def pooled_bias(realized: np.ndarray, pred: np.ndarray) -> float:
     return float(np.sqrt(u.mean())) if len(u) else np.nan
 
 
-def curve_forecast(real: np.ndarray, pred: np.ndarray, x: np.ndarray, g0: float,
-                   g_tail: float, knot: float, width: float, fit_half: slice) -> np.ndarray:
-    """``c_k pred_{k,t} exp(phi(x_t))`` — the forecast one curve implies, levelled.
+def curve_forecast(pred: np.ndarray, x: np.ndarray, g0: float, g_tail: float,
+                   knot: float, width: float) -> np.ndarray:
+    """``pred_{k,t} exp(phi(x_t))`` — the forecast one curve implies.
 
-    ``exp(phi)`` is the estimator's own multiplier. ``c_k`` is the per-factor
-    *level*, set on the fitting half as ``mean_t(realized / (pred exp(phi)))``,
-    and it is not a fudge: it is the same free constant the regression's fixed
-    effect ``a_k`` absorbs, and for this factor model it is nowhere near 1 to
-    start with. The diagnostics' "realized factor return" for a named factor is
-    ``r_next' loadings[:, k]`` — for the characteristic model a *sum* of a few
-    hundred stock returns — while the predicted variance is the variance of one
-    cross-sectional regression coefficient; the two are orders of magnitude
-    apart by construction (``backtest.risk_diagnostics_row`` says so in as many
-    words). Left in, that mismatch would make QLIKE a contest about the level,
-    which no choice of knot can fix; calibrated out, QLIKE scores what is
-    actually being chosen here, the *shape* of the response in r.
+    ``exp(phi)`` is the estimator's own multiplier (``convex_log_scale``), so
+    this is F's diagonal as the estimator would have scaled it at that week's
+    VIX ratio: exactly what is deployed, level and all. Nothing is calibrated
+    out per factor. That was necessary while the diagnostics' realized factor
+    return was ``r_next' loadings[:, k]`` — for the characteristic model a sum
+    of a few hundred stock returns against the variance of one regression
+    coefficient, which put the two sides orders of magnitude apart and made
+    QLIKE a contest about units. The realized factor returns are now the
+    model's own, so the level is the model's own too, and leaving it in is what
+    makes QLIKE the loss the estimator is actually judged on.
     """
-    scaled = pred * np.exp(convex_log_scale(x, g0, g_tail, float(np.log(knot)), width))[:, None]
-    with np.errstate(invalid="ignore", divide="ignore"):
-        ratio = real[fit_half] / scaled[fit_half]
-    level = np.nanmean(np.where(np.isfinite(ratio), ratio, np.nan), axis=0)
-    return scaled * level
+    return pred * np.exp(convex_log_scale(x, g0, g_tail, float(np.log(knot)), width))[:, None]
 
 
 def fit_convex(Y: np.ndarray, x: np.ndarray, knot: float, width: float) -> tuple:
@@ -353,7 +357,7 @@ def run_convex(real: pd.DataFrame, pred: pd.DataFrame, log_r: pd.Series,
     for knot in KNOTS:
         for width in WIDTHS:
             g0, g_tail = fit_convex(Y[fit_half], x[fit_half], knot, width)
-            forecast = curve_forecast(real, pred, x, g0, g_tail, knot, width, fit_half)
+            forecast = curve_forecast(pred, x, g0, g_tail, knot, width)
             grid[(knot, width)] = {"g0": g0, "g_tail": g_tail} | {
                 f"QLIKE {tag.split()[0]}": pooled_qlike(real[sl], forecast[sl])
                 for tag, sl in parts.items()}
@@ -390,8 +394,8 @@ def run_convex(real: pd.DataFrame, pred: pd.DataFrame, log_r: pd.Series,
     print("\n=== Per-bucket bias sqrt(mean(realized/predicted)) and QLIKE, by "
           "quintile of the VIX ratio ===")
     print("(`linear g=1` is the deployed default; `convex` is the best grid point above)\n")
-    flat = curve_forecast(real, pred, x, 1.0, 1.0, knot, width, fit_half)
-    bent = curve_forecast(real, pred, x, g0, g_tail, knot, width, fit_half)
+    flat = curve_forecast(pred, x, 1.0, 1.0, knot, width)
+    bent = curve_forecast(pred, x, g0, g_tail, knot, width)
     for tag, sl in parts.items():
         r = np.exp(x[sl])
         side = pd.concat(

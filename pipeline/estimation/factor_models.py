@@ -19,7 +19,8 @@ from sklearn.decomposition import PCA
 
 from .base import make_registry, project_daily
 from .characteristic_panel import (
-    MAX_RETURN, compute_panel, panel_cache_key, sector_digest, valid_cross_section,
+    MAX_RETURN, compute_panel, cross_section_factor_returns, panel_cache_key,
+    sector_digest, valid_cross_section,
 )
 from .characteristics import ALL_STYLES, SECTOR_COLUMNS
 from .shrinkage import shrink_and_project, shrink_eigenvectors
@@ -39,6 +40,10 @@ class FactorFit:
     blocks: Optional[list] = None
     # Optional custom daily projection (T_d, K); default is daily @ loadings.
     daily_factor_fn: Optional[Callable] = None
+    # Optional custom realization of one week's factor returns (K,), taking a
+    # Series on ``universe``; default is r @ loadings. See
+    # ``realize_factor_returns``.
+    realized_factor_fn: Optional[Callable] = None
     # Optional (T, N, K) path of loadings, for models that estimate one
     # (``pca_kalman``). ``RawExposures`` passes it through as B_t's history.
     exposure_path: Optional[np.ndarray] = None
@@ -65,6 +70,42 @@ class FactorFit:
         if self.daily_factor_fn is not None:
             return self.daily_factor_fn(train_daily)
         return project_daily(train_daily, self.universe, self.loadings)
+
+    def realize_factor_returns(self, r_next) -> np.ndarray:
+        """One week of asset returns -> (K,) factor returns this model would report.
+
+        ``r_next`` is a single week's cross-section aligned to ``universe`` (a
+        Series indexed by ticker, or an array in that order) — in practice the
+        week *after* the window, which the risk diagnostics score ``diag(F)``
+        against (``backtest.risk_diagnostics_row``). The exposures are held at
+        the window end: this is what the model would have called that week's
+        factor returns knowing today's exposures, not a refit.
+
+        The default is the projection ``r_next @ loadings``, which inverts the
+        factor model exactly when the loadings are orthonormal — PCA, and the
+        residual PCA half of a hybrid. A model whose loadings are not
+        orthonormal answers for itself through ``realized_factor_fn``, exactly
+        as ``daily_factor_fn`` overrides the daily projection: the
+        characteristic model re-runs its cross-sectional regression, the FWL
+        model reads its ETF block off the observable ETF returns, and the
+        Kalman-loading model regresses on its filtered exposures. Names with no
+        return that week are handled as each model handles them in its own fit.
+        """
+        r = self.aligned_returns(r_next)
+        if self.realized_factor_fn is not None:
+            return np.asarray(self.realized_factor_fn(r), dtype=float)
+        return np.nan_to_num(r.to_numpy(dtype=float)) @ np.asarray(self.loadings)
+
+    def aligned_returns(self, r_next) -> pd.Series:
+        """``r_next`` as a Series on ``universe``, however it arrived.
+
+        The one place the alignment is done, so every ``realized_factor_fn``
+        can assume a Series indexed by ticker with NaN for a name that has no
+        return that week.
+        """
+        if isinstance(r_next, pd.Series):
+            return r_next if self.universe is None else r_next.reindex(self.universe)
+        return pd.Series(np.asarray(r_next, dtype=float), index=self.universe)
 
 
 class FactorModel(ABC):
@@ -293,12 +334,45 @@ class FWLFactorModel(FactorModel):
             daily_resid = daily_vals - etf_d @ B_etf.T
             return np.hstack([etf_d, daily_resid @ pca_loadings])
 
+        etf_weekly_full = self._etf_weekly
+        window_end = train_weekly.index[-1]
+
+        def realized_factor_fn(r_next: pd.Series) -> np.ndarray:
+            """Next week's factor returns: observed ETFs, then the residual PCA.
+
+            The ETF block is *observable*, so its realized factor returns are
+            not estimated at all: they are the ETF returns of the week after the
+            window, read off the same panel stage 1 regressed on. That half is
+            exact. The residual block is the orthonormal projection of what the
+            ETF block leaves, ``(r - B_etf f_etf) @ L``, which is exact in the
+            same sense the PCA model's is — L's columns are orthonormal — but
+            only given ``f_etf``, and it holds ``B_etf`` at the window-end
+            estimate rather than re-running stage 1 on a window that includes
+            the week being scored.
+
+            The fallback, when the next week's ETF returns are missing (the last
+            week of the panel, or a gap in the ETF history), is the
+            least-squares projection of ``r_next`` on ``B_etf``. That one is an
+            approximation: ``B_etf``'s columns are neither orthonormal nor
+            uncorrelated, so the fitted ``f_etf`` is the cross-sectional
+            regression's answer rather than the ETFs' own.
+            """
+            r = np.nan_to_num(r_next.to_numpy(dtype=float))
+            f_etf = None
+            future = etf_weekly_full.loc[etf_weekly_full.index > window_end, etf_names]
+            if len(future) and future.iloc[0].notna().all():
+                f_etf = future.iloc[0].to_numpy(dtype=float)
+            if f_etf is None:
+                f_etf = np.linalg.solve(B_etf.T @ B_etf + 1e-8 * np.eye(K_etf),
+                                        B_etf.T @ r)
+            return np.concatenate([f_etf, (r - B_etf @ f_etf) @ pca_loadings])
+
         return FactorFit(
             factor_returns=factor_returns, loadings=loadings, residuals=final_residuals,
             K_primary=K_total, names=list(factor_returns.columns),
             universe=universe,
             blocks=[(slice(0, K_etf), False), (slice(K_etf, K_total), True)],
-            daily_factor_fn=daily_factor_fn,
+            daily_factor_fn=daily_factor_fn, realized_factor_fn=realized_factor_fn,
         )
 
 
@@ -391,13 +465,23 @@ class KalmanPCAFactorModel(FactorModel):
         def daily_factor_fn(train_daily: pd.DataFrame) -> np.ndarray:
             return train_daily[universe].fillna(0).values @ daily_pinv.T
 
+        def realized_factor_fn(r_next: pd.Series) -> np.ndarray:
+            """The same cross-sectional regression on B_T, for one week.
+
+            The weekly twin of ``daily_factor_fn``, and the same argument: the
+            window's own factor returns are ``(B_t' B_t)^{-1} B_t' r_t`` week by
+            week, so the week after the window is that solve at ``B_T``. A
+            missing return is the filled 0 the fit gives it.
+            """
+            return daily_pinv @ np.nan_to_num(r_next.to_numpy(dtype=float))
+
         names = list(pca_fit.factor_returns.columns)
         return FactorFit(
             factor_returns=pd.DataFrame(factor_returns, index=train_weekly.index,
                                         columns=names),
             loadings=B_T, residuals=residuals, K_primary=K, names=names,
             universe=universe, daily_factor_fn=daily_factor_fn,
-            exposure_path=exposures,
+            realized_factor_fn=realized_factor_fn, exposure_path=exposures,
         )
 
 
@@ -466,6 +550,12 @@ class CharacteristicFactorModel(FactorModel):
       in -- the same constrained weighted regression, run on that day with X
       held fixed within the week -- and projects the daily residuals onto L for
       the PCA block.
+    * The *realized* factor return of a week is not ``r @ loadings`` either, and
+      for the same reason -- the market column is all ones, so that projection
+      would be the sum of several hundred stock returns while F's first entry is
+      the variance of one regression coefficient. ``realize_factor_returns``
+      re-runs the same constrained regression on that week's returns with X_T
+      held fixed, which is what the risk diagnostics score F against.
     * ``GarchIdioVar`` forms its daily residuals as
       ``daily - daily_factor_returns @ loadings.T``, i.e. against ``X_T`` rather
       than against each day's own week. That is an approximation -- the sector
@@ -678,9 +768,41 @@ class CharacteristicFactorModel(FactorModel):
                     pca_block[rows] = resid.fillna(0.0).to_numpy() @ L
             return np.hstack([f_daily, pca_block]) if k > 0 else f_daily
 
+        last_panel, max_return = panels[-1], self._max_return
+        in_last_panel = np.isin(universe, last_panel.tickers)
+
+        def realized_factor_fn(r_next: pd.Series) -> np.ndarray:
+            """Next week's factor returns through the window-end panel.
+
+            The characteristic block is the panel's own constrained weighted
+            cross-sectional regression (``cross_section_factor_returns``) run on
+            next week's returns with the window-end exposures X_T held fixed —
+            the same solve, on the same cross-section, that produced ``f`` at
+            this date and ``f_daily`` for each day of its week. It is exact in
+            the sense that matters here: it is the number the model itself would
+            report for that week, which is what ``diag(F)`` is a forecast of.
+            What it is not is the *next* date's factor return, which the model
+            would compute on the next date's exposures and its own
+            cross-section.
+
+            The residual block is then that week's characteristic residual
+            projected onto the orthonormal L, ``(r - X_T f) @ L``, as in the
+            fit. A name outside the window-end cross-section contributes no
+            residual (it has an all-zero exposure row and a zero residual when
+            the window is assembled), and neither does one with no return that
+            week.
+            """
+            f = cross_section_factor_returns(last_panel, r_next, max_return)
+            if k == 0:
+                return f
+            r = np.clip(r_next.to_numpy(dtype=float), -max_return, max_return)
+            e = np.where(in_last_panel & np.isfinite(r), r - X[-1] @ f, 0.0)
+            return np.concatenate([f, e @ L])
+
         return FactorFit(
             factor_returns=pd.DataFrame(factor_values, index=dates, columns=names),
             loadings=loadings, residuals=residuals, K_primary=K_char + k,
             names=names, universe=universe, blocks=blocks,
-            daily_factor_fn=daily_factor_fn, exposure_path=exposure_path, meta=meta,
+            daily_factor_fn=daily_factor_fn, realized_factor_fn=realized_factor_fn,
+            exposure_path=exposure_path, meta=meta,
         )

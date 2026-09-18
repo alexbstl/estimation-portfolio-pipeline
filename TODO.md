@@ -72,7 +72,7 @@ Part A's stationarity/lag/transform findings apply directly here — the return 
 - [x] **O-GARCH on factors**: `factor_cov: { method: ogarch }` — GJR-GARCH per factor on *daily* factor returns (104 weeks is too few observations), one-step-ahead variance x 5, EWMA correlations off-diagonal. Also `ewma` (exponentially weighted weekly F) as the cheap baseline.
 - [x] **DCC-MGARCH on factors**: `factor_cov: { method: dcc }` — `arch` 8.0 has no `arch.multivariate`, so DCC(1,1) with correlation targeting is implemented in `factor_cov.py`; same GARCH variances as `ogarch`, correlations from the standardized residuals.
 - [x] **VIX-scaled F**: `factor_cov: { method: vix }` — the sample (or EWMA, via `half_life`) F multiplied by `(VIX_t / median(VIX over the window)) ** gamma`. The only forward-looking input in the covariance; a single scalar, so it scales level and timing together and leaves correlations and the block structure alone. Compared against the trailing estimators in `specs/timing_compare.yaml`.
-- [ ] **Per-factor VIX gammas with shrinkage**: `gamma_named`/`gamma_resid` already split the exponent by block (`specs/vix_gamma_compare.yaml`, fitted by `scripts/vix_gamma_fit.py`); the next step is one gamma per factor, shrunk toward its block's pooled estimate, plus sector implied vols (VXN, RVX, VIX3M, GVZ, EVZ on FRED) as regressors so a sector's own option market, not just the S&P's, moves its factor variance.
+- [ ] **Per-factor VIX gammas with shrinkage**: `gamma_named`/`gamma_resid` already split the exponent by block (`specs/vix_gamma_compare.yaml`, fitted by `scripts/vix_gamma_fit.py` — on the corrected realized factor returns, pooled `gamma_named` 1.28 (first half) / 1.26 (second) and `gamma_resid` 0.86 / 0.67, so the two blocks do differ and the named one sits just above the deployed 1.0); the next step is one gamma per factor, shrunk toward its block's pooled estimate, plus sector implied vols (VXN, RVX, VIX3M, GVZ, EVZ on FRED) as regressors so a sector's own option market, not just the S&P's, moves its factor variance.
 - [x] **Convex `gamma(r)` on the VIX ratio — built as an option, default off (2026-09-18)**: a
       single constant `gamma` trades off which part of the VIX-ratio range it fits — bucketing the
       deployed champion rows' forecast bias by `r` shows `gamma: 0.5` under-reacting at both ends
@@ -94,9 +94,15 @@ Part A's stationarity/lag/transform findings apply directly here — the return 
       (`LO minvar`) while leaving Q1-Q3 within 0.005 of the default, which is exactly what the
       one-sided design is for; `gamma_tail: 1.25` is the half-step (1.07 -> 1.03, 1.09 -> 1.04,
       1.49 -> 1.39). What is *not* settled is whether the gain is worth the extra two parameters —
-      the factor-level fit does not independently ask for a knee (it wants a straight line at
-      slope ~1.9-2.1, and the grid's QLIKE spread is 0.0024 with the fitting half's winner the
-      check half's loser), so the whole case rests on the portfolio-level regime split.
+      the factor-level fit does not independently ask for a knee, and now argues against one.
+      Re-fitted (2026-09-18) on realized factor returns that are the model's own rather than
+      `r_next @ loadings`, the grid picks its own corner — the lowest knot (1.2) and the widest
+      width (0.2), both halves agreeing for the first time — with `g0` 1.60 and `g_tail` 0.68, a
+      tail slope *below* the body slope: a concave bend, which is the one shape the estimator
+      forbids, and in practice a straight line at slope ~1.3. The grid's QLIKE spread is 0.0102,
+      and the per-bucket factor bias at the deployed `gamma: 1.0` is 0.88-0.95 in every quintile
+      with no top-decile shortfall (0.84 on the fitting half, 1.01 on the check half). So the whole
+      case rests on the portfolio-level regime split, which the factor panel does not corroborate.
       `specs/vix_convex_compare.yaml` scores the champion rows at the three settings.
 - [ ] **State-space filter on F (Harvey-Ruiz-Shephard 1994)**: log factor variances as a latent multivariate AR(1) observed through `log f_kt^2`, QML via the Kalman filter — the principled version of the `ewma` half-life, with the persistence estimated per factor rather than chosen. Worth doing only if the `timing_compare` gains justify it; see `docs/sources.md`.
 - [ ] **Multi-scale estimation (sequential Kalman)**: decompose factor returns into slow + medium components by running the existing robust Kalman twice with different timescales.
@@ -218,6 +224,13 @@ not keep yet.
 
 ### Benchmark & evaluation
 
+- [x] **Benchmark-relative metrics against more than one benchmark**: `evaluation.extra_benchmarks`
+  (a list, resolved like `evaluation.benchmark`) adds a suffixed copy of the relative columns per
+  extra benchmark — `Info Ratio vs LO minvar tradable` beside the SPY-relative `Info Ratio`, printed
+  as its own table. `champions.yaml`, `champions_vix.yaml` and `champion_sweep.yaml` score against
+  `LO minvar tradable`, `vix_convex_compare.yaml` against `LO minvar default`: the same risk model
+  under the same constraints with no return signal, so the IR says whether the alpha earns its
+  active risk over the covariance's own floor. `rank_by` still uses the primary benchmark.
 - [ ] **Freeze mu experiment**: save mu predictions, then sweep RA/constraints with frozen signal
 - [ ] **Capacity analysis**: at what AUM does market impact eat the alpha?
 - [ ] **Sector/industry attribution**: which GICS sectors drive returns?
@@ -257,6 +270,21 @@ not keep yet.
 
 ## Completed
 
+- [x] **Realized factor returns come from the factor model itself (2026-09-18)**: the risk
+      diagnostics used to score `diag(F)` against `(r_next @ loadings[:, k])^2`, a projection that
+      inverts a factor model only for orthonormal loadings. Under the characteristic model — the
+      default — the market column is all ones, so the "realized factor return" was the *sum* of ~500
+      weekly stock returns against the variance of one cross-sectional regression coefficient: the
+      median predicted/realized ratio ran from 1e-5 to 5e-3 across the named block. Each model now
+      answers for itself (`FactorFit.realize_factor_returns`): PCA still projects, the FWL model
+      reads its ETF block off that week's observed ETF returns, `pca_kalman` regresses on its
+      filtered loadings, and the characteristic model re-runs its own constrained weighted
+      cross-sectional regression on the week with the window-end exposures held fixed. The named
+      block's median predicted/realized is then 1.8-7.6 against the 2.2 a calibrated factor's
+      chi^2_1 median implies. `Factor Bias` in `risk_metrics.parquet` and everything
+      `scripts/vix_gamma_fit.py` reads are the numbers that changed; weights and returns did not.
+      The `vix` factor covariance also now records `vix_ratio` and its per-block log scales in
+      `risk_diagnostics.parquet`.
 - [x] **`factor_cov: {method: vix, gamma: 1.0}` becomes the default factor covariance (2026-09-18)**:
       `FactorCovSpec.method` defaults to `"vix"` (was `"sample"`), `gamma` stays `1.0`. Why `vix` at
       all: of the nine variants `specs/timing_compare.yaml` scored, it was the only one that raised

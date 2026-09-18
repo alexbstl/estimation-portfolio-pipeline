@@ -324,6 +324,8 @@ class EigenFrame:
       * ``D_diag`` carries the dropped directions' variance (``rank: mp``);
       * ``loadings`` is Q and ``factor_returns`` are the frame coordinates;
       * ``K_primary`` is k, the active count;
+      * a realized week's factor returns are ``Q' r``, the frame's own
+        projection, rather than the named model's answer (see ``apply``);
       * ``meta["frame"]`` records the rank rule, the MP edge, the dropped
         eigenvalues and k, and ``meta["named"]`` keeps the original ``B``, ``F``
         and factor names so the named model is never lost.
@@ -359,6 +361,14 @@ class EigenFrame:
 
         W = frame_coordinates(B, Q)
         est._daily_factor_fn = _frame_daily_fn(est, W)
+        # The named model's answer for a week's factor returns is in the named
+        # coordinates and of the named width, so it says nothing about
+        # ``diag(lambda)``; drop it and let ``CovEstimate`` project through Q.
+        # That projection needs no model's help here: Q is orthonormal by
+        # construction and its columns are asset-space portfolios, so ``Q' r``
+        # is a direction's realized return in the same sense ``lambda`` is its
+        # predicted variance — the same pair ``direction_diagnostics`` scores.
+        est._realized_factor_fn = None
         if est.exposures is not None:
             # B_t in frame coordinates: the *loading* rotation (not the factor
             # return one), which satisfies B @ loading_map == Q exactly before
