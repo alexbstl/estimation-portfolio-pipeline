@@ -1,0 +1,194 @@
+# Where does James-Stein eigenvector shrinkage belong -- on a latent PCA model,
+# or on the characteristic model's residual block?
+#
+# `jse_pc1` on a `FactorModel` shrinks the leading eigenvector toward its own
+# cross-sectional mean by `q <- m + c (q - m)`, `c = max(0, 1 - nu^2/s^2)`
+# (Goldberg-Kercheval 2023). The correction is a dispersion-bias fix: a sample
+# leading eigenvector is over-dispersed relative to the population one, so the
+# minimum-variance portfolio built on it under-states the risk of the directions
+# it tilts away from. It needs `nu^2`, the asymptotic component variance of the
+# leading eigenvector, and that is a statement about the *whole* spectrum -- the
+# gap from lambda_1 to every other eigenvalue.
+#
+# Until 2026-09-17 the two models estimated `nu^2` differently. `PCAFactorModel`
+# fits `PCA()` and hands `shrink_and_project` every eigenvalue, which is right.
+# `CharacteristicFactorModel` fitted `PCA(n_components=k)` on the residual panel
+# and handed `shrink_eigenvectors` only those k, which understates `nu^2` by
+# orders of magnitude and made `jse_pc1` there a near no-op for the wrong
+# reason. Both models now decompose fully and truncate afterwards, and both
+# record `jse_c` (the shrinkage coefficient) and `pc1_mean_abs` (the mean the
+# vector is shrunk toward) per window into `backtest/risk_diagnostics.parquet`.
+#
+# With the estimator fixed there is a *structural* reason to expect JSE still to
+# do very little on the characteristic model, and this spec is built to measure
+# it rather than assume it. The characteristic block's first column is `market`,
+# 1 for every stock, and the residual panel E is orthogonal to it by
+# construction (the weighted cross-sectional regression removes it every week).
+# The leading *residual* eigenvector therefore has a near-zero cross-sectional
+# mean, and `m + c (q - m)` moves nothing when `m` is 0 however small `c` is.
+# The latent PCA model has no such constraint: its PC1 is the market direction,
+# its mean is far from zero, and that is the case Goldberg-Kercheval is about.
+# `pc1_mean_abs` is the number that settles it.
+#
+# Four base rows x four covariance models = 16:
+#
+#   `char`     characteristic, k = 5 residual PCs, jse off  (today's default)
+#   `char jse` the same with `factor_model: {jse_pc1: true}`
+#   `pca`      latent PCA, 10 factors, jse off
+#   `pca jse`  the same with `factor_model: {jse_pc1: true}`
+#
+# Only Sigma changes across the four. The alpha rows keep the explicit
+# 10-factor PCA alpha basis (`returns.basis`) on every row, jse off inside it,
+# so the alpha model is one fixed thing and the comparison is a risk-model
+# comparison; the minvar rows carry no return signal at all, which is where a
+# covariance change shows up undiluted.
+#
+# The frame is pinned off everywhere: its own `shrink: jse_pc1` hook has the
+# same defect for a deeper reason (it shrinks the *presented* frame vector, not
+# the model's eigenvector) and is off by default pending that fix. Data, the
+# alpha basis, the backtest defaults and the evaluation block are copied from
+# `specs/jse_no_mp.yaml` unchanged.
+#
+# `factor_exp_limit: null` on every row, for the reason `jse_no_mp.yaml` gives:
+# the characteristic model's market column is all-ones, so `||B'w||_inf` always
+# contains `sum(w) = 1` and any finite limit is infeasible. It is left off on
+# the pca rows too so the four cells differ in the covariance only.
+experiment:
+  name: jse_model_compare
+  output_subdir: jse_model_compare
+
+  data:
+    source: sp500
+    start_date: "2010-01-01"
+    use_historical_constituents: true
+
+  evaluation:
+    benchmark: spy
+    rank_by: "Info Ratio"
+
+  defaults:
+    covariance:
+      method: characteristic
+      factor_model:
+        n_factors: 5
+      idiosyncratic:
+        refit_freq: 13
+      frame: { enabled: false }
+
+    returns:
+      method: macro_kalman
+      frequency: daily
+      basis:
+        method: pca
+        n_factors: 10
+      params:
+        q_scale: 1.0e-6
+        burn_in: 26
+        robust: true
+        df: 3.0
+        fit_a: true
+        lasso_alpha: 0.02
+        phi_window: 26
+        phi_decay: 0.05
+        refit_freq: 4
+
+    backtest:
+      strategy: meanvar
+      window_weeks: 104
+      rebalance_freq: 2
+      risk_aversion: 2.0
+      constraints:
+        long_only: false
+        min_position: -0.01
+        max_position: 0.02
+        gross_exposure: 1.5
+        factor_exp_limit: null
+
+  strategies:
+    # --- Mean-variance, gross exposure 1.5, RA 2 ---
+    "GE 1.5 RA2 char": {}
+
+    "GE 1.5 RA2 char jse":
+      covariance: { factor_model: { jse_pc1: true } }
+
+    "GE 1.5 RA2 pca":
+      covariance: { method: pca, factor_model: { n_factors: 10 } }
+
+    "GE 1.5 RA2 pca jse":
+      covariance: { method: pca, factor_model: { n_factors: 10, jse_pc1: true } }
+
+    # --- Mean-variance, long only, RA 2 ---
+    "LO RA2 char":
+      backtest:
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO RA2 char jse":
+      covariance: { factor_model: { jse_pc1: true } }
+      backtest:
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO RA2 pca":
+      covariance: { method: pca, factor_model: { n_factors: 10 } }
+      backtest:
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO RA2 pca jse":
+      covariance: { method: pca, factor_model: { n_factors: 10, jse_pc1: true } }
+      backtest:
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    # --- Tradable long-only minvar (pure covariance model, no return signal) ---
+    "LO minvar char":
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar char jse":
+      covariance: { factor_model: { jse_pc1: true } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar pca":
+      covariance: { method: pca, factor_model: { n_factors: 10 } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar pca jse":
+      covariance: { method: pca, factor_model: { n_factors: 10, jse_pc1: true } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    # --- Tradable long-short minvar, gross exposure 1.25 ---
+    "LS minvar GE1.25 char":
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { gross_exposure: 1.25 }
+
+    "LS minvar GE1.25 char jse":
+      covariance: { factor_model: { jse_pc1: true } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { gross_exposure: 1.25 }
+
+    "LS minvar GE1.25 pca":
+      covariance: { method: pca, factor_model: { n_factors: 10 } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { gross_exposure: 1.25 }
+
+    "LS minvar GE1.25 pca jse":
+      covariance: { method: pca, factor_model: { n_factors: 10, jse_pc1: true } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { gross_exposure: 1.25 }

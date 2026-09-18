@@ -459,6 +459,18 @@ class TestWeightedPCA:
         assert fit.factor_returns.index.equals(tw.index)
         assert fit.residuals.shape == tw.shape
 
+    def test_jse_meta_on_both_pca_paths(self, data):
+        """``jse_c`` / ``pc1_mean_abs`` are recorded whenever JSE is on, and only then."""
+        from pipeline.estimation.factor_models import PCAFactorModel
+
+        tw, _, _ = _window(data)
+        assert PCAFactorModel(n_factors=6).fit(tw).meta == {}
+        for half_life in (None, 13):
+            fit = PCAFactorModel(n_factors=6, jse_pc1=True, half_life=half_life).fit(tw)
+            assert 0.0 <= fit.meta["jse_c"] <= 1.0
+            pc1 = np.asarray(fit.loadings)[:, 0]
+            assert fit.meta["pc1_mean_abs"] == pytest.approx(abs(pc1.mean()))
+
 
 class TestKalmanPCAFactorModel:
     def _fit(self, data, k=6):

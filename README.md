@@ -647,6 +647,24 @@ identical to the unconstrained fit and only picks which coefficient vector is re
 are orthogonal by construction and `F = blockdiag(F_char, diag(F_pca))` under every `factor_cov`
 method. `n_factors: 0` is allowed and leaves the characteristic block alone.
 
+`factor_model.jse_pc1` acts on **this residual block only**, and since 2026-09-17 the residual
+covariance is decomposed in full and truncated to k afterwards, so the James-Stein noise variance is
+read off the whole residual spectrum rather than off the k kept eigenvalues (it had been the latter,
+which understates the noise by orders of magnitude and made the correction a no-op). **Leave it
+off here anyway**, for a structural reason the fix exposes rather than repairs. JSE shrinks the
+leading eigenvector toward its own cross-sectional mean, `q <- m + c (q - m)`; on a latent PCA model
+that mean *is* the market direction (measured `pc1_mean_abs` ~ 0.043 ~ 1/sqrt(N)), which is what
+Goldberg-Kercheval is about. Here X's first column is `market`, 1 for every stock, and E is
+orthogonal to it by construction, so the leading *residual* eigenvector has mean ~0
+(`pc1_mean_abs` ~ 5e-4) — the target is not the market direction but the zero vector. Combined with
+the correctly-sized noise (`jse_c` = 0 in 98% of windows), the step does not re-point ResidPC1, it
+*erases* it: its predicted variance falls from ~1.4e-2 to the floor and `r2_total` drops from 0.707
+to 0.687, which is an unintentional rank-one fold into D rather than a dispersion-bias correction.
+`jse_c` and `pc1_mean_abs` are written per window into `backtest/risk_diagnostics.parquet` whenever
+the flag is on, for this model and `pca` alike, so this is checkable rather than assumed — see
+`specs/jse_model_compare.yaml`, which measures it. On a model whose market factor is already named
+and removed, there is nothing left for JSE to correct.
+
 The fit reports `B = [X_T | L]`, `K_primary = K_char + k` (so the return estimators model every
 factor) and, in `meta`, `r2_char` and `r2_total` — the share of the window's total weekly return
 variation the characteristic block explains, and the share after the residual PCA — plus

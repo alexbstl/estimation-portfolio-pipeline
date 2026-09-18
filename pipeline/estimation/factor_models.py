@@ -131,11 +131,11 @@ class PCAFactorModel(FactorModel):
             ret_demeaned = ret_filled - ret_filled.mean(axis=0)
             pca = PCA()
             pca.fit(ret_demeaned)
-            scores, components, _ = shrink_and_project(
+            scores, components, coeffs = shrink_and_project(
                 ret_demeaned, pca, K, cfg=self._shrink_cfg, verbose=False,
             )
         else:
-            scores, components = weighted_pca(
+            scores, components, coeffs = weighted_pca(
                 ret_filled.values, K, self.half_life, cfg=self._shrink_cfg,
             )
 
@@ -146,7 +146,28 @@ class PCAFactorModel(FactorModel):
         return FactorFit(
             factor_returns=factor_returns, loadings=loadings, residuals=residuals,
             K_primary=K, names=names, universe=list(train_weekly.columns),
+            meta=jse_meta(self._shrink_cfg, components, coeffs),
         )
+
+
+def jse_meta(cfg: dict, components: np.ndarray, coeffs) -> dict:
+    """What the JSE step did to the leading eigenvector, for the diagnostics.
+
+    ``jse_c`` is the shrinkage coefficient ``c = max(0, 1 - nu^2 / s^2)`` — 1 is
+    no shrinkage, 0 is collapse onto the uniform direction — and
+    ``pc1_mean_abs`` is ``|mean(q_1)|``, the cross-sectional mean JSE shrinks
+    *toward*. The mean is what makes the correction bite: ``m + c (q - m)``
+    moves nothing when ``m`` is 0, whatever ``c`` is, so the pair has to be read
+    together. Shrinkage preserves the mean exactly, so the post-shrink
+    eigenvector gives the same number as the raw one.
+
+    Empty when JSE is off, which keeps the default path's diagnostics columns
+    exactly what they were.
+    """
+    if not cfg.get("jse_pc1", False) or len(components) == 0:
+        return {}
+    return {"jse_c": float(coeffs[0]),
+            "pc1_mean_abs": float(abs(np.mean(components[0])))}
 
 
 def exponential_weights(T: int, half_life: int) -> np.ndarray:
@@ -177,6 +198,9 @@ def weighted_pca(returns: np.ndarray, K: int, half_life: int, cfg: dict):
     ``shrink_and_project``, which needs a fitted sklearn ``PCA`` object; the
     formula (``shrink_eigenvectors``) is the same one, on the weighted
     eigenvectors and eigenvalues.
+
+    Returns ``(scores, components, coeffs)``, the last being the per-eigenvector
+    JSE shrinkage coefficients (all 1.0 when shrinkage is off).
     """
     T = returns.shape[0]
     w = exponential_weights(T, half_life)
@@ -190,8 +214,9 @@ def weighted_pca(returns: np.ndarray, K: int, half_life: int, cfg: dict):
     signs = np.sign(components[np.arange(K), np.abs(components).argmax(axis=1)])
     components *= np.where(signs == 0, 1.0, signs)[:, None]
 
-    components, _ = shrink_eigenvectors(components, eigvals, T, cfg=cfg, verbose=False)
-    return centered @ components.T, components
+    components, coeffs = shrink_eigenvectors(components, eigvals, T, cfg=cfg,
+                                             verbose=False)
+    return centered @ components.T, components, coeffs
 
 
 # ---------------------------------------------------------------------------
@@ -450,8 +475,10 @@ class CharacteristicFactorModel(FactorModel):
 
     Parameters: ``n_factors`` is the number of *residual PCA* factors k (0 is
     allowed); ``jse_pc1`` and ``shrink_all_pcs`` apply James-Stein eigenvector
-    shrinkage to that PCA block only; ``beta_shrink`` is how far the raw
-    52-week beta is shrunk toward 1 (0.5 = halfway); ``styles`` selects which of
+    shrinkage to that PCA block only, with the noise variance read off the
+    *full* residual spectrum rather than the k kept eigenvalues (see ``fit``);
+    ``beta_shrink`` is how far the raw 52-week beta is shrunk toward 1
+    (0.5 = halfway); ``styles`` selects which of
     ``characteristics.ALL_STYLES`` to include, and is always ordered as that
     list orders them, because the styles are orthogonalized against their
     predecessors.
@@ -573,11 +600,25 @@ class CharacteristicFactorModel(FactorModel):
         # Residual PCA: k factors orthogonal to the characteristic block by
         # construction, because they are fitted on what it left over.
         k = max(min(self._K_pca, min(T, N) - 1), 0)
+        jse = {}
         if k > 0:
-            pca = PCA(n_components=k)
+            # The decomposition is *full* (all min(T, N) components) even though
+            # only k are kept: the JSE noise variance of the leading eigenvector
+            # is a statement about the whole spectrum (every gap
+            # ``lam_0 - lam_j`` enters ``eigenvector_noise_variance``), so
+            # handing ``shrink_eigenvectors`` only the top k eigenvalues would
+            # understate the noise by orders of magnitude and make ``jse_pc1``
+            # a near no-op here. The full decomposition is min(T, N) long, and
+            # with T < N (T = 104 weeks against ~450 names in the backtest)
+            # that is the whole nonzero spectrum bar the one rank the centering
+            # costs — the other N - T directions of the residual covariance are
+            # exactly empty, so they contribute nothing to drop.
+            pca = PCA()
             pca.fit(E - E.mean(axis=0))
-            L, _ = shrink_eigenvectors(pca.components_, pca.explained_variance_, T,
-                                       cfg=self._shrink_cfg, verbose=False)
+            L, coeffs = shrink_eigenvectors(pca.components_[:k],
+                                            pca.explained_variance_, T,
+                                            cfg=self._shrink_cfg, verbose=False)
+            jse = jse_meta(self._shrink_cfg, L, coeffs)
             L = L.T                                        # (N, k)
             f_pca = E @ L                                  # (T, k)
             residuals = E - f_pca @ L.T
@@ -613,6 +654,7 @@ class CharacteristicFactorModel(FactorModel):
             # residual that leaves would set a mean.
             "r2_cross_section": float(np.nanmedian([p.r2 for p in panels])),
             "n_absent": n_absent,
+            **jse,
         }
 
         def daily_factor_fn(train_daily: pd.DataFrame) -> np.ndarray:

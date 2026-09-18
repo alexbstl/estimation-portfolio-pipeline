@@ -331,6 +331,55 @@ class TestCharacteristicFactorModel:
         with pytest.raises(ValueError, match="sector"):
             CharacteristicFactorModel().prepare(broken)
 
+    def test_jse_noise_comes_from_the_full_residual_spectrum(self, data, monkeypatch):
+        """``shrink_eigenvectors`` sees every eigenvalue, not the k kept ones.
+
+        The James-Stein noise variance of the leading eigenvector is built from
+        the gaps to *every* other eigenvalue, so passing only the top k would
+        understate it. Capture the eigenvalue argument and check its length is
+        the residual covariance's whole nonzero spectrum.
+        """
+        captured = {}
+        real = factor_models.shrink_eigenvectors
+
+        def spy(components, eigenvalues, T, **kw):
+            captured["n_components"] = len(components)
+            captured["eigenvalues"] = np.asarray(eigenvalues)
+            return real(components, eigenvalues, T, **kw)
+
+        monkeypatch.setattr(factor_models, "shrink_eigenvectors", spy)
+        k = 5
+        _, fit, _ = _fit(data, n_factors=k, jse_pc1=True)
+
+        E = np.asarray(_fit(data, n_factors=0)[1].residuals)
+        n_nonzero = int(np.linalg.matrix_rank(E - E.mean(axis=0)))
+        assert n_nonzero > k
+        assert len(captured["eigenvalues"]) == n_nonzero
+        assert captured["n_components"] == k          # still only k are kept
+        assert np.asarray(fit.loadings).shape == (N_TICKERS, K_CHAR + k)
+
+    def test_jse_records_its_coefficient_and_the_mean_it_shrinks_toward(self, data):
+        """``jse_c`` / ``pc1_mean_abs`` appear in meta only when JSE is on."""
+        _, off, _ = _fit(data, n_factors=5)
+        assert "jse_c" not in off.meta and "pc1_mean_abs" not in off.meta
+
+        _, on, _ = _fit(data, n_factors=5, jse_pc1=True)
+        assert 0.0 <= on.meta["jse_c"] <= 1.0
+        assert on.meta["pc1_mean_abs"] >= 0.0
+        # The recorded mean is the leading *residual* eigenvector's own mean,
+        # which JSE preserves exactly (``m + c (q - m)`` has mean ``m``).
+        L = np.asarray(on.loadings)[:, K_CHAR]
+        assert on.meta["pc1_mean_abs"] == pytest.approx(abs(L.mean()))
+
+    def test_jse_off_leaves_the_loadings_untouched(self, data):
+        """The full decomposition is a strictly wider spectrum, not a new basis."""
+        _, a, _ = _fit(data, n_factors=5)
+        _, b, _ = _fit(data, n_factors=5, jse_pc1=True)
+        # Only the leading residual eigenvector moves; the other four do not.
+        A, B = np.asarray(a.loadings), np.asarray(b.loadings)
+        assert np.array_equal(A[:, :K_CHAR], B[:, :K_CHAR])
+        assert np.array_equal(A[:, K_CHAR + 1:], B[:, K_CHAR + 1:])
+
 
 # ---------------------------------------------------------------------------
 # Per-date panels: computed once, cached, and stacked into a window
