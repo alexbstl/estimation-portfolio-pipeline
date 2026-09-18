@@ -1,0 +1,150 @@
+# Does bending the VIX response convex help the champion rows?
+#
+# `factor_cov: vix` at `gamma: 1.0` is the default: the factor covariance is
+# multiplied by `r ** 1` with `r = VIX_t / median(VIX over the window)`. That is
+# a *linear* response in `x = log r`, so one number has to describe the whole
+# range of r at once. Bucketing the deployed rows' forecast bias by r
+# (`scripts/` has no runner for this; the working note is the scratchpad's
+# `vix_regime_calibration.py`) says it cannot: at `gamma: 1.0` the portfolio
+# bias is at or below 1 through the first four quintiles of r (0.78-0.99 on the
+# alpha rows — calm weeks are if anything over-forecast), while the top VIX
+# decile is under-forecast at 1.07 on the alpha rows and 1.49 on tradable
+# minvar. Raising `gamma` would fix the tail by breaking the calm end further.
+#
+# The convex option adds a one-sided term that switches on above a knot:
+#
+#   phi_k(x) = g_k x + (g_tail_k - g_k) w softplus((x - x0) / w),   x0 = log(knot)
+#   S = diag(exp(phi_k(x) / 2)),   F = S F_base S
+#
+# so the slope of the log multiplier rolls from `gamma` below the knot to
+# `gamma_tail` above it over `width` in log-ratio units, and the calm end is
+# left where `gamma: 1.0` already has it. `gamma_tail` unset (the default) is
+# the linear estimator, bit for bit.
+#
+# Four settings on each of three rows — the deployed champion, its RA-2 sibling,
+# and the tradable long-only minvar (the covariance with no return signal, where
+# the tail miscalibration is worst):
+#
+#   default    `gamma: 1.0`, no tail                      (the current default)
+#   cvx1.25    `gamma_tail: 1.25`, knot 1.4, width 0.1    a gentle knee
+#   cvx2.0     `gamma_tail: 2.0`,  knot 1.4, width 0.1    a hard knee
+#   cvxfit     `gamma: 2.11, gamma_tail: 0.14`, knot 1.6, width 0.05
+#              — what `scripts/vix_gamma_fit.py --convex` picks on the fitting
+#              half of the factor panel. It is *concave*: the factor-level
+#              regression wants a slope near 2 throughout and then flattens it,
+#              which is the opposite of what the portfolio diagnosis asks for,
+#              and the check half prefers a near-straight line at 1.87. It is
+#              here because it is what the fit chose, not because it is right.
+#
+# What to read: `Vol Bias` and `QLIKE` on the risk table are the target (the
+# convex term is a risk-model change, not an alpha change), Sharpe is what it
+# may cost, and the regime split — which this spec does not produce — is what
+# actually decides it.
+experiment:
+  name: vix_convex_compare
+  output_subdir: vix_convex_compare
+
+  data:
+    source: sp500
+    start_date: "2010-01-01"
+    use_historical_constituents: true
+
+  evaluation:
+    benchmark: spy
+    rank_by: "Info Ratio"
+
+  defaults:
+    covariance:
+      method: characteristic
+      factor_model:
+        n_factors: 5
+      idiosyncratic:
+        refit_freq: 13
+
+    returns:
+      method: macro_kalman
+      frequency: daily
+      basis:
+        method: pca
+        n_factors: 10
+      params:
+        q_scale: 1.0e-6
+        burn_in: 26
+        robust: true
+        df: 3.0
+        fit_a: true
+        lasso_alpha: 0.02
+        phi_window: 26
+        phi_decay: 0.05
+        refit_freq: 4
+
+    backtest:
+      strategy: meanvar
+      window_weeks: 104
+      rebalance_freq: 2
+      risk_aversion: 3.0
+      constraints:
+        long_only: false
+        min_position: -0.01
+        max_position: 0.02
+        gross_exposure: 1.25
+
+  strategies:
+    # --- GE 1.25 RA3: the live deployment ---
+    "GE 1.25 RA3 default":
+      covariance: { factor_cov: { method: vix, gamma: 1.0 } }
+
+    "GE 1.25 RA3 cvx1.25":
+      covariance: { factor_cov: { method: vix, gamma: 1.0, gamma_tail: 1.25, knot: 1.4, width: 0.1 } }
+
+    "GE 1.25 RA3 cvx2.0":
+      covariance: { factor_cov: { method: vix, gamma: 1.0, gamma_tail: 2.0, knot: 1.4, width: 0.1 } }
+
+    "GE 1.25 RA3 cvxfit":
+      covariance: { factor_cov: { method: vix, gamma: 2.11, gamma_tail: 0.14, knot: 1.6, width: 0.05 } }
+
+    # --- GE 1.25 RA2: the same constraints, half the risk aversion ---
+    "GE 1.25 RA2 default":
+      covariance: { factor_cov: { method: vix, gamma: 1.0 } }
+      backtest: { risk_aversion: 2.0 }
+
+    "GE 1.25 RA2 cvx1.25":
+      covariance: { factor_cov: { method: vix, gamma: 1.0, gamma_tail: 1.25, knot: 1.4, width: 0.1 } }
+      backtest: { risk_aversion: 2.0 }
+
+    "GE 1.25 RA2 cvx2.0":
+      covariance: { factor_cov: { method: vix, gamma: 1.0, gamma_tail: 2.0, knot: 1.4, width: 0.1 } }
+      backtest: { risk_aversion: 2.0 }
+
+    "GE 1.25 RA2 cvxfit":
+      covariance: { factor_cov: { method: vix, gamma: 2.11, gamma_tail: 0.14, knot: 1.6, width: 0.05 } }
+      backtest: { risk_aversion: 2.0 }
+
+    # --- LO minvar tradable: the covariance alone, under the live position limits ---
+    "LO minvar default":
+      covariance: { factor_cov: { method: vix, gamma: 1.0 } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar cvx1.25":
+      covariance: { factor_cov: { method: vix, gamma: 1.0, gamma_tail: 1.25, knot: 1.4, width: 0.1 } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar cvx2.0":
+      covariance: { factor_cov: { method: vix, gamma: 1.0, gamma_tail: 2.0, knot: 1.4, width: 0.1 } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar cvxfit":
+      covariance: { factor_cov: { method: vix, gamma: 2.11, gamma_tail: 0.14, knot: 1.6, width: 0.05 } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }

@@ -351,7 +351,7 @@ only what differs.
 | `covariance` | `method: "characteristic"`, `params: {}` |
 | `covariance.factor_model` | `method: "pca"`, `n_factors: 5`, `jse_pc1: false`, `shrink_all_pcs: false`, `half_life: null`, `q_scale: 0.0001`, `a_diag: 1.0`, `styles: null`, `beta_shrink: 0.5`, `params: {}` — `n_factors` is K (the total factor count) for `pca`-family models and k (the residual PCA count) for `characteristic`; specs that want a 10-factor PCA model set it explicitly |
 | `covariance.exposure` | `method: "raw"`, `q_scale: 0.0001`, `a_diag: 1.0`, `params: {}` |
-| `covariance.factor_cov` | `method: "vix"`, `ledoit_wolf: false`, `lw_alpha: null`, `window: 63`, `n_factors: null`, `ridge_alpha: 0.0`, `half_life: null`, `p: 1`, `o: 1`, `q: 1`, `refit_freq: 13`, `weekly_scale: null`, `gamma: 1.0`, `gamma_named: null`, `gamma_resid: null`, `params: {}` — `half_life: null` means each estimator's own default: 26 weeks for `ewma`/`ogarch`/`dcc`, and no decay at all (a plain sample `F`) for `vix`. `gamma` is `vix`'s exponent on the VIX ratio; `gamma_named`/`gamma_resid` are per-block exponents that default to it. **`vix` at `gamma: 1.0` is the default since 2026-09-18** — see "Factor covariance (F_t)" below; `method: "sample"` restores the plain sample covariance |
+| `covariance.factor_cov` | `method: "vix"`, `ledoit_wolf: false`, `lw_alpha: null`, `window: 63`, `n_factors: null`, `ridge_alpha: 0.0`, `half_life: null`, `p: 1`, `o: 1`, `q: 1`, `refit_freq: 13`, `weekly_scale: null`, `gamma: 1.0`, `gamma_named: null`, `gamma_resid: null`, `gamma_tail: null`, `gamma_tail_named: null`, `gamma_tail_resid: null`, `knot: 1.4`, `width: 0.1`, `params: {}` — `half_life: null` means each estimator's own default: 26 weeks for `ewma`/`ogarch`/`dcc`, and no decay at all (a plain sample `F`) for `vix`. `gamma` is `vix`'s exponent on the VIX ratio; `gamma_named`/`gamma_resid` are per-block exponents that default to it; `gamma_tail` (with `gamma_tail_named`/`gamma_tail_resid`, `knot` and `width`) optionally bends that response convex above a knot and is **off by default** — unset, the estimator is the linear one bit for bit. **`vix` at `gamma: 1.0` is the default since 2026-09-18** — see "Factor covariance (F_t)" below; `method: "sample"` restores the plain sample covariance |
 | `covariance.idiosyncratic` | `method: "garch"`, `p: 1`, `o: 1`, `q: 1`, `refit_freq: 13`, `weekly_scale: null`, `n_jobs: -1`, `shrink: "none"`, `shrink_q: 0.1`, `shrink_groups: "sector_vol"`, `params: {}` — `shrink: group` turns on the cross-sectional shrinkage of D described below; `none` (the default) leaves D exactly as the estimator produced it |
 | `covariance.residual` | `method: "none"`, `C: 0.5`, `n_factors: null`, `params: {}` |
 | `covariance.calibration` | `method: "none"`, `window: 26`, `mode: "total"`, `floor: 0.5`, `cap: 2.0`, `params: {}` |
@@ -508,8 +508,8 @@ Each has its own registry and its own block in `CovarianceSpec`.
   which is why 1.0 is the default rather than 0.5. Neither is uniformly right: the raw per-factor
   regression of realized variance on the VIX ratio gives an exponent near 2
   (`specs/vix_gamma_compare.yaml`), so the true response looks convex in `r` and a single constant
-  `gamma` can only trade off which part of the range it fits best. A non-constant `gamma(r)` is the
-  open next step (see `TODO.md`), not a claim that 1.0 is the last word.
+  `gamma` can only trade off which part of the range it fits best — which is what the convex option
+  below is for. 1.0 is the best *constant*, not the last word.
 
   One exponent asserts that every factor responds to the VIX the same way, which the named factors
   (market, sectors, styles) and the residual PCA block need not. `gamma_named` and `gamma_resid`
@@ -525,6 +525,36 @@ Each has its own registry and its own block in `CovarianceSpec`.
   `sample` run — the slope of `log(realized_var_k / pred_var_k)` on `log r` per factor, pooled per
   block with a factor fixed effect on the first half of the rebalance dates — and
   `specs/vix_gamma_compare.yaml` scores the candidate pairs.
+
+  **A convex response above a knot, as an option (2026-09-18, off by default).** A constant exponent
+  is a *linear* response in `x = log r`: the log multiplier on factor k's variance is `g_k x`, so one
+  number describes the whole range of r. The regime split says one number cannot — at `gamma: 1.0`
+  the portfolio bias is at or below 1 through the first four quintiles of r (0.78-0.99 on the alpha
+  rows: calm weeks are if anything *over*-forecast), while the top VIX decile is under-forecast at
+  1.07 on the alpha rows and 1.49 on tradable minvar — so raising `gamma` would fix the tail by
+  breaking the calm end further. A symmetric quadratic term in x would do the same,
+  since it is large at both ends; what the diagnosis asks for is *one-sided*. Hence a softplus, the
+  smooth hinge:
+
+  ```
+  phi_k(x) = g_k x + (g_tail_k - g_k) * w * softplus((x - x0) / w),   softplus(z) = log(1 + e^z)
+  S = diag(exp(phi_k(x) / 2)),   F_t = S F_base S,   x = log r,   x0 = log(knot)
+  ```
+
+  The slope rolls from `g_k` below the knot to `g_tail_k` above it over `width` in log-ratio units
+  (`width -> 0` is a hard hinge), and the curve is convex in x whenever `g_tail_k >= g_k` — the
+  response may steepen with the VIX ratio, never flatten. It is the same diagonal rescaling as the
+  block exponents, so correlations, zeros and the block structure survive it for the same reasons.
+  The softplus is not zero at the knot (`w log 2` there): at `width: 0.1` and a tail excess of 1 that
+  is a 1.07x on the variance at the knot and 1.03x one width below, while well above the knot the
+  extra term is just `(g_tail_k - g_k)(x - x0)`. `knot` is in *ratio* units (1.4 = the VIX 40% above
+  its window median); `gamma_tail` covers both blocks and `gamma_tail_named`/`gamma_tail_resid` one
+  each, every one falling back to `gamma_tail` and then to that block's own `g_k` — which is no
+  convexity, the default, and reproduces the linear estimator *term by term* rather than to rounding.
+  `scripts/vix_gamma_fit.py --convex` fits `(g0, g_tail)` over a grid of knots and widths, picked by
+  QLIKE, and `specs/vix_convex_compare.yaml` scores the champion rows at the candidate settings.
+  **Whether to adopt it is open** (see `TODO.md`): the tail gain is real and costs nothing in the
+  calm buckets, but the factor-level fit does not independently ask for a knee.
 - **`garch`** fits a per-asset (GJR-)GARCH — `sigma^2_t = omega + alpha e^2_{t-1} +
   gamma e^2_{t-1} I[e<0] + beta sigma^2_{t-1}`, with `o: 1` enabling the leverage term — on the
   factor model's *daily residual* returns `r_d - B f_d`, not on total returns: D is what

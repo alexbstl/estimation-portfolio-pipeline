@@ -52,10 +52,36 @@ rebalance dates, and the second half is then reported with the same code as an
 out-of-sample check. A gamma pair chosen on the first half and confirmed on the
 second is evidence; one chosen on the whole run is a description of the run.
 
+**``--convex``: a knee instead of a line.** The model above is linear in
+``x = log r``, so one exponent has to describe the whole range of r. The
+estimator's convex option bends it once, above a knot:
+
+    log(realized_k / pred_k) = a_k + g0 x + (g_tail - g0) w softplus((x - x0)/w)
+
+with ``softplus(z) = log(1 + e^z)``, ``x0 = log(knot)`` and ``w = width`` in
+log-ratio units — exactly ``factor_cov.convex_log_scale``, which is what the
+estimator applies. For a *fixed* ``(knot, width)`` the two features
+``[x, w softplus((x - x0)/w)]`` enter linearly, so the fit is the same pooled
+OLS with a factor fixed effect, and ``g0`` and ``g_tail = g0 + b2`` read off the
+coefficients. ``(knot, width)`` itself is not linear, so it is chosen over a
+small grid.
+
+The grid point is picked by **QLIKE**, not by R^2: the fit is least squares in
+logs, which targets a geometric mean, while the estimator is judged on how well
+``pred_k * exp(phi(x))`` forecasts the *level* of realized variance. QLIKE
+``mean(u - log u - 1)`` with ``u = realized / predicted`` is the loss that asks
+that question, and it is steep on under-forecasts, which is where the tail lives.
+The level of ``pred_k`` itself is whatever the unscaled sample F gave, warts and
+all — it shifts every grid point's QLIKE by about the same amount, so the
+comparison is still between curves. Alongside it the per-bucket bias
+``sqrt(mean(realized / predicted))`` by quintile of r shows *where* a curve is
+right, which is the whole reason for wanting a knee.
+
 Usage:
     python scripts/vix_gamma_fit.py
     python scripts/vix_gamma_fit.py output/backtest_compare/timing_compare/LO_RA2_sample
     python scripts/vix_gamma_fit.py --keep-market --save out.parquet
+    python scripts/vix_gamma_fit.py --convex
 """
 from __future__ import annotations
 
@@ -70,6 +96,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
 from pipeline.estimation.characteristics import ALL_STYLES, SECTOR_COLUMNS  # noqa: E402
+from pipeline.estimation.factor_cov import convex_log_scale, softplus  # noqa: E402
 
 DEFAULT_RUN = "output/backtest_compare/timing_compare/LO_minvar_sample"
 
@@ -186,8 +213,213 @@ def pooled_slope(Y: np.ndarray, x: np.ndarray) -> tuple:
 
 
 # ---------------------------------------------------------------------------
+# Convex mode: a knee at a knot, chosen by QLIKE
+# ---------------------------------------------------------------------------
+
+KNOTS = (1.2, 1.3, 1.4, 1.5, 1.6)      # in VIX-ratio units
+WIDTHS = (0.05, 0.1, 0.2)              # in log-ratio units
+
+
+def convex_features(x: np.ndarray, knot: float, width: float) -> np.ndarray:
+    """(T, 2) regressors ``[x, w softplus((x - log knot) / w)]``.
+
+    The second column is exactly the term ``convex_log_scale`` adds, divided by
+    its coefficient ``g_tail - g0`` — so a regression of the log variance ratio
+    on these two columns has slopes ``(g0, g_tail - g0)``.
+    """
+    return np.column_stack([x, width * softplus((x - np.log(knot)) / width)])
+
+
+def pooled_coefs(Y: np.ndarray, X: np.ndarray) -> np.ndarray:
+    """Pooled OLS of ``Y`` (T, K) on ``X`` (T, p) with a per-factor fixed effect.
+
+    Within-transforming each factor's column removes its own intercept
+    (Frisch-Waugh), so the shared slopes are the ordinary ones on the stacked,
+    demeaned rows. Each factor is demeaned on its own observed rows, which is
+    what makes a gap in one column harmless. Returns the (p,) coefficients, or
+    NaNs if there is nothing to fit.
+    """
+    Y, X = np.asarray(Y, dtype=float), np.asarray(X, dtype=float)
+    rows_y, rows_x = [], []
+    ok_x = np.isfinite(X).all(axis=1)
+    for k in range(Y.shape[1]):
+        ok = np.isfinite(Y[:, k]) & ok_x
+        if ok.sum() < 5:
+            continue
+        y, Xk = Y[ok, k], X[ok]
+        rows_y.append(y - y.mean())
+        rows_x.append(Xk - Xk.mean(axis=0))
+    if not rows_y:
+        return np.full(X.shape[1], np.nan)
+    return np.linalg.lstsq(np.vstack(rows_x), np.concatenate(rows_y), rcond=None)[0]
+
+
+def pooled_qlike(realized: np.ndarray, pred: np.ndarray) -> float:
+    """``mean(u - log u - 1)`` with ``u = realized / pred``, over every finite entry.
+
+    Patton's QLIKE, the same loss ``pipeline/risk_diagnostics.py`` scores
+    portfolios with, pooled over factors and dates instead. Zero for a perfect
+    forecast, steep on under-forecasts and gentle on over-forecasts.
+    """
+    u = np.maximum(realized, VAR_FLOOR) / pred
+    u = u[np.isfinite(u) & (u > 0)]
+    return float((u - np.log(u) - 1.0).mean()) if len(u) else np.nan
+
+
+def pooled_bias(realized: np.ndarray, pred: np.ndarray) -> float:
+    """``sqrt(mean(realized / pred))`` — the bias statistic on a factor panel.
+
+    The portfolio bias statistic is ``std(realized_return / sqrt(pred_var))``;
+    for a mean-zero return that is the square root of the mean of
+    ``realized_var / pred_var``, which is what a panel of squared factor returns
+    can report. 1 is calibrated, above 1 is under-forecast.
+    """
+    u = realized / pred
+    u = u[np.isfinite(u) & (u >= 0)]
+    return float(np.sqrt(u.mean())) if len(u) else np.nan
+
+
+def curve_forecast(real: np.ndarray, pred: np.ndarray, x: np.ndarray, g0: float,
+                   g_tail: float, knot: float, width: float, fit_half: slice) -> np.ndarray:
+    """``c_k pred_{k,t} exp(phi(x_t))`` — the forecast one curve implies, levelled.
+
+    ``exp(phi)`` is the estimator's own multiplier. ``c_k`` is the per-factor
+    *level*, set on the fitting half as ``mean_t(realized / (pred exp(phi)))``,
+    and it is not a fudge: it is the same free constant the regression's fixed
+    effect ``a_k`` absorbs, and for this factor model it is nowhere near 1 to
+    start with. The diagnostics' "realized factor return" for a named factor is
+    ``r_next' loadings[:, k]`` — for the characteristic model a *sum* of a few
+    hundred stock returns — while the predicted variance is the variance of one
+    cross-sectional regression coefficient; the two are orders of magnitude
+    apart by construction (``backtest.risk_diagnostics_row`` says so in as many
+    words). Left in, that mismatch would make QLIKE a contest about the level,
+    which no choice of knot can fix; calibrated out, QLIKE scores what is
+    actually being chosen here, the *shape* of the response in r.
+    """
+    scaled = pred * np.exp(convex_log_scale(x, g0, g_tail, float(np.log(knot)), width))[:, None]
+    with np.errstate(invalid="ignore", divide="ignore"):
+        ratio = real[fit_half] / scaled[fit_half]
+    level = np.nanmean(np.where(np.isfinite(ratio), ratio, np.nan), axis=0)
+    return scaled * level
+
+
+def fit_convex(Y: np.ndarray, x: np.ndarray, knot: float, width: float) -> tuple:
+    """``(g0, g_tail)`` at a fixed ``(knot, width)``."""
+    b = pooled_coefs(Y, convex_features(x, knot, width))
+    return float(b[0]), float(b[0] + b[1])
+
+
+def bucket_bias(realized: np.ndarray, pred: np.ndarray, r: np.ndarray) -> pd.DataFrame:
+    """Per-bucket n / mean r / bias / QLIKE, by quintile of ``r`` plus the top decile."""
+    edges = np.quantile(r, [0.0, 0.2, 0.4, 0.6, 0.8, 1.0])
+    edges[0] -= 1e-9
+    names = ["Q1 (calm)", "Q2", "Q3", "Q4", "Q5 (stress)"]
+    labels = np.asarray(pd.cut(r, bins=edges, labels=names))
+    masks = {name: labels == name for name in names}
+    masks["Top decile"] = r >= np.quantile(r, 0.9)
+
+    rows = {}
+    for name, mask in masks.items():
+        rows[name] = {"n": int(mask.sum()), "mean_r": float(r[mask].mean()),
+                      "bias": pooled_bias(realized[mask], pred[mask]),
+                      "qlike": pooled_qlike(realized[mask], pred[mask])}
+    return pd.DataFrame(rows).T
+
+
+def run_convex(real: pd.DataFrame, pred: pd.DataFrame, log_r: pd.Series,
+               k_char: int, keep_market: bool, cut: int) -> None:
+    """Fit the convex curve on the first half, score the grid, report the tail.
+
+    ``real`` and ``pred`` are the realized and predicted factor-variance panels
+    on the same dates as ``log_r``; ``cut`` splits them into the fitting half
+    and the check half, exactly as the linear mode splits them. The market
+    column is held out of the pool for the same reason it is held out there.
+    """
+    named = [c for c in real.columns[:k_char] if keep_market or c != "market"]
+    resid = list(real.columns[k_char:])
+    cols = named + resid
+    real, pred = real[cols].values, pred[cols].values
+    x = log_r.values
+
+    # The regressand: log(realized_k / pred_k), the same panel the linear mode
+    # regresses on log r; here on two features instead of one.
+    Y = np.log(np.maximum(real, VAR_FLOOR) / pred)
+    Y[~np.isfinite(Y)] = np.nan
+
+    fit_half = slice(0, cut)
+    parts = {"H1 (fitted)": fit_half, "H2 (check)": slice(cut, None)}
+
+    grid = {}
+    for knot in KNOTS:
+        for width in WIDTHS:
+            g0, g_tail = fit_convex(Y[fit_half], x[fit_half], knot, width)
+            forecast = curve_forecast(real, pred, x, g0, g_tail, knot, width, fit_half)
+            grid[(knot, width)] = {"g0": g0, "g_tail": g_tail} | {
+                f"QLIKE {tag.split()[0]}": pooled_qlike(real[sl], forecast[sl])
+                for tag, sl in parts.items()}
+
+    table = pd.DataFrame(grid).T.round(4)
+    table.index.names = ["knot", "width"]
+    print(f"\n=== Convex fit: grid over (knot, width), pooled over {len(cols)} factors "
+          f"({'with' if keep_market else 'without'} the market column) ===\n")
+    print(table.to_string())
+
+    knot, width = min(grid, key=lambda key: grid[key]["QLIKE H1"])
+    g0, g_tail = grid[(knot, width)]["g0"], grid[(knot, width)]["g_tail"]
+    print(f"\nBEST by QLIKE on the fitting half:  knot {knot}  width {width}  "
+          f"g0 {g0:.3f}  g_tail {g_tail:.3f}   "
+          f"(rounded: gamma {round(g0, 2)}, gamma_tail {round(g_tail, 2)})")
+    # The same line for the check half, and how much of the grid it spans. A
+    # grid whose QLIKE varies in the fourth decimal has not chosen anything, and
+    # a fitting-half winner that is the check half's loser has chosen noise.
+    spread = table["QLIKE H1"].max() - table["QLIKE H1"].min()
+    alt = min(grid, key=lambda key: grid[key]["QLIKE H2"])
+    print(f"  QLIKE spread across the whole grid on the fitting half: {spread:.4f}")
+    print(f"  the check half would have picked instead:  knot {alt[0]}  width {alt[1]}  "
+          f"g0 {grid[alt]['g0']:.3f}  g_tail {grid[alt]['g_tail']:.3f}")
+
+    for tag, idx in (("named block", range(len(named))),
+                     ("residual block", range(len(named), len(cols)))):
+        idx = list(idx)
+        if not idx:
+            continue
+        gb0, gbt = fit_convex(Y[fit_half][:, idx], x[fit_half], knot, width)
+        print(f"  the same knot and width, fitted to the {tag:<14} "
+              f"({len(idx):>2} factors):  g0 {gb0:.3f}  g_tail {gbt:.3f}")
+
+    print("\n=== Per-bucket bias sqrt(mean(realized/predicted)) and QLIKE, by "
+          "quintile of the VIX ratio ===")
+    print("(`linear g=1` is the deployed default; `convex` is the best grid point above)\n")
+    flat = curve_forecast(real, pred, x, 1.0, 1.0, knot, width, fit_half)
+    bent = curve_forecast(real, pred, x, g0, g_tail, knot, width, fit_half)
+    for tag, sl in parts.items():
+        r = np.exp(x[sl])
+        side = pd.concat(
+            {"linear g=1": bucket_bias(real[sl], flat[sl], r)[["n", "mean_r", "bias", "qlike"]],
+             "convex": bucket_bias(real[sl], bent[sl], r)[["bias", "qlike"]]}, axis=1)
+        print(f"--- {tag} ---")
+        print(side.round(3).to_string())
+        print()
+
+
+# ---------------------------------------------------------------------------
 # Assembly
 # ---------------------------------------------------------------------------
+
+def var_panels(risk_diag: pd.DataFrame, names: list) -> tuple:
+    """``(realized_var, pred_var)`` panels, one column per factor.
+
+    The same two columns ``log_ratio_panel`` divides; the convex mode needs them
+    apart, because QLIKE is a loss on the levels and not on their ratio's log.
+    """
+    real, pred = {}, {}
+    for k, name in enumerate(names, start=1):
+        pred[name] = risk_diag[f"pred_var_factor_{k}"].where(
+            risk_diag[f"pred_var_factor_{k}"] > 0)
+        real[name] = risk_diag[f"realized_var_factor_{k}"]
+    index = risk_diag.index
+    return pd.DataFrame(real, index=index), pd.DataFrame(pred, index=index)
+
 
 def log_ratio_panel(risk_diag: pd.DataFrame, names: list) -> pd.DataFrame:
     """``log(realized_var_k / pred_var_k)`` per rebalance date, one column per factor."""
@@ -239,6 +471,9 @@ def main() -> int:
                         help="factors in the named block (default: 1 + sectors + styles)")
     parser.add_argument("--keep-market", action="store_true",
                         help="leave the market column in the pooled named estimate")
+    parser.add_argument("--convex", action="store_true",
+                        help="fit the convex (softplus) response instead of the "
+                             "single slope: a grid over knot and width, picked by QLIKE")
     parser.add_argument("--save", type=Path, default=None)
     args = parser.parse_args()
 
@@ -278,6 +513,12 @@ def main() -> int:
           + " the market column"
           + ("" if args.keep_market else " (its factor return is a sum of ~500 stock "
                                          "returns; see the module docstring)"))
+
+    if args.convex:
+        real, pred = var_panels(risk_diag, names)
+        run_convex(real.loc[panel.index], pred.loc[panel.index], log_r,
+                   k_char, args.keep_market, cut)
+        return 0
 
     tables, pools = {}, {}
     for tag, sl in halves.items():

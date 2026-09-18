@@ -73,12 +73,31 @@ Part A's stationarity/lag/transform findings apply directly here — the return 
 - [x] **DCC-MGARCH on factors**: `factor_cov: { method: dcc }` — `arch` 8.0 has no `arch.multivariate`, so DCC(1,1) with correlation targeting is implemented in `factor_cov.py`; same GARCH variances as `ogarch`, correlations from the standardized residuals.
 - [x] **VIX-scaled F**: `factor_cov: { method: vix }` — the sample (or EWMA, via `half_life`) F multiplied by `(VIX_t / median(VIX over the window)) ** gamma`. The only forward-looking input in the covariance; a single scalar, so it scales level and timing together and leaves correlations and the block structure alone. Compared against the trailing estimators in `specs/timing_compare.yaml`.
 - [ ] **Per-factor VIX gammas with shrinkage**: `gamma_named`/`gamma_resid` already split the exponent by block (`specs/vix_gamma_compare.yaml`, fitted by `scripts/vix_gamma_fit.py`); the next step is one gamma per factor, shrunk toward its block's pooled estimate, plus sector implied vols (VXN, RVX, VIX3M, GVZ, EVZ on FRED) as regressors so a sector's own option market, not just the S&P's, moves its factor variance.
-- [ ] **Convex `gamma(r)` on the VIX ratio**: a single constant `gamma` trades off which part of the
-      VIX-ratio range it fits — bucketing the deployed champion rows' forecast bias by `r` shows
-      `gamma: 0.5` under-reacting at both ends (over-forecasting calm weeks, under-forecasting the top
-      decile) while `gamma: 1.0` (the new default) is closer throughout but still not exact, and the
-      raw per-factor regression puts the empirical exponent near 2. A non-constant response —
-      `gamma` itself a function of `r`, or of the bucket — is the natural next step.
+- [x] **Convex `gamma(r)` on the VIX ratio — built as an option, default off (2026-09-18)**: a
+      single constant `gamma` trades off which part of the VIX-ratio range it fits — bucketing the
+      deployed champion rows' forecast bias by `r` shows `gamma: 0.5` under-reacting at both ends
+      (over-forecasting calm weeks, under-forecasting the top decile) while `gamma: 1.0` (the
+      default) is closer throughout but still under-forecasts the top decile, and the raw per-factor
+      regression puts the empirical exponent near 2. The response is now optionally *convex*: the
+      log multiplier on factor k's variance is
+      `phi_k(x) = g_k x + (g_tail_k - g_k) w softplus((x - x0) / w)` with `x = log r`,
+      `x0 = log(knot)` and `softplus(z) = log(1 + e^z)`, so the slope rolls from `gamma` below the
+      knot to `gamma_tail` above it over `width` in log-ratio units. One-sided on purpose: the calm
+      quintiles are already over-forecast (bias 0.78-0.99 at `gamma: 1.0`), so a symmetric
+      quadratic, which is large at both ends, would push them further out. Spec: `factor_cov: { gamma_tail, gamma_tail_named, gamma_tail_resid, knot, width }`;
+      **`gamma_tail` unset is the default and reproduces the linear estimator bit for bit**
+      (`specs/regression_small.yaml` diffs to exactly 0). `scripts/vix_gamma_fit.py --convex` fits
+      `(g0, g_tail)` over a grid of knots and widths, picked by QLIKE.
+      **Decision still pending** — the option is built and measured, not adopted. On the regime
+      table (three base rows x VIX-ratio quintile) `gamma_tail: 2.0` at knot 1.4, width 0.1 takes
+      the top-decile bias from 1.07 -> 0.92 (`GE 1.5 RA2`), 1.09 -> 0.92 (`LO RA2`) and 1.49 -> 1.15
+      (`LO minvar`) while leaving Q1-Q3 within 0.005 of the default, which is exactly what the
+      one-sided design is for; `gamma_tail: 1.25` is the half-step (1.07 -> 1.03, 1.09 -> 1.04,
+      1.49 -> 1.39). What is *not* settled is whether the gain is worth the extra two parameters —
+      the factor-level fit does not independently ask for a knee (it wants a straight line at
+      slope ~1.9-2.1, and the grid's QLIKE spread is 0.0024 with the fitting half's winner the
+      check half's loser), so the whole case rests on the portfolio-level regime split.
+      `specs/vix_convex_compare.yaml` scores the champion rows at the three settings.
 - [ ] **State-space filter on F (Harvey-Ruiz-Shephard 1994)**: log factor variances as a latent multivariate AR(1) observed through `log f_kt^2`, QML via the Kalman filter — the principled version of the `ewma` half-life, with the persistence estimated per factor rather than chosen. Worth doing only if the `timing_compare` gains justify it; see `docs/sources.md`.
 - [ ] **Multi-scale estimation (sequential Kalman)**: decompose factor returns into slow + medium components by running the existing robust Kalman twice with different timescales.
 - [ ] **Multi-scale estimation (block state-space)**: formal joint estimation via expanded state vector [x_slow, x_med].

@@ -27,7 +27,12 @@ from pipeline.estimation import (
 )
 from pipeline.estimation.calibration import VolatilityRegimeAdjustment
 from pipeline.estimation.characteristics import SECTOR_COLUMNS
-from pipeline.estimation.factor_cov import build_factor_cov, correlation_from_cov
+from pipeline.estimation.factor_cov import (
+    build_factor_cov,
+    convex_log_scale,
+    correlation_from_cov,
+    softplus,
+)
 from pipeline.estimation.frame import (
     EigenFrame,
     build_frame_shrinkage,
@@ -1468,6 +1473,137 @@ class TestVixScaledFactorCov:
         spec = FactorCovSpec(method="vix", gamma=1.0, gamma_named=0.5, gamma_resid=0.0)
         est = build_factor_cov("vix", spec)
         assert (est.gamma_named, est.gamma_resid) == (0.5, 0.0)
+
+    # -- the convex tail -----------------------------------------------------
+
+    def test_softplus_survives_a_large_argument(self):
+        """``logaddexp(0, z)``, so a big z is z itself and not an overflow."""
+        assert softplus(800.0) == pytest.approx(800.0)
+        assert softplus(-800.0) == pytest.approx(0.0)
+
+    def test_phi_is_convex_in_log_ratio(self):
+        """Second differences of phi on a grid are non-negative when g_tail > g."""
+        x = np.linspace(-1.0, 1.5, 400)
+        phi = convex_log_scale(x, 1.0, 2.0, np.log(1.4), 0.1)
+        assert np.all(np.diff(phi, 2) >= -1e-12)
+
+    def test_phi_slopes_are_g_below_the_knot_and_g_tail_above(self):
+        """Far either side of the knot the curve is a straight line of the right slope."""
+        x0, w = np.log(1.4), 0.1
+        below = np.array([x0 - 20 * w, x0 - 19 * w])
+        above = np.array([x0 + 19 * w, x0 + 20 * w])
+        phi_below = convex_log_scale(below, 0.75, 2.5, x0, w)
+        phi_above = convex_log_scale(above, 0.75, 2.5, x0, w)
+        assert np.diff(phi_below)[0] / np.diff(below)[0] == pytest.approx(0.75, abs=1e-6)
+        assert np.diff(phi_above)[0] / np.diff(above)[0] == pytest.approx(2.5, abs=1e-6)
+
+    def test_a_narrow_width_is_the_hard_hinge(self):
+        """``w -> 0``: phi becomes ``g x + (g_tail - g) max(x - x0, 0)``."""
+        x0 = np.log(1.4)
+        x = np.linspace(-1.0, 1.5, 200)
+        hinge = 1.0 * x + (2.0 - 1.0) * np.maximum(x - x0, 0.0)
+        assert np.allclose(convex_log_scale(x, 1.0, 2.0, x0, 1e-6), hinge, atol=1e-9)
+
+    def test_the_knot_costs_w_log_2(self):
+        """The softplus is not zero at the knot — it is ``w log 2`` — and that is all."""
+        x0, w = np.log(1.4), 0.1
+        excess = convex_log_scale(x0, 1.0, 2.0, x0, w) - 1.0 * x0
+        assert excess == pytest.approx(w * np.log(2.0))
+
+    def test_an_unset_tail_is_the_linear_estimator_exactly(self):
+        """No ``gamma_tail`` anywhere: bit for bit the pre-convexity result."""
+        fit = self._blocked_fit()
+        plain, date = self._prepared(fit, 2.2, gamma=1.0)
+        knotted, _ = self._prepared(fit, 2.2, gamma=1.0, knot=1.4, width=0.1)
+        assert np.array_equal(knotted.estimate(fit, date), plain.estimate(fit, date))
+
+    def test_a_tail_equal_to_gamma_is_the_linear_estimator_exactly(self):
+        """``g_tail == g`` kills the extra term, and the power path is kept."""
+        fit = self._blocked_fit()
+        plain, date = self._prepared(fit, 2.2, gamma=0.75)
+        flat, _ = self._prepared(fit, 2.2, gamma=0.75, gamma_tail=0.75)
+        assert np.array_equal(flat.estimate(fit, date), plain.estimate(fit, date))
+        assert flat.scale(fit, date) == plain.scale(fit, date)
+
+    def test_per_block_tails_equal_to_their_own_gammas_change_nothing(self):
+        fit = self._blocked_fit()
+        plain, date = self._prepared(fit, 1.9, gamma_named=1.0, gamma_resid=0.25)
+        flat, _ = self._prepared(fit, 1.9, gamma_named=1.0, gamma_resid=0.25,
+                                 gamma_tail_named=1.0, gamma_tail_resid=0.25)
+        assert np.array_equal(flat.estimate(fit, date), plain.estimate(fit, date))
+
+    def test_tail_exponents_fall_back_block_then_scalar_then_gamma(self):
+        fit = self._blocked_fit()
+        est, _ = self._prepared(fit, 1.0, gamma_named=1.0, gamma_resid=0.5,
+                                gamma_tail=2.0, gamma_tail_resid=0.5)
+        # named: no gamma_tail_named, so gamma_tail; resid: its own, = its gamma.
+        assert np.array_equal(est.tail_exponents(fit), np.array([2.0] * 3 + [0.5] * 3))
+        bare, _ = self._prepared(fit, 1.0, gamma=0.5)
+        assert np.array_equal(bare.tail_exponents(fit), bare.exponents(fit))
+
+    def test_the_tail_lifts_the_stress_end_and_leaves_the_calm_end_alone(self):
+        """Below the knot the convex scale is the linear one; above it, larger."""
+        fit = self._fit()
+        linear, _ = self._prepared(fit, 1.0, gamma=1.0)
+        convex, _ = self._prepared(fit, 1.0, gamma=1.0, gamma_tail=2.0,
+                                   knot=1.4, width=0.1)
+        for ratio, ceiling in ((0.7, 1.01), (1.0, 1.01)):
+            est_l, date = self._prepared(fit, ratio, gamma=1.0)
+            est_c, _ = self._prepared(fit, ratio, gamma=1.0, gamma_tail=2.0,
+                                      knot=1.4, width=0.1)
+            assert 1.0 <= est_c.scale(fit, date) / est_l.scale(fit, date) < ceiling
+        est_l, date = self._prepared(fit, 2.5, gamma=1.0)
+        est_c, _ = self._prepared(fit, 2.5, gamma=1.0, gamma_tail=2.0,
+                                  knot=1.4, width=0.1)
+        assert est_c.scale(fit, date) / est_l.scale(fit, date) > 1.7
+        assert linear.gamma_tail is None and convex.gamma_tail == 2.0
+
+    def test_the_convex_scale_is_the_curve_applied_to_the_sample_f(self):
+        fit = self._fit()
+        base = build_factor_cov("sample", FactorCovSpec()).estimate(fit, None)
+        est, date = self._prepared(fit, 2.0, gamma=1.0, gamma_tail=2.0,
+                                   knot=1.4, width=0.1)
+        expected = np.exp(convex_log_scale(np.log(2.0), 1.0, 2.0, np.log(1.4), 0.1))
+        assert np.allclose(est.estimate(fit, date), expected * base)
+
+    def test_blocks_and_correlations_survive_the_convex_path(self):
+        fit = self._blocked_fit()
+        base = build_factor_cov("sample", FactorCovSpec()).estimate(fit, None)
+        est, date = self._prepared(fit, 2.4, gamma_named=1.0, gamma_resid=0.5,
+                                   gamma_tail_named=2.0, gamma_tail_resid=0.5)
+        F = est.estimate(fit, date)
+        assert np.all(F[:3, 3:] == 0)
+        assert np.all(F[3:, :3] == 0)
+        assert np.allclose(F[3:, 3:], np.diag(np.diag(F[3:, 3:])))
+        assert np.allclose(correlation_from_cov(F), correlation_from_cov(base))
+
+    @pytest.mark.parametrize("bad", [{"knot": 0.0}, {"knot": -1.0}, {"width": 0.0},
+                                     {"width": -0.1}])
+    def test_a_knot_or_width_that_is_not_positive_is_an_error(self, bad):
+        with pytest.raises(ValueError):
+            self._build(**bad)
+
+    def test_the_spec_carries_the_convex_settings_through(self):
+        spec = FactorCovSpec(method="vix", gamma=1.0, gamma_tail=1.25,
+                             gamma_tail_named=2.0, gamma_tail_resid=0.5,
+                             knot=1.5, width=0.2)
+        est = build_factor_cov("vix", spec)
+        assert (est.gamma_tail, est.gamma_tail_named, est.gamma_tail_resid) == (1.25, 2.0, 0.5)
+        assert (est.knot, est.width) == (1.5, 0.2)
+        assert est.x0 == pytest.approx(np.log(1.5))
+
+    def test_the_loader_carries_the_convex_settings_through(self):
+        from pipeline.specs.loader import load_spec_from_dict
+        spec = load_spec_from_dict({
+            "name": "t",
+            "defaults": {"covariance": {"factor_cov": {
+                "method": "vix", "gamma": 1.0, "gamma_tail": 1.25,
+                "knot": 1.4, "width": 0.1}}},
+            "strategies": {"A": {}},
+        })
+        fc = spec.covariance.factor_cov
+        assert (fc.gamma_tail, fc.knot, fc.width) == (1.25, 1.4, 0.1)
+        assert fc.params == {}          # declared fields, not passthrough params
 
 
 class TestFactorGarchCov:

@@ -155,6 +155,22 @@ class FactorCovSpec:
     # which is what makes the single-gamma estimator the default.
     gamma_named: Optional[float] = None
     gamma_resid: Optional[float] = None
+    # vix: bend the response convex above a knot in the VIX ratio. The log
+    # multiplier on factor k's variance becomes
+    #   phi_k(x) = g_k x + (g_tail_k - g_k) * width * softplus((x - x0) / width)
+    # with x = log(VIX ratio), x0 = log(knot) and softplus(z) = log(1 + e^z),
+    # so the slope rolls from g_k below the knot to g_tail_k above it over
+    # ``width`` in log-ratio units (width -> 0 is a hard hinge), and the curve
+    # is convex whenever g_tail_k >= g_k. ``gamma_tail`` covers both blocks,
+    # ``gamma_tail_named`` / ``gamma_tail_resid`` one each; each falls back to
+    # ``gamma_tail`` and then to that block's own g_k, which is no convexity at
+    # all and is the default. ``knot`` is in *ratio* units (1.4 = the VIX 40%
+    # above its window median).
+    gamma_tail: Optional[float] = None
+    gamma_tail_named: Optional[float] = None
+    gamma_tail_resid: Optional[float] = None
+    knot: float = 1.4
+    width: float = 0.1
 
     # Extra keyword arguments for custom implementations; built-in settings
     # have their own fields above.

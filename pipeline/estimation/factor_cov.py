@@ -8,7 +8,8 @@ daily factor returns, where 104 weeks of history becomes roughly 520
 observations — enough to fit GARCH-type dynamics on K factors. ``vix`` is the
 only one that looks outside the return panel: it scales F by where the VIX sits
 relative to the same window — the whole of it by one exponent, or each of the
-factor model's two blocks by its own.
+factor model's two blocks by its own, and optionally with that response bent
+convex (a softplus) above a knot in the VIX ratio.
 """
 from __future__ import annotations
 
@@ -271,6 +272,33 @@ class EwmaFactorCov(FactorCovEstimator):
 # VIX-scaled F
 # ---------------------------------------------------------------------------
 
+def softplus(z: np.ndarray) -> np.ndarray:
+    """``log(1 + exp(z))``, the smooth hinge, without overflowing.
+
+    Computed as ``logaddexp(0, z)``, which is ``z`` plus a correction for large
+    ``z`` instead of exponentiating it first, so the large-ratio end of the VIX
+    curve below is finite rather than ``inf``.
+    """
+    return np.logaddexp(0.0, z)
+
+
+def convex_log_scale(x, g, g_tail, x0: float, width: float):
+    """``phi(x) = g x + (g_tail - g) w softplus((x - x0) / w)``.
+
+    The log of the multiplier a factor *variance* gets at log VIX-ratio ``x``.
+    Slope ``g`` far below the knot ``x0`` and ``g_tail`` far above it, rolling
+    from one to the other over a width ``w = width`` in log-ratio units;
+    ``w -> 0`` is the hard hinge ``g x + (g_tail - g) max(x - x0, 0)``. Convex
+    in ``x`` whenever ``g_tail >= g``, since softplus is convex and its
+    coefficient is then non-negative.
+
+    ``g`` and ``g_tail`` may be scalars or (K,) arrays, in which case the result
+    is the (K,) vector of per-factor log scales. ``g_tail == g`` makes the
+    second term identically zero and leaves the plain linear ``g x``.
+    """
+    return g * x + (g_tail - g) * width * softplus((x - x0) / width)
+
+
 @register_factor_cov("vix")
 class VixScaledFactorCov(SampleFactorCov):
     """Sample (or EWMA) F scaled by where the VIX stands in the window.
@@ -318,23 +346,88 @@ class VixScaledFactorCov(SampleFactorCov):
     geometric mean of what the two variances picked up. Every zero still
     survives, so the block structure and a diagonal-only block are untouched,
     and equal exponents reproduce the scalar multiplier term by term.
+
+    **A convex response in the tail, as an option.** A constant exponent is a
+    *linear* response in log space: with ``x = log r``, the log multiplier on
+    factor k's variance is ``g_k x``, so one number has to describe the whole
+    range of r at once. Bucketing the deployed alpha rows' forecast bias by r
+    says one number cannot: at ``gamma: 1.0`` the bias is at or below 1 through
+    the first four quintiles of r — 0.78 to 0.99 on the alpha rows, so calm
+    weeks are if anything *over*-forecast — while the top VIX decile is
+    under-forecast at 1.07 there and 1.49 on tradable minvar. Raising ``gamma``
+    would fix the tail by breaking the calm end further, and a symmetric
+    quadratic term in x, being large at both ends, would do the same. What the diagnosis asks for is one-sided: extra response that
+    switches on only above a knot. That is a softplus, the smooth hinge:
+
+        phi_k(x) = g_k x + (g_tail_k - g_k) w softplus((x - x0) / w)
+        softplus(z) = log(1 + e^z),   x = log r,   x0 = log(knot)
+        S = diag(exp(phi_k(x) / 2)),   F_t = S F_base S
+
+    ``phi_k`` has slope ``g_k`` far below the knot and ``g_tail_k`` far above
+    it, rolling from one to the other over a width ``w`` (``width``, in
+    log-ratio units); ``w -> 0`` is the hard hinge ``max(x - x0, 0)``. It is
+    convex in x whenever ``g_tail_k >= g_k``, because softplus is convex and its
+    coefficient is then non-negative — which is the point: the response may
+    steepen as the VIX ratio grows, never flatten. The multiplier is applied as
+    the same diagonal rescaling as the block exponents, so the correlations,
+    the zeros and the block structure of ``F_base`` all survive it for the same
+    reasons.
+
+    The softplus is *not* zero at the knot — ``w softplus(0) = w log 2`` — so
+    the curve sits a little above the straight line there rather than joining
+    it. That is deliberate and small: below the knot the extra term decays like
+    ``w e^{(x - x0)/w}``, which at the default ``w = 0.1`` and a tail excess
+    ``g_tail - g`` of 1 multiplies the variance by 1.07 at the knot and 1.03
+    one width below it, while well above the knot the term is simply
+    ``(g_tail_k - g_k)(x - x0)`` — the extra elasticity the tail asked for.
+
+    ``gamma_tail`` sets the tail exponent for both blocks; ``gamma_tail_named``
+    and ``gamma_tail_resid`` set it per block. Each falls back to ``gamma_tail``
+    and then to that block's own ``g_k``, which makes the extra term identically
+    zero — so the default, and any setting with ``g_tail == g``, is the linear
+    estimator above *term by term*: the code keeps the power-of-r path rather
+    than recomputing it as ``exp(g log r)``, which could differ in the last bit.
     """
 
     def __init__(self, gamma: float = 1.0, half_life: Optional[int] = None,
                  ledoit_wolf: bool = False, lw_alpha: Optional[float] = None,
                  gamma_named: Optional[float] = None,
-                 gamma_resid: Optional[float] = None):
+                 gamma_resid: Optional[float] = None,
+                 gamma_tail: Optional[float] = None,
+                 gamma_tail_named: Optional[float] = None,
+                 gamma_tail_resid: Optional[float] = None,
+                 knot: float = 1.4, width: float = 0.1):
         super().__init__(ledoit_wolf=ledoit_wolf, lw_alpha=lw_alpha)
         self.gamma = float(gamma)
         self.gamma_named = None if gamma_named is None else float(gamma_named)
         self.gamma_resid = None if gamma_resid is None else float(gamma_resid)
+        self.gamma_tail = None if gamma_tail is None else float(gamma_tail)
+        self.gamma_tail_named = (None if gamma_tail_named is None
+                                 else float(gamma_tail_named))
+        self.gamma_tail_resid = (None if gamma_tail_resid is None
+                                 else float(gamma_tail_resid))
+        self.knot = float(knot)
+        self.width = float(width)
+        if self.knot <= 0:
+            raise ValueError(f"factor_cov 'vix': knot must be a positive VIX "
+                             f"ratio, got {self.knot}")
+        if self.width <= 0:
+            raise ValueError(f"factor_cov 'vix': width must be positive (it is "
+                             f"the log-ratio distance the slope rolls over), "
+                             f"got {self.width}")
         self.half_life = None if half_life is None else int(half_life)
         self._vix = None
 
     @property
     def per_block(self) -> bool:
-        """Whether either block exponent was asked for; False is the scalar path."""
-        return self.gamma_named is not None or self.gamma_resid is not None
+        """Whether any per-block exponent was asked for; False is the scalar path."""
+        return any(v is not None for v in (self.gamma_named, self.gamma_resid,
+                                           self.gamma_tail_named, self.gamma_tail_resid))
+
+    @property
+    def x0(self) -> float:
+        """The knot in log-ratio units — where the extra response switches on."""
+        return float(np.log(self.knot))
 
     def prepare(self, data: dict, cache=None) -> None:
         macro = data.get("macro")
@@ -375,42 +468,87 @@ class VixScaledFactorCov(SampleFactorCov):
         return float(latest / median)
 
     def scale(self, fit: FactorFit, date) -> float:
-        """The scalar multiplier for this window: ``(VIX_t / median) ** gamma``, or 1.
+        """The scalar multiplier for this window's F, or 1.
 
-        Only meaningful when the two block exponents are unset; with them set
-        there is no single multiplier and ``exponents`` describes what happens
-        instead.
+        ``(VIX_t / median) ** gamma`` on the linear path, and ``exp(phi(log r))``
+        when a tail exponent bends it (see ``convex_log_scale``). Only
+        meaningful when the per-block exponents are unset; with any of them set
+        there is no single multiplier, and ``exponents`` / ``tail_exponents``
+        describe what happens instead.
         """
-        return float(self.ratio(fit, date) ** self.gamma)
+        r = self.ratio(fit, date)
+        g_tail = self.gamma if self.gamma_tail is None else self.gamma_tail
+        if g_tail == self.gamma:
+            return float(r ** self.gamma)
+        return float(np.exp(convex_log_scale(np.log(r), self.gamma, g_tail,
+                                             self.x0, self.width)))
+
+    def _by_block(self, fit: FactorFit, named: float, resid: float,
+                  default: float) -> np.ndarray:
+        """(K,) laid out by the factor model's blocks.
+
+        ``named`` over the first block's columns, ``resid`` over the second's,
+        and ``default`` anywhere the blocks do not reach. A fit reporting no
+        blocks has no residual block to separate off, so it is all "named".
+        """
+        K = fit.factor_returns.shape[1]
+        if not fit.blocks:
+            return np.full(K, named)
+        out = np.full(K, default)
+        for i, (sl, _diagonal_only) in enumerate(fit.blocks):
+            out[sl] = named if i == 0 else resid
+        return out
 
     def exponents(self, fit: FactorFit) -> np.ndarray:
         """(K,) per-factor exponent ``g_k`` on the VIX ratio.
 
         ``gamma_named`` over the first block's columns and ``gamma_resid`` over
-        the rest, each falling back to ``gamma`` when unset. A fit reporting no
-        blocks has no residual block to separate, so ``gamma_named`` covers all
-        of it.
+        the rest, each falling back to ``gamma`` when unset.
         """
-        K = fit.factor_returns.shape[1]
         g_named = self.gamma if self.gamma_named is None else self.gamma_named
         g_resid = self.gamma if self.gamma_resid is None else self.gamma_resid
-        if not fit.blocks:
-            return np.full(K, g_named)
-        g = np.full(K, self.gamma)
-        for i, (sl, _diagonal_only) in enumerate(fit.blocks):
-            g[sl] = g_named if i == 0 else g_resid
-        return g
+        return self._by_block(fit, g_named, g_resid, self.gamma)
+
+    def tail_exponents(self, fit: FactorFit) -> np.ndarray:
+        """(K,) per-factor tail exponent ``g_tail_k``, laid out like ``exponents``.
+
+        ``gamma_tail_named`` / ``gamma_tail_resid`` per block, each falling back
+        to ``gamma_tail`` and then to that block's own ``g_k`` — the last of
+        which is what makes the convex term vanish, so an unset tail returns
+        exactly ``exponents(fit)`` and asks for no convexity at all.
+        """
+        def tail(g: float, block_tail: Optional[float]) -> float:
+            if block_tail is not None:
+                return block_tail
+            return self.gamma_tail if self.gamma_tail is not None else g
+
+        g_named = self.gamma if self.gamma_named is None else self.gamma_named
+        g_resid = self.gamma if self.gamma_resid is None else self.gamma_resid
+        return self._by_block(fit, tail(g_named, self.gamma_tail_named),
+                              tail(g_resid, self.gamma_tail_resid),
+                              tail(self.gamma, None))
 
     def estimate(self, fit: FactorFit, date, train_daily: pd.DataFrame = None) -> np.ndarray:
         F = self._base(fit, date)
         r = self.ratio(fit, date)
-        if not self.per_block:
-            return _ensure_psd(float(r ** self.gamma) * F)
-        g = self.exponents(fit)
-        # M_ij = r ** ((g_i + g_j) / 2), i.e. S F S with S = diag(r ** (g/2)).
-        # Equal exponents make every entry r ** gamma exactly, so the scalar
-        # path is reproduced term by term rather than only to rounding.
-        M = r ** ((g[:, None] + g[None, :]) / 2.0)
+        g, g_tail = self.exponents(fit), self.tail_exponents(fit)
+
+        if np.array_equal(g, g_tail):
+            # The linear response, written in powers of r so that it is what it
+            # always was, bit for bit — not exp(g log r), which need not be.
+            if not self.per_block:
+                return _ensure_psd(float(r ** self.gamma) * F)
+            # M_ij = r ** ((g_i + g_j) / 2), i.e. S F S with S = diag(r ** (g/2)).
+            # Equal exponents make every entry r ** gamma exactly, so the scalar
+            # path is reproduced term by term rather than only to rounding.
+            M = r ** ((g[:, None] + g[None, :]) / 2.0)
+            return _ensure_psd(M * F)
+
+        # The convex response: the same S F S, with S = diag(exp(phi_k / 2)),
+        # so M_ij = exp((phi_i + phi_j) / 2) — again the geometric mean of what
+        # the two variances picked up, so correlations and zeros survive.
+        phi = convex_log_scale(np.log(r), g, g_tail, self.x0, self.width)
+        M = np.exp((phi[:, None] + phi[None, :]) / 2.0)
         return _ensure_psd(M * F)
 
 
