@@ -26,11 +26,13 @@ Databento OPRA pull (daily OHLCV / end-of-day statistics per contract by parent 
 | Materials | XLB | VAW, IYM | GVZ on FRED for the gold leg |
 | Real Estate | VNQ | XLRE, IYR | VNQ is the liquid one; XLRE only from 2015-10 |
 | Communication Services | XLC | VOX, IYZ | XLC from 2018-06; IYZ covers telecom before that |
+| FX (no factor yet) | FXE, UUP | | EVZ was the VIX method on FXE and is discontinued (2025-03); CME 6E options carry the history |
 
 Minimal set (21 names): the primary column plus IWM, QQQ, MTUM, USMV, VLUE.
 
-FRED implied-vol series to hold alongside (free, daily, long history): VIXCLS, VXNCLS,
-RVXCLS, VXVCLS (VIX3M, term structure), OVXCLS, GVZCLS, EVZCLS.
+FRED implied-vol series held alongside (free, daily, long history): VIXCLS, VXNCLS,
+RVXCLS, VXVCLS (VIX3M, term structure), OVXCLS, GVZCLS. EVZCLS is discontinued on FRED
+(last observation 2025-03-11) and is not loaded.
 
 Measurement per ETF per day: the two expiries bracketing 30 days, ATM call and put on each,
 interpolated to a 30-day ATM implied vol; multiple ETFs per sector averaged with volume
