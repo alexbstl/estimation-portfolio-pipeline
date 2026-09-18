@@ -61,6 +61,11 @@ experiment:
       # frame-off comparison baseline (pca vs characteristic), so it stays off
       # on every row here to keep reproducing what it produced.
       frame: { enabled: false }
+      # Pinned explicitly: FactorCovSpec.method now defaults to "vix". This is
+      # a historical comparison baseline (pca vs characteristic) whose rows
+      # all mean sample F, so it stays "sample" here to keep reproducing what
+      # it produced.
+      factor_cov: { method: sample }
 
     returns:
       method: macro_kalman

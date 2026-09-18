@@ -22,6 +22,11 @@ experiment:
       # keep its numbers from moving. "char macro" below overrides it back on
       # to cover the new default.
       frame: { enabled: false }
+      # Pinned explicitly: FactorCovSpec.method now defaults to "vix" (gamma
+      # 0.5), so every pre-existing row here pins it back to "sample" to keep
+      # its numbers from moving. "char macro" below overrides it back to the
+      # new default to cover that path.
+      factor_cov: { method: sample }
 
     returns:
       method: macro_kalman
@@ -67,6 +72,7 @@ experiment:
         method: characteristic
         factor_model: { n_factors: 5 }
         frame: { enabled: true, rank: mp, shrink: jse_pc1 }
+        factor_cov: { method: vix, gamma: 1.0 }
       returns: { basis: { method: pca, n_factors: 10 } }
       backtest:
         constraints: { factor_exp_limit: null }

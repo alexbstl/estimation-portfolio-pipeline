@@ -234,7 +234,7 @@ def _characteristic_cov_estimate(n_resid_pcs=3, n_tickers=36, t_window=60):
     """
     from pipeline.estimation import build_covariance_estimator
     from pipeline.specs.schema import (
-        CovarianceSpec, FactorModelSpec, FrameSpec, IdiosyncraticSpec,
+        CovarianceSpec, FactorCovSpec, FactorModelSpec, FrameSpec, IdiosyncraticSpec,
     )
     from tests.test_characteristics import _make_data
 
@@ -247,6 +247,9 @@ def _characteristic_cov_estimate(n_resid_pcs=3, n_tickers=36, t_window=60):
         # model's own (non-orthonormal) loadings, and FrameSpec.enabled now
         # defaults to true.
         frame=FrameSpec(enabled=False),
+        # _make_data carries no macro/vix data; pin explicitly since the
+        # schema default (vix) requires it.
+        factor_cov=FactorCovSpec(method="sample"),
     ))
     cov.prepare_walk_forward(data)
     weekly = data["weekly_ret"].iloc[-t_window:]

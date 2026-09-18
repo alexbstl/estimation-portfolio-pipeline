@@ -74,6 +74,10 @@ experiment:
       idiosyncratic:
         refit_freq: 13
       frame: { enabled: false }
+      # Pinned explicitly: FactorCovSpec.method now defaults to "vix". This
+      # spec compares where JSE shrinkage belongs, not factor_cov, so every
+      # row here stays "sample" to keep reproducing what it produced.
+      factor_cov: { method: sample }
 
     returns:
       method: macro_kalman

@@ -60,6 +60,10 @@ experiment:
       # default is enabled: true, rank: mp, shrink: jse_pc1 -- the very
       # setting under test.
       frame: { enabled: false }
+      # Pinned explicitly: FactorCovSpec.method now defaults to "vix". This
+      # spec isolates the frame's rank/shrink knobs, not factor_cov, so every
+      # row here stays "sample" to keep reproducing what it produced.
+      factor_cov: { method: sample }
 
     returns:
       method: macro_kalman

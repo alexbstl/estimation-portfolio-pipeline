@@ -55,6 +55,10 @@ experiment:
       # Pinned to the current default rather than inherited, so this spec
       # compares D settings and nothing else even if the frame default moves.
       frame: { enabled: true, rank: mp, shrink: jse_pc1 }
+      # Pinned explicitly: FactorCovSpec.method now defaults to "vix". This
+      # spec compares idiosyncratic-shrinkage settings, not factor_cov, so
+      # every row here stays "sample" to keep reproducing what it produced.
+      factor_cov: { method: sample }
 
     returns:
       method: macro_kalman

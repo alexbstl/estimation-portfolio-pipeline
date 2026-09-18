@@ -37,6 +37,11 @@ experiment:
       # historical comparison baseline (minvar covariance variants), so it
       # stays off to keep reproducing what it produced.
       frame: { enabled: false }
+      # Pinned explicitly: FactorCovSpec.method now defaults to "vix". The
+      # "sample"/"poet" rows below rely on this default for their factor
+      # covariance (only the "dcc"/"ogarch" rows override it), so it stays
+      # "sample" here to keep reproducing what it produced.
+      factor_cov: { method: sample }
 
     returns:
       method: risk_only

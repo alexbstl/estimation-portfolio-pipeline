@@ -75,6 +75,10 @@ experiment:
       # "frame off" rows to mean what their name says. The "frame none/mp/mp
       # jse" rows below override it back on explicitly.
       frame: { enabled: false }
+      # Pinned explicitly: FactorCovSpec.method now defaults to "vix". This
+      # spec compares frame presentations, not factor_cov, so every row here
+      # stays "sample" to keep reproducing what it produced.
+      factor_cov: { method: sample }
 
     returns:
       method: macro_kalman

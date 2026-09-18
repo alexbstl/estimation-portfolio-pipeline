@@ -131,7 +131,7 @@ class TestLegacyPriceSource:
         assert c.factor_model.half_life is None
         assert c.exposure.method == "raw"
         assert not hasattr(c.exposure, "burn_in")
-        assert c.factor_cov.method == "sample"
+        assert c.factor_cov.method == "vix"
         assert c.factor_cov.ledoit_wolf is False
         # None on the factor covariance means "the estimator's own default" — 26
         # weeks for ewma/ogarch/dcc, and no decay at all (a plain sample F) for vix.

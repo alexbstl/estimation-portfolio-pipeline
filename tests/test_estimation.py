@@ -608,12 +608,16 @@ class TestSectorStress:
 
     def test_noop_without_macro_or_constituents(self, data):
         tw, td, date = _window(data)
-        spec = _spec("pca_kalman", sector_stress=SectorStressSpec(enabled=True))
+        # macro is stripped below to test the no-macro path; pin factor_cov
+        # explicitly since the schema default (vix) also requires macro data.
+        spec = _spec("pca_kalman", sector_stress=SectorStressSpec(enabled=True),
+                     factor_cov=FactorCovSpec(method="sample"))
         est = build_covariance_estimator(spec)
         est.prepare_walk_forward({k: v for k, v in data.items() if k != "macro"})
         D_stress = est.fit_window(tw, td, date, 0).D_diag
 
-        base = build_covariance_estimator(_spec("pca_kalman"))
+        base = build_covariance_estimator(
+            _spec("pca_kalman", factor_cov=FactorCovSpec(method="sample")))
         base.prepare_walk_forward(data)
         assert np.allclose(D_stress, base.fit_window(tw, td, date, 0).D_diag)
 
@@ -1355,7 +1359,7 @@ class TestVixScaledFactorCov:
         in_window = index >= fit.factor_returns.index[0]
         values = np.where(in_window, 20.0, 100.0)     # a calm window after a crisis
         values[-1] = 40.0
-        est = self._build()
+        est = self._build(gamma=1.0)
         est.prepare(_vix_data(index, values))
         assert est.scale(fit, index[-1]) == pytest.approx(2.0)
 

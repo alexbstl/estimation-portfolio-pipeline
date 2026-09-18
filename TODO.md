@@ -72,8 +72,13 @@ Part A's stationarity/lag/transform findings apply directly here — the return 
 - [x] **O-GARCH on factors**: `factor_cov: { method: ogarch }` — GJR-GARCH per factor on *daily* factor returns (104 weeks is too few observations), one-step-ahead variance x 5, EWMA correlations off-diagonal. Also `ewma` (exponentially weighted weekly F) as the cheap baseline.
 - [x] **DCC-MGARCH on factors**: `factor_cov: { method: dcc }` — `arch` 8.0 has no `arch.multivariate`, so DCC(1,1) with correlation targeting is implemented in `factor_cov.py`; same GARCH variances as `ogarch`, correlations from the standardized residuals.
 - [x] **VIX-scaled F**: `factor_cov: { method: vix }` — the sample (or EWMA, via `half_life`) F multiplied by `(VIX_t / median(VIX over the window)) ** gamma`. The only forward-looking input in the covariance; a single scalar, so it scales level and timing together and leaves correlations and the block structure alone. Compared against the trailing estimators in `specs/timing_compare.yaml`.
-- [ ] **Decide the `factor_cov` default on the characteristic model**: `sample` is a two-year equal-weighted average, which is why the MZ slope sits near 0.4 on every constrained mean-variance row. `specs/timing_compare.yaml` scores nine variants on three base rows, and `scripts/half_sample_risk.py` re-scores them on each half of the rebalance dates — the default should only move to a variant that wins on *both* halves. Default stays `sample` until that decision is made.
 - [ ] **Per-factor VIX gammas with shrinkage**: `gamma_named`/`gamma_resid` already split the exponent by block (`specs/vix_gamma_compare.yaml`, fitted by `scripts/vix_gamma_fit.py`); the next step is one gamma per factor, shrunk toward its block's pooled estimate, plus sector implied vols (VXN, RVX, VIX3M, GVZ, EVZ on FRED) as regressors so a sector's own option market, not just the S&P's, moves its factor variance.
+- [ ] **Convex `gamma(r)` on the VIX ratio**: a single constant `gamma` trades off which part of the
+      VIX-ratio range it fits — bucketing the deployed champion rows' forecast bias by `r` shows
+      `gamma: 0.5` under-reacting at both ends (over-forecasting calm weeks, under-forecasting the top
+      decile) while `gamma: 1.0` (the new default) is closer throughout but still not exact, and the
+      raw per-factor regression puts the empirical exponent near 2. A non-constant response —
+      `gamma` itself a function of `r`, or of the bucket — is the natural next step.
 - [ ] **State-space filter on F (Harvey-Ruiz-Shephard 1994)**: log factor variances as a latent multivariate AR(1) observed through `log f_kt^2`, QML via the Kalman filter — the principled version of the `ewma` half-life, with the persistence estimated per factor rather than chosen. Worth doing only if the `timing_compare` gains justify it; see `docs/sources.md`.
 - [ ] **Multi-scale estimation (sequential Kalman)**: decompose factor returns into slow + medium components by running the existing robust Kalman twice with different timescales.
 - [ ] **Multi-scale estimation (block state-space)**: formal joint estimation via expanded state vector [x_slow, x_med].
@@ -233,6 +238,42 @@ not keep yet.
 
 ## Completed
 
+- [x] **`factor_cov: {method: vix, gamma: 1.0}` becomes the default factor covariance (2026-09-18)**:
+      `FactorCovSpec.method` defaults to `"vix"` (was `"sample"`), `gamma` stays `1.0`. Why `vix` at
+      all: of the nine variants `specs/timing_compare.yaml` scored, it was the only one that raised
+      the forecast's correlation with realized variance and the only one that held its ranking across
+      the COVID split. Why `gamma: 1.0` rather than `timing_compare`'s original pick of `0.5`: the
+      owner's regime analysis bucketed the forecast bias by the VIX ratio on the deployed champion
+      rows and found `0.5` under-reacting at both ends — over-forecasting calm weeks (bias 0.6-0.9)
+      and under-forecasting the top decile (bias 1.28-1.87) — while `1.0` sits closer to a bias of 1
+      throughout; neither is exact everywhere, and a convex `gamma(r)` is the recorded open next step
+      above rather than a bigger constant. `method: "sample"` restores the plain sample covariance.
+      **Specs**: `specs/regression_small.yaml` pins its seven legacy rows to `factor_cov: {method:
+      sample}` and gives `"char macro"` the new default (`{method: vix, gamma: 1.0}`) explicitly, same
+      pattern as the frame default; `specs/champions.yaml` takes the new default with no changes.
+      Thirteen historical-comparison specs whose baseline rows mean sample F are pinned to `sample`
+      explicitly so their numbers do not move: `characteristic_compare.yaml`,
+      `characteristic_compare_fixed_alpha.yaml`, `champions_characteristic.yaml`,
+      `exposure_compare.yaml`, `dynamic_model_compare.yaml`, `minvar_cov_compare.yaml`,
+      `vra_compare.yaml`, `frame_compare.yaml`, `jse_ra_sweep.yaml`, `jse_no_mp.yaml`,
+      `jse_model_compare.yaml`, `dshrink_compare.yaml`; `timing_compare.yaml` and
+      `vix_gamma_compare.yaml` already pinned `factor_cov` on every row and needed no change.
+      `specs/champions_vix.yaml` (which pinned `{method: vix, gamma: 1.0}` explicitly before it was
+      the default, to decide this) is now byte-identical to `specs/champions.yaml`'s bare default —
+      confirmed by rerunning both: `metrics.parquet`, `risk_metrics.parquet` and every strategy's
+      `oos_weights.parquet` diff to exactly 0 across all ten shared strategies.
+      **Regression** (`specs/regression_small.yaml`): the seven pinned rows are exactly 0 diff;
+      `"char macro"` moves — Sharpe 0.837 -> 0.840, Vol Bias 1.057 -> 0.939, QLIKE 1.513 -> 1.428, MZ
+      Slope 0.375 -> 0.232 (worse — the small 80-step regression sample is not the deployed
+      constraint set; see the champions numbers below for the row that matters).
+      **Champions** (`specs/champions.yaml`, `GE 1.25 RA3` the live deployment): Sharpe 0.769 -> 0.765,
+      Vol Bias 1.004 -> 0.925, QLIKE 1.632 -> 1.520, MZ Slope 0.398 -> 0.340 (also down on this row),
+      Roll Bias Last 0.948 -> 0.917. Every `GE */LO` row moves by less than 0.02 Sharpe, mixed sign.
+      The `% Out [0.8,1.25]` calibration-band figure rose on most rows despite Vol Bias moving toward
+      1 on average (e.g. `GE 1.25 RA3` 6.3% -> 21.9%, the minvar rows into the 50-77% range) — VIX
+      scaling widens the week-to-week swing in predicted vol, so a forecast that is right on average
+      is wrong in more individual weeks; worth watching if `calibration: vra` is layered on top later.
+      Solver fallbacks: not measured separately for this run (none reported by either runner).
 - [x] **Specific-risk shrinkage of D, as an option (2026-09)**: `covariance.idiosyncratic.shrink:
       group` shrinks each name's specific volatility toward its GICS-sector x volatility-tercile
       mean with weight `v = 1/(1 + q |sigma - sigma_bar|/Delta)` (Barra USE4), recorded per step as

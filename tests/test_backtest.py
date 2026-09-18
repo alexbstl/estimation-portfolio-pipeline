@@ -13,8 +13,8 @@ from pipeline.estimation.factor_models import build_factor_model
 from pipeline.returns import build_return_estimator
 from pipeline.risk_diagnostics import direction_bias, has_directions
 from pipeline.specs.schema import (
-    BacktestSpec, ConstraintsSpec, CovarianceSpec, DynamicRASpec, FactorModelSpec,
-    FrameSpec, IdiosyncraticSpec,
+    BacktestSpec, ConstraintsSpec, CovarianceSpec, DynamicRASpec, FactorCovSpec,
+    FactorModelSpec, FrameSpec, IdiosyncraticSpec,
 )
 
 N_TICKERS = 40
@@ -283,9 +283,12 @@ class TestSolverFallbacks:
             turnover_limit=None))
 
     def test_infeasible_problem_warns_and_is_counted(self, market_data, tmp_path):
+        # market_data carries no macro/vix data; pin factor_cov explicitly since
+        # the schema default (vix) requires it.
         cov = build_covariance_estimator(CovarianceSpec(
             method="pca", factor_model=FactorModelSpec(n_factors=3),
             idiosyncratic=IdiosyncraticSpec(method="sample"),
+            factor_cov=FactorCovSpec(method="sample"),
             frame=FrameSpec(enabled=False)))
         with pytest.warns(UserWarning, match="Every solver failed"):
             result = run_walk_forward(

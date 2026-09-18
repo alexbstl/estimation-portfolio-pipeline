@@ -107,8 +107,24 @@ class FactorCovSpec:
     correlations), ``dcc`` (the same variances, DCC(1,1) correlations) and
     ``vix`` (sample or EWMA F scaled by where VIX stands in the window, by one
     exponent or by one per factor-model block).
+
+    The default is ``vix`` at ``gamma: 1.0``: r = VIX_t / window median, F
+    scaled by r ** gamma (a variance), so gamma 1.0 moves the factor
+    *volatility* with r ** 0.5. Set ``method: sample`` to restore the plain
+    sample covariance. Why ``vix`` at all: of every variant
+    `specs/timing_compare.yaml` scored, it was the only one that raised the
+    forecast's correlation with realized variance and the only one that held
+    its ranking across the COVID split. Why gamma 1.0 rather than 0.5: bucketing
+    the forecast bias by the VIX ratio shows 0.5 under-reacting at both ends —
+    it over-forecasts calm weeks (bias 0.6-0.9) and under-forecasts the top
+    decile (1.28-1.87) — while 1.0 sits closer to a bias of 1 in every bucket.
+    Neither is right everywhere, which is the point: the true response is
+    convex in the VIX ratio (the raw per-factor regression gives an exponent
+    near 2, `specs/vix_gamma_compare.yaml`), and a single constant gamma can
+    only trade off which part of the range it fits. A convex ``gamma(r)`` — not
+    a bigger constant — is the recorded next step; see the README and TODO.
     """
-    method: str = "sample"        # sample | macro | ewma | ogarch | dcc | vix
+    method: str = "vix"           # sample | macro | ewma | ogarch | dcc | vix
     ledoit_wolf: bool = False
     lw_alpha: Optional[float] = None
     window: int = 63              # macro: rolling-variance window (weeks)
@@ -129,6 +145,7 @@ class FactorCovSpec:
     # vix: exponent on the VIX ratio. F is multiplied by
     # (VIX_t / median(VIX over the window)) ** gamma, so 1.0 moves the factor
     # *variance* one-for-one with VIX and 0.5 moves the volatility with it.
+    # 1.0 is the default gamma (see the class docstring).
     gamma: float = 1.0
     # vix: one exponent per factor-model block, applied as the diagonal
     # rescaling F -> S F S with S = diag(r ** (g_k / 2)) — correlations kept,
