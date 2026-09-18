@@ -373,3 +373,117 @@ class TestAlphaBasis:
         np.testing.assert_allclose(
             Sigma_after - np.diag(result.D_correction), Sigma_before + dense,
             atol=1e-10)
+
+
+# ---------------------------------------------------------------------------
+# DEFAULT_MACRO_COLS — the guard between the macro panel and the alpha model
+# ---------------------------------------------------------------------------
+
+class TestDefaultMacroCols:
+    """New macro columns must never silently enter the alpha model.
+
+    The panel is downloaded for two consumers: the risk side (per-factor VIX
+    gammas, sector implied-vol regressors) and the alpha side. The alpha
+    estimators used to take "every column except cpi", so a series added for
+    the risk side widened Phi and moved every backtest. The default is now a
+    pinned whitelist, and anything outside it is ignored.
+    """
+
+    # Risk-side only: the Cboe implied-vol block added in 2026-09. "evz" is
+    # here although it is not downloaded (FRED discontinued EVZCLS): if it ever
+    # comes back the whitelist must still keep it out of the alpha model.
+    IMPLIED_VOL = ["vxn", "rvx", "vix3m", "gvz", "evz"]
+
+    def test_thirty_columns(self):
+        from pipeline.returns import DEFAULT_MACRO_COLS
+
+        assert len(DEFAULT_MACRO_COLS) == 30
+        assert len(set(DEFAULT_MACRO_COLS)) == 30
+
+    def test_excludes_cpi_and_the_implied_vol_block(self):
+        from pipeline.returns import DEFAULT_MACRO_COLS
+
+        assert "cpi" not in DEFAULT_MACRO_COLS      # monthly
+        for col in self.IMPLIED_VOL:
+            assert col not in DEFAULT_MACRO_COLS
+
+    def test_matches_the_config_minus_the_exclusions(self):
+        """The whitelist is the panel's alpha half — no typos, no orphans."""
+        from pipeline.data import DataConfig
+        from pipeline.returns import DEFAULT_MACRO_COLS
+
+        panel = list(DataConfig().fred_series.values())
+        excluded = set(self.IMPLIED_VOL) | {"cpi"}
+        assert DEFAULT_MACRO_COLS == [c for c in panel if c not in excluded]
+
+    # Phi is fit on the W-FRI resampled macro state, so the return index has
+    # to be W-FRI for the two to align at all; the default 0.01 Lasso zeroes
+    # every coefficient on noise this small, so Phi is fit by OLS here.
+    PARAMS = {"burn_in": 0, "frequency": "weekly", "refit_freq": 0, "lasso_alpha": 0.0}
+
+    @staticmethod
+    def _setup(N=50, K=5, T_w=100):
+        rng = np.random.RandomState(42)
+        tickers = [f"TICK{i}" for i in range(N)]
+        dates_w = pd.date_range("2020-01-03", periods=T_w, freq="W-FRI")
+        weekly = pd.DataFrame(rng.randn(T_w, N) * 0.02, index=dates_w, columns=tickers)
+        daily = pd.DataFrame(
+            rng.randn(500, N) * 0.01,
+            index=pd.date_range("2020-01-01", periods=500, freq="B"), columns=tickers)
+        return _make_cov_estimate(N, K, T_w), weekly, daily
+
+    @classmethod
+    def _macro_frame(cls, index, extra_cols=()):
+        """A small daily macro frame over ``index``'s span."""
+        rng = np.random.RandomState(7)
+        dates = pd.date_range(index[0], index[-1], freq="B")
+        n = len(dates)
+        cols = {
+            "treasury_10y": np.linspace(1.5, 3.5, n),
+            "vix": 15.0 + rng.randn(n).cumsum() * 0.1,
+            "wti_oil": 50.0 + rng.randn(n).cumsum() * 0.2,
+        }
+        for name in extra_cols:
+            cols[name] = 20.0 + rng.randn(n).cumsum() * 0.3
+        return pd.DataFrame(cols, index=dates)
+
+    def _mu(self, cov_est, weekly, daily, macro, macro_cols=None):
+        params = dict(self.PARAMS)
+        if macro_cols is not None:
+            params["macro_cols"] = macro_cols
+        est = build_return_estimator("macro_kalman", params)
+        for step in range(3):
+            result = est.estimate(cov_est, weekly, daily, weekly.index[-1],
+                                  step, macro=macro)
+        return result.mu, est._macro_cols
+
+    def test_extra_macro_columns_do_not_move_mu(self):
+        """The acceptance test for the guard: same mu with the panel widened."""
+        cov_est, weekly, daily = self._setup()
+        extras = self.IMPLIED_VOL + ["cpi"]
+        narrow = self._macro_frame(weekly.index)
+        wide = self._macro_frame(weekly.index, extra_cols=extras)
+        assert list(wide.columns)[-6:] == extras
+        pd.testing.assert_frame_equal(wide[narrow.columns], narrow)
+
+        mu_narrow, cols_narrow = self._mu(cov_est, weekly, daily, narrow)
+        mu_wide, cols_wide = self._mu(cov_est, weekly, daily, wide)
+
+        assert cols_narrow == cols_wide == list(narrow.columns)
+        assert np.isfinite(mu_narrow).all()
+        np.testing.assert_array_equal(mu_narrow, mu_wide)
+
+        # And the test bites: the old "everything but cpi" default would have
+        # fed those five columns to Phi and moved mu.
+        mu_old, cols_old = self._mu(cov_est, weekly, daily, wide,
+                                    macro_cols=[c for c in wide.columns if c != "cpi"])
+        assert len(cols_old) == 8
+        assert np.abs(mu_old - mu_narrow).max() > 1e-6
+
+    def test_an_explicit_macro_cols_still_overrides(self):
+        """A spec that names a risk-side column gets it — the guard is a default."""
+        cov_est, weekly, daily = self._setup()
+        macro = self._macro_frame(weekly.index, extra_cols=self.IMPLIED_VOL)
+        _, cols = self._mu(cov_est, weekly, daily, macro,
+                           macro_cols=["treasury_10y", "vxn"])
+        assert cols == ["treasury_10y", "vxn"]

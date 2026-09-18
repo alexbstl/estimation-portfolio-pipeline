@@ -37,6 +37,14 @@ class DataConfig:
         # DSWP10 (10Y Swap Rate) discontinued 2016 — omitted
         # Equity vol (daily)
         "VIXCLS":     "vix",
+        # Implied vol (daily) — risk-side regressors; excluded from the alpha
+        # estimators' default column set (see pipeline/returns/macro_cols.py).
+        "VXNCLS":     "vxn",      # Cboe Nasdaq-100 volatility
+        "RVXCLS":     "rvx",      # Cboe Russell 2000 volatility
+        "VXVCLS":     "vix3m",    # Cboe 3-month S&P 500 volatility
+        "GVZCLS":     "gvz",      # Cboe gold ETF volatility
+        # EVZCLS (evz, Cboe EuroCurrency ETF volatility) discontinued by FRED
+        # 2025-03-11 — omitted rather than shipped as a permanently stale column
         # Commodities (daily)
         "DCOILWTICO": "wti_oil",
         "OVXCLS":     "ovx",

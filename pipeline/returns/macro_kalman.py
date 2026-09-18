@@ -25,6 +25,7 @@ from numba import njit
 
 from . import ReturnEstimate, ReturnEstimator, register_return_estimator
 from .basis import basis_for
+from .macro_cols import DEFAULT_MACRO_COLS
 
 
 DAILY_TO_WEEKLY = 5.0
@@ -209,7 +210,10 @@ class MacroKalmanEstimator(ReturnEstimator):
     df : float
         Degrees of freedom for robust Kalman.
     macro_cols : list or None
-        Which macro columns to use. None = all non-CPI.
+        Which macro columns to use. None = ``DEFAULT_MACRO_COLS`` (the 30
+        daily/weekly series of the pre-2026-09 panel). Columns of the macro
+        frame that are not in the list are ignored, so a series added for the
+        risk side cannot silently enter the alpha model.
     macro_resample : str
         Resample frequency for macro data.
     refit_freq : int
@@ -268,10 +272,10 @@ class MacroKalmanEstimator(ReturnEstimator):
         """Extract and resample macro data up to current date."""
         if macro is None:
             return None
-        if self.macro_cols is not None:
-            cols = [c for c in self.macro_cols if c in macro.columns]
-        else:
-            cols = [c for c in macro.columns if c != "cpi"]
+        # Whitelist, not "everything but cpi": a macro column added for the
+        # risk side must never widen Phi on its own. See macro_cols.py.
+        wanted = self.macro_cols if self.macro_cols is not None else DEFAULT_MACRO_COLS
+        cols = [c for c in wanted if c in macro.columns]
         if not cols:
             return None
         m = macro[cols].loc[:date]

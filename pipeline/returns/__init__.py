@@ -228,6 +228,7 @@ def list_return_estimators() -> list:
 # ---------------------------------------------------------------------------
 
 from .basis import AlphaBasis, basis_for
+from .macro_cols import DEFAULT_MACRO_COLS
 from .factor_state import FactorStateEstimator
 from .factor_kalman import FactorKalmanEstimator
 from .robust_kalman import RobustKalmanEstimator
@@ -243,6 +244,7 @@ from .macro_kalman import MacroKalmanEstimator
 __all__ = [
     "AlphaBasis",
     "basis_for",
+    "DEFAULT_MACRO_COLS",
     "RankKCorrection",
     "ReturnEstimate",
     "ReturnEstimator",

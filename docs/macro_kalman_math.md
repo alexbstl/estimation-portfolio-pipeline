@@ -223,7 +223,7 @@ where $T$ is the last observation in the training window. This $\mu_t \in \mathb
 | `frequency` | — | `daily` | `daily` or `weekly` for factor return observations. |
 | `robust` | — | `True` | Use Student-t robust Kalman variant. |
 | `df` | $\nu$ | 3.0 | Degrees of freedom for robust variant. Lower = heavier tails. |
-| `macro_cols` | — | all non-CPI | Which FRED columns to use as macro state. |
+| `macro_cols` | — | `DEFAULT_MACRO_COLS` | Which FRED columns to use as macro state. The default is the pinned 30-column whitelist in `pipeline/returns/macro_cols.py`, not "whatever is in the frame": a macro series added for the risk side (the Cboe implied-vol block, say) is ignored unless named here. |
 | `macro_resample` | — | `W-FRI` | Resample frequency for macro alignment. |
 | `refit_freq` | — | 26 | Refit $\Phi$ (and $a$) every $n$ steps. 0 = only at burn-in. |
 | `phi_window` | — | None (full) | Fit $\Phi$ on last $n$ weeks only. None = full training window. |

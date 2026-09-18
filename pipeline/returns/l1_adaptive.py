@@ -44,6 +44,7 @@ from . import (
 )
 from .adaptive_channels import AdaptiveChannels, covariance_channel
 from .basis import basis_for
+from .macro_cols import DEFAULT_MACRO_COLS
 
 
 def _standardize(x: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -198,8 +199,10 @@ class L1AdaptiveEstimator(ReturnEstimator):
         Steps before corrections applied. Also the window for fitting
         A_m and Phi.
     macro_cols : list of str or None
-        Which macro columns to use. None = all non-CPI columns
-        (daily frequency only).
+        Which macro columns to use. None = ``DEFAULT_MACRO_COLS`` (the 30
+        daily/weekly series of the pre-2026-09 panel). Columns of the macro
+        frame that are not in the list are ignored, so a series added for the
+        risk side cannot silently enter the alpha model.
     macro_resample : str
         Resample macro to this frequency before computing innovations.
         Default "W-FRI" (weekly, aligned to return dates).
@@ -291,12 +294,11 @@ class L1AdaptiveEstimator(ReturnEstimator):
         if macro is None:
             return None
 
-        # Select columns
-        if self.macro_cols is not None:
-            cols = [c for c in self.macro_cols if c in macro.columns]
-        else:
-            # Default: all daily-frequency columns (exclude CPI which is monthly)
-            cols = [c for c in macro.columns if c != "cpi"]
+        # Select columns. Whitelist, not "everything but cpi": a macro column
+        # added for the risk side must never widen Phi on its own. See
+        # macro_cols.py.
+        wanted = self.macro_cols if self.macro_cols is not None else DEFAULT_MACRO_COLS
+        cols = [c for c in wanted if c in macro.columns]
 
         if not cols:
             return None

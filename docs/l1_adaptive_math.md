@@ -201,7 +201,7 @@ Formal robustness guarantees still require characterizing the plant (factor retu
 | `adaptation_gain` | $\Gamma$ | 0.1 | Step size for adaptation law. |
 | `sigma_max` | $\sigma_{\max}$ | 0.15 | Projection bound on $\hat{\sigma}_t$. |
 | `burn_in` | — | 26 | Steps for fitting $A_m$ and $\Phi$. |
-| `macro_cols` | — | `None` = every FRED column except `cpi` | Which FRED series to use as state. |
+| `macro_cols` | — | `None` = `DEFAULT_MACRO_COLS` | Which FRED series to use as state. The default is the pinned 30-column whitelist in `pipeline/returns/macro_cols.py`, not "whatever is in the frame": a macro series added for the risk side (the Cboe implied-vol block, say) is ignored unless named here. |
 | `lasso_alpha` | $\lambda$ | 0.0 (= OLS); 0.01 recommended | Lasso penalty for $\Phi$. |
 | `adaptive_lasso` | — | True | Use adaptive Lasso (OLS-weighted penalty) instead of plain. Set `false` for the configuration below. |
 | `ridge_alpha` | $\alpha_{\text{ridge}}$ | 0.0 | Ridge penalty for $\Phi$. 0 = OLS. Lasso takes precedence. |

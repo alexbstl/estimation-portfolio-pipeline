@@ -306,6 +306,38 @@ class TestMergePriceSources:
 
 
 # ---------------------------------------------------------------------------
+# DataConfig.fred_series
+# ---------------------------------------------------------------------------
+
+class TestFredSeriesConfig:
+    # FRED id -> panel column, for the Cboe implied-vol block added for the
+    # risk side (per-factor VIX gammas, sector implied-vol regressors).
+    # (EVZCLS/evz belongs to this block but is discontinued — see config.py.)
+    IMPLIED_VOL = {
+        "VXNCLS": "vxn",
+        "RVXCLS": "rvx",
+        "VXVCLS": "vix3m",
+        "GVZCLS": "gvz",
+    }
+
+    def test_implied_vol_series_present(self):
+        series = DataConfig().fred_series
+        for series_id, name in self.IMPLIED_VOL.items():
+            assert series.get(series_id) == name
+
+    def test_column_names_are_unique(self):
+        names = list(DataConfig().fred_series.values())
+        assert len(names) == len(set(names))
+
+    def test_implied_vol_series_are_not_alpha_columns(self):
+        """They are risk-side regressors; the alpha estimators must not see them."""
+        from pipeline.returns import DEFAULT_MACRO_COLS
+
+        for name in self.IMPLIED_VOL.values():
+            assert name not in DEFAULT_MACRO_COLS
+
+
+# ---------------------------------------------------------------------------
 # download_macro — retry, validation, health
 # ---------------------------------------------------------------------------
 
