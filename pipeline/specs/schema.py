@@ -104,15 +104,20 @@ class FactorCovSpec:
     Methods: ``sample`` (equal-weighted over the window), ``macro``
     (macro-conditioned leading variances), ``ewma`` (exponentially weighted
     weekly), ``ogarch`` (GJR-GARCH variances on daily factor returns, EWMA
-    correlations) and ``dcc`` (the same variances, DCC(1,1) correlations).
+    correlations), ``dcc`` (the same variances, DCC(1,1) correlations) and
+    ``vix`` (sample or EWMA F scaled by where VIX stands in the window).
     """
-    method: str = "sample"        # sample | macro | ewma | ogarch | dcc
+    method: str = "sample"        # sample | macro | ewma | ogarch | dcc | vix
     ledoit_wolf: bool = False
     lw_alpha: Optional[float] = None
     window: int = 63              # macro: rolling-variance window (weeks)
     n_factors: Optional[int] = None   # macro: how many leading PCs to condition (None = all)
     ridge_alpha: float = 0.0      # macro: ridge penalty on the variance regression
-    half_life: int = 26           # ewma/ogarch/dcc: EWMA half-life (weeks)
+    # ewma/ogarch/dcc/vix: EWMA half-life in weeks. None means the estimator's
+    # own default, which is 26 weeks for ewma/ogarch/dcc and *no decay at all*
+    # for vix — a plain sample F, which is what ``vix`` scales unless a
+    # half-life is asked for explicitly.
+    half_life: Optional[int] = None
     p: int = 1                    # ogarch/dcc: GARCH order
     o: int = 1                    # ogarch/dcc: GJR leverage order
     q: int = 1                    # ogarch/dcc: GARCH order
@@ -120,6 +125,10 @@ class FactorCovSpec:
     # ogarch/dcc: daily -> weekly variance multiplier for the GARCH forecast.
     # None measures it on the window, per factor (5.0 is the i.i.d. convention).
     weekly_scale: Optional[float] = None
+    # vix: exponent on the VIX ratio. F is multiplied by
+    # (VIX_t / median(VIX over the window)) ** gamma, so 1.0 moves the factor
+    # *variance* one-for-one with VIX and 0.5 moves the volatility with it.
+    gamma: float = 1.0
 
     # Extra keyword arguments for custom implementations; built-in settings
     # have their own fields above.

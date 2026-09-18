@@ -5,7 +5,9 @@ Factor covariance estimators: F_t (K, K) for one window.
 time-varying ones (``ewma``, ``ogarch``, ``dcc``) model how factor risk moves
 within the window: ``ewma`` still on weekly data, ``ogarch`` and ``dcc`` on the
 daily factor returns, where 104 weeks of history becomes roughly 520
-observations — enough to fit GARCH-type dynamics on K factors.
+observations — enough to fit GARCH-type dynamics on K factors. ``vix`` is the
+only one that looks outside the return panel: it scales the whole of F by where
+the VIX sits relative to the same window.
 """
 from __future__ import annotations
 
@@ -198,6 +200,11 @@ class MacroConditionedFactorCov(SampleFactorCov):
 
 VAR_FLOOR = 1e-12
 
+# The decay ``ewma``/``ogarch``/``dcc`` use when the spec leaves ``half_life``
+# unset. ``vix`` reads the same field but has no such default: unset there means
+# no decay at all, i.e. the plain sample F.
+DEFAULT_HALF_LIFE = 26
+
 
 def _apply_blocks(F: np.ndarray, blocks) -> np.ndarray:
     """Zero everything outside the factor model's blocks.
@@ -251,12 +258,96 @@ class EwmaFactorCov(FactorCovEstimator):
     in weeks. No daily data needed.
     """
 
-    def __init__(self, half_life: int = 26):
-        self.half_life = half_life
+    def __init__(self, half_life: Optional[int] = None):
+        self.half_life = DEFAULT_HALF_LIFE if half_life is None else int(half_life)
 
     def estimate(self, fit: FactorFit, date, train_daily: pd.DataFrame = None) -> np.ndarray:
         F = ewma_cov(fit.factor_returns.values, self.half_life)
         return _ensure_psd(_apply_blocks(F, fit.blocks))
+
+
+# ---------------------------------------------------------------------------
+# VIX-scaled F
+# ---------------------------------------------------------------------------
+
+@register_factor_cov("vix")
+class VixScaledFactorCov(SampleFactorCov):
+    """Sample (or EWMA) F scaled by where the VIX stands in the window.
+
+        F = ((VIX_t / median(VIX over the window)) ** gamma) * F_base
+
+    ``F_base`` is the block-aware sample covariance of the window's weekly
+    factor returns — the same matrix ``sample`` returns — or, when ``half_life``
+    is set, the EWMA covariance at that half-life in weeks.
+
+    Every trailing estimator in this module answers "how variable were the
+    factors over the window that just ended". The VIX answers a different
+    question: what the option market expects of the *next* month. It is the one
+    forward-looking input the pipeline has, and this is the cheapest possible
+    way to use it.
+
+    Two things follow from the multiplier being a single scalar. It moves the
+    *whole* of F — the level and the timing together — so correlations and the
+    relative sizes of the factor variances are exactly ``F_base``'s, and only
+    the overall scale of factor risk moves week to week. And because it
+    multiplies, every zero of ``F_base`` stays a zero: the factor model's block
+    structure survives untouched, as does a diagonal-only block.
+
+    ``VIX_t`` is the last daily VIX quote on or before the rebalance date, and
+    the median is taken over the same daily quotes the window spans (its first
+    factor-return date to ``date``), so the multiplier is 1 whenever the VIX is
+    sitting at its own window median and there is nothing to reweight.
+    ``gamma`` is the exponent: 1.0 moves the factor *variance* one-for-one with
+    the VIX ratio, 0.5 moves the volatility with it.
+    """
+
+    def __init__(self, gamma: float = 1.0, half_life: Optional[int] = None,
+                 ledoit_wolf: bool = False, lw_alpha: Optional[float] = None):
+        super().__init__(ledoit_wolf=ledoit_wolf, lw_alpha=lw_alpha)
+        self.gamma = float(gamma)
+        self.half_life = None if half_life is None else int(half_life)
+        self._vix = None
+
+    def prepare(self, data: dict, cache=None) -> None:
+        macro = data.get("macro")
+        if macro is None or macro.empty or "vix" not in macro.columns:
+            raise ValueError("factor_cov.method='vix' requires a 'vix' column "
+                             "in the macro data")
+        vix = pd.to_numeric(macro["vix"], errors="coerce").dropna()
+        vix = vix[vix > 0]
+        if vix.empty:
+            raise ValueError("factor_cov.method='vix' found no positive VIX "
+                             "observations in the macro data")
+        self._vix = vix
+
+    def _base(self, fit: FactorFit, date) -> np.ndarray:
+        if self.half_life is None:
+            return super().estimate(fit, date)
+        F = ewma_cov(fit.factor_returns.values, self.half_life)
+        return _ensure_psd(_apply_blocks(F, fit.blocks))
+
+    def scale(self, fit: FactorFit, date) -> float:
+        """The multiplier for this window: ``(VIX_t / median) ** gamma``, or 1.
+
+        1.0 whenever the window carries no usable VIX history — no observation
+        on or before ``date``, or no ``date`` at all — which leaves the base
+        estimate exactly as it was.
+        """
+        if self._vix is None or date is None:
+            return 1.0
+        start = fit.factor_returns.index[0]
+        window = self._vix.loc[start:date]
+        history = window if len(window) else self._vix.loc[:date]
+        if len(history) == 0:
+            return 1.0
+        median = float(history.median())
+        latest = float(history.iloc[-1])
+        if not (median > 0 and np.isfinite(latest)):
+            return 1.0
+        return float((latest / median) ** self.gamma)
+
+    def estimate(self, fit: FactorFit, date, train_daily: pd.DataFrame = None) -> np.ndarray:
+        return _ensure_psd(self.scale(fit, date) * self._base(fit, date))
 
 
 # ---------------------------------------------------------------------------
@@ -329,9 +420,10 @@ class OGarchFactorCov(FactorCovEstimator):
     ``refit_freq`` walk-forward steps, the way ``GarchIdioVar`` does it.
     """
 
-    def __init__(self, half_life: int = 26, p: int = 1, o: int = 1, q: int = 1,
-                 refit_freq: int = 13, weekly_scale: Optional[float] = None):
-        self.half_life = half_life
+    def __init__(self, half_life: Optional[int] = None, p: int = 1, o: int = 1,
+                 q: int = 1, refit_freq: int = 13,
+                 weekly_scale: Optional[float] = None):
+        self.half_life = DEFAULT_HALF_LIFE if half_life is None else int(half_life)
         self.p, self.o, self.q = p, o, q
         self.refit_freq = refit_freq
         self.weekly_scale = weekly_scale

@@ -133,7 +133,10 @@ class TestLegacyPriceSource:
         assert not hasattr(c.exposure, "burn_in")
         assert c.factor_cov.method == "sample"
         assert c.factor_cov.ledoit_wolf is False
-        assert c.factor_cov.half_life == 26
+        # None on the factor covariance means "the estimator's own default" — 26
+        # weeks for ewma/ogarch/dcc, and no decay at all (a plain sample F) for vix.
+        assert c.factor_cov.half_life is None
+        assert c.factor_cov.gamma == 1.0
         assert (c.factor_cov.p, c.factor_cov.o, c.factor_cov.q) == (1, 1, 1)
         assert c.factor_cov.refit_freq == 13
         assert c.idiosyncratic.method == "garch"

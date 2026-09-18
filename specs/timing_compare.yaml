@@ -1,0 +1,250 @@
+# Does a per-component decay inside the window fix the risk forecast's *timing*?
+#
+# On every constrained mean-variance row of the recent comparisons the forecast's
+# level is right — `Vol Bias` 0.99-1.02 — and its Mincer-Zarnowitz slope is about
+# 0.4. The forecast is unbiased on average and barely tracks the variation in
+# realized variance at all. The reason is structural rather than a bug: `B F B'`
+# is roughly 90% of an alpha row's predicted variance, and `factor_cov: sample`
+# is the equal-weighted covariance of the last 104 weekly factor returns. A
+# two-year equal-weighted average is, by construction, almost the same number
+# every fortnight. Nothing in it can move with the market.
+#
+# The fix has to be a per-component decay *inside* the shared window: the same
+# 104 weeks, but the recent ones counting for more (`ewma`), or a GARCH state
+# carried across them (`ogarch`, `dcc`), or an outside signal about what comes
+# next (`vix`).
+#
+# Why now rather than earlier. These estimators were last tried on PCA factors,
+# where the factor *identities* are re-derived from each window's own
+# eigendecomposition: PC3 in one window and PC3 in the next need not be the same
+# thing, so a half-life or a GARCH state estimated on one window's PC3 was
+# describing a different object by the next rebalance. The default risk model is
+# now the characteristic ("small Barra") one, whose factors are named and
+# persistent — market, sectors, styles, and a residual PCA block on top. A
+# half-life or a conditional variance on `momentum` means the same thing at every
+# rebalance, which is the condition under which any of these can work.
+#
+# Nine `factor_cov` variants x three base rows = 27:
+#
+#   `sample`     equal-weighted over the window                     (today's default)
+#   `ewma8`      exponentially weighted weekly, half-life 8 weeks
+#   `ewma13`       "                                    13 weeks
+#   `ewma26`       "                                    26 weeks    (the built-in default)
+#   `ewma52`       "                                    52 weeks
+#   `ogarch`     GJR-GARCH variances on daily factor returns, EWMA correlations
+#   `dcc`        the same variances, DCC(1,1) correlations
+#   `vixg1`      sample F x (VIX_t / median VIX over the window)
+#   `vixg05`     sample F x (VIX_t / median VIX over the window) ** 0.5
+#
+# The first seven are all trailing: they can only report what the window has
+# already shown, and the whole question about them is how fast a decay can be
+# before the estimate is too noisy to be worth the timing it buys. `vix` is the
+# one row that is not trailing — the VIX is the option market's forecast of the
+# *next* month — and it is deliberately the crudest possible use of it: a single
+# scalar multiplying the whole of F, level and timing together, correlations and
+# the block structure untouched.
+#
+# The three base rows are the two alpha rows the champion family uses plus the
+# tradable long-only minvar as a reference, where a covariance change shows up
+# with no return signal diluting it.
+#
+# Everything else is held fixed at `specs/jse_model_compare.yaml`'s settings:
+# characteristic model with k = 5 residual PCs, `jse_pc1` off, frame off, the
+# explicit 10-factor PCA alpha basis (so the alpha model is one fixed thing and
+# this is a risk-model comparison), RA 2, and `factor_exp_limit: null` — the
+# characteristic model's market column is all-ones, so `||B'w||_inf` always
+# contains `sum(w) = 1` and any finite limit is infeasible.
+#
+# What to read: `MZ Slope` is the target, `Vol Bias` and `QLIKE` are what it may
+# cost, and the half-sample split (first half vs second half of the rebalance
+# dates) is the only evidence that a winning half-life is not simply the one that
+# fitted this sample.
+experiment:
+  name: timing_compare
+  output_subdir: timing_compare
+
+  data:
+    source: sp500
+    start_date: "2010-01-01"
+    use_historical_constituents: true
+
+  evaluation:
+    benchmark: spy
+    rank_by: "Info Ratio"
+
+  defaults:
+    covariance:
+      method: characteristic
+      factor_model:
+        n_factors: 5
+      idiosyncratic:
+        refit_freq: 13
+      frame: { enabled: false }
+
+    returns:
+      method: macro_kalman
+      frequency: daily
+      basis:
+        method: pca
+        n_factors: 10
+      params:
+        q_scale: 1.0e-6
+        burn_in: 26
+        robust: true
+        df: 3.0
+        fit_a: true
+        lasso_alpha: 0.02
+        phi_window: 26
+        phi_decay: 0.05
+        refit_freq: 4
+
+    backtest:
+      strategy: meanvar
+      window_weeks: 104
+      rebalance_freq: 2
+      risk_aversion: 2.0
+      constraints:
+        long_only: false
+        min_position: -0.01
+        max_position: 0.02
+        gross_exposure: 1.5
+        factor_exp_limit: null
+
+  strategies:
+    # --- Mean-variance, gross exposure 1.5, RA 2 (the champion family's shape) ---
+    "GE 1.5 RA2 sample":
+      covariance: { factor_cov: { method: sample } }
+
+    "GE 1.5 RA2 ewma8":
+      covariance: { factor_cov: { method: ewma, half_life: 8 } }
+
+    "GE 1.5 RA2 ewma13":
+      covariance: { factor_cov: { method: ewma, half_life: 13 } }
+
+    "GE 1.5 RA2 ewma26":
+      covariance: { factor_cov: { method: ewma, half_life: 26 } }
+
+    "GE 1.5 RA2 ewma52":
+      covariance: { factor_cov: { method: ewma, half_life: 52 } }
+
+    "GE 1.5 RA2 ogarch":
+      covariance: { factor_cov: { method: ogarch } }
+
+    "GE 1.5 RA2 dcc":
+      covariance: { factor_cov: { method: dcc } }
+
+    "GE 1.5 RA2 vixg1":
+      covariance: { factor_cov: { method: vix, gamma: 1.0 } }
+
+    "GE 1.5 RA2 vixg05":
+      covariance: { factor_cov: { method: vix, gamma: 0.5 } }
+
+    # --- Mean-variance, long only, RA 2 ---
+    "LO RA2 sample":
+      covariance: { factor_cov: { method: sample } }
+      backtest:
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO RA2 ewma8":
+      covariance: { factor_cov: { method: ewma, half_life: 8 } }
+      backtest:
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO RA2 ewma13":
+      covariance: { factor_cov: { method: ewma, half_life: 13 } }
+      backtest:
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO RA2 ewma26":
+      covariance: { factor_cov: { method: ewma, half_life: 26 } }
+      backtest:
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO RA2 ewma52":
+      covariance: { factor_cov: { method: ewma, half_life: 52 } }
+      backtest:
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO RA2 ogarch":
+      covariance: { factor_cov: { method: ogarch } }
+      backtest:
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO RA2 dcc":
+      covariance: { factor_cov: { method: dcc } }
+      backtest:
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO RA2 vixg1":
+      covariance: { factor_cov: { method: vix, gamma: 1.0 } }
+      backtest:
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO RA2 vixg05":
+      covariance: { factor_cov: { method: vix, gamma: 0.5 } }
+      backtest:
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    # --- Tradable long-only minvar: the covariance on its own, no return signal ---
+    "LO minvar sample":
+      covariance: { factor_cov: { method: sample } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar ewma8":
+      covariance: { factor_cov: { method: ewma, half_life: 8 } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar ewma13":
+      covariance: { factor_cov: { method: ewma, half_life: 13 } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar ewma26":
+      covariance: { factor_cov: { method: ewma, half_life: 26 } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar ewma52":
+      covariance: { factor_cov: { method: ewma, half_life: 52 } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar ogarch":
+      covariance: { factor_cov: { method: ogarch } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar dcc":
+      covariance: { factor_cov: { method: dcc } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar vixg1":
+      covariance: { factor_cov: { method: vix, gamma: 1.0 } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar vixg05":
+      covariance: { factor_cov: { method: vix, gamma: 0.5 } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }

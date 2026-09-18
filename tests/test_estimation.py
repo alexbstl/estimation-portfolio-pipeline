@@ -195,7 +195,8 @@ class TestRegistries:
         assert set(list_factor_models()) == {"pca", "pca_kalman", "fwl",
                                              "characteristic"}
         assert set(list_exposure_estimators()) == {"kalman", "ols", "raw"}
-        assert builtin(list_factor_covs()) == {"sample", "macro", "ewma", "ogarch", "dcc"}
+        assert builtin(list_factor_covs()) == {"sample", "macro", "ewma", "ogarch",
+                                               "dcc", "vix"}
         assert set(list_idio_estimators()) == {"garch", "sample"}
         assert set(list_residual_structures()) == {"poet"}
 
@@ -1289,6 +1290,108 @@ class TestEwmaFactorCov:
         fit = _toy_fit(np.random.RandomState(1).randn(60, 3))
         est = build_factor_cov("ewma", FactorCovSpec(method="ewma"))
         assert est.estimate(fit, None, None).shape == (3, 3)
+
+
+def _vix_data(index, values) -> dict:
+    """A data dict carrying nothing but a daily VIX column."""
+    return {"macro": pd.DataFrame({"vix": np.asarray(values, dtype=float)}, index=index)}
+
+
+class TestVixScaledFactorCov:
+    """``vix``: the sample (or EWMA) F times (VIX_t / window median) ** gamma."""
+
+    @staticmethod
+    def _fit(T=104, K=3, seed=7, blocks=None):
+        return _toy_fit(np.random.RandomState(seed).randn(T, K), blocks=blocks)
+
+    @staticmethod
+    def _daily_index(fit, extra_days=5):
+        """A daily index spanning the fit's weeks, a few days past the last one."""
+        return pd.date_range(fit.factor_returns.index[0],
+                             fit.factor_returns.index[-1] + pd.Timedelta(days=extra_days),
+                             freq="D")
+
+    def _build(self, **kwargs):
+        return build_factor_cov("vix", FactorCovSpec(method="vix", **kwargs))
+
+    def test_scale_is_one_when_vix_sits_at_the_window_median(self):
+        """A VIX ending exactly on its own window median leaves F untouched."""
+        fit = self._fit()
+        index = self._daily_index(fit, extra_days=0)
+        # 1 .. n with an odd length: the median is the middle value, and the
+        # series is rotated so that value is also the last observation.
+        n = len(index) if len(index) % 2 else len(index) - 1
+        index = index[:n]
+        values = np.arange(1.0, n + 1.0)
+        median = float(np.median(values))
+        values = np.roll(values, -(int(np.where(values == median)[0][0]) + 1))
+
+        est = self._build()
+        est.prepare(_vix_data(index, values))
+        date = index[-1]
+        assert est.scale(fit, date) == pytest.approx(1.0)
+        assert np.allclose(est.estimate(fit, date),
+                           build_factor_cov("sample", FactorCovSpec()).estimate(fit, date))
+
+    @pytest.mark.parametrize("gamma", [1.0, 0.5, 2.0])
+    def test_scale_is_the_ratio_to_the_power_gamma(self, gamma):
+        fit = self._fit()
+        index = self._daily_index(fit)
+        values = np.full(len(index), 16.0)
+        values[-1] = 32.0                      # the quote at the rebalance date
+        est = self._build(gamma=gamma)
+        est.prepare(_vix_data(index, values))
+
+        date = index[-1]
+        assert est.scale(fit, date) == pytest.approx(2.0 ** gamma)
+        F_sample = build_factor_cov("sample", FactorCovSpec()).estimate(fit, date)
+        assert np.allclose(est.estimate(fit, date), (2.0 ** gamma) * F_sample)
+
+    def test_the_median_is_taken_over_the_window_only(self):
+        """History before the window's first factor-return week does not count."""
+        fit = self._fit()
+        index = pd.date_range(fit.factor_returns.index[0] - pd.Timedelta(days=400),
+                              fit.factor_returns.index[-1], freq="D")
+        in_window = index >= fit.factor_returns.index[0]
+        values = np.where(in_window, 20.0, 100.0)     # a calm window after a crisis
+        values[-1] = 40.0
+        est = self._build()
+        est.prepare(_vix_data(index, values))
+        assert est.scale(fit, index[-1]) == pytest.approx(2.0)
+
+    def test_blocks_are_kept(self):
+        """A scalar multiple of a block-diagonal F is block-diagonal."""
+        fit = self._fit(K=6, blocks=[(slice(0, 3), False), (slice(3, 6), True)])
+        index = self._daily_index(fit)
+        values = np.full(len(index), 16.0)
+        values[-1] = 25.0
+        est = self._build()
+        est.prepare(_vix_data(index, values))
+
+        F = est.estimate(fit, index[-1])
+        assert np.all(F[:3, 3:] == 0)
+        assert np.all(F[3:, :3] == 0)
+        assert np.allclose(F[3:, 3:], np.diag(np.diag(F[3:, 3:])))
+
+    def test_half_life_switches_the_base_to_ewma(self):
+        """With ``half_life`` set the scaled matrix is the EWMA one, not the sample one."""
+        fit = self._fit()
+        index = self._daily_index(fit)
+        values = np.full(len(index), 16.0)
+        est = self._build(half_life=8)
+        est.prepare(_vix_data(index, values))
+        date = index[-1]
+
+        F_ewma = build_factor_cov("ewma", FactorCovSpec(method="ewma",
+                                                        half_life=8)).estimate(fit, date)
+        assert est.scale(fit, date) == pytest.approx(1.0)
+        assert np.allclose(est.estimate(fit, date), F_ewma)
+
+    def test_missing_vix_is_an_error(self):
+        est = self._build()
+        with pytest.raises(ValueError, match="requires a 'vix' column"):
+            est.prepare({"macro": pd.DataFrame({"hy_oas": [3.0]},
+                                               index=pd.to_datetime(["2020-01-02"]))})
 
 
 class TestFactorGarchCov:

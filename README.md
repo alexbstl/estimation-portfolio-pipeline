@@ -351,7 +351,7 @@ only what differs.
 | `covariance` | `method: "characteristic"`, `params: {}` |
 | `covariance.factor_model` | `method: "pca"`, `n_factors: 5`, `jse_pc1: false`, `shrink_all_pcs: false`, `half_life: null`, `q_scale: 0.0001`, `a_diag: 1.0`, `styles: null`, `beta_shrink: 0.5`, `params: {}` — `n_factors` is K (the total factor count) for `pca`-family models and k (the residual PCA count) for `characteristic`; specs that want a 10-factor PCA model set it explicitly |
 | `covariance.exposure` | `method: "raw"`, `q_scale: 0.0001`, `a_diag: 1.0`, `params: {}` |
-| `covariance.factor_cov` | `method: "sample"`, `ledoit_wolf: false`, `lw_alpha: null`, `window: 63`, `n_factors: null`, `ridge_alpha: 0.0`, `half_life: 26`, `p: 1`, `o: 1`, `q: 1`, `refit_freq: 13`, `weekly_scale: null`, `params: {}` |
+| `covariance.factor_cov` | `method: "sample"`, `ledoit_wolf: false`, `lw_alpha: null`, `window: 63`, `n_factors: null`, `ridge_alpha: 0.0`, `half_life: null`, `p: 1`, `o: 1`, `q: 1`, `refit_freq: 13`, `weekly_scale: null`, `gamma: 1.0`, `params: {}` — `half_life: null` means each estimator's own default: 26 weeks for `ewma`/`ogarch`/`dcc`, and no decay at all (a plain sample `F`) for `vix`. `gamma` is `vix`'s exponent on the VIX ratio |
 | `covariance.idiosyncratic` | `method: "garch"`, `p: 1`, `o: 1`, `q: 1`, `refit_freq: 13`, `weekly_scale: null`, `n_jobs: -1`, `shrink: "none"`, `shrink_q: 0.1`, `shrink_groups: "sector_vol"`, `params: {}` — `shrink: group` turns on the cross-sectional shrinkage of D described below; `none` (the default) leaves D exactly as the estimator produced it |
 | `covariance.residual` | `method: "none"`, `C: 0.5`, `n_factors: null`, `params: {}` |
 | `covariance.calibration` | `method: "none"`, `window: 26`, `mode: "total"`, `floor: 0.5`, `cap: 2.0`, `params: {}` |
@@ -423,7 +423,7 @@ Each has its own registry and its own block in `CovarianceSpec`.
 | --- | --- | --- | --- |
 | `FactorModel` | `factor_model` | `pca`, `pca_kalman`, `fwl`, `characteristic` | Defines the factor space for the window: factor returns, loadings, residuals |
 | `ExposureEstimator` | `exposure` | `raw`, `ols`, `kalman` | Turns those factor returns into `B_t` |
-| `FactorCovEstimator` | `factor_cov` | `sample`, `macro`, `ewma`, `ogarch`, `dcc` | Estimates `F` |
+| `FactorCovEstimator` | `factor_cov` | `sample`, `macro`, `ewma`, `ogarch`, `dcc`, `vix` | Estimates `F` |
 | `IdioVarEstimator` | `idiosyncratic` | `garch`, `sample` | Estimates `D_diag` and the weekly residual-variance panel; `shrink: group` then shrinks `D_diag` across the cross-section |
 | `ResidualStructure` | `residual` | `none`, `poet` | Optionally absorbs residual structure into extra stacked factors |
 | `EigenFrame` | `frame` | shrink: `none`, `jse_pc1` | Optionally rewrites the finished factor block as `Q Lambda Q'` with Q orthonormal, with a per-window rank rule and a shrinkage hook — see [*The k-frame presentation*](#the-k-frame-presentation) |
@@ -486,6 +486,18 @@ Each has its own registry and its own block in `CovarianceSpec`.
   refit every `refit_freq` steps and share their fits — and the fitting and recursion code in
   [`garch.py`](pipeline/estimation/garch.py) — with the idiosyncratic GARCH, through the same
   on-disk cache.
+- **`vix`** is the only `factor_cov` that looks outside the return panel:
+  `F = (VIX_t / median(VIX over the window)) ** gamma x F_base`, with `F_base` the block-aware
+  sample covariance, or the EWMA one when `half_life` is set. `VIX_t` is the last daily quote on or
+  before the rebalance date and the median runs over the same daily quotes the window spans, so the
+  multiplier is exactly 1 when the VIX sits at its own window median. Every other estimator here
+  reports what the window has already shown; the VIX is the option market's forecast of the *next*
+  month, and this is the cheapest possible way to use it. The multiplier is a single scalar, so it
+  scales the *whole* of `F` — the level and the timing together — leaving the correlations and the
+  relative factor variances exactly `F_base`'s; and because it multiplies, every zero survives, so
+  the factor model's block structure and any diagonal-only block are untouched. `gamma: 1.0` (the
+  default) moves the factor *variance* one-for-one with the VIX ratio, `gamma: 0.5` moves the
+  volatility with it.
 - **`garch`** fits a per-asset (GJR-)GARCH — `sigma^2_t = omega + alpha e^2_{t-1} +
   gamma e^2_{t-1} I[e<0] + beta sigma^2_{t-1}`, with `o: 1` enabling the leverage term — on the
   factor model's *daily residual* returns `r_d - B f_d`, not on total returns: D is what

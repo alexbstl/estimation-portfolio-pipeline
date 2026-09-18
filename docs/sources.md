@@ -73,6 +73,21 @@ here. Add to this file rather than to the README or the math notes.
   (`pipeline/estimation/frame.py`).
 - Engle, R. (2002). "Dynamic Conditional Correlation: A Simple Class of Multivariate GARCH
   Models." *Journal of Business and Economic Statistics* 20(3). `factor_cov: dcc`.
+- J.P. Morgan / Reuters (1996). *RiskMetrics — Technical Document*, 4th edition. The
+  exponentially weighted covariance and the decay convention behind it: the weight on an
+  observation `k` periods old is `lambda^k`, which is the `half_life` parametrisation
+  `w_t = 0.5 ** ((T - 1 - t) / half_life)` used by `factor_cov: ewma` (and by `ogarch`/`dcc` for
+  their correlations) in `pipeline/estimation/factor_cov.py`. RiskMetrics' own `lambda = 0.94`
+  daily is a half-life of about 11 days; the weekly half-lives swept in
+  `specs/timing_compare.yaml` are the same idea at the frequency `F` lives on.
+- Harvey, A., Ruiz, E. and Shephard, N. (1994). "Multivariate Stochastic Variance Models."
+  *Review of Economic Studies* 61(2). **Recorded next step.** A state-space filter on `F`: log
+  factor variances as a latent multivariate AR(1) observed through `log f_kt^2`, estimated by
+  quasi-maximum likelihood with the Kalman filter. It is the principled version of what
+  `ewma`/`ogarch` do by hand — one persistence parameter per factor, estimated rather than chosen,
+  and a common volatility factor across the block if the data asks for one. This is the follow-up
+  to take up if the timing gains measured by `specs/timing_compare.yaml` look worth the extra
+  machinery, and only then: it is a materially larger estimator than a half-life.
 
 ## GARCH
 
