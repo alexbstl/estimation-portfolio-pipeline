@@ -351,7 +351,7 @@ only what differs.
 | `covariance` | `method: "characteristic"`, `params: {}` |
 | `covariance.factor_model` | `method: "pca"`, `n_factors: 5`, `jse_pc1: false`, `shrink_all_pcs: false`, `half_life: null`, `q_scale: 0.0001`, `a_diag: 1.0`, `styles: null`, `beta_shrink: 0.5`, `params: {}` — `n_factors` is K (the total factor count) for `pca`-family models and k (the residual PCA count) for `characteristic`; specs that want a 10-factor PCA model set it explicitly |
 | `covariance.exposure` | `method: "raw"`, `q_scale: 0.0001`, `a_diag: 1.0`, `params: {}` |
-| `covariance.factor_cov` | `method: "sample"`, `ledoit_wolf: false`, `lw_alpha: null`, `window: 63`, `n_factors: null`, `ridge_alpha: 0.0`, `half_life: null`, `p: 1`, `o: 1`, `q: 1`, `refit_freq: 13`, `weekly_scale: null`, `gamma: 1.0`, `params: {}` — `half_life: null` means each estimator's own default: 26 weeks for `ewma`/`ogarch`/`dcc`, and no decay at all (a plain sample `F`) for `vix`. `gamma` is `vix`'s exponent on the VIX ratio |
+| `covariance.factor_cov` | `method: "sample"`, `ledoit_wolf: false`, `lw_alpha: null`, `window: 63`, `n_factors: null`, `ridge_alpha: 0.0`, `half_life: null`, `p: 1`, `o: 1`, `q: 1`, `refit_freq: 13`, `weekly_scale: null`, `gamma: 1.0`, `gamma_named: null`, `gamma_resid: null`, `params: {}` — `half_life: null` means each estimator's own default: 26 weeks for `ewma`/`ogarch`/`dcc`, and no decay at all (a plain sample `F`) for `vix`. `gamma` is `vix`'s exponent on the VIX ratio; `gamma_named`/`gamma_resid` are per-block exponents that default to it |
 | `covariance.idiosyncratic` | `method: "garch"`, `p: 1`, `o: 1`, `q: 1`, `refit_freq: 13`, `weekly_scale: null`, `n_jobs: -1`, `shrink: "none"`, `shrink_q: 0.1`, `shrink_groups: "sector_vol"`, `params: {}` — `shrink: group` turns on the cross-sectional shrinkage of D described below; `none` (the default) leaves D exactly as the estimator produced it |
 | `covariance.residual` | `method: "none"`, `C: 0.5`, `n_factors: null`, `params: {}` |
 | `covariance.calibration` | `method: "none"`, `window: 26`, `mode: "total"`, `floor: 0.5`, `cap: 2.0`, `params: {}` |
@@ -498,6 +498,21 @@ Each has its own registry and its own block in `CovarianceSpec`.
   the factor model's block structure and any diagonal-only block are untouched. `gamma: 1.0` (the
   default) moves the factor *variance* one-for-one with the VIX ratio, `gamma: 0.5` moves the
   volatility with it.
+
+  One exponent asserts that every factor responds to the VIX the same way, which the named factors
+  (market, sectors, styles) and the residual PCA block need not. `gamma_named` and `gamma_resid`
+  give the factor model's two blocks their own exponents; either left unset falls back to `gamma`,
+  so the default is exactly the single-gamma estimator. With them set the multiplier is no longer a
+  scalar and is applied as a *diagonal rescaling* — `S = diag(r ** (g_k / 2))` and `F = S F_base S`,
+  with `r` the VIX ratio, `g_k = gamma_named` over the first block's columns and `gamma_resid` over
+  the second's (a model reporting no blocks, e.g. plain PCA, is all "named"). Written that way an
+  off-diagonal entry picks up `r ** ((g_i + g_j) / 2)`, the geometric mean of what its two variances
+  picked up, so `F_base`'s correlations are preserved *exactly* whatever the two exponents are;
+  every zero still survives, so the blocks do too; and equal exponents reproduce the scalar
+  multiplier term by term. `scripts/vix_gamma_fit.py` estimates the exponents from a finished
+  `sample` run — the slope of `log(realized_var_k / pred_var_k)` on `log r` per factor, pooled per
+  block with a factor fixed effect on the first half of the rebalance dates — and
+  `specs/vix_gamma_compare.yaml` scores the candidate pairs.
 - **`garch`** fits a per-asset (GJR-)GARCH — `sigma^2_t = omega + alpha e^2_{t-1} +
   gamma e^2_{t-1} I[e<0] + beta sigma^2_{t-1}`, with `o: 1` enabling the leverage term — on the
   factor model's *daily residual* returns `r_d - B f_d`, not on total returns: D is what

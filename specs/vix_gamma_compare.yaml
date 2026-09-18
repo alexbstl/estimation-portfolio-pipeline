@@ -1,0 +1,215 @@
+# Does the residual PCA block want its own VIX exponent?
+#
+# `specs/timing_compare.yaml` established that `factor_cov: vix` is the only
+# variant that adds forecast *information* (the correlation of log predicted
+# with log realized variance rises 0.30 -> 0.34, where every trailing decay
+# leaves it flat), and that `gamma: 0.5` was the better of the two exponents
+# tried. One exponent asserts that every factor's variance responds to the VIX
+# in the same way. There is no reason it should: the market, the sectors and
+# the styles are exactly the directions the VIX is priced off, while the
+# residual PCA block is what the characteristic model could not explain, and
+# an implied-volatility index has no particular claim on it.
+#
+# `gamma_named` and `gamma_resid` split the exponent by the factor model's own
+# two blocks, applied as a diagonal rescaling `F -> S F S` with
+# `S = diag(r ** (g_k / 2))`, so the correlations of the sample F survive
+# unchanged whatever the two exponents are and the block structure survives
+# because every zero survives a multiplication.
+#
+# Seven `factor_cov` settings x three base rows = 21:
+#
+#   `sample`              the current default, no VIX at all      (the reference)
+#   `g0.5`                one exponent, 0.5                       (timing_compare's pick)
+#   `named0.5-resid0`     the residual block frozen at its sample variances
+#   `named0.75-resid0`      "     "        "      , named block pushed harder
+#   `named0.5-resid0.5`   both at 0.5 — identical to `g0.5` by construction, and
+#                         a check that the block path reproduces the scalar one
+#   `named1-resid0`       variance one-for-one with the VIX ratio on the named
+#                         block, nothing on the residual block
+#   `fitted`              `gamma_named: 2.12`, `gamma_resid: 1.04` — the pooled
+#                         first-half estimates from `scripts/vix_gamma_fit.py`
+#
+# Where `fitted` comes from. `scripts/vix_gamma_fit.py` regresses
+# `log(realized_var_k / pred_var_k)` on `log(VIX ratio)` with an intercept, per
+# factor, on the `sample` rows' own risk diagnostics — the model
+# `realized = pred * r ** gamma` written as a line. Pooled with a factor fixed
+# effect over the FIRST HALF of the rebalance dates, and with the market column
+# held out of the named pool, that gives 2.12 (se 0.29) on the named block and
+# 1.04 (se 0.33) on the residual block; the second half gives 1.72 and 0.95. So
+# the two blocks really do respond differently — the residual block's elasticity
+# is about half the named block's on both halves — and both are far above 0.5.
+# A named exponent near 2 is what a constant `pred` and `realized var ~ VIX^2`
+# would give, which is the point: the 104-week sample variance barely moves, so
+# almost the whole elasticity of realized variance to the VIX is left on the
+# table. Whether taking all of it is *good* is a different question from whether
+# it is the OLS answer, which is why `fitted` is a row here and not a default.
+#
+# Everything else is held fixed at `specs/timing_compare.yaml`'s settings, so
+# the two runs' `sample` rows are the same backtest: characteristic model with
+# k = 5 residual PCs, `jse_pc1` off, frame off, the explicit 10-factor PCA alpha
+# basis, RA 2, `factor_exp_limit: null`.
+#
+# What to read: `MZ Slope` is the target, `Vol Bias` and `QLIKE` are what it may
+# cost, and `scripts/half_sample_risk.py --group-token 1` re-scores every row on
+# each half of the rebalance dates — a setting fitted on the first half and
+# still winning on the second is the only kind of evidence this comparison can
+# produce.
+experiment:
+  name: vix_gamma_compare
+  output_subdir: vix_gamma_compare
+
+  data:
+    source: sp500
+    start_date: "2010-01-01"
+    use_historical_constituents: true
+
+  evaluation:
+    benchmark: spy
+    rank_by: "Info Ratio"
+
+  defaults:
+    covariance:
+      method: characteristic
+      factor_model:
+        n_factors: 5
+      idiosyncratic:
+        refit_freq: 13
+      frame: { enabled: false }
+
+    returns:
+      method: macro_kalman
+      frequency: daily
+      basis:
+        method: pca
+        n_factors: 10
+      params:
+        q_scale: 1.0e-6
+        burn_in: 26
+        robust: true
+        df: 3.0
+        fit_a: true
+        lasso_alpha: 0.02
+        phi_window: 26
+        phi_decay: 0.05
+        refit_freq: 4
+
+    backtest:
+      strategy: meanvar
+      window_weeks: 104
+      rebalance_freq: 2
+      risk_aversion: 2.0
+      constraints:
+        long_only: false
+        min_position: -0.01
+        max_position: 0.02
+        gross_exposure: 1.5
+        factor_exp_limit: null
+
+  strategies:
+    # --- Mean-variance, gross exposure 1.5, RA 2 (the champion family's shape) ---
+    "GE 1.5 RA2 sample":
+      covariance: { factor_cov: { method: sample } }
+
+    "GE 1.5 RA2 g0.5":
+      covariance: { factor_cov: { method: vix, gamma: 0.5 } }
+
+    "GE 1.5 RA2 named0.5-resid0":
+      covariance: { factor_cov: { method: vix, gamma_named: 0.5, gamma_resid: 0.0 } }
+
+    "GE 1.5 RA2 named0.75-resid0":
+      covariance: { factor_cov: { method: vix, gamma_named: 0.75, gamma_resid: 0.0 } }
+
+    "GE 1.5 RA2 named0.5-resid0.5":
+      covariance: { factor_cov: { method: vix, gamma_named: 0.5, gamma_resid: 0.5 } }
+
+    "GE 1.5 RA2 named1-resid0":
+      covariance: { factor_cov: { method: vix, gamma_named: 1.0, gamma_resid: 0.0 } }
+
+    "GE 1.5 RA2 fitted":
+      covariance: { factor_cov: { method: vix, gamma_named: 2.12, gamma_resid: 1.04 } }
+
+    # --- Mean-variance, long only, RA 2 ---
+    "LO RA2 sample":
+      covariance: { factor_cov: { method: sample } }
+      backtest:
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO RA2 g0.5":
+      covariance: { factor_cov: { method: vix, gamma: 0.5 } }
+      backtest:
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO RA2 named0.5-resid0":
+      covariance: { factor_cov: { method: vix, gamma_named: 0.5, gamma_resid: 0.0 } }
+      backtest:
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO RA2 named0.75-resid0":
+      covariance: { factor_cov: { method: vix, gamma_named: 0.75, gamma_resid: 0.0 } }
+      backtest:
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO RA2 named0.5-resid0.5":
+      covariance: { factor_cov: { method: vix, gamma_named: 0.5, gamma_resid: 0.5 } }
+      backtest:
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO RA2 named1-resid0":
+      covariance: { factor_cov: { method: vix, gamma_named: 1.0, gamma_resid: 0.0 } }
+      backtest:
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO RA2 fitted":
+      covariance: { factor_cov: { method: vix, gamma_named: 2.12, gamma_resid: 1.04 } }
+      backtest:
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    # --- Tradable long-only minvar: the covariance on its own, no return signal ---
+    "LO minvar sample":
+      covariance: { factor_cov: { method: sample } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar g0.5":
+      covariance: { factor_cov: { method: vix, gamma: 0.5 } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar named0.5-resid0":
+      covariance: { factor_cov: { method: vix, gamma_named: 0.5, gamma_resid: 0.0 } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar named0.75-resid0":
+      covariance: { factor_cov: { method: vix, gamma_named: 0.75, gamma_resid: 0.0 } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar named0.5-resid0.5":
+      covariance: { factor_cov: { method: vix, gamma_named: 0.5, gamma_resid: 0.5 } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar named1-resid0":
+      covariance: { factor_cov: { method: vix, gamma_named: 1.0, gamma_resid: 0.0 } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar fitted":
+      covariance: { factor_cov: { method: vix, gamma_named: 2.12, gamma_resid: 1.04 } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }

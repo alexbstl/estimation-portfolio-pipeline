@@ -27,7 +27,7 @@ from pipeline.estimation import (
 )
 from pipeline.estimation.calibration import VolatilityRegimeAdjustment
 from pipeline.estimation.characteristics import SECTOR_COLUMNS
-from pipeline.estimation.factor_cov import build_factor_cov
+from pipeline.estimation.factor_cov import build_factor_cov, correlation_from_cov
 from pipeline.estimation.frame import (
     EigenFrame,
     build_frame_shrinkage,
@@ -1392,6 +1392,78 @@ class TestVixScaledFactorCov:
         with pytest.raises(ValueError, match="requires a 'vix' column"):
             est.prepare({"macro": pd.DataFrame({"hy_oas": [3.0]},
                                                index=pd.to_datetime(["2020-01-02"]))})
+
+    # -- one gamma per block -------------------------------------------------
+
+    @staticmethod
+    def _blocked_fit(seed=11):
+        """A 6-factor fit whose first 3 columns are the "named" block."""
+        fr = np.random.RandomState(seed).randn(104, 6)
+        return _toy_fit(fr, blocks=[(slice(0, 3), False), (slice(3, 6), True)])
+
+    def _prepared(self, fit, ratio, **kwargs):
+        """An estimator whose window ratio at the last daily date is ``ratio``."""
+        index = self._daily_index(fit)
+        values = np.full(len(index), 16.0)
+        values[-1] = 16.0 * ratio
+        est = self._build(**kwargs)
+        est.prepare(_vix_data(index, values))
+        return est, index[-1]
+
+    def test_block_gammas_default_to_gamma(self):
+        """Unset block exponents leave the scalar estimator exactly as it was."""
+        fit = self._blocked_fit()
+        est, date = self._prepared(fit, 2.0, gamma=0.5)
+        assert est.per_block is False
+        assert np.array_equal(est.exponents(fit), np.full(6, 0.5))
+
+    def test_equal_block_gammas_reproduce_the_single_gamma_result(self):
+        fit = self._blocked_fit()
+        single, date = self._prepared(fit, 2.5, gamma=0.5)
+        split, _ = self._prepared(fit, 2.5, gamma_named=0.5, gamma_resid=0.5)
+        assert split.per_block is True
+        assert np.array_equal(split.estimate(fit, date), single.estimate(fit, date))
+
+    def test_block_variances_scale_by_the_ratio_to_their_own_gamma(self):
+        fit = self._blocked_fit()
+        base = build_factor_cov("sample", FactorCovSpec()).estimate(fit, None)
+        ratio = 2.0
+        est, date = self._prepared(fit, ratio, gamma_named=0.75, gamma_resid=0.0)
+        F = est.estimate(fit, date)
+
+        assert est.ratio(fit, date) == pytest.approx(ratio)
+        assert np.allclose(np.diag(F)[:3], np.diag(base)[:3] * ratio ** 0.75)
+        # gamma_resid 0 freezes the residual block at the sample variances.
+        assert np.allclose(np.diag(F)[3:], np.diag(base)[3:])
+
+    def test_correlations_are_preserved_by_unequal_block_gammas(self):
+        fit = self._blocked_fit()
+        base = build_factor_cov("sample", FactorCovSpec()).estimate(fit, None)
+        est, date = self._prepared(fit, 1.8, gamma_named=1.0, gamma_resid=0.25)
+        F = est.estimate(fit, date)
+        assert np.allclose(correlation_from_cov(F), correlation_from_cov(base))
+
+    def test_blocks_survive_unequal_block_gammas(self):
+        fit = self._blocked_fit()
+        est, date = self._prepared(fit, 1.8, gamma_named=1.0, gamma_resid=0.0)
+        F = est.estimate(fit, date)
+        assert np.all(F[:3, 3:] == 0)
+        assert np.all(F[3:, :3] == 0)
+        assert np.allclose(F[3:, 3:], np.diag(np.diag(F[3:, 3:])))
+
+    def test_gamma_named_covers_a_fit_with_no_blocks(self):
+        """A plain PCA fit has no residual block to separate off."""
+        fit = self._fit(K=3)
+        assert not fit.blocks
+        base = build_factor_cov("sample", FactorCovSpec()).estimate(fit, None)
+        est, date = self._prepared(fit, 4.0, gamma_named=0.5, gamma_resid=0.0)
+        assert np.array_equal(est.exponents(fit), np.full(3, 0.5))
+        assert np.allclose(est.estimate(fit, date), 2.0 * base)
+
+    def test_the_spec_carries_the_block_gammas_through(self):
+        spec = FactorCovSpec(method="vix", gamma=1.0, gamma_named=0.5, gamma_resid=0.0)
+        est = build_factor_cov("vix", spec)
+        assert (est.gamma_named, est.gamma_resid) == (0.5, 0.0)
 
 
 class TestFactorGarchCov:

@@ -105,7 +105,8 @@ class FactorCovSpec:
     (macro-conditioned leading variances), ``ewma`` (exponentially weighted
     weekly), ``ogarch`` (GJR-GARCH variances on daily factor returns, EWMA
     correlations), ``dcc`` (the same variances, DCC(1,1) correlations) and
-    ``vix`` (sample or EWMA F scaled by where VIX stands in the window).
+    ``vix`` (sample or EWMA F scaled by where VIX stands in the window, by one
+    exponent or by one per factor-model block).
     """
     method: str = "sample"        # sample | macro | ewma | ogarch | dcc | vix
     ledoit_wolf: bool = False
@@ -129,6 +130,14 @@ class FactorCovSpec:
     # (VIX_t / median(VIX over the window)) ** gamma, so 1.0 moves the factor
     # *variance* one-for-one with VIX and 0.5 moves the volatility with it.
     gamma: float = 1.0
+    # vix: one exponent per factor-model block, applied as the diagonal
+    # rescaling F -> S F S with S = diag(r ** (g_k / 2)) — correlations kept,
+    # zeros kept. ``gamma_named`` covers the named block (market + sectors +
+    # styles, and the whole of F for a model that reports no blocks),
+    # ``gamma_resid`` the residual PCA block. None = fall back to ``gamma``,
+    # which is what makes the single-gamma estimator the default.
+    gamma_named: Optional[float] = None
+    gamma_resid: Optional[float] = None
 
     # Extra keyword arguments for custom implementations; built-in settings
     # have their own fields above.

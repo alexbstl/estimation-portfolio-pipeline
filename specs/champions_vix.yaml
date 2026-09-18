@@ -1,0 +1,177 @@
+# `specs/champions.yaml` with the VIX-scaled factor covariance turned on.
+#
+# The only change from `specs/champions.yaml` is `covariance.factor_cov` in the
+# defaults: `{ method: vix, gamma: 0.5 }` instead of the schema default
+# `sample`, applied to every row including the deployed "GE 1.25 RA3". Nothing
+# else moves, so the difference between this experiment's tables and
+# `output/backtest_compare/champions/`'s is what the single-gamma VIX scaling
+# costs or buys on the strategies that are actually being run.
+#
+# Why gamma 0.5 and why the whole champion family. `specs/timing_compare.yaml`
+# scored nine `factor_cov` variants on three base rows and found `vix` the only
+# one that raised the forecast's correlation with realized variance, with
+# `gamma: 0.5` the exponent that kept the level honest at a cost of 0.00-0.02
+# Sharpe on the alpha rows. Those base rows are not the deployed constraint set,
+# and a risk-model change is only worth making if it survives the rows the money
+# is on. `specs/vix_gamma_compare.yaml` is the separate question of whether the
+# named and residual blocks want *different* exponents; this spec is the single
+# gamma checked where it matters.
+#
+# It writes to its own `output_subdir`, so the champions output it is read
+# against is not overwritten.
+experiment:
+  name: champions_vix
+  output_subdir: champions_vix
+
+  data:
+    source: sp500
+    start_date: "2010-01-01"
+    use_historical_constituents: true
+
+  defaults:
+    # The risk model and the alpha model deliberately use different factor
+    # spaces. `covariance.method: characteristic` (the default since 2026-09)
+    # is a known-exposure "small Barra" model — market + GICS sectors + four
+    # styles, plus 5 residual PCA factors on what those leave — chosen because
+    # it is a better-calibrated Sigma (Vol Bias 0.99-1.01 vs 0.92-0.94 for
+    # 10-factor PCA, 7-8% of steps outside the calibration band vs 17-22%; see
+    # specs/characteristic_compare_fixed_alpha.yaml). `returns.basis` holds the
+    # alpha model at the old 10-factor PCA space regardless: macro_kalman was
+    # tuned against that space, and letting the risk-model swap silently carry
+    # it along (17-27 mixed characteristic factors instead of 10 clean PCA
+    # ones) changes the alpha model too, which is a second variable riding
+    # along with the one this default change is actually about. `factor_exp_limit`
+    # is left at its default (null/off): the characteristic model's market
+    # column is 1 for every stock, so `||B'w||_inf <= factor_exp_limit` and
+    # `sum(w) = 1` contradict each other at any finite limit, and the cap never
+    # bound for PCA anyway (max|B'w| = 0.023 measured on a real window against
+    # the old default of 0.20).
+    covariance:
+      method: characteristic
+      factor_model:
+        n_factors: 5
+      idiosyncratic:
+        refit_freq: 13
+      # The one line this spec exists for: F is the block-aware sample
+      # covariance of the window's weekly factor returns multiplied by
+      # (VIX_t / median(VIX over the window)) ** 0.5, so the factor
+      # *volatility* moves with the VIX ratio and the correlations, the
+      # relative factor variances and the block structure are untouched.
+      factor_cov:
+        method: vix
+        gamma: 0.5
+      # No `frame:` block: this spec follows the schema default, which is
+      # OFF since 2026-09-17 (the k-frame presentation is an option) — see
+      # `FrameSpec` in pipeline/specs/schema.py and "The k-frame presentation"
+      # in the README.
+
+    returns:
+      method: macro_kalman
+      frequency: daily
+      basis:
+        method: pca
+        n_factors: 10
+      params:
+        q_scale: 1.0e-6
+        burn_in: 26
+        robust: true
+        df: 3.0
+        fit_a: true
+        lasso_alpha: 0.02
+        phi_window: 26
+        phi_decay: 0.05
+        refit_freq: 4
+
+    backtest:
+      strategy: meanvar
+      window_weeks: 104
+      rebalance_freq: 2
+      risk_aversion: 2.0
+      constraints:
+        long_only: false
+        min_position: -0.01
+        max_position: 0.02
+        gross_exposure: 1.25
+
+  strategies:
+    # Top configs from refine5
+    "GE unconstrained RA2":
+      backtest:
+        constraints:
+          gross_exposure: null
+
+    "GE 1.5 RA3":
+      backtest:
+        risk_aversion: 3.0
+        constraints:
+          gross_exposure: 1.5
+
+    "GE 2.0 RA2":
+      backtest:
+        constraints:
+          gross_exposure: 2.0
+
+    "GE 1.25 RA3":
+      backtest:
+        risk_aversion: 3.0
+
+    "GE 1.25 RA2":
+      {}
+
+    # Long-only baseline
+    "Long-only max2%":
+      backtest:
+        constraints:
+          long_only: true
+          max_position: 0.02
+          gross_exposure: null
+    # Unconstrained minvar baselines — pure covariance model, no return signal
+    "LS minvar unconstrained":
+      returns:
+        method: risk_only
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "LO minvar unconstrained":
+      returns:
+        method: risk_only
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: true
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    # Tradable minvar baselines — same constraints as the live strategies, isolating
+    # what the covariance model alone delivers under real position/turnover limits.
+    # Long-only, max 2% position, no gross cap: exactly "Long-only max2%" minus the return signal.
+    "LO minvar tradable":
+      returns:
+        method: risk_only
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: true
+          max_position: 0.02
+          gross_exposure: null
+
+    # Long/short minvar with the deployed strategy's own constraint block (min -1%, max 2%, gross 1.25x).
+    "LS minvar GE 1.25":
+      returns:
+        method: risk_only
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: -0.01
+          max_position: 0.02
+          gross_exposure: 1.25

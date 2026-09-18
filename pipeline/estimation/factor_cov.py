@@ -6,8 +6,9 @@ time-varying ones (``ewma``, ``ogarch``, ``dcc``) model how factor risk moves
 within the window: ``ewma`` still on weekly data, ``ogarch`` and ``dcc`` on the
 daily factor returns, where 104 weeks of history becomes roughly 520
 observations — enough to fit GARCH-type dynamics on K factors. ``vix`` is the
-only one that looks outside the return panel: it scales the whole of F by where
-the VIX sits relative to the same window.
+only one that looks outside the return panel: it scales F by where the VIX sits
+relative to the same window — the whole of it by one exponent, or each of the
+factor model's two blocks by its own.
 """
 from __future__ import annotations
 
@@ -299,14 +300,41 @@ class VixScaledFactorCov(SampleFactorCov):
     sitting at its own window median and there is nothing to reweight.
     ``gamma`` is the exponent: 1.0 moves the factor *variance* one-for-one with
     the VIX ratio, 0.5 moves the volatility with it.
+
+    **One gamma per block.** A single exponent asserts that every factor
+    responds to the VIX in the same way, which the named factors (market,
+    sectors, styles) and the residual PCA block need not. ``gamma_named`` and
+    ``gamma_resid`` give the factor model's two blocks their own exponents;
+    either left unset falls back to ``gamma``, so the default is exactly the
+    single-gamma estimator. They are applied as a *diagonal rescaling*
+
+        S = diag(r ** (g_k / 2)),   F_t = S F_base S,   r = VIX_t / median
+
+    with ``g_k = gamma_named`` for the columns of the first block and
+    ``gamma_resid`` for those of the second (a model reporting no blocks at all
+    — plain PCA — is all "named"). Written that way the correlations of
+    ``F_base`` are preserved exactly, whatever the two exponents are: the
+    off-diagonal entries pick up ``r ** ((g_i + g_j) / 2)``, which is the
+    geometric mean of what the two variances picked up. Every zero still
+    survives, so the block structure and a diagonal-only block are untouched,
+    and equal exponents reproduce the scalar multiplier term by term.
     """
 
     def __init__(self, gamma: float = 1.0, half_life: Optional[int] = None,
-                 ledoit_wolf: bool = False, lw_alpha: Optional[float] = None):
+                 ledoit_wolf: bool = False, lw_alpha: Optional[float] = None,
+                 gamma_named: Optional[float] = None,
+                 gamma_resid: Optional[float] = None):
         super().__init__(ledoit_wolf=ledoit_wolf, lw_alpha=lw_alpha)
         self.gamma = float(gamma)
+        self.gamma_named = None if gamma_named is None else float(gamma_named)
+        self.gamma_resid = None if gamma_resid is None else float(gamma_resid)
         self.half_life = None if half_life is None else int(half_life)
         self._vix = None
+
+    @property
+    def per_block(self) -> bool:
+        """Whether either block exponent was asked for; False is the scalar path."""
+        return self.gamma_named is not None or self.gamma_resid is not None
 
     def prepare(self, data: dict, cache=None) -> None:
         macro = data.get("macro")
@@ -326,12 +354,12 @@ class VixScaledFactorCov(SampleFactorCov):
         F = ewma_cov(fit.factor_returns.values, self.half_life)
         return _ensure_psd(_apply_blocks(F, fit.blocks))
 
-    def scale(self, fit: FactorFit, date) -> float:
-        """The multiplier for this window: ``(VIX_t / median) ** gamma``, or 1.
+    def ratio(self, fit: FactorFit, date) -> float:
+        """``VIX_t / median(VIX over the window)`` for this window, or 1.
 
         1.0 whenever the window carries no usable VIX history — no observation
         on or before ``date``, or no ``date`` at all — which leaves the base
-        estimate exactly as it was.
+        estimate exactly as it was, whatever the exponents.
         """
         if self._vix is None or date is None:
             return 1.0
@@ -344,10 +372,46 @@ class VixScaledFactorCov(SampleFactorCov):
         latest = float(history.iloc[-1])
         if not (median > 0 and np.isfinite(latest)):
             return 1.0
-        return float((latest / median) ** self.gamma)
+        return float(latest / median)
+
+    def scale(self, fit: FactorFit, date) -> float:
+        """The scalar multiplier for this window: ``(VIX_t / median) ** gamma``, or 1.
+
+        Only meaningful when the two block exponents are unset; with them set
+        there is no single multiplier and ``exponents`` describes what happens
+        instead.
+        """
+        return float(self.ratio(fit, date) ** self.gamma)
+
+    def exponents(self, fit: FactorFit) -> np.ndarray:
+        """(K,) per-factor exponent ``g_k`` on the VIX ratio.
+
+        ``gamma_named`` over the first block's columns and ``gamma_resid`` over
+        the rest, each falling back to ``gamma`` when unset. A fit reporting no
+        blocks has no residual block to separate, so ``gamma_named`` covers all
+        of it.
+        """
+        K = fit.factor_returns.shape[1]
+        g_named = self.gamma if self.gamma_named is None else self.gamma_named
+        g_resid = self.gamma if self.gamma_resid is None else self.gamma_resid
+        if not fit.blocks:
+            return np.full(K, g_named)
+        g = np.full(K, self.gamma)
+        for i, (sl, _diagonal_only) in enumerate(fit.blocks):
+            g[sl] = g_named if i == 0 else g_resid
+        return g
 
     def estimate(self, fit: FactorFit, date, train_daily: pd.DataFrame = None) -> np.ndarray:
-        return _ensure_psd(self.scale(fit, date) * self._base(fit, date))
+        F = self._base(fit, date)
+        r = self.ratio(fit, date)
+        if not self.per_block:
+            return _ensure_psd(float(r ** self.gamma) * F)
+        g = self.exponents(fit)
+        # M_ij = r ** ((g_i + g_j) / 2), i.e. S F S with S = diag(r ** (g/2)).
+        # Equal exponents make every entry r ** gamma exactly, so the scalar
+        # path is reproduced term by term rather than only to rounding.
+        M = r ** ((g[:, None] + g[None, :]) / 2.0)
+        return _ensure_psd(M * F)
 
 
 # ---------------------------------------------------------------------------

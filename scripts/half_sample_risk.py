@@ -127,9 +127,15 @@ def collect(spec_path: Path, output_dir: Path, group_token: int) -> pd.DataFrame
 
 
 def ranked(table: pd.DataFrame, column: str, ascending: bool) -> pd.DataFrame:
-    """Variants x base rows for one column, with the rank inside each base row."""
+    """Variants x base rows for one column, with the rank inside each base row.
+
+    Ties take the better rank (``method="min"``) rather than the midpoint, so
+    two variants that are the same estimate — which happens on purpose, e.g. a
+    per-block gamma pair that reproduces a single gamma — both read as the rank
+    they jointly hold instead of sharing a half-integer one.
+    """
     wide = table.pivot(index="Variant", columns="Base", values=column)
-    rank = wide.rank(ascending=ascending).astype("Int64")
+    rank = wide.rank(ascending=ascending, method="min").astype("Int64")
     out = pd.concat({"value": wide, "rank": rank}, axis=1)
     return out.sort_index(axis=1, level=1)
 
