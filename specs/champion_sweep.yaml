@@ -22,6 +22,11 @@ experiment:
 
   evaluation:
     benchmark: spy
+    # The tradable long-only minvar row is this sweep's own floor: same risk
+    # model, same position/turnover limits, no macro return signal. The extra
+    # column group scores every RA x gross-exposure cell against it, which is
+    # the sweep's actual question — how much the return signal adds.
+    extra_benchmarks: ["LO minvar tradable"]
     rank_by: "Info Ratio"
 
   defaults:

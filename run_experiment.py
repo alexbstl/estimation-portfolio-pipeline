@@ -30,7 +30,7 @@ from pipeline.estimation.factor_models import build_factor_model
 from pipeline.backtest import run_walk_forward
 from pipeline.cache import DiskCache
 from pipeline.data import DataConfig, load_data, collect_data, update_data
-from pipeline.evaluation import DIRECTION_BIAS_FILE, evaluate
+from pipeline.evaluation import DIRECTION_BIAS_FILE, evaluate, relative_groups
 from pipeline.risk_diagnostics import direction_summary
 
 
@@ -134,18 +134,27 @@ def _print_directions(compare_dir: Path, labels):
 
 
 def _print_metrics(absolute, relative, risk=None, compare_dir: Path = None):
-    """Print the absolute table, then the benchmark-relative one, then the risk one."""
+    """Print the absolute table, then one benchmark-relative table per benchmark,
+    then the risk one."""
     print(f"\n{'='*60}")
     print("OOS PERFORMANCE METRICS")
     print("=" * 60)
     print(absolute.to_string())
 
     if relative is not None and not relative.empty:
-        benchmark = relative["Benchmark"].iloc[0]
+        # One table per benchmark: the primary one first, then an extra
+        # benchmark's group. Side by side they would be 20+ columns wide.
+        primary, extra_groups = relative_groups(relative)
+        benchmark = primary["Benchmark"].iloc[0]
         print(f"\n{'='*60}")
         print(f"RELATIVE TO {benchmark}")
         print("=" * 60)
-        print(relative.drop(columns="Benchmark").to_string())
+        print(primary.drop(columns="Benchmark").to_string())
+        for extra_benchmark, group in extra_groups.items():
+            print(f"\n{'='*60}")
+            print(f"RELATIVE TO {extra_benchmark}")
+            print("=" * 60)
+            print(group.to_string())
 
     if risk is not None and not risk.empty:
         print(f"\n{'='*60}")
@@ -195,6 +204,33 @@ def _rebalance_freqs(spec, strategy_names) -> dict:
     """
     return {name: resolve_strategy(spec, name)[2].rebalance_freq
             for name in strategy_names}
+
+
+def _evaluate_and_save(spec, strategy_names, all_series, data, compare_dir: Path):
+    """Score ``all_series`` and write the three tables into ``compare_dir``.
+
+    Absolute (``performance_metrics`` plus ``Excess Sharpe``), benchmark-relative,
+    and the risk-forecast table built from the per-step risk diagnostics.
+
+    Both paths through ``run_experiment`` call this, the cached one included:
+    scoring is seconds of work on top of hours of backtesting, and everything it
+    reads — the spec's ``evaluation:`` block, the saved weights, the per-step
+    risk diagnostics — is on disk either way. That is what lets an
+    evaluation-only change (another ``extra_benchmarks`` entry, a different
+    ``rank_by``) take effect without re-running the backtests it does not touch.
+    """
+    weights, holding_stats, risk_diag = _backtest_frames(compare_dir, all_series.columns)
+    metrics, relative, risk = evaluate(
+        all_series, spec.evaluation, data,
+        weights_by_strategy=weights,
+        holding_stats_by_strategy=holding_stats,
+        risk_diag_by_strategy=risk_diag,
+        rebalance_freq_by_strategy=_rebalance_freqs(spec, strategy_names),
+        rolling_paths=_rolling_paths(compare_dir, all_series.columns))
+    metrics.to_parquet(compare_dir / "metrics.parquet")
+    relative.to_parquet(compare_dir / "relative_metrics.parquet")
+    risk.to_parquet(compare_dir / "risk_metrics.parquet")
+    return metrics, relative, risk
 
 
 # ---------------------------------------------------------------------------
@@ -406,11 +442,21 @@ def run_experiment(spec_path: Path, force_redownload=False, force_backtest=False
                 break
         if all_fresh:
             print(f"All backtest parquets exist and <{MAX_BACKTEST_AGE_DAYS}d old — skipping.")
-            metrics = pd.read_parquet(compare_dir / "metrics.parquet")
-            relative_path = compare_dir / "relative_metrics.parquet"
-            relative = pd.read_parquet(relative_path) if relative_path.exists() else None
-            risk_path = compare_dir / "risk_metrics.parquet"
-            risk = pd.read_parquet(risk_path) if risk_path.exists() else None
+            all_series_path = compare_dir / "all_oos_returns.parquet"
+            if all_series_path.exists():
+                # Re-score the cached returns rather than reprint the saved
+                # tables, so the spec's evaluation block is honoured here too.
+                metrics, relative, risk = _evaluate_and_save(
+                    spec, strategy_names, pd.read_parquet(all_series_path), data,
+                    compare_dir)
+            else:
+                # Backtests from before the combined series was saved.
+                metrics = pd.read_parquet(compare_dir / "metrics.parquet")
+                relative_path = compare_dir / "relative_metrics.parquet"
+                relative = (pd.read_parquet(relative_path)
+                            if relative_path.exists() else None)
+                risk_path = compare_dir / "risk_metrics.parquet"
+                risk = pd.read_parquet(risk_path) if risk_path.exists() else None
             _print_metrics(metrics, relative, risk, compare_dir)
             return compare_dir
 
@@ -454,19 +500,8 @@ def run_experiment(spec_path: Path, force_redownload=False, force_backtest=False
     all_series = pd.concat(to_concat, axis=1, sort=True)
     all_series.to_parquet(compare_dir / "all_oos_returns.parquet")
 
-    # Metrics: absolute (performance_metrics + Excess Sharpe), benchmark-relative,
-    # and the risk-forecast table built from the per-step risk diagnostics.
-    weights, holding_stats, risk_diag = _backtest_frames(compare_dir, all_series.columns)
-    metrics, relative, risk = evaluate(
-        all_series, spec.evaluation, data,
-        weights_by_strategy=weights,
-        holding_stats_by_strategy=holding_stats,
-        risk_diag_by_strategy=risk_diag,
-        rebalance_freq_by_strategy=_rebalance_freqs(spec, strategy_names),
-        rolling_paths=_rolling_paths(compare_dir, all_series.columns))
-    metrics.to_parquet(compare_dir / "metrics.parquet")
-    relative.to_parquet(compare_dir / "relative_metrics.parquet")
-    risk.to_parquet(compare_dir / "risk_metrics.parquet")
+    metrics, relative, risk = _evaluate_and_save(spec, strategy_names, all_series,
+                                                 data, compare_dir)
 
     timings_df = pd.Series(timings, name="seconds")
     timings_df.to_frame().to_parquet(compare_dir / "timings.parquet")

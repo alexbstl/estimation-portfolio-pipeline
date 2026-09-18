@@ -10,7 +10,8 @@ What it computes:
 
   * ``risk_free_weekly``  — an annualised percent yield from the macro frame
     (``treasury_3m`` by default) turned into a weekly return series on W-FRI.
-  * ``benchmark_series``  — resolves the spec's ``benchmark:`` name to a series.
+  * ``benchmark_series``  — resolves the spec's ``benchmark:`` name (and each
+    ``extra_benchmarks:`` name) to a series.
   * ``relative_metrics``  — active return, tracking error, information ratio,
     beta/alpha, correlation, up/down capture, active hit rate and relative
     drawdown, all on the dates the two series share.
@@ -54,6 +55,12 @@ BACKTEST_BENCHMARKS = {"equal": "EW Benchmark", "risk_parity": "RP Benchmark"}
 BENCHMARK_TICKERS = ("spy", "qqq")
 
 WEEKLY_FREQ = 52
+
+# What separates a metric name from a benchmark name in the relative table's
+# extra column groups: "Info Ratio vs LO minvar tradable". The primary
+# benchmark's columns stay unsuffixed, so the separator is also how
+# ``relative_groups`` tells the groups apart again when printing.
+RELATIVE_VS = " vs "
 
 # An annualised tracking error below this is floating-point noise, not risk:
 # a strategy that is the benchmark plus a constant lands here.
@@ -110,7 +117,7 @@ def _align_rf(rf, index) -> pd.Series:
 # ---------------------------------------------------------------------------
 
 def benchmark_series(name, all_returns, data) -> pd.Series:
-    """Resolve an ``EvaluationSpec.benchmark`` name to a weekly return series.
+    """Resolve an ``EvaluationSpec`` benchmark name to a weekly return series.
 
     ``spy`` / ``qqq`` (any ticker in the benchmark data, case-insensitive) come
     from ``data["benchmark_weekly_ret"]``; ``equal`` and ``risk_parity`` are the
@@ -211,6 +218,63 @@ def relative_metrics(returns, benchmark, rf=None, freq=WEEKLY_FREQ) -> pd.Series
         "Active Hit %": round((r > b).mean() * 100, 1),
         "Max Rel DD": round(max_rel_dd * 100, 2),
     })
+
+
+def _resolve_extra_benchmarks(names, all_returns, data) -> list:
+    """Resolve each ``EvaluationSpec.extra_benchmarks`` name, skipping the misses.
+
+    The primary ``benchmark`` is part of the spec's definition of the experiment
+    and a bad name there is an error. An extra benchmark is a comparison, and the
+    usual bad name is a strategy that this particular spec does not run — the
+    same evaluation block copied between specs, say. That warns and is dropped
+    rather than throwing away a finished set of backtests.
+    """
+    resolved = []
+    for name in names or ():
+        try:
+            resolved.append(benchmark_series(name, all_returns, data))
+        except KeyError as exc:
+            warnings.warn(f"extra benchmark {name!r} is not available in this "
+                          f"experiment — skipping it ({exc.args[0]})")
+    return resolved
+
+
+def _relative_group(all_returns, bench, rf, labels) -> pd.DataFrame:
+    """``relative_metrics`` against ``bench`` for ``labels``, columns suffixed with
+    the benchmark's name.
+
+    A label that *is* the benchmark gets a row of ``NaN`` rather than its
+    degenerate self-comparison (zero active return, zero tracking error, beta
+    one): the row still has to exist, because the primary benchmark's columns
+    need it, but "no active risk against yourself" is not a score of zero.
+    """
+    rows = {}
+    for label in labels:
+        row = relative_metrics(all_returns[label], bench, rf=rf)
+        rows[label] = pd.Series(np.nan, index=row.index) if label == bench.name else row
+    group = pd.DataFrame(rows).T
+    return group.add_suffix(f"{RELATIVE_VS}{bench.name}")
+
+
+def relative_groups(relative: pd.DataFrame):
+    """Split a relative table into ``(primary, {benchmark name: group})``.
+
+    ``evaluate`` returns a single frame — the primary benchmark's columns, then
+    one suffixed group per extra benchmark — because that is what
+    ``relative_metrics.parquet`` stores. Printing wants one table per benchmark,
+    so this undoes the concatenation and strips the suffix back off, leaving
+    every group with the same column headers as the primary one. The
+    ``Benchmark`` column carries no suffix and so stays with the primary group,
+    where ``run_experiment.py`` reads the primary benchmark's name off it.
+    """
+    primary = relative[[c for c in relative.columns if RELATIVE_VS not in str(c)]]
+    groups = {}
+    for column in relative.columns:
+        metric, suffixed, bench = str(column).partition(RELATIVE_VS)
+        if suffixed:
+            groups.setdefault(bench, {})[metric] = relative[column]
+    return primary, {bench: pd.DataFrame(by_metric)
+                     for bench, by_metric in groups.items()}
 
 
 # ---------------------------------------------------------------------------
@@ -322,6 +386,19 @@ def evaluate(all_returns, eval_spec, data, weights_by_strategy=None,
     augmented per-step frame (the rolling calibration columns) should be written
     to; without it nothing is written.
 
+    ``eval_spec.extra_benchmarks`` scores every strategy a second (third, ...)
+    time, appending each extra benchmark's columns to the same relative table
+    under its own suffix — ``Info Ratio vs LO minvar tradable`` beside the
+    primary ``Info Ratio``. The point is to ask a second question of the same
+    returns. The information ratio against the minimum-variance portfolio built
+    from the *same risk model* asks whether the alpha process earns its extra
+    risk over the floor the risk model alone already achieves; SPY answers a
+    different question — whether the whole apparatus beats owning the market.
+    A strategy can beat SPY handsomely and still not be worth running against
+    its own minvar sibling, and only the second comparison shows it. The primary
+    benchmark keeps its unsuffixed columns and remains the one ``rank_by`` uses;
+    ``relative_groups`` splits the table back up for printing.
+
     All three tables are ordered by ``eval_spec.rank_by`` descending. That column
     usually lives on the relative table only (``Info Ratio``); the absolute and
     risk tables then follow the same order, so they read top-to-bottom alike.
@@ -348,6 +425,10 @@ def evaluate(all_returns, eval_spec, data, weights_by_strategy=None,
                      for label in all_returns.columns if label != bench.name}
     relative = pd.DataFrame(relative_rows).T
     relative.index.name = "Strategy"
+    for extra in _resolve_extra_benchmarks(eval_spec.extra_benchmarks,
+                                           all_returns, data):
+        relative = relative.join(
+            _relative_group(all_returns, extra, rf, relative.index))
     relative["Benchmark"] = bench.name
 
     risk = risk_table(all_returns, risk_diag_by_strategy, rebalance_freq_by_strategy,

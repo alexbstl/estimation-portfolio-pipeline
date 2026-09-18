@@ -64,8 +64,14 @@ class TestSchemaDefaults:
     def test_evaluation_spec_defaults(self):
         e = EvaluationSpec()
         assert e.benchmark == "spy"
+        assert e.extra_benchmarks == []
         assert e.rank_by == "Info Ratio"
         assert e.risk_free == "treasury_3m"
+
+    def test_extra_benchmarks_are_not_shared_between_specs(self):
+        first = EvaluationSpec()
+        first.extra_benchmarks.append("LO minvar tradable")
+        assert EvaluationSpec().extra_benchmarks == []
 
     def test_experiment_spec_has_an_evaluation_block(self):
         assert ExperimentSpec().evaluation == EvaluationSpec()
@@ -97,6 +103,20 @@ experiment:
         assert evaluation.benchmark == "qqq"
         assert evaluation.rank_by == "Sharpe"
         assert evaluation.risk_free == ""
+
+    def test_extra_benchmarks_list_survives_the_loader(self, tmp_path):
+        p = tmp_path / "extra.yaml"
+        p.write_text("""
+experiment:
+  name: extra_test
+  evaluation:
+    extra_benchmarks: ["LO minvar tradable", "qqq"]
+  strategies:
+    Only: {}
+""")
+        evaluation = load_spec(p).evaluation
+        assert evaluation.extra_benchmarks == ["LO minvar tradable", "qqq"]
+        assert evaluation.benchmark == "spy"        # the primary one is untouched
 
     def test_partial_block_keeps_the_other_defaults(self):
         spec = load_spec_from_dict({"name": "t", "evaluation": {"benchmark": "equal"}})

@@ -51,6 +51,10 @@ experiment:
 
   evaluation:
     benchmark: spy
+    # "LO minvar default" is this spec's tradable long-only minvar row (the
+    # unmodified VIX factor covariance, no return signal) — the floor the
+    # convex-exponent variants have to beat to be worth anything.
+    extra_benchmarks: ["LO minvar default"]
     rank_by: "Info Ratio"
 
   defaults:

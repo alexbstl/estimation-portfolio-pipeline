@@ -7,6 +7,14 @@ experiment:
     start_date: "2010-01-01"
     use_historical_constituents: true
 
+  evaluation:
+    # SPY stays the primary benchmark (it is what `rank_by` sorts on, and what
+    # the deployment is judged against). "LO minvar tradable" is the same risk
+    # model with the same position limits and no return signal, so the extra
+    # column group asks the other question: does the macro alpha earn its active
+    # risk over the floor the covariance alone already reaches?
+    extra_benchmarks: ["LO minvar tradable"]
+
   defaults:
     # The risk model and the alpha model deliberately use different factor
     # spaces. `covariance.method: characteristic` (the default since 2026-09)

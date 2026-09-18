@@ -38,6 +38,11 @@ experiment:
     start_date: "2010-01-01"
     use_historical_constituents: true
 
+  evaluation:
+    # Same as `specs/champions.yaml` — this file has to stay behaviourally
+    # identical to it, evaluation included.
+    extra_benchmarks: ["LO minvar tradable"]
+
   defaults:
     # The risk model and the alpha model deliberately use different factor
     # spaces. `covariance.method: characteristic` (the default since 2026-09)

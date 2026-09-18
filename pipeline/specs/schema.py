@@ -9,7 +9,7 @@ Five independent spec types compose into an ExperimentSpec:
   - EvaluationSpec: how the finished return series are scored (experiment-wide)
 """
 from dataclasses import dataclass, field
-from typing import Any, Dict, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 
 # ---------------------------------------------------------------------------
@@ -422,6 +422,12 @@ class BacktestSpec:
 class EvaluationSpec:
     """How the finished OOS return series are scored."""
     benchmark: str = "spy"          # spy | qqq | equal | risk_parity | <name of a strategy in this experiment>
+    # Further benchmarks to score against, each resolved exactly like
+    # ``benchmark``. Each one adds a suffixed copy of the relative columns
+    # ("Info Ratio vs LO minvar tradable"); the primary ``benchmark`` keeps its
+    # unsuffixed columns and stays the one ``rank_by`` sorts on. A strategy name
+    # that this experiment does not run is warned about and skipped.
+    extra_benchmarks: List[str] = field(default_factory=list)
     rank_by: str = "Info Ratio"     # metrics column used to order the printed/saved tables
     risk_free: str = "treasury_3m"  # macro column with an annualised yield in percent; "" = zero
 

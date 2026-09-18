@@ -14,6 +14,7 @@ import pytest
 from pipeline.evaluation import (
     benchmark_series,
     evaluate,
+    relative_groups,
     relative_metrics,
     risk_free_weekly,
 )
@@ -285,6 +286,94 @@ class TestEvaluate:
                                   weights_by_strategy={"Good": weights})
         assert absolute.loc["Good", "Avg Turnover"] == 0.0
         assert np.isnan(absolute.loc["Flat", "Avg Turnover"])
+
+
+# ---------------------------------------------------------------------------
+# Extra benchmarks
+# ---------------------------------------------------------------------------
+
+RELATIVE_COLUMNS = ["Active Ret", "Tracking Err", "Info Ratio", "Beta", "Alpha",
+                    "Corr", "Up Capture", "Down Capture", "Active Hit %",
+                    "Max Rel DD"]
+
+
+def _spec(**overrides):
+    """An EvaluationSpec whose primary benchmark is the experiment's own EW column."""
+    return EvaluationSpec(benchmark="equal", rank_by="Info Ratio", risk_free="",
+                          **overrides)
+
+
+class TestExtraBenchmarks:
+    """A second benchmark asks a second question of the same returns — e.g. does
+    the alpha process earn its risk over the minvar portfolio from the same risk
+    model, not just over SPY."""
+
+    def test_a_strategy_benchmark_adds_a_suffixed_group(self, experiment_returns):
+        _, relative, _ = evaluate(experiment_returns, _spec(extra_benchmarks=["Flat"]),
+                                  _data())
+
+        assert ([c for c in relative.columns if " vs " in str(c)]
+                == [f"{m} vs Flat" for m in RELATIVE_COLUMNS])
+        # Good is Flat plus 0.002 a week and Bad is Flat minus 0.002.
+        assert relative.loc["Good", "Active Ret vs Flat"] > 0
+        assert relative.loc["Bad", "Active Ret vs Flat"] < 0
+
+    def test_the_extra_benchmarks_own_row_is_nan_not_zero(self, experiment_returns):
+        _, relative, _ = evaluate(experiment_returns, _spec(extra_benchmarks=["Flat"]),
+                                  _data())
+
+        own = relative.loc["Flat", [f"{m} vs Flat" for m in RELATIVE_COLUMNS]]
+        assert own.isna().all()
+        # The self-comparison it replaces would have read as a real score: zero
+        # active return, zero tracking error, beta one.
+        degenerate = relative_metrics(experiment_returns["Flat"],
+                                      experiment_returns["Flat"])
+        assert degenerate["Active Ret"] == 0.0
+        assert degenerate["Beta"] == 1.0
+
+    def test_a_ticker_extra_benchmark_scores_every_row(self, experiment_returns):
+        bench_frame = pd.DataFrame({"SPY": experiment_returns["EW Benchmark"] * 0.5})
+        _, relative, _ = evaluate(experiment_returns, _spec(extra_benchmarks=["spy"]),
+                                  _data(benchmark_weekly=bench_frame))
+
+        assert "Info Ratio vs SPY" in relative.columns
+        assert relative["Info Ratio vs SPY"].notna().all()
+        assert list(relative.index) == ["Good", "Flat", "Bad"]   # EW is the primary
+
+    def test_several_extra_benchmarks_each_get_a_group(self, experiment_returns):
+        bench_frame = pd.DataFrame({"SPY": experiment_returns["EW Benchmark"] * 0.5})
+        _, relative, _ = evaluate(experiment_returns,
+                                  _spec(extra_benchmarks=["Flat", "spy"]),
+                                  _data(benchmark_weekly=bench_frame))
+        _, groups = relative_groups(relative)
+        assert list(groups) == ["Flat", "SPY"]
+        assert all(list(g.columns) == RELATIVE_COLUMNS for g in groups.values())
+
+    def test_a_missing_strategy_warns_and_is_skipped(self, experiment_returns):
+        spec = _spec(extra_benchmarks=["Not A Strategy", "Flat"])
+        with pytest.warns(UserWarning, match="Not A Strategy"):
+            _, relative, _ = evaluate(experiment_returns, spec, _data())
+        # The run goes on, and the extra benchmark that does exist is still there.
+        assert "Info Ratio vs Flat" in relative.columns
+        assert not any("Not A Strategy" in str(c) for c in relative.columns)
+
+    def test_the_primary_group_and_the_ranking_are_unchanged(self, experiment_returns):
+        plain_abs, plain_rel, _ = evaluate(experiment_returns, _spec(), _data())
+        extra_abs, extra_rel, _ = evaluate(experiment_returns,
+                                           _spec(extra_benchmarks=["Flat"]), _data())
+
+        pd.testing.assert_frame_equal(plain_rel, extra_rel[plain_rel.columns])
+        pd.testing.assert_frame_equal(plain_abs, extra_abs)
+        assert list(extra_rel.index) == list(plain_rel.index)
+
+    def test_relative_groups_splits_the_saved_table(self, experiment_returns):
+        _, relative, _ = evaluate(experiment_returns, _spec(extra_benchmarks=["Flat"]),
+                                  _data())
+        primary, groups = relative_groups(relative)
+
+        assert list(primary.columns) == RELATIVE_COLUMNS + ["Benchmark"]
+        assert list(groups) == ["Flat"]
+        assert list(groups["Flat"].index) == list(relative.index)
 
 
 # ---------------------------------------------------------------------------
