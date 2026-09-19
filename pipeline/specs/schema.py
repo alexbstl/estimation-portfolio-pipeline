@@ -40,7 +40,49 @@ class DataSpec:
 
 @dataclass
 class FactorModelSpec:
-    """Defines the factor space for each window."""
+    """Defines the factor space for each window.
+
+    **Why the characteristic model's defaults are what they are (2026-09-19).**
+    ``industries`` and ``styles``' ``rate_beta`` were both added off by default
+    on 2026-09-18 and turned on a day later. What the measurement said, on
+    ``specs/industry_compare.yaml`` and the residual diagnostics under
+    ``scripts/``:
+
+    * The structure left in the characteristic residual *was* sub-industry
+      shaped. ``residual_clusters.py`` flagged 33 of the 38 sub-industries at a
+      median within-group residual correlation z above 2, 30 of them above 3
+      (Regional Banks 0.52, Multi-Family REITs 0.48); with the block on, 5 of
+      38 above 2 and 3 above 3.
+    * The deployed tradable-minvar book's residual co-movement —
+      ``w' Cov(e) w / w' diag(Cov(e)) w``, which is 1.0 exactly when a diagonal
+      residual is the whole story — went 1.204 -> 1.062 -> 1.009 across base /
+      block / block + ``rate_beta``, and ``residual_structure.py`` run against
+      the default model puts the same ratio (``resid_full / pred_diag_e``) at a
+      median of 1.002. The out-of-sample level check ``garch_D / pred_diag``
+      went 0.91 -> 0.97. A diagonal residual is what
+      ``Sigma = B F B' + diag(D)`` assumes, so these are the model's own
+      assumption becoming true rather than a tuned number.
+    * ``rate_beta`` spans a direction nothing else did: its factor return is
+      essentially uncorrelated with the market's (0.04), and it lowers the
+      residual co-movement of rate-sensitive baskets that were *not* used to
+      build it.
+    * Portfolio-side, the honest summary is small. The sub-industry block alone
+      is a wash on every champion row; ``rate_beta`` is about +0.02 Sharpe on
+      the mean-variance rows and -0.03 on tradable minvar. The case for both is
+      the risk model, not the return.
+    * ``factor_cov.industry_cov: full`` was priced in the same comparison and
+      rejected — 1540 covariances from 104 weekly observations, with
+      ``Factor Bias Max`` 21.6 against 2.0 for the diagonal block. The default
+      stays ``diagonal``.
+
+    The standing caveat is survivorship: ``constituents`` carries *today's*
+    GICS classification, so a reclassified name is filed under its current
+    sub-industry for its whole history, and that is sharper with 38 boxes than
+    with 12. Point-in-time membership still decides who is in the
+    cross-section; only the classification is current. The fix is a
+    point-in-time classification, which is queued behind the fundamentals data
+    slice (see TODO); until then the caveat is recorded rather than repaired.
+    """
     method: str = "pca"           # pca | pca_kalman | fwl | characteristic
     # PCA factors. For the hybrid models (``fwl``, ``characteristic``) this is
     # the number of *residual* PCA factors stacked on the observable block —
@@ -64,24 +106,28 @@ class FactorModelSpec:
     q_scale: float = 1e-4
     a_diag: float = 1.0
     # characteristic only: which style factors to include. None = the default
-    # four, ["beta", "momentum", "reversal", "volatility"]. "rate_beta" (the
-    # 52-week slope of the stock's weekly return on the weekly change in the
-    # 10-year Treasury yield) exists but is opt-in, because it needs the macro
-    # panel that the other four do not: ask for it with the full list,
-    # `styles: [beta, momentum, reversal, volatility, rate_beta]`. Styles are
-    # always built in the module's own order, whatever order the list gives,
-    # since each is orthogonalized against the ones before it.
+    # five, ["beta", "momentum", "reversal", "volatility", "rate_beta"] —
+    # `characteristics.DEFAULT_STYLES`, which is the one place the list lives.
+    # "rate_beta" (the 52-week slope of the stock's weekly return on the weekly
+    # change in the 10-year Treasury yield) is the one style that needs the
+    # macro panel, so a run without one — and any spec pinning the pre-
+    # 2026-09-19 default — names the other four:
+    # `styles: [beta, momentum, reversal, volatility]`. Styles are always built
+    # in the module's own order, whatever order the list gives, since each is
+    # orthogonalized against the ones before it.
     styles: Optional[list] = None
     # characteristic only: how far the raw 52-week beta is shrunk toward 1
     # (0.5 = halfway, 0 = the raw regression slope).
     beta_shrink: float = 0.5
     # characteristic only: add a GICS sub-industry dummy block, nested inside
     # the sectors (the sub-industry factor returns of a sector sum to zero,
-    # weighted by member count, as the sectors do inside the market). OFF by
-    # default; it takes K from 17 to about 55 and carries a sharper version of
-    # the survivorship caveat the sector dummies already carry (`constituents`
-    # is today's classification). See the README's characteristic section.
-    industries: bool = False
+    # weighted by member count, as the sectors do inside the market). ON by
+    # default since 2026-09-19 — see the class docstring for what it is worth
+    # and what it costs. It takes K_char from 18 to 56 on the real universe
+    # (1 market + 12 sectors + 5 styles + 38 sub-industries), and the block
+    # gets its own diagonal-only slice of F (`factor_cov.industry_cov`).
+    # `industries: false` restores the pre-2026-09-19 column set.
+    industries: bool = True
     # characteristic only: how many members a sub-industry needs — in
     # `constituents` to get a column at all, and in a date's cross-section for
     # that column to be live there. Below it the names are pooled into their
@@ -201,13 +247,14 @@ class FactorCovSpec:
     gamma_tail_pca: Optional[float] = None
     knot: float = 1.4
     width: float = 0.1
-    # The shape of F over the characteristic model's optional sub-industry
-    # block (`factor_model.industries`), and nothing at all without it.
+    # The shape of F over the characteristic model's sub-industry block
+    # (`factor_model.industries`, on by default), and nothing at all without it.
     # "diagonal" (the default) makes the sub-industries their own diagonal-only
     # block: each keeps its variance, and every covariance — with the market,
     # the sectors, the styles, the residual PCs and each other — is zero.
-    # "full" folds them into the named block and estimates the whole 55 x 55
-    # from 104 weekly observations. It is a statement about F, which is why it
+    # "full" folds them into the named block and estimates the whole 56 x 56
+    # from 104 weekly observations; priced on 2026-09-19 and rejected (Factor
+    # Bias Max 21.6 against 2.0). It is a statement about F, which is why it
     # lives here; the factor model is what reports the block structure, and
     # `presets.compose` is where the two meet. Every factor-cov estimator
     # honours it, because every one of them imposes `fit.blocks`.

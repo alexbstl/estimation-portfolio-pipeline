@@ -142,12 +142,17 @@ Part A's stationarity/lag/transform findings apply directly here — the return 
       `residual: poet` is the existing answer; the per-stock decile tables say how much of the
       minvar gap is left after D is fixed. **Named columns now reach most of it** — see the next
       entry.
-- [ ] **Decide whether the sub-industry block and `rate_beta` become defaults** (built 2026-09-19,
-      both **off** by default). `covariance.factor_model.industries: true` adds 38 GICS
-      sub-industry dummies nested inside the sectors (K_char 17 -> 55, a sum-to-zero restriction per
-      sector) in their own diagonal-only block of F (`factor_cov.industry_cov`), and
-      `styles: [..., rate_beta]` adds a 52-week beta on the weekly change in the 10-year yield.
-      They do what the diagnostics asked for and then some:
+- [x] **The sub-industry block and `rate_beta` are the defaults.** Decided and flipped
+      2026-09-19 ("it is also important for risk so im inclined to include both").
+      `FactorModelSpec.industries` is now `true` and `styles` defaults to all five, so the default
+      risk model is K_char = 1 + 12 sectors + 5 styles + 38 sub-industries = **56** (+ 5 residual
+      PCs). `factor_cov.industry_cov` stays `diagonal`. Every historical comparison under `specs/`
+      pins the old column set explicitly (`industries: false`, the four styles);
+      `champions.yaml`, `champions_vix.yaml` and `regression_small.yaml`'s `char macro` row follow
+      the default, and `champions.yaml` now reproduces `industry_compare.yaml`'s `ind+rate` rows.
+      The block adds 38 GICS sub-industry dummies nested inside the sectors (a sum-to-zero
+      restriction per sector) in their own diagonal-only block of F, and `rate_beta` is a 52-week
+      beta on the weekly change in the 10-year yield. What the decision rests on:
       * `scripts/residual_clusters.py --stage1-only`: sub-industries with median within-group
         z > 2 fall **33/38 -> 5/38** (z > 3: 30 -> 3), flagged baskets **41/95 -> 10/95**, and the
         ratio `w' Cov(e) w / w' diag(Cov(e)) w` on the *deployed* weights falls from **1.204 to
@@ -169,7 +174,7 @@ Part A's stationarity/lag/transform findings apply directly here — the return 
         | `LO minvar tradable` | 0.719 | 0.691 | **0.724** | 0.697 |
         | `LS minvar unconstrained` | 0.828 | 0.827 | 0.849 | **0.850** |
 
-        `industry_cov: full` (the whole 55 x 55 from 104 weeks) is no better than `diagonal`
+        `industry_cov: full` (the whole 56 x 56 from 104 weeks) is no better than `diagonal`
         anywhere (`GE 1.25 RA3` 0.750, `LO minvar tradable` 0.708) and keeps the factor-bias
         artefact its own block would have removed.
       * **`rate_beta` alone carries the mean-variance gain, and the industry block subtracts from
@@ -191,11 +196,33 @@ Part A's stationarity/lag/transform findings apply directly here — the return 
       steady-state cost** — with the panel cache warm, 48.9s -> 52.1s on the mean-variance rows and
       42.0s -> 45.3s on tradable minvar (~7%), against a one-off ~30s per configuration to build
       the wider per-date panels. `rate_beta` costs one column and no classification at all.
-      Open questions before flipping either default: (a) the survivorship exposure is sharper with
-      38 boxes than with 12 (`constituents` is today's classification) — `rate_beta` has none of
-      it; (b) the two options point at different rows (rate at the alpha book, industries at
-      minvar), so "adopt both" is not obviously right — `ind+rate` is not the best row anywhere but
-      `GE 1.5 RA3`.
+      **Re-measured after the flip** (2026-09-19, `specs/champions.yaml` re-run and
+      `scripts/residual_structure.py` with no flags, so the weights are now the `ind+rate`
+      book's rather than the old one's): K_char 56, K 61, minvar `resid_full/pred_diag_e`
+      median **1.002**, `garch_D/pred_diag` **0.967**, `Factor Bias Max` **2.014**, and
+      `GE 1.25 RA3` Sharpe **0.769** — the `ind+rate` row of `industry_compare.yaml`, line for
+      line.
+
+      **Why both rather than the better-scoring one.** On Sharpe alone `rate` alone is the best
+      mean-variance row and `ind` alone the best minvar row, and `ind+rate` is the best row only on
+      `GE 1.5 RA3` — the portfolio numbers do not pick a winner (±0.02 Sharpe on the MV rows,
+      −0.03 on tradable minvar for `rate_beta`). The decision was made on the *risk model*: both
+      columns are structure the residual demonstrably contains, a better-specified `Sigma` is worth
+      having whatever the book does with it, and the two repair different halves — `rate_beta`
+      tightens the residual, the block relieves D of structure a diagonal cannot represent
+      (`garch_D/pred_diag` 0.911 with `rate` alone, 0.978 with both). The remaining caveat is
+      survivorship, which now has its own entry below.
+- [ ] **Point-in-time GICS classification** (opened 2026-09-19 with the sub-industry default).
+      `constituents` carries *today's* sector and sub-industry for every ticker, so a name that has
+      been reclassified is filed under its current box for its whole history and a name that has
+      left the index is filed under `Unknown` with no sub-industry at all. Point-in-time
+      *membership* is already right (`hist_constituents` decides who is in each date's
+      cross-section); only the classification is current. This was acceptable with 12 sector boxes
+      and is sharper with 38 sub-industry ones, which are smaller and more reclassifiable — so the
+      block's measured gains should be read as a better-calibrated `Sigma` rather than as a
+      statement about history. `rate_beta` carries none of this: it reads no classification.
+      The fix is a dated ticker -> (sector, sub-industry) map, which is the same vendor slice the
+      fundamentals work needs, so it is queued behind that. Until then: recorded, not repaired.
 - [x] **Sub-industry factors that switch on and off have a mis-scaled variance.** Fixed
       2026-09-19. A sub-industry below `industry_min_members` at a date had an all-zero column and
       a factor return of exactly 0 there, and the window's sample variance was taken over that

@@ -8,8 +8,10 @@ The default risk model (``covariance.method: characteristic``) builds
 from three stages on each 104-week window:
 
 1. a constrained weighted cross-sectional regression of each week's returns on
-   17 observable characteristics (market, 12 GICS sector dummies, 4 styles),
-   giving factor returns ``f_t`` and residuals ``e_t``;
+   56 observable characteristics (market, 12 GICS sector dummies, 5 styles and
+   38 GICS sub-industry dummies — 17 before 2026-09-19, when the sub-industry
+   block and the ``rate_beta`` style became defaults), giving factor returns
+   ``f_t`` and residuals ``e_t``;
 2. PCA on the residual panel ``E`` (T, N), keeping k = 5 orthonormal loadings
    ``L``, with residual factor returns ``g = E L``;
 3. GJR-GARCH on what is left, ``u = e - g L'``, giving the diagonal ``D``.
@@ -91,8 +93,8 @@ Usage::
 
     python scripts/residual_structure.py
     python scripts/residual_structure.py --every 4 --out residual_structure.txt
-    python scripts/residual_structure.py --industries \
-        --styles beta,momentum,reversal,volatility,rate_beta
+    python scripts/residual_structure.py --no-industries \
+        --styles beta,momentum,reversal,volatility
 
 The walk-forward is driven off ``specs/champions.yaml``: the covariance settings
 of "LO minvar tradable" (which are the spec's defaults — characteristic model,
@@ -104,12 +106,14 @@ through the same on-disk caches the backtest used
 (``output/cache/characteristic`` and ``output/cache/garch``), so a run whose
 champions backtest is already on disk costs a few minutes.
 
-``--industries`` and ``--styles`` override the spec's characteristic columns
-(``add_model_options``), so the same diagnostic can be run against the model
-with the optional sub-industry block and rate-beta style switched on. The
-*weights* are unchanged either way — they are the deployed book's, fitted with
-the block off — which is exactly the comparison this script is for: the same
-names, measured twice, with a different residual underneath them.
+``--industries`` / ``--no-industries`` and ``--styles`` override the spec's
+characteristic columns (``add_model_options``). Both are on by default since
+2026-09-19, so the override that matters now is the one that takes them away:
+running with ``--no-industries --styles beta,momentum,reversal,volatility``
+measures the residual of the pre-2026-09-19 model, which is where the "before"
+numbers in the README come from. The *weights* are unchanged either way — they
+are the deployed book's — which is exactly the comparison this script is for:
+the same names, measured twice, with a different residual underneath them.
 """
 from __future__ import annotations
 
@@ -129,6 +133,7 @@ from pipeline.backtest import select_window                      # noqa: E402
 from pipeline.cache import DiskCache                             # noqa: E402
 from pipeline.data import load_data                              # noqa: E402
 from pipeline.estimation import build_covariance_estimator       # noqa: E402
+from pipeline.estimation.characteristics import resolve_styles   # noqa: E402
 from pipeline.specs import load_spec, resolve_strategy           # noqa: E402
 from run_experiment import (                                     # noqa: E402
     CACHE_SUBDIR, OUTPUT_DIR, _compare_dir, _data_config, _label_to_dirname,
@@ -440,12 +445,15 @@ def block_d(win: Window, fit, est, r_next: pd.Series, weights: dict) -> dict:
 # ---------------------------------------------------------------------------
 
 def add_model_options(parser) -> None:
-    """The two optional characteristic columns, as command-line flags.
+    """The characteristic model's contested columns, as command-line flags.
 
     Both scripts measure the residual of *the model as configured*, and the
     whole point of the industry block and the rate-beta style is to change that
     residual. The flags override the spec's covariance settings so the same
-    diagnostic can be pointed at the model with and without them.
+    diagnostic can be pointed at the model with and without them. Both are on
+    by default since 2026-09-19, so the interesting override is now the one
+    that takes them away: ``--no-industries``, and ``--styles`` naming the four
+    that do not need the macro panel.
 
     They do not touch the saved portfolio weights, which come from the champion
     comparison run and are the deployed book's, fitted with the block off. That
@@ -454,8 +462,10 @@ def add_model_options(parser) -> None:
     so a fall in ``w' Cov(e) w / w' diag(Cov(e)) w`` is the same names measured
     twice rather than two different portfolios.
     """
-    parser.add_argument("--industries", action="store_true",
-                        help="add the GICS sub-industry dummy block to X")
+    parser.add_argument("--industries", action=argparse.BooleanOptionalAction,
+                        default=None,
+                        help="GICS sub-industry dummy block in X "
+                             "(default: the spec's, which is on)")
     parser.add_argument("--industry-min-members", type=int, default=None,
                         help="members a sub-industry needs (default: the spec's)")
     parser.add_argument("--styles", type=str, default=None,
@@ -468,8 +478,8 @@ def add_model_options(parser) -> None:
 def apply_model_options(cov_spec, args):
     """``cov_spec`` with whichever of ``add_model_options``' flags were given."""
     factor_model, factor_cov = cov_spec.factor_model, cov_spec.factor_cov
-    if args.industries:
-        factor_model = replace(factor_model, industries=True)
+    if args.industries is not None:
+        factor_model = replace(factor_model, industries=args.industries)
     if args.industry_min_members is not None:
         factor_model = replace(factor_model,
                                industry_min_members=args.industry_min_members)
@@ -482,14 +492,18 @@ def apply_model_options(cov_spec, args):
 
 
 def describe_model(cov_spec) -> str:
-    """One line naming the optional columns this covariance spec turns on."""
+    """One line naming the characteristic columns this covariance spec builds.
+
+    ``styles: null`` is resolved rather than printed as "default", because the
+    default set changed on 2026-09-19 and a log line that says "default" does
+    not say which model produced the numbers under it.
+    """
     factor_model = cov_spec.factor_model
-    styles = factor_model.styles
     bits = [f"industries={factor_model.industries}"]
     if factor_model.industries:
         bits.append(f"min_members={factor_model.industry_min_members}")
         bits.append(f"industry_cov={cov_spec.factor_cov.industry_cov}")
-    bits.append(f"styles={','.join(styles) if styles else 'default'}")
+    bits.append(f"styles={','.join(resolve_styles(factor_model.styles))}")
     return "  ".join(bits)
 
 

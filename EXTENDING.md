@@ -127,8 +127,8 @@ variances. Every `FactorCovEstimator` imposes it through `factor_cov._apply_bloc
 reports blocks gets the structure honoured by `sample`, `vix`, `ewma`, `ogarch` and `dcc` alike —
 there is nothing to add per estimator.
 
-Since the characteristic model grew a third block (its optional sub-industry columns), blocks also
-carry an optional **label** each: `block_labels`, parallel to `blocks`, one of `named`, `industry` or
+Since the characteristic model grew a third block (its sub-industry columns, on by default
+since 2026-09-19), blocks also carry an optional **label** each: `block_labels`, parallel to `blocks`, one of `named`, `industry` or
 `pca`. An estimator that only imposes the *shape* of F ignores them and keeps unpacking
 `(slice, diagonal_only)`; one that treats blocks differently reads `FactorFit.labeled_blocks`, which
 yields `(slice, diagonal_only, label)` — `VixScaledFactorCov` does, to give each block its own VIX

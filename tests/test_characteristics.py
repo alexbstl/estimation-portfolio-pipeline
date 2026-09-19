@@ -15,8 +15,10 @@ import pandas as pd
 import pytest
 
 from pipeline.estimation.characteristics import (
+    DEFAULT_INDUSTRY_MIN_MEMBERS,
     DEFAULT_STYLES,
     GICS_SECTORS,
+    MACRO_STYLES,
     SECTOR_COLUMNS,
     STYLE_ORDER,
     UNKNOWN_SECTOR,
@@ -43,7 +45,16 @@ T_WINDOW = 60            # weeks in the training window
 SECTORS = ["Energy", "Financials", "Health Care", "Industrials",
            "Information Technology", "Utilities"]
 N_SECTOR_COLS = len(SECTOR_COLUMNS)          # always 12: 11 GICS + Unknown
-K_CHAR = 1 + N_SECTOR_COLS + len(DEFAULT_STYLES)  # market + sectors + styles = 17
+
+# The four styles that need nothing but returns and SPY. They *were*
+# ``DEFAULT_STYLES`` until 2026-09-19, when ``rate_beta`` and the sub-industry
+# block became defaults. Most of the tests below pin this set and
+# ``industries=False`` (see ``_fit``): they are about the algebra the base
+# model and the wider one share, and ``TestRateBeta`` / the industry classes
+# cover what each addition brings. ``TestTheDefaults`` is what checks that the
+# defaults are the wider set.
+BASE_STYLES = ["beta", "momentum", "reversal", "volatility"]
+K_CHAR = 1 + N_SECTOR_COLS + len(BASE_STYLES)     # market + sectors + styles = 17
 
 # Sub-industries for the optional industry block, six names per sector in the
 # order the fixture lays them out. Every case the block has to handle is here:
@@ -147,7 +158,7 @@ def _panel(data, styles=None, t_window=T_WINDOW):
     universe = list(weekly.columns)
     return exposure_panel(
         weekly, data["benchmark_weekly_ret"]["SPY"], data["constituents"],
-        universe, dates, styles=DEFAULT_STYLES if styles is None else styles,
+        universe, dates, styles=BASE_STYLES if styles is None else styles,
     )
 
 
@@ -196,7 +207,7 @@ class TestExposurePanel:
         assert X.shape == (T_WINDOW, N_TICKERS, K_CHAR)
         assert list(layout.names) == (["market"]
                                       + [f"sector_{s}" for s in SECTOR_COLUMNS]
-                                      + DEFAULT_STYLES)
+                                      + BASE_STYLES)
         assert layout.n_industries == 0
         assert X[0][:, layout.sectors].sum() == N_TICKERS
         assert vol.shape == (T_WINDOW, N_TICKERS)
@@ -249,10 +260,10 @@ class TestShortHistory:
         weekly = data["weekly_ret"]
         dates = weekly.index[-T_WINDOW:]
         raw = raw_styles(weekly, data["benchmark_weekly_ret"]["SPY"], dates,
-                         DEFAULT_STYLES)
+                         BASE_STYLES)
 
         short = list(weekly.columns)[:3]        # no history at all at dates[0]
-        for style in DEFAULT_STYLES:
+        for style in BASE_STYLES:
             assert raw[style].loc[dates[0], short].isna().all()
             # A standardized column puts a missing stock at the cross-sectional mean.
             x = winsorize_and_standardize(raw[style].loc[dates[0]].values)
@@ -291,6 +302,17 @@ class TestWinsorize:
 # ---------------------------------------------------------------------------
 
 def _fit(data, **kw):
+    """Fit the *base* model — four styles, no sub-industry block — by default.
+
+    Both of those are on in ``CharacteristicFactorModel``'s own defaults since
+    2026-09-19, and they are pinned off here so that the tests about the shared
+    algebra (the sector restriction, the WLS orthogonality, the two-block F)
+    keep asking one question each. ``_fit_industries`` and the ``rate_beta``
+    tests turn them back on; ``TestTheDefaults`` checks the defaults
+    themselves.
+    """
+    kw.setdefault("styles", BASE_STYLES)
+    kw.setdefault("industries", False)
     model = CharacteristicFactorModel(**kw)
     model.prepare(data)
     train_weekly = data["weekly_ret"].iloc[-T_WINDOW:]
@@ -497,7 +519,7 @@ class TestDatePanel:
         date = weekly.index[-1]
         panel = characteristic_panel.compute_panel(
             date, weekly, data["daily_ret"], data["benchmark_weekly_ret"]["SPY"],
-            data["constituents"])
+            data["constituents"], styles=BASE_STYLES)
 
         assert panel.tickers == list(weekly.columns)
         assert panel.X.shape == (N_TICKERS, K_CHAR)
@@ -513,7 +535,8 @@ class TestDatePanel:
         weekly = data["weekly_ret"]
         panel = characteristic_panel.compute_panel(
             weekly.index[-1], weekly, data["daily_ret"],
-            data["benchmark_weekly_ret"]["SPY"], data["constituents"])
+            data["benchmark_weekly_ret"]["SPY"], data["constituents"],
+            styles=BASE_STYLES)
 
         empty = [f"sector_{s}" for s in SECTOR_COLUMNS if s not in SECTORS]
         assert len(empty) == N_SECTOR_COLS - len(SECTORS)
@@ -531,7 +554,7 @@ class TestDatePanel:
 
         panel = characteristic_panel.compute_panel(
             date, weekly, data["daily_ret"], data["benchmark_weekly_ret"]["SPY"],
-            data["constituents"])
+            data["constituents"], styles=BASE_STYLES)
         assert set(panel.tickers) == set(weekly.columns) - set(gone)
         assert panel.X.shape == (N_TICKERS - 2, K_CHAR)
 
@@ -539,8 +562,10 @@ class TestDatePanel:
         weekly = data["weekly_ret"]
         args = (weekly, data["daily_ret"], data["benchmark_weekly_ret"]["SPY"],
                 data["constituents"])
-        a = characteristic_panel.compute_panel(weekly.index[-1], *args)
-        b = characteristic_panel.compute_panel(weekly.index[-1], *args)
+        a = characteristic_panel.compute_panel(weekly.index[-1], *args,
+                                               styles=BASE_STYLES)
+        b = characteristic_panel.compute_panel(weekly.index[-1], *args,
+                                               styles=BASE_STYLES)
         pd.testing.assert_series_equal(a.f, b.f)
         pd.testing.assert_frame_equal(a.X, b.X)
         pd.testing.assert_frame_equal(a.e_daily, b.e_daily)
@@ -641,24 +666,24 @@ class TestDatePanel:
 
     def test_cache_key_depends_on_the_date_the_names_and_the_config(self, data):
         key = characteristic_panel.panel_cache_key(
-            data["weekly_ret"].index[-1], ["A", "B"], DEFAULT_STYLES, 0.5, 1.0, "sec")
+            data["weekly_ret"].index[-1], ["A", "B"], BASE_STYLES, 0.5, 1.0, "sec")
         assert key[0] == "characteristic"          # the cache subdirectory
         same = characteristic_panel.panel_cache_key(
-            data["weekly_ret"].index[-1], ["A", "B"], list(DEFAULT_STYLES), 0.5, 1.0, "sec")
+            data["weekly_ret"].index[-1], ["A", "B"], list(BASE_STYLES), 0.5, 1.0, "sec")
         assert key == same
         for changed in (
             characteristic_panel.panel_cache_key(
-                data["weekly_ret"].index[-2], ["A", "B"], DEFAULT_STYLES, 0.5, 1.0, "sec"),
+                data["weekly_ret"].index[-2], ["A", "B"], BASE_STYLES, 0.5, 1.0, "sec"),
             characteristic_panel.panel_cache_key(
-                data["weekly_ret"].index[-1], ["A", "C"], DEFAULT_STYLES, 0.5, 1.0, "sec"),
+                data["weekly_ret"].index[-1], ["A", "C"], BASE_STYLES, 0.5, 1.0, "sec"),
             characteristic_panel.panel_cache_key(
                 data["weekly_ret"].index[-1], ["A", "B"], ["beta"], 0.5, 1.0, "sec"),
             characteristic_panel.panel_cache_key(
-                data["weekly_ret"].index[-1], ["A", "B"], DEFAULT_STYLES, 0.25, 1.0, "sec"),
+                data["weekly_ret"].index[-1], ["A", "B"], BASE_STYLES, 0.25, 1.0, "sec"),
             characteristic_panel.panel_cache_key(
-                data["weekly_ret"].index[-1], ["A", "B"], DEFAULT_STYLES, 0.5, 0.5, "sec"),
+                data["weekly_ret"].index[-1], ["A", "B"], BASE_STYLES, 0.5, 0.5, "sec"),
             characteristic_panel.panel_cache_key(
-                data["weekly_ret"].index[-1], ["A", "B"], DEFAULT_STYLES, 0.5, 1.0, "other"),
+                data["weekly_ret"].index[-1], ["A", "B"], BASE_STYLES, 0.5, 1.0, "other"),
         ):
             assert changed != key
 
@@ -670,8 +695,10 @@ class TestDatePanel:
 
         args = (weekly, data["daily_ret"], data["benchmark_weekly_ret"]["SPY"],
                 data["constituents"])
-        clipped = characteristic_panel.compute_panel(date, *args)          # max_return 1.0
-        unclipped = characteristic_panel.compute_panel(date, *args, max_return=1e9)
+        clipped = characteristic_panel.compute_panel(date, *args,          # max_return 1.0
+                                                     styles=BASE_STYLES)
+        unclipped = characteristic_panel.compute_panel(date, *args, max_return=1e9,
+                                                       styles=BASE_STYLES)
 
         # Same exposures either way — the clip is on the response only.
         pd.testing.assert_frame_equal(clipped.X, unclipped.X)
@@ -684,9 +711,17 @@ class TestDatePanel:
 # ---------------------------------------------------------------------------
 
 class TestResolveStyles:
-    def test_none_is_the_default_four(self):
+    def test_none_is_the_default_set(self):
         assert resolve_styles(None) == DEFAULT_STYLES
-        assert "rate_beta" not in DEFAULT_STYLES     # opt-in, never a default
+        # Since 2026-09-19 that set is all five, rate_beta included.
+        assert DEFAULT_STYLES == BASE_STYLES + ["rate_beta"]
+        assert resolve_styles(None) == STYLE_ORDER
+
+    def test_the_four_that_need_no_macro_panel_can_still_be_asked_for(self):
+        """The pre-2026-09-19 set, which is what a run without macro pins."""
+        assert resolve_styles(BASE_STYLES) == BASE_STYLES
+        assert MACRO_STYLES == ["rate_beta"]
+        assert not set(BASE_STYLES) & set(MACRO_STYLES)
 
     def test_a_list_is_reordered_to_the_module_order(self):
         """The order is the module's, because each style is orthogonalized
@@ -703,7 +738,10 @@ class TestResolveStyles:
 # The rate_beta style
 # ---------------------------------------------------------------------------
 
-STYLES_WITH_RATE = DEFAULT_STYLES + ["rate_beta"]
+# The default set as of 2026-09-19 — the four above plus ``rate_beta``. Spelled
+# out rather than aliased to ``DEFAULT_STYLES`` so the assertions below say what
+# columns they expect.
+STYLES_WITH_RATE = BASE_STYLES + ["rate_beta"]
 
 
 class TestRateBeta:
@@ -768,7 +806,7 @@ class TestRateBeta:
 
         # The key carries a digest of the yield series, so a revision to it
         # cannot be served a stale panel.
-        plain = CharacteristicFactorModel(n_factors=0)
+        plain = CharacteristicFactorModel(n_factors=0, styles=BASE_STYLES)
         plain.prepare(data)
         assert model._rate_digest and not plain._rate_digest
 
@@ -783,7 +821,7 @@ def _industry_panel(data, universe=None, min_members=MIN_MEMBERS):
     universe = list(weekly.columns) if universe is None else universe
     return exposure_panel(
         weekly, data["benchmark_weekly_ret"]["SPY"], data["constituents"],
-        universe, weekly.index[-T_WINDOW:], styles=DEFAULT_STYLES,
+        universe, weekly.index[-T_WINDOW:], styles=BASE_STYLES,
         industries=True, industry_min_members=min_members)
 
 
@@ -844,7 +882,7 @@ class TestIndustryColumns:
     def test_the_panel_puts_the_industries_after_the_styles(self, data):
         X, layout, _ = _industry_panel(data)
         assert layout.n_industries == N_INDUSTRY_COLS
-        assert list(layout.names[layout.styles]) == DEFAULT_STYLES
+        assert list(layout.names[layout.styles]) == BASE_STYLES
         assert all(n.startswith("ind_") for n in layout.names[layout.industries])
         assert X.shape[2] == K_CHAR + N_INDUSTRY_COLS
         # Constant over the window, like the sector dummies.
@@ -1026,7 +1064,7 @@ class TestIndustryPanelCache:
         """A panel built with the block on must never be served to a run
         without it, or vice versa."""
         date = data["weekly_ret"].index[-1]
-        base = dict(date=date, tickers=["A", "B"], styles=DEFAULT_STYLES,
+        base = dict(date=date, tickers=["A", "B"], styles=BASE_STYLES,
                     beta_shrink=0.5, max_return=1.0)
         off = characteristic_panel.panel_cache_key(**base, classification="sec")
         on = characteristic_panel.panel_cache_key(**base, classification="sec",
@@ -1095,7 +1133,7 @@ class TestLiveMask:
 
         # The market, the styles and the populated sectors are always there.
         assert live["market"].all()
-        assert live[DEFAULT_STYLES].to_numpy().all()
+        assert live[BASE_STYLES].to_numpy().all()
         assert live[f"sector_{SECTORS[0]}"].all()
         # A sector with nobody in it is dead in every week...
         assert not live["sector_Materials"].any()
@@ -1314,3 +1352,78 @@ class TestDeadFactorDiagnostics:
         assert np.isfinite(row[f"pred_var_factor_{populated}"])
         assert all(np.isfinite(row[f"pred_var_factor_{k}"])
                    for k in range(1, fit.K_primary + 1) if fit.live_now[k - 1])
+
+
+# ---------------------------------------------------------------------------
+# The defaults themselves
+# ---------------------------------------------------------------------------
+
+class TestTheDefaults:
+    """What a spec that names nothing gets, as of 2026-09-19.
+
+    Every other class in this file pins its columns (``_fit``), so this is the
+    one place the *defaults* are asserted: the GICS sub-industry block on, all
+    five styles including ``rate_beta``, and the sub-industry block's own
+    diagonal-only slice of F.
+    """
+
+    def test_a_bare_model_takes_every_default_column(self, data):
+        """K = market + 12 sectors + 5 styles + sub-industries + residual PCs.
+
+        The sub-industry count is the only data-dependent term: it is however
+        many sub-industries clear ``DEFAULT_INDUSTRY_MIN_MEMBERS`` in
+        ``constituents``, which on the real S&P 500 table is 38 and gives
+        K_char = 1 + 12 + 5 + 38 = 56 (plus k = 5, so K = 61). The fixture's
+        table is smaller, so the count is computed from it rather than
+        hardcoded -- what is being checked is the arithmetic, not the universe.
+        """
+        labels, _ = industry_column_set(data["constituents"],
+                                        DEFAULT_INDUSTRY_MIN_MEMBERS)
+        model = CharacteristicFactorModel()          # no arguments at all
+        model.prepare(data)
+
+        K_char = 1 + N_SECTOR_COLS + len(DEFAULT_STYLES) + len(labels)
+        assert model.n_factors == K_char + 5         # n_factors default k = 5
+
+        fit = model.fit(data["weekly_ret"].iloc[-T_WINDOW:])
+        assert fit.K == K_char + 5
+        assert fit.names[0] == "market"
+        assert fit.names[K_char - len(labels) - len(DEFAULT_STYLES):
+                         K_char - len(labels)] == DEFAULT_STYLES
+        assert all(n.startswith("ind_") for n in fit.names[K_char - len(labels):K_char])
+
+    def test_the_sub_industries_get_their_own_diagonal_block_of_F(self, data):
+        """Three blocks by default: named, industry (diagonal), pca (diagonal)."""
+        labels, _ = industry_column_set(data["constituents"],
+                                        DEFAULT_INDUSTRY_MIN_MEMBERS)
+        model = CharacteristicFactorModel(n_factors=3)
+        model.prepare(data)
+        fit = model.fit(data["weekly_ret"].iloc[-T_WINDOW:])
+
+        K_named = 1 + N_SECTOR_COLS + len(DEFAULT_STYLES)
+        K_char = K_named + len(labels)
+        assert fit.block_labels == ["named", "industry", "pca"]
+        assert fit.blocks == [(slice(0, K_named), False),
+                              (slice(K_named, K_char), True),
+                              (slice(K_char, K_char + 3), True)]
+
+    def test_the_default_needs_the_macro_panel_and_says_which_field_turns_it_off(
+            self, data):
+        """``rate_beta`` is the one default that needs more than returns + SPY."""
+        model = CharacteristicFactorModel()
+        with pytest.raises(ValueError, match="covariance.factor_model.styles"):
+            model.prepare({k: v for k, v in data.items() if k != "macro"})
+
+    def test_the_default_needs_the_industry_column_and_says_which_field_turns_it_off(
+            self, data):
+        model = CharacteristicFactorModel()
+        thin = {**data, "constituents": data["constituents"].drop(columns=["industry"])}
+        with pytest.raises(ValueError, match="covariance.factor_model.industries"):
+            model.prepare(thin)
+
+    def test_the_pre_2026_09_19_model_is_still_one_line_of_spec(self, data):
+        """``industries: false`` + the four styles gives exactly K_char 17."""
+        model = CharacteristicFactorModel(n_factors=5, industries=False,
+                                          styles=BASE_STYLES)
+        model.prepare(data)
+        assert model.n_factors == K_CHAR + 5

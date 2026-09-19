@@ -598,17 +598,19 @@ class CharacteristicFactorModel(FactorModel):
     restriction per sector over its sub-industries
     (``characteristic_panel.restriction_matrix``).
 
-    **The sub-industry block** (``industries``, off by default) adds one dummy
-    per GICS sub-industry with at least ``industry_min_members`` names, nested
-    inside the sectors: a sub-industry factor is a deviation from its sector
-    just as a sector factor is a deviation from the market. It takes K_char
-    from 17 to about 55, which is why ``factor_cov.industry_cov`` defaults to
-    giving it its own diagonal-only block of F rather than estimating a 55 x 55
+    **The sub-industry block** (``industries``, on by default since
+    2026-09-19) adds one dummy per GICS sub-industry with at least
+    ``industry_min_members`` names, nested inside the sectors: a sub-industry
+    factor is a deviation from its sector just as a sector factor is a
+    deviation from the market. It takes K_char from 18 to 56 on the real
+    universe, which is why ``factor_cov.industry_cov`` defaults to giving it
+    its own diagonal-only block of F rather than estimating a 56 x 56
     covariance from 104 weeks (see ``_blocks``). A sub-industry too small at a
     date has its names pooled into their sector for that date, exactly as an
     empty sector column is dropped. It carries the sector block's survivorship
     caveat in a sharper form -- ``constituents`` is today's classification --
-    which is documented in ``characteristics.py`` and in the README.
+    which is documented in ``characteristics.py``, in ``FactorModelSpec`` and
+    in the README. ``industries: false`` restores the pre-2026-09-19 columns.
 
     **None of stage 1 depends on the training window**, so none of it is done
     here: ``characteristic_panel.compute_panel`` builds X_t, f_t, e_t and that
@@ -679,15 +681,23 @@ class CharacteristicFactorModel(FactorModel):
     ``beta_shrink`` is how far the raw 52-week beta is shrunk toward 1
     (0.5 = halfway); ``styles`` selects the style columns and is always
     reordered to ``characteristics.STYLE_ORDER``, because each style is
-    orthogonalized against its predecessors -- ``None`` is the default four and
-    ``rate_beta`` is opt-in; ``industries`` and ``industry_min_members``
-    configure the sub-industry block above, and ``industry_cov`` its block of F
-    (it reaches here from ``FactorCovSpec`` -- see ``presets._factor_model``).
+    orthogonalized against its predecessors -- ``None`` is
+    ``characteristics.DEFAULT_STYLES``, all five of them, ``rate_beta``
+    included; ``industries`` and ``industry_min_members`` configure the
+    sub-industry block above, and ``industry_cov`` its block of F (it reaches
+    here from ``FactorCovSpec`` -- see ``presets._factor_model``).
+
+    **What a bare ``CharacteristicFactorModel()`` is**, on the real universe:
+    K_char = 1 market + 12 sectors + 5 styles + 38 sub-industries = 56, plus
+    k = 5 residual PCA factors, so K = 61. The sub-industry count is the only
+    part that depends on the data -- it is however many sub-industries have
+    ``industry_min_members`` tickers in ``constituents`` -- so it is 0 until
+    ``prepare`` has seen that table.
     """
 
     def __init__(self, n_factors: int = 5, jse_pc1: bool = False,
                  shrink_all_pcs: bool = False, beta_shrink: float = 0.5,
-                 styles: Optional[list] = None, industries: bool = False,
+                 styles: Optional[list] = None, industries: bool = True,
                  industry_min_members: int = DEFAULT_INDUSTRY_MIN_MEMBERS,
                  industry_cov: str = "diagonal"):
         self._K_pca = int(n_factors)
@@ -737,9 +747,10 @@ class CharacteristicFactorModel(FactorModel):
             )
         if self.industries and "industry" not in constituents:
             raise ValueError(
-                "factor_model.industries=True needs an 'industry' column in "
-                "data['constituents'] for the sub-industry dummies. Re-run "
-                "collect_data(), or set factor_model.industries: false."
+                "The sub-industry block needs an 'industry' column in "
+                "data['constituents'] for the dummies, and it is on by "
+                "default. Re-run collect_data(), or turn the block off with "
+                "covariance.factor_model.industries: false."
             )
         benchmark = data.get("benchmark_weekly_ret")
         if benchmark is None or "SPY" not in getattr(benchmark, "columns", []):
@@ -770,10 +781,11 @@ class CharacteristicFactorModel(FactorModel):
             self._n_industries = len(labels)
 
         # ``rate_beta`` is the one style that needs something other than the
-        # return panel and SPY. It is resolved here, once, so that a spec
-        # asking for it without the macro panel fails at setup with a sentence
-        # about the spec rather than mid-walk-forward with a KeyError -- and so
-        # that the per-date panels are handed a plain Series.
+        # return panel and SPY (``characteristics.MACRO_STYLES``), and it is a
+        # default, so *this* is the check a run without a macro panel hits. It
+        # is resolved here, once, so that failure is a sentence about the spec
+        # at setup rather than a KeyError mid-walk-forward -- and so that the
+        # per-date panels are handed a plain Series.
         self._rate_changes, self._rate_digest = None, ""
         if "rate_beta" in self.styles:
             macro = data.get("macro")
@@ -781,9 +793,10 @@ class CharacteristicFactorModel(FactorModel):
                     or RATE_COLUMN not in getattr(macro, "columns", []):
                 raise ValueError(
                     f"The 'rate_beta' style needs a '{RATE_COLUMN}' column in "
-                    f"data['macro'] (the 10-year Treasury yield). Run "
-                    f"collect_data(), or drop 'rate_beta' from "
-                    f"covariance.factor_model.styles."
+                    f"data['macro'] (the 10-year Treasury yield), and it is "
+                    f"on by default. Run collect_data(), or turn it off with "
+                    f"covariance.factor_model.styles: "
+                    f"[beta, momentum, reversal, volatility]."
                 )
             self._rate_changes = weekly_rate_changes(macro, self._weekly_ret.index)
             self._rate_digest = _series_digest(self._rate_changes)
@@ -836,20 +849,20 @@ class CharacteristicFactorModel(FactorModel):
     def _blocks(self, layout, k: int):
         """``(blocks, labels)`` — the block structure of F for this fit.
 
-        Two blocks without the sub-industry block, exactly as before: the named
-        characteristic factors (market, sectors, styles) full, and the residual
-        PCA factors diagonal because they are orthonormal directions of a
-        covariance and uncorrelated by construction.
+        Two blocks without the sub-industry block (``industries: false``): the
+        named characteristic factors (market, sectors, styles) full, and the
+        residual PCA factors diagonal because they are orthonormal directions
+        of a covariance and uncorrelated by construction.
 
-        With the sub-industry block on, ``industry_cov`` decides between two
-        and three:
+        With the sub-industry block on — the default since 2026-09-19 —
+        ``industry_cov`` decides between two blocks and three:
 
         * ``"diagonal"`` (the default) makes the industries a **third block,
           diagonal-only**: each sub-industry factor keeps its own variance,
           and every covariance — with the market, with the sectors, with the
           styles, with the residual PCs, and with each other — is zero. This is
           not cosmetic. F is estimated on T = 104 weekly observations; the
-          named block alone is 17 x 17, and the industries take it to 55 x 55,
+          named block alone is 18 x 18, and the industries take it to 56 x 56,
           where the sample covariance has more parameters than data and its
           off-diagonal entries are mostly estimation noise that the optimizer
           is free to arbitrage. A sub-industry factor is by construction a
@@ -858,8 +871,10 @@ class CharacteristicFactorModel(FactorModel):
           deviation from" is also the natural prior, not merely the convenient
           one.
         * ``"full"`` puts the industries in the named block and estimates the
-          whole 55 x 55, which is the honest comparison to make the choice
-          against rather than assume.
+          whole 56 x 56, which is the honest comparison the choice was made
+          against on 2026-09-19 rather than assumed: it left ``Factor Bias
+          Max`` at 21.6 where the diagonal block gives 2.0, so ``diagonal``
+          stayed the default.
 
         The industry block is **labelled** rather than merely positioned, and
         its label is its own: it is a *named* block as far as the VIX exponent

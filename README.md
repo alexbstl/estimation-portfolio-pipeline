@@ -215,7 +215,8 @@ They used not to. Every factor-space return estimator took its factor returns, i
 `K_primary`, its daily projection and its Kalman observation noise (`diag(F)`) from the `CovEstimate`
 the risk model had just produced. Changing `covariance.method` therefore silently changed the alpha
 model too: `pca` -> `characteristic` moved `macro_kalman` from filtering 10 PCA factors to filtering
-17-27 mixed characteristic ones. The resulting comparison could not be read, because two things had
+dozens of mixed characteristic ones (17-27 at the time; 61 since the 2026-09-19
+column defaults). The resulting comparison could not be read, because two things had
 moved at once — and, as it turned out, most of what looked like a better risk model was a different
 (weaker, lower-volatility) alpha model. See `specs/characteristic_compare_fixed_alpha.yaml`.
 
@@ -238,9 +239,9 @@ The dataclass is [`AlphaBasis`](pipeline/returns/basis.py).
 n_factors: 10 }` rather than left at `null`. Those are separate decisions for a reason: the risk model
 was chosen to minimise `Sigma_t`'s own forecast error, a question the basis decoupling above made
 answerable on its own. The alpha model, `macro_kalman`, was tuned — its Lasso penalty, its Phi decay,
-its burn-in — against 10 clean orthogonal PCA factors; handing it 17-27 mixed characteristic ones
-(market, sectors, styles and residual PCs, none orthonormal) instead would silently change what it is
-filtering along with the risk model, exactly the confound `returns.basis` exists to prevent. So the
+its burn-in — against 10 clean orthogonal PCA factors; handing it dozens of mixed characteristic
+ones instead (market, sectors, styles, sub-industries and residual PCs, none orthonormal) would
+silently change what it is filtering along with the risk model, exactly the confound `returns.basis` exists to prevent. So the
 risk default moved and the alpha basis stayed put: `specs/champions.yaml` sets `returns.basis`
 explicitly instead of relying on `null` picking it up from whatever `covariance.method` happens to be.
 
@@ -276,6 +277,8 @@ experiment:
   defaults:
     covariance:
       method: characteristic
+      # `industries` and `styles` unset = the defaults: the GICS sub-industry
+      # block on and all five styles, so K_char = 56 (2026-09-19).
       factor_model:  { method: characteristic, n_factors: 5 }
       exposure:      { method: raw }
       factor_cov:    { method: vix, gamma_named: 1.25, gamma_pca: 0.75 }  # the default
@@ -350,9 +353,9 @@ only what differs.
 | --- | --- |
 | `data` | `source: "sp500"`, `path: null`, `start_date: "2010-01-01"`, `use_historical_constituents: false`, `min_price: 1.0`, `max_weekly_return: 1.0`, `price_source: "yfinance"`, `alpaca_paper: true`, `fred_api_key: null`, `fred_series: null` |
 | `covariance` | `method: "characteristic"`, `params: {}` |
-| `covariance.factor_model` | `method: "pca"`, `n_factors: 5`, `jse_pc1: false`, `shrink_all_pcs: false`, `half_life: null`, `q_scale: 0.0001`, `a_diag: 1.0`, `styles: null`, `beta_shrink: 0.5`, `industries: false`, `industry_min_members: 5`, `params: {}` — `n_factors` is K (the total factor count) for `pca`-family models and k (the residual PCA count) for `characteristic`; specs that want a 10-factor PCA model set it explicitly. `styles: null` is the default four (`beta`, `momentum`, `reversal`, `volatility`); `rate_beta` exists but is **opt-in** — name the full list — because it needs the macro panel the other four do not. `industries` adds the GICS sub-industry dummy block and is **off by default**: see [the characteristic model](#the-characteristic-small-barra-model) for what it costs (K 17 -> 55, a sharper survivorship caveat) and what the decision is waiting on |
+| `covariance.factor_model` | `method: "pca"`, `n_factors: 5`, `jse_pc1: false`, `shrink_all_pcs: false`, `half_life: null`, `q_scale: 0.0001`, `a_diag: 1.0`, `styles: null`, `beta_shrink: 0.5`, `industries: true`, `industry_min_members: 5`, `params: {}` — `n_factors` is K (the total factor count) for `pca`-family models and k (the residual PCA count) for `characteristic`; specs that want a 10-factor PCA model set it explicitly. `styles: null` is the default **five** (`beta`, `momentum`, `reversal`, `volatility`, `rate_beta`) and `industries: true` adds the GICS sub-industry dummy block, both **since 2026-09-19** — that is `K_char = 1 + 12 + 5 + 38 = 56` on the real universe, against 17 before. A spec that wants the older, narrower model — every historical comparison under `specs/` does — pins `industries: false` and `styles: [beta, momentum, reversal, volatility]`, which is also what a run with no macro panel needs, since `rate_beta` is the one style that reads one. See [the characteristic model](#the-characteristic-small-barra-model) for why both are defaults and what the standing survivorship caveat is |
 | `covariance.exposure` | `method: "raw"`, `q_scale: 0.0001`, `a_diag: 1.0`, `params: {}` |
-| `covariance.factor_cov` | `method: "vix"`, `ledoit_wolf: false`, `lw_alpha: null`, `window: 63`, `n_factors: null`, `ridge_alpha: 0.0`, `half_life: null`, `p: 1`, `o: 1`, `q: 1`, `refit_freq: 13`, `weekly_scale: null`, `gamma: 1.0`, `gamma_named: 1.25`, `gamma_pca: 0.75`, `gamma_tail: null`, `gamma_tail_named: null`, `gamma_tail_pca: null`, `knot: 1.4`, `width: 0.1`, `industry_cov: "diagonal"`, `params: {}` — `half_life: null` means each estimator's own default: 26 weeks for `ewma`/`ogarch`/`dcc`, and no decay at all (a plain sample `F`) for `vix`. `vix`'s exponents on the VIX ratio are one per *block of F*: `gamma_named` over the named characteristic factors and `gamma_pca` over the residual PCA factors (they were called `gamma_named`/`gamma_resid` until 2026-09-18, which read as the idiosyncratic `D` — the loader still accepts the old names with a warning). Neither touches `D`, which the VIX never scales. `gamma` is what a factor model with no blocks (plain PCA) uses, and what either block exponent falls back to when set to `null`. `gamma_tail` (with `gamma_tail_named`/`gamma_tail_pca`, `knot` and `width`) optionally bends the response convex above a knot and is **off by default**. `industry_cov` is the shape of `F` over the characteristic model's optional sub-industry block, and nothing at all without it: `diagonal` gives the sub-industries their own diagonal-only block — variances kept, every covariance with the market, the sectors, the styles, the residual PCs and each other set to zero — and `full` folds them into the named block and estimates the whole 55 x 55 from 104 weekly observations. Every factor-cov estimator honours it, because every one of them imposes `fit.blocks`. It is — unset, the estimator is the linear one bit for bit. **`vix` at `gamma_named: 1.25` / `gamma_pca: 0.75` is the default since 2026-09-18** — see "Factor covariance (F_t)" below; `method: "sample"` restores the plain sample covariance |
+| `covariance.factor_cov` | `method: "vix"`, `ledoit_wolf: false`, `lw_alpha: null`, `window: 63`, `n_factors: null`, `ridge_alpha: 0.0`, `half_life: null`, `p: 1`, `o: 1`, `q: 1`, `refit_freq: 13`, `weekly_scale: null`, `gamma: 1.0`, `gamma_named: 1.25`, `gamma_pca: 0.75`, `gamma_tail: null`, `gamma_tail_named: null`, `gamma_tail_pca: null`, `knot: 1.4`, `width: 0.1`, `industry_cov: "diagonal"`, `params: {}` — `half_life: null` means each estimator's own default: 26 weeks for `ewma`/`ogarch`/`dcc`, and no decay at all (a plain sample `F`) for `vix`. `vix`'s exponents on the VIX ratio are one per *block of F*: `gamma_named` over the named characteristic factors and `gamma_pca` over the residual PCA factors (they were called `gamma_named`/`gamma_resid` until 2026-09-18, which read as the idiosyncratic `D` — the loader still accepts the old names with a warning). Neither touches `D`, which the VIX never scales. `gamma` is what a factor model with no blocks (plain PCA) uses, and what either block exponent falls back to when set to `null`. `gamma_tail` (with `gamma_tail_named`/`gamma_tail_pca`, `knot` and `width`) optionally bends the response convex above a knot and is **off by default**. `industry_cov` is the shape of `F` over the characteristic model's sub-industry block (on by default since 2026-09-19), and nothing at all without it: `diagonal` gives the sub-industries their own diagonal-only block — variances kept, every covariance with the market, the sectors, the styles, the residual PCs and each other set to zero — and `full` folds them into the named block and estimates the whole 56 x 56 from 104 weekly observations, which was priced on 2026-09-19 and rejected (`Factor Bias Max` 21.6 against 2.0). Every factor-cov estimator honours it, because every one of them imposes `fit.blocks`. It is — unset, the estimator is the linear one bit for bit. **`vix` at `gamma_named: 1.25` / `gamma_pca: 0.75` is the default since 2026-09-18** — see "Factor covariance (F_t)" below; `method: "sample"` restores the plain sample covariance |
 | `covariance.idiosyncratic` | `method: "garch"`, `p: 1`, `o: 1`, `q: 1`, `refit_freq: 13`, `weekly_scale: null`, `n_jobs: -1`, `shrink: "none"`, `shrink_q: 0.1`, `shrink_groups: "sector_vol"`, `params: {}` — `shrink: group` turns on the cross-sectional shrinkage of D described below; `none` (the default) leaves D exactly as the estimator produced it |
 | `covariance.residual` | `method: "none"`, `C: 0.5`, `n_factors: null`, `params: {}` |
 | `covariance.calibration` | `method: "none"`, `window: 26`, `mode: "total"`, `floor: 0.5`, `cap: 2.0`, `params: {}` |
@@ -519,7 +522,8 @@ Each has its own registry and its own block in `CovarianceSpec`.
   the COVID split.
 
   One exponent asserts that every factor responds to the VIX the same way, which the named factors
-  (market, sectors, styles) and the residual PCA factors need not. `gamma_named` and `gamma_pca`
+  (market, sectors, styles and, since 2026-09-19, the sub-industry dummies) and the residual PCA
+  factors need not. `gamma_named` and `gamma_pca`
   give the factor model's two blocks of `F` their own exponents. **Both name blocks of `F`, not
   `D`** — `gamma_pca` was called `gamma_resid` until 2026-09-18, which read as the idiosyncratic
   residual; the loader still accepts the old spelling with a deprecation warning. With them set the
@@ -695,7 +699,7 @@ sub-specs.
 
 | Registry key | Composition |
 | --- | --- |
-| `characteristic` | `factor_model=characteristic`, `exposure=raw` — known characteristic exposures + residual PCA (`factor_model.n_factors: 5` by default). The default (2026-09). |
+| `characteristic` | `factor_model=characteristic`, `exposure=raw` — known characteristic exposures + residual PCA (`factor_model.n_factors: 5` by default, and since 2026-09-19 the sub-industry block and `rate_beta` too, so `K = 56 + 5 = 61`). The default (2026-09). |
 | `pca` (alias `data_factor_model`) | `factor_model=pca`; everything else as specified — raw exposures + GARCH D by default. The pre-2026-09 default; still the one to use for a PCA risk model (set `factor_model.n_factors: 10` explicitly). |
 | `pca_kalman` | `factor_model=pca`, `exposure=kalman` — kept runnable for comparison. Internally inconsistent: see above. |
 | `pca_kalman_consistent` | `factor_model=pca_kalman`, `exposure=raw` — filtered loadings with the factor returns re-estimated on them |
@@ -718,13 +722,13 @@ Sigma = X F_char X'  +  L F_pca L'  +  diag(D)
 | Column | What it is |
 | --- | --- |
 | `market` | 1 for every stock |
-| `sector_*` | twelve 0/1 dummies, always: the 11 GICS sectors from `constituents` plus `Unknown`, which takes the historical index members that are not in today's `constituents`. The column set is fixed rather than "the sectors present", so `K_char` is the same number at every date (17 with the default columns, 55 with the sub-industry block) and a factor return means the same thing across dates; a sector with nobody in it on some date is simply an all-zero column with a factor return of exactly 0, and the regression that estimates the factor returns drops it for that date only. |
+| `sector_*` | twelve 0/1 dummies, always: the 11 GICS sectors from `constituents` plus `Unknown`, which takes the historical index members that are not in today's `constituents`. The column set is fixed rather than "the sectors present", so `K_char` is the same number at every date (56 with the default columns, 17 with the sub-industry block and `rate_beta` off) and a factor return means the same thing across dates; a sector with nobody in it on some date is simply an all-zero column with a factor return of exactly 0, and the regression that estimates the factor returns drops it for that date only. |
 | `beta` | slope of the stock's weekly return on SPY over 52 weeks, shrunk toward 1 by `beta_shrink` (0.5 = halfway) |
 | `momentum` | cumulative return over weeks t-52 .. t-5 — twelve months skipping the last one |
 | `reversal` | cumulative return over the last 4 weeks |
 | `volatility` | standard deviation of the last 26 weekly returns |
-| `rate_beta` | **opt-in.** Slope of the stock's weekly return on the weekly *change* in the 10-year Treasury yield (`treasury_10y` in `macro.parquet`) over 52 weeks — the same moment-difference regression as `beta`, on a different right-hand side, and not shrunk toward anything (a rate beta has no population anchor the way a market beta has 1). Ask for it with the full list: `styles: [beta, momentum, reversal, volatility, rate_beta]`. It is not a default because it needs the macro panel that the other four do not |
-| `ind_*` | **opt-in** (`industries: true`). GICS sub-industry dummies — see below |
+| `rate_beta` | **a default since 2026-09-19.** Slope of the stock's weekly return on the weekly *change* in the 10-year Treasury yield (`treasury_10y` in `macro.parquet`) over 52 weeks — the same moment-difference regression as `beta`, on a different right-hand side, and not shrunk toward anything (a rate beta has no population anchor the way a market beta has 1). It is the one style that reads the macro panel, so a run without one names the other four: `styles: [beta, momentum, reversal, volatility]` |
+| `ind_*` | **a default since 2026-09-19** (`industries: true`). GICS sub-industry dummies — see below |
 
 Styles are measured on the full weekly history available at t, not only on the window, so the
 window's first week still has two years behind it. A stock with fewer than 26 of the last 26 weeks
@@ -748,16 +752,18 @@ factor return out (`restriction_matrix` in
 [`characteristic_panel.py`](pipeline/estimation/characteristic_panel.py)), which leaves the residual
 identical to the unconstrained fit and only picks which coefficient vector is reported.
 
-#### The sub-industry block (`industries: true`, off by default)
+#### The sub-industry block (`industries`, on by default since 2026-09-19)
 
-`covariance.factor_model.industries: true` adds one 0/1 dummy per GICS sub-industry, nested inside
-the sectors exactly as the sectors are nested inside the market. Two thresholds, both
+`covariance.factor_model.industries` adds one 0/1 dummy per GICS sub-industry, nested inside
+the sectors exactly as the sectors are nested inside the market. It was added off by default on
+2026-09-18 and turned on a day later; **[why](#why-the-sub-industry-block-and-rate_beta-are-defaults)**
+is at the end of this subsection. Two thresholds, both
 `industry_min_members` (default 5):
 
 * **which sub-industries get a column** is decided once, on the whole `constituents` table — 38 of
-  the 127 sub-industries have five or more tickers in it, which takes `K_char` from 17 to **55**
-  (1 market + 12 sectors + 4 styles + 38 industries). The column set is fixed for the same reason
-  the sector column set is: `K_char` must mean the same thing at every date.
+  the 127 sub-industries have five or more tickers in it, which with `rate_beta` takes `K_char` from
+  17 to **56** (1 market + 12 sectors + 5 styles + 38 industries). The column set is fixed for the
+  same reason the sector column set is: `K_char` must mean the same thing at every date.
 * **whether a column is live at a date** is decided on that date's cross-section. A sub-industry
   with fewer than `industry_min_members` members there gets an all-zero column and its names are
   pooled into their sector — the same treatment an empty sector column gets. Measured on the real
@@ -783,7 +789,7 @@ the VIX exponent — they are observable-exposure factors like the sectors, so t
 — but they get their **own diagonal-only block** of `F` (`factor_cov.industry_cov: diagonal`, the
 default). Each sub-industry keeps its variance; every covariance, with the market, the sectors, the
 styles, the residual PCs and each other, is zero. That is not cosmetic: `F` is estimated on
-T = 104 weekly observations, and a full 55 × 55 named block is 1485 covariances from 104 weeks,
+T = 104 weekly observations, and a full 56 × 56 named block is 1540 covariances from 104 weeks,
 where most of the off-diagonal is estimation noise the optimizer is free to arbitrage. The prior is
 also the natural one — a sub-industry factor is by construction a *deviation* from its sector, so
 being uncorrelated with the level it deviates from is what the restriction already says.
@@ -824,10 +830,13 @@ moves 0.8% of the pairs).
 A **full** block's dead columns are deliberately left alone: its entries are covariances, and a
 pairwise-complete covariance need not be positive semi-definite. That is visible rather than
 hypothetical — `industry_cov: full` puts the sub-industries in the named block and keeps
-`Factor Bias Max` at 21.6, which is one more reason the default is `diagonal`. On the real universe
-every *sector* column is live in every week, so nothing on the default path changes — a fit whose
-columns never die reports nothing to correct and takes exactly the code path it had, which is why
-the regression gate is 0 diff.
+`Factor Bias Max` at 21.6, which is one more reason the default is `diagonal`.
+
+On the real universe every *sector* column is live in every week, so until 2026-09-19 nothing on the
+default path reached any of this: a fit whose columns never die reports nothing to correct and takes
+exactly the code path it had, bit for bit, which is why the commit that added the repair was 0 diff
+against the regression gate. With the sub-industry block now on by default, the default path is the
+one this machinery is for.
 
 The same mask makes the **factor-level diagnostics** readable: `risk_diagnostics_row` writes NaN for
 both `pred_var_factor_k` and `realized_var_factor_k` on a week factor *k*'s column is dead at the
@@ -838,15 +847,47 @@ the sub-industry rows' `Factor Bias Max` from **15.3 to 2.02** (median 1.20, min
 1.12 / 0.96 / 0.59 with the block off, and the portfolio bias is unmoved (0.913 -> 0.917 on
 `GE 1.25 RA3`), which is what it should be: these are diagonal entries carrying small exposure.
 
-**Survivorship, and why this is still off by default.** `constituents` is *today's* index membership
+#### Why the sub-industry block and `rate_beta` are defaults
+
+Both were added off by default on 2026-09-18 and turned on on 2026-09-19. The comparison they were
+judged on is `specs/industry_compare.yaml` — the champion rows and the tradable minvar floor,
+unchanged in every other respect, at four settings (base / `rate` / `ind` / `ind+rate`) plus two
+`industry_cov: full` rows. What it and the residual diagnostics under `scripts/` said:
+
+* **The structure left in the residual was sub-industry shaped.** `scripts/residual_clusters.py`
+  flagged **33 of the 38** sub-industries at a median within-group residual correlation *z* above 2
+  — 30 of them above 3 (Regional Banks 0.52, Multi-Family REITs 0.48, Payments 0.31). With the
+  block on: **5 of 38** above 2, and 3 above 3. That is the model's own assumption —
+  `Sigma = B F B' + diag(D)`, a *diagonal* residual — becoming true, rather than a number that was
+  tuned.
+* **The portfolio-level residual ratio follows.** The residual co-movement of the deployed
+  tradable-minvar book — `w' Cov(e) w / w' diag(Cov(e)) w`, 1.0 meaning a diagonal residual is the
+  whole story — went **1.204 → 1.062 → 1.009** across base / block / block + `rate_beta`
+  (`residual_clusters.py`). `residual_structure.py` reports the same quantity as
+  `resid_full / pred_diag_e` and, run with no flags against the default model, puts its median at
+  **1.002**. The out-of-sample level check `garch_D / pred_diag` went **0.91 → 0.97** on the same
+  book: `D` stops being asked to carry structure a diagonal cannot represent.
+* **`rate_beta` spans a direction nothing else did.** Its factor return is essentially uncorrelated
+  with the market's (**0.04**), and it lowers the residual co-movement of rate-sensitive baskets
+  that were not used to build it (Regional Banks 3.57 → 3.19, Payments 2.57 → 2.05). One column,
+  and no GICS classification at all, so it carries none of the survivorship exposure below.
+* **Portfolio-side the honest summary is small.** The sub-industry block alone is a wash on every
+  champion row; `rate_beta` is about **+0.02** Sharpe on the mean-variance rows and **−0.03** on
+  tradable minvar. The case for both is the risk model, not the return — which is why the decision
+  was made on the calibration numbers above and recorded as such.
+* **`industry_cov: full` was priced and rejected.** 1540 covariances from 104 weekly observations
+  leaves `Factor Bias Max` at 21.6, against 2.0 for the diagonal block. `diagonal` stays the
+  default; the `ind full` rows in `industry_compare.yaml` are what that costs.
+
+**Survivorship, the standing caveat.** `constituents` is *today's* index membership
 and *today's* classification. A name that has left the index is filed under `Unknown` and gets no
 sub-industry; a name that has been reclassified is filed under its current sub-industry for its whole
 history. That is the same trade the sector block already makes — point-in-time membership decides
 who is in the cross-section, only the classification is current — but it is sharper with 38 boxes
-than with 12, because a sub-industry is a smaller and more reclassifiable box. Add the 2.5×
-increase in `K_char`, and the block has to earn its place on measured numbers rather than on the
-diagnostics that motivated it. `specs/industry_compare.yaml` is the comparison; the decision is
-recorded in TODO.
+than with 12, because a sub-industry is a smaller and more reclassifiable box. The fix is a
+point-in-time GICS classification, which is queued behind the fundamentals data slice (see TODO);
+until then the caveat is recorded rather than repaired, and it is the reason to read the block's
+gains as a better-calibrated `Sigma` rather than as a discovery about history.
 
 **L (N, k)** is PCA on what X leaves — `n_factors` residual factors, FWL-style, so the two blocks
 are orthogonal by construction and `F = blockdiag(F_char, diag(F_pca))` under every `factor_cov`

@@ -38,7 +38,8 @@ proxy is independent of where the VIX stood. Precision is bought by pooling, not
 by cleaning the proxy.
 
 Two pooled estimates are reported, one per block of the characteristic factor
-model: the named block (market, sectors, styles) and the residual PCA block.
+model: the named block (market, sectors, styles and, since 2026-09-19, the
+sub-industry dummies) and the residual PCA block.
 Pooling stacks the per-factor rows with a factor fixed effect, so each factor
 keeps its own calibration level ``a_k`` and only the slope is shared. Standard
 errors are clustered by rebalance date, because every factor's residual in a
@@ -49,8 +50,8 @@ return" is the cross-sectional mean of ~500 stock returns, whose realized
 variance is an order of magnitude better measured than any other row's and whose
 relationship to the VIX is the one relationship the VIX is built to describe;
 leaving it in lets a single column decide a pooled slope meant to describe
-seventeen. It is still printed as its own row, and ``--keep-market`` puts it back
-into the pool.
+every other named column. It is still printed as its own row, and
+``--keep-market`` puts it back into the pool.
 
 Honesty about the sample: everything is fitted on the FIRST HALF of the
 rebalance dates, and the second half is then reported with the same code as an
@@ -105,7 +106,9 @@ import pandas as pd
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
-from pipeline.estimation.characteristics import DEFAULT_STYLES, SECTOR_COLUMNS  # noqa: E402
+from pipeline.estimation.characteristics import (  # noqa: E402
+    DEFAULT_STYLES, SECTOR_COLUMNS, industry_column_names,
+)
 from pipeline.estimation.factor_cov import convex_log_scale, softplus  # noqa: E402
 
 DEFAULT_RUN = "output/backtest_compare/timing_compare/LO_minvar_sample"
@@ -149,18 +152,34 @@ def vix_ratios(dates: pd.DatetimeIndex, weekly_index: pd.DatetimeIndex,
 # Factor names
 # ---------------------------------------------------------------------------
 
-def factor_names(n_factors: int, k_char: int) -> list:
-    """Names for the diagnostic columns, in the order the backtest wrote them.
+def default_named_columns(constituents_path: Path) -> list:
+    """The named block of the *current default* characteristic model.
 
-    The characteristic model's own order: ``market``, the twelve sector columns,
-    the styles, then the residual PCs. If the counts do not line up (a different
-    style set, say) the named block falls back to positional labels — the block
-    split, which is all the pooling needs, is ``k_char`` either way.
+    Its own column order: ``market``, the twelve sector columns, the default
+    styles (five since 2026-09-19, ``rate_beta`` included), then the
+    sub-industry dummies — the block is on by default, and how many columns it
+    has is a property of ``constituents``, not of this script. Without that
+    table, the block-off list; either way ``factor_names`` checks the length
+    against the run's own K_char before using it.
     """
     named = ["market"] + [f"sector_{s}" for s in SECTOR_COLUMNS] + list(DEFAULT_STYLES)
+    if not constituents_path.exists():
+        return named
+    return named + industry_column_names(pd.read_parquet(constituents_path))
+
+
+def factor_names(n_factors: int, k_char: int, named: list) -> list:
+    """Names for the diagnostic columns, in the order the backtest wrote them.
+
+    ``named`` is the characteristic model's named block as this script guesses
+    it (``default_named_columns``). If it does not line up with the run's own
+    ``k_char`` — a different style set, the sub-industry block off, a different
+    ``industry_min_members`` — the named block falls back to positional labels;
+    the block split, which is all the pooling needs, is ``k_char`` either way.
+    """
     if len(named) != k_char:
         named = [f"named_{i + 1}" for i in range(k_char)]
-    return named + [f"ResidPC{i + 1}" for i in range(n_factors - k_char)]
+    return list(named) + [f"ResidPC{i + 1}" for i in range(n_factors - k_char)]
 
 
 # ---------------------------------------------------------------------------
@@ -471,8 +490,12 @@ def main() -> int:
     parser.add_argument("--weekly", type=Path,
                         default=REPO_ROOT / "output/data/returns_weekly.parquet")
     parser.add_argument("--window-weeks", type=int, default=104)
+    parser.add_argument("--constituents", type=Path,
+                        default=REPO_ROOT / "output/data/constituents.parquet",
+                        help="table the sub-industry column set is read off")
     parser.add_argument("--k-char", type=int, default=None,
-                        help="factors in the named block (default: 1 + sectors + styles)")
+                        help="factors in the named block (default: 1 + sectors "
+                             "+ styles + sub-industries)")
     parser.add_argument("--keep-market", action="store_true",
                         help="leave the market column in the pooled named estimate")
     parser.add_argument("--convex", action="store_true",
@@ -488,9 +511,9 @@ def main() -> int:
     risk_diag = pd.read_parquet(risk_path)
 
     n_factors = sum(c.startswith("pred_var_factor_") for c in risk_diag.columns)
-    k_char = args.k_char if args.k_char is not None \
-        else 1 + len(SECTOR_COLUMNS) + len(DEFAULT_STYLES)
-    names = factor_names(n_factors, k_char)
+    named = default_named_columns(args.constituents)
+    k_char = args.k_char if args.k_char is not None else len(named)
+    names = factor_names(n_factors, k_char, named)
 
     vix = pd.to_numeric(pd.read_parquet(args.macro)["vix"], errors="coerce").dropna()
     vix = vix[vix > 0]

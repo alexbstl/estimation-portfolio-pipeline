@@ -18,14 +18,15 @@ experiment:
   defaults:
     # The risk model and the alpha model deliberately use different factor
     # spaces. `covariance.method: characteristic` (the default since 2026-09)
-    # is a known-exposure "small Barra" model — market + GICS sectors + four
-    # styles, plus 5 residual PCA factors on what those leave — chosen because
-    # it is a better-calibrated Sigma (Vol Bias 0.99-1.01 vs 0.92-0.94 for
-    # 10-factor PCA, 7-8% of steps outside the calibration band vs 17-22%; see
+    # is a known-exposure "small Barra" model — market + 12 GICS sectors + 5
+    # styles + 38 GICS sub-industry dummies (K_char 56), plus 5 residual PCA
+    # factors on what those leave — chosen because it is a better-calibrated
+    # Sigma (Vol Bias 0.99-1.01 vs 0.92-0.94 for 10-factor PCA, 7-8% of steps
+    # outside the calibration band vs 17-22%; see
     # specs/characteristic_compare_fixed_alpha.yaml). `returns.basis` holds the
     # alpha model at the old 10-factor PCA space regardless: macro_kalman was
     # tuned against that space, and letting the risk-model swap silently carry
-    # it along (17-27 mixed characteristic factors instead of 10 clean PCA
+    # it along (dozens of mixed characteristic factors instead of 10 clean PCA
     # ones) changes the alpha model too, which is a second variable riding
     # along with the one this default change is actually about. `factor_exp_limit`
     # is left at its default (null/off): the characteristic model's market
@@ -36,6 +37,13 @@ experiment:
     covariance:
       method: characteristic
       factor_model:
+        # No `industries:` and no `styles:` — this spec follows the schema
+        # default, which since 2026-09-19 is the GICS sub-industry block on
+        # (`industries: true`, `industry_min_members: 5`) and all five styles
+        # including `rate_beta`. That is K_char 56, against 17 before. The
+        # comparison the decision was made on is specs/industry_compare.yaml,
+        # whose `ind+rate` rows are what these rows now reproduce; the
+        # rationale is in `FactorModelSpec` and in the README.
         n_factors: 5
       idiosyncratic:
         refit_freq: 13

@@ -68,6 +68,13 @@ experiment:
     # alpha model held at the same 10-factor PCA basis every other row here
     # uses, so switching the risk-model default is covered by the gate. See
     # specs/champions.yaml for why the two factor spaces are decoupled.
+    #
+    # This is the ONE row that follows the risk-model default; every other row
+    # is a pinned legacy model and must not move. So it sets no `industries:`
+    # and no `styles:` either, and since 2026-09-19 it therefore runs the GICS
+    # sub-industry block and the `rate_beta` style (K_char 56, against 17
+    # before) — which is exactly what makes that default change visible here
+    # and nowhere else in this file.
     "char macro":
       covariance:
         method: characteristic

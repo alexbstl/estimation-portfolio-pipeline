@@ -750,10 +750,22 @@ class VixScaledFactorCov(SampleFactorCov):
         phi = self.log_scales(fit, date)
         meta = {"vix_ratio": float(self.ratio(fit, date))}
         blocks = fit.labeled_blocks
-        named = np.concatenate([phi[sl] for sl, _d, label in blocks if label != "pca"]) \
-            if len(blocks) > 1 else phi[:0]
-        pca = np.concatenate([phi[sl] for sl, _d, label in blocks if label == "pca"]) \
-            if len(blocks) > 1 else phi[:0]
+
+        def _pool(wanted_pca: bool) -> np.ndarray:
+            """The log scales of every block on one side of the named/pca split.
+
+            Each side can be empty, and both cases are real: a fit with no
+            blocks at all (plain PCA) has neither, and the characteristic model
+            at ``n_factors: 0`` with the sub-industry block on has a *named*
+            and an *industry* block but no ``pca`` one. So the parts are
+            collected first and only concatenated if there are any — an empty
+            list is not something ``np.concatenate`` will take.
+            """
+            parts = [phi[sl] for sl, _d, label in blocks
+                     if (label == "pca") is wanted_pca]
+            return np.concatenate(parts) if parts else phi[:0]
+
+        named, pca = _pool(False), _pool(True)
         if len(named) and len(pca) and not np.allclose(phi, phi[0]):
             meta["vix_scale_named"] = float(named[0])
             meta["vix_scale_pca"] = float(pca[0])

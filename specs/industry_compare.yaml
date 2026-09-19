@@ -1,6 +1,13 @@
 # Does the GICS sub-industry block earn its place in the default risk model?
 #
-# The residual diagnostics say the characteristic model's residual is not
+# ANSWERED 2026-09-19: yes, together with the `rate_beta` style, and both are
+# the schema default from that date (`FactorModelSpec.industries: true`,
+# `styles` = all five). The row that became the default is `ind+rate`; the
+# `full` rows priced `factor_cov.industry_cov: full` and it was rejected. The
+# reasoning and the numbers are in `FactorModelSpec`'s docstring and in the
+# README's characteristic section; what follows is the comparison they rest on.
+#
+# The residual diagnostics said the characteristic model's residual is not
 # diagonal and that what is left in it is *sub-industry shaped*:
 # `scripts/residual_clusters.py` flags 30 of 38 sub-industries with five or
 # more live names at a within-group residual correlation z above 3 (Regional
@@ -11,22 +18,27 @@
 # weekly return on the weekly change in the 10-year yield -- does the same job
 # for the rate-sensitive groups from a single column.
 #
-# Both are spec options and both are OFF by default. This spec is what the
-# default decision is made on: the champion rows, unchanged in every other
-# respect, at four settings.
+# This spec is what the default decision was made on: the champion rows,
+# unchanged in every other respect, at four settings.
 #
-#   default            17 characteristic factors + 5 residual PCs (K = 22)
+#   base               17 characteristic factors + 5 residual PCs (K = 22).
+#                      The default until 2026-09-19, and **pinned explicitly**
+#                      in the defaults block below so these rows keep meaning
+#                      that after the default moved.
 #   rate               + the `rate_beta` style alone, no sub-industries
 #                      (K = 23) -- the cheapest of the two options, and the
 #                      one the `ind+rate` rows suggested was carrying the
 #                      portfolio-side gain
 #   industries         + 38 sub-industry dummies, their own diagonal-only
 #                      block of F (K = 60)
-#   industries+rate    ...and the `rate_beta` style (K = 61)
+#   industries+rate    ...and the `rate_beta` style (K = 61). **This is the
+#                      default since 2026-09-19**, so these rows are the ones
+#                      `specs/champions.yaml` now reproduces.
 #   industries full    the same 38 columns inside the *named* block, so the
-#                      whole 55 x 55 named covariance is estimated from 104
+#                      whole 56 x 56 named covariance is estimated from 104
 #                      weekly observations. Two rows only -- this is the cost
-#                      of the full covariance, not a candidate default.
+#                      of the full covariance, not a candidate default, and it
+#                      was rejected (Factor Bias Max 21.6 against 2.0).
 #
 # The `rate` rows exist so that the two options can be told apart: `ind+rate`
 # moves both at once, and the gap between `rate` and `ind+rate` is what the 38
@@ -34,11 +46,13 @@
 #
 # Everything else -- the alpha model, the constraints, the rebalance calendar,
 # the VIX exponents -- is `specs/champions.yaml`'s, so a difference between two
-# rows here is the industry block and nothing else. The `default` rows are
-# named exactly as the champions spec names them so that the numbers are
-# comparable line for line, and "LO minvar tradable" is the extra benchmark:
-# it is the same risk model with no return signal, which is the floor the
-# industry block has to improve on to be worth 38 columns.
+# rows here is the industry block and nothing else. The unsuffixed rows are
+# named exactly as the champions spec names them, which was so that the numbers
+# were comparable line for line; since 2026-09-19 it is the `ind+rate` rows
+# that reproduce `champions.yaml` and the unsuffixed ones that are the
+# historical baseline. "LO minvar tradable" is the extra benchmark: it is the
+# same risk model with no return signal, which is the floor the industry block
+# has to improve on to be worth 38 columns.
 experiment:
   name: industry_compare
   output_subdir: industry_compare
@@ -56,6 +70,13 @@ experiment:
       method: characteristic
       factor_model:
         n_factors: 5
+        # Pinned explicitly: both fields became defaults on 2026-09-19, and
+        # this spec is the comparison that made them so. The unsuffixed rows
+        # are the *baseline* -- the pre-2026-09-19 column set -- and the
+        # `ind` / `rate` / `ind+rate` rows below turn each piece back on, so
+        # the pin is what keeps every row's name true.
+        industries: false
+        styles: [beta, momentum, reversal, volatility]
       idiosyncratic:
         refit_freq: 13
 
@@ -88,7 +109,10 @@ experiment:
         gross_exposure: 1.25
 
   strategies:
-    # ---- the champions as deployed: no industry block, no rate beta --------
+    # ---- the baseline: no industry block, no rate beta ---------------------
+    # The champions as deployed until 2026-09-19. Since then `champions.yaml`
+    # runs the `ind+rate` settings, so these rows are the historical baseline
+    # rather than the live configuration.
     "GE 1.25 RA3":
       backtest: { risk_aversion: 3.0 }
 
@@ -212,7 +236,9 @@ experiment:
           turnover_limit: null
           factor_exp_limit: null
 
-    # ---- ...and the rate_beta style on top ---------------------------------
+    # ---- ...and the rate_beta style on top: the default since 2026-09-19 ---
+    # `specs/champions.yaml` sets neither field and so runs exactly these
+    # settings; "GE 1.25 RA3 ind+rate" is the deployed champion's row.
     "GE 1.25 RA3 ind+rate":
       covariance:
         factor_model:
@@ -264,10 +290,11 @@ experiment:
           turnover_limit: null
           factor_exp_limit: null
 
-    # ---- the full 55 x 55 named covariance, two rows -----------------------
+    # ---- the full 56 x 56 named covariance, two rows: rejected -------------
     # The same exposures as the `ind` rows; only the shape of F differs, so the
-    # gap between "GE 1.25 RA3 ind" and this is the price of estimating 1485
-    # covariances from 104 weeks.
+    # gap between "GE 1.25 RA3 ind" and this is the price of estimating 1540
+    # covariances from 104 weeks. It left Factor Bias Max at 21.6 against 2.0
+    # for the diagonal block, so `industry_cov` stays `diagonal`.
     "GE 1.25 RA3 ind full":
       covariance:
         factor_model: { industries: true }

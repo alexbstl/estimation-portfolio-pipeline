@@ -26,7 +26,7 @@ from pipeline.estimation import (
     register_residual_structure,
 )
 from pipeline.estimation.calibration import VolatilityRegimeAdjustment
-from pipeline.estimation.characteristics import SECTOR_COLUMNS
+from pipeline.estimation.characteristics import DEFAULT_STYLES, SECTOR_COLUMNS
 from pipeline.estimation.factor_models import build_factor_model
 from pipeline.estimation.factor_cov import (
     build_factor_cov,
@@ -74,6 +74,18 @@ SECTORS = ["Information Technology", "Energy", "Financials", "Utilities",
 # Unknown, whatever a fixture's constituents happen to hold.
 N_SECTOR_COLS = len(SECTOR_COLUMNS)
 
+# Sub-industries, two per sector. Sectors are assigned round-robin over the 60
+# tickers, so each sector holds ten names and each sub-industry five — exactly
+# ``DEFAULT_INDUSTRY_MIN_MEMBERS``, so all twelve get a column and all twelve
+# are live. The block is on by default since 2026-09-19 and every characteristic
+# row below therefore runs with it; the block's own behaviour (pooling, dead
+# columns, the nested restriction) is tested in tests/test_characteristics.py.
+N_INDUSTRY_COLS = 2 * len(SECTORS)
+# market + the twelve fixed sector columns + the five default styles + the
+# twelve sub-industry dummies. The fixture populates six of the sectors; the
+# other six are all-zero columns with a factor return of exactly 0.
+K_CHAR_DEFAULT = 1 + N_SECTOR_COLS + len(DEFAULT_STYLES) + N_INDUSTRY_COLS
+
 
 # ---------------------------------------------------------------------------
 # Synthetic data
@@ -115,6 +127,9 @@ def _make_data(n_tickers=N_TICKERS, t_weekly=T_WEEKLY, t_daily=T_DAILY, seed=0):
     constituents = pd.DataFrame({
         "ticker": tickers,
         "sector": [SECTORS[i % len(SECTORS)] for i in range(n_tickers)],
+        # Two sub-industries per sector, five names each — see N_INDUSTRY_COLS.
+        "industry": [f"{SECTORS[i % len(SECTORS)]} "
+                     f"{'AB'[(i // len(SECTORS)) % 2]}" for i in range(n_tickers)],
     })
 
     macro_idx = pd.date_range("2018-01-01", periods=t_daily, freq="B")
@@ -294,10 +309,8 @@ class TestPresets:
         est.prepare_walk_forward(data)
         tw, td, date = _window(data)
         out = est.fit_window(tw, td, date, 0)
-        # market + the twelve fixed sector columns + four styles + k PCs. The
-        # fixture only populates six of the sectors; the other six are all-zero
-        # columns with a factor return of exactly 0.
-        K_char = 1 + N_SECTOR_COLS + 4
+        # The default column set (see K_CHAR_DEFAULT) plus k residual PCs.
+        K_char = K_CHAR_DEFAULT
         K_total = K_char + k
         assert est.n_factors == K_total
         _assert_valid(out, N_TICKERS, K_total, K_total, T_WEEKLY)
@@ -316,7 +329,7 @@ class TestPresets:
         est.prepare_walk_forward(data)
         tw, td, date = _window(data)
         out = est.fit_window(tw, td, date, 0)
-        K_total = 1 + N_SECTOR_COLS + 2 + 2
+        K_total = 1 + N_SECTOR_COLS + 2 + N_INDUSTRY_COLS + 2
         assert est.n_factors == K_total
         _assert_valid(out, N_TICKERS, K_total, K_total, T_WEEKLY)
 
@@ -328,7 +341,7 @@ class TestPresets:
 
     def test_characteristic_panels_ride_the_shared_cache(self, data):
         """``prepare_walk_forward`` hands the fit cache to the factor model too."""
-        K_char = 1 + N_SECTOR_COLS + 4
+        K_char = K_CHAR_DEFAULT
         spec = _spec("characteristic", factor_model=FactorModelSpec(n_factors=2))
         cache = {}
 

@@ -15,11 +15,12 @@ window's universe, with the columns in this fixed order:
                     simply has an all-zero column, and the regression that
                     estimates the factor returns drops it for that date only
                     (see ``characteristic_panel.py``).
-    styles          beta, momentum, reversal, volatility -- in that order, and
-                    a spec may drop any of them -- optionally followed by
-                    ``rate_beta``, which is off by default.
-    industries      GICS sub-industry dummies, **off by default**: one column
-                    per sub-industry, nested inside the sectors. See
+    styles          beta, momentum, reversal, volatility, rate_beta -- in that
+                    order, all five by default since 2026-09-19, and a spec may
+                    drop any of them (``factor_model.styles``).
+    industries      GICS sub-industry dummies, **on by default** since
+                    2026-09-19 (``factor_model.industries``): one column per
+                    sub-industry, nested inside the sectors. See
                     "Sub-industries" below.
 
 The styles, all measured on the *full* weekly return history available up to t
@@ -38,9 +39,10 @@ The styles, all measured on the *full* weekly return history available up to t
     rate_beta   slope of the stock's weekly return on the weekly *change* in
                 the 10-year Treasury yield over the trailing 52 weeks -- the
                 same moment-difference regression as ``beta``, on a different
-                right-hand side. Opt-in (``styles: [beta, momentum, reversal,
-                volatility, rate_beta]``): it needs the macro panel, which the
-                other four do not. What it is for: the residual diagnostics
+                right-hand side. A default since 2026-09-19; it is the one
+                style that needs the macro panel, so a run without one has to
+                name the other four (``styles: [beta, momentum, reversal,
+                volatility]``). What it is for: the residual diagnostics
                 (``scripts/residual_clusters.py``) found a rate-sensitive
                 direction in the characteristic residual that no existing
                 column spans -- it is uncorrelated with the market factor
@@ -80,7 +82,8 @@ So a style column ends up with mean 0, standard deviation 1, and exactly zero
 inner product with every sector dummy and with every preceding style. The
 market, sector and industry columns are left as raw 0/1 indicators.
 
-**Sub-industries** (``industries: true``, off by default). One 0/1 column per
+**Sub-industries** (``factor_model.industries``, on by default since
+2026-09-19). One 0/1 column per
 GICS sub-industry, nested inside the sectors exactly as the sectors are nested
 inside the market: the sector column stays the catch-all for its names, and a
 sub-industry column is a deviation from its sector (the restriction that makes
@@ -129,12 +132,23 @@ import numpy as np
 import pandas as pd
 
 # The style factors a spec gets when it names none, in the column order they
-# are built and orthogonalized in.
-DEFAULT_STYLES = ["beta", "momentum", "reversal", "volatility"]
+# are built and orthogonalized in. ``rate_beta`` joined them on 2026-09-19:
+# it is orthogonal to the market column (correlation 0.04), it lowers the
+# residual co-movement of the held-out rate-sensitive baskets, and it costs one
+# column -- see ``resolve_styles`` and the README's characteristic section.
+DEFAULT_STYLES = ["beta", "momentum", "reversal", "volatility", "rate_beta"]
 
-# Styles that exist but are *not* in the default set, because they need an
-# input the four above do not (``rate_beta`` needs the macro panel).
-OPTIONAL_STYLES = ["rate_beta"]
+# Styles that exist but are *not* in the default set. Empty since 2026-09-19,
+# when ``rate_beta`` -- the only member it ever had -- became a default. Kept
+# because it is where a future style lands while it is being priced, and
+# because ``STYLE_ORDER`` below is built out of the two halves.
+OPTIONAL_STYLES = []
+
+# Styles that need something other than the weekly return panel and SPY.
+# ``rate_beta`` needs the 10-year yield out of the macro panel, which is why
+# ``CharacteristicFactorModel.prepare`` resolves it once, up front, and fails
+# with a sentence about the spec rather than mid-walk-forward.
+MACRO_STYLES = ["rate_beta"]
 
 # Every style, in the fixed order they are orthogonalized in. A spec's
 # ``styles`` list is filtered and reordered to this (``resolve_styles``), since
@@ -193,11 +207,15 @@ VOL_FLOOR = 1e-3
 def resolve_styles(styles=None) -> list:
     """A spec's ``styles`` setting -> the style columns to build, in order.
 
-    ``None`` is the default set (``DEFAULT_STYLES``, the four that need nothing
-    but returns and SPY). A list is *filtered and reordered* to
-    ``STYLE_ORDER``, because each style is orthogonalized against the ones
-    before it: the order is part of what a column means, so it is the module's
-    to fix rather than the spec's to choose.
+    ``None`` is the default set (``DEFAULT_STYLES``, all five since
+    2026-09-19). A list is *filtered and reordered* to ``STYLE_ORDER``, because
+    each style is orthogonalized against the ones before it: the order is part
+    of what a column means, so it is the module's to fix rather than the spec's
+    to choose.
+
+    To run the four that need nothing but returns and SPY -- the default set
+    before 2026-09-19, and the only set that runs without a macro panel -- name
+    them: ``styles: [beta, momentum, reversal, volatility]``.
 
     An unrecognised name raises rather than being quietly dropped -- a typo in
     a spec would otherwise silently cost a factor.
@@ -228,8 +246,10 @@ def weekly_rate_changes(macro: pd.DataFrame, weekly_index: pd.DatetimeIndex,
     """
     if macro is None or column not in getattr(macro, "columns", []):
         raise ValueError(
-            f"The '{column}' macro column is required for the 'rate_beta' style. "
-            f"Run collect_data(), or drop 'rate_beta' from factor_model.styles."
+            f"The '{column}' macro column is required for the 'rate_beta' "
+            f"style, which is on by default. Run collect_data(), or turn it "
+            f"off with covariance.factor_model.styles: "
+            f"[beta, momentum, reversal, volatility]."
         )
     level = pd.to_numeric(macro[column], errors="coerce").dropna()
     if level.empty:
@@ -323,6 +343,20 @@ def industry_column_set(constituents: pd.DataFrame, min_members: int) -> tuple:
     return labels, sector_index
 
 
+def industry_column_names(constituents: pd.DataFrame,
+                          min_members: int = DEFAULT_INDUSTRY_MIN_MEMBERS) -> list:
+    """The sub-industry dummy column names, without building the dummies.
+
+    ``industry_dummies`` returns the same list alongside the (N, n_ind) block;
+    this is for callers that only need to know what the columns are *called* --
+    the diagnostics under ``scripts/``, which label the factor columns of a
+    finished run against a constituents table and have no universe to build
+    dummies over.
+    """
+    labels, _ = industry_column_set(constituents, min_members)
+    return [INDUSTRY_PREFIX + _industry_slug(label) for label in labels]
+
+
 def industry_dummies(constituents: pd.DataFrame, universe: list, min_members: int):
     """Sub-industry dummy block for a universe -> ``(names, D, sector_index)``.
 
@@ -340,7 +374,7 @@ def industry_dummies(constituents: pd.DataFrame, universe: list, min_members: in
     sub-industries under it.
     """
     labels, sector_index = industry_column_set(constituents, min_members)
-    names = [INDUSTRY_PREFIX + _industry_slug(label) for label in labels]
+    names = industry_column_names(constituents, min_members)
     D = np.zeros((len(universe), len(labels)))
     if not labels:
         return names, D, sector_index
@@ -621,10 +655,12 @@ def exposure_panel(weekly_history: pd.DataFrame, benchmark_weekly: pd.Series,
       vol     (T, N) trailing 26-week volatility, for the 1/sigma regression
               weights
 
-    ``industries=False`` (the default) leaves the industry slice empty, and
-    then every column and every number here is what it was before the block
-    existed. ``weekly_history`` must cover ``dates`` plus at least 52 weeks
-    before them.
+    ``industries=False`` leaves the industry slice empty, and then every column
+    and every number here is what it was before the block existed. (The *risk
+    model's* default is ``industries: true`` since 2026-09-19; this function
+    takes whatever the caller asks for, and ``characteristic_panel`` passes the
+    model's setting through.) ``weekly_history`` must cover ``dates`` plus at
+    least 52 weeks before them.
     """
     sector_names, D = sector_dummies(constituents, universe)
     N, S = D.shape

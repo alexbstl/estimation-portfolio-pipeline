@@ -208,9 +208,11 @@ def compute_panel(date, weekly_ret: pd.DataFrame, daily_ret: pd.DataFrame,
     closes.
 
     ``industries`` adds the sub-industry dummy block and ``rate_changes`` is
-    the weekly change in the 10-year yield the ``rate_beta`` style regresses
-    on (``characteristics.weekly_rate_changes``); both are off / unused by
-    default.
+    the weekly change in the 10-year yield the ``rate_beta`` style regresses on
+    (``characteristics.weekly_rate_changes``). This function's own arguments
+    default to "off / unused", but the *risk model* asks for both since
+    2026-09-19: ``CharacteristicFactorModel.prepare`` resolves them from the
+    spec and passes them down.
     """
     styles = DEFAULT_STYLES if styles is None else styles
     tickers = valid_cross_section(weekly_ret, date, hist_constituents)

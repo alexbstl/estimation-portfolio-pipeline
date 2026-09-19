@@ -65,6 +65,13 @@ experiment:
       method: characteristic
       factor_model:
         n_factors: 5
+        # Pinned explicitly: FactorModelSpec.industries now defaults to true
+        # and FactorModelSpec.styles to five (`rate_beta` joined the four) since
+        # 2026-09-19. This spec compares VIX response curves, not the
+        # characteristic column set, so every row here keeps the 17-column
+        # model it was run with.
+        industries: false
+        styles: [beta, momentum, reversal, volatility]
       idiosyncratic:
         refit_freq: 13
 

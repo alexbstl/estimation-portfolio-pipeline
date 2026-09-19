@@ -64,7 +64,7 @@ without that the per-window correlations would cancel when summarised.
 **Stage 3 -- in-script confirmation.** The candidates from stage 2 are turned
 into real characteristic columns and the model's own stage-1 regression is
 re-run with them. Each candidate is standardized, winsorized, orthogonalized
-against the sector dummies and the four existing styles and rescaled -- exactly
+against the sector dummies and the existing styles and rescaled -- exactly
 ``characteristics.process_styles``, the pipeline's own function -- appended to
 X, and the date's constrained weighted cross-sectional regression
 (``characteristic_panel._date_solver``, the pipeline's own solver and sector
@@ -95,6 +95,19 @@ picks its own regressors from its own diagnostics is not a confirmation:
     vix_beta    the same on weekly changes in log VIX
     subind      a dummy block for the sub-industries stage 1 flags (up to
                 ``MAX_SUBIND_COLUMNS``), the Barra industry model in miniature
+
+**This script is the discovery that produced the 2026-09-19 defaults**, and it
+was written against the model as it stood before them: four styles, no
+sub-industry block. Two of its candidates -- ``rate_beta`` and ``subind`` -- are
+now *in* the default model, so with no flags it re-measures a base residual that
+already contains them and those two candidates only add a collinear copy of a
+column that is already there. Run that way it answers the question now worth
+asking: what is still clustered once the defaults are in (5 of 38
+sub-industries, against 30 before). To reproduce the numbers the README and
+``FactorModelSpec`` quote, ask for the model they were measured on::
+
+    python scripts/residual_clusters.py --no-industries \
+        --styles beta,momentum,reversal,volatility
 
 **Stage 4 -- unsupervised.** A varimax rotation of the above-MP-edge
 eigenvectors of the whole-universe residual correlation, with each rotated
@@ -150,7 +163,11 @@ ANNUALISE = np.sqrt(52) * 100
 DEAD_COLUMN = 1e-8          # a candidate column flatter than this is dropped at that date
 
 CORNER = "corner(resid-var q1)"
-STYLES = ch.DEFAULT_STYLES                         # beta, momentum, reversal, volatility
+# Fallback style list for the X_T slices below. What they actually index into
+# is the model *as configured*, which ``setup`` puts in ``ctx["styles"]`` and
+# every call site passes through; this is only what a caller that built no
+# context would get.
+STYLES = list(ch.DEFAULT_STYLES)
 
 # Macro series for stage 2(a), as (column, transform). "diff" is the weekly
 # change in the quoted level (yields and spreads are already in percentage
@@ -209,6 +226,9 @@ def setup(spec_path: Path, output_dir: Path, options=None) -> dict:
         "bt": bt, "data": data, "universe": universe, "weekly_raw": weekly_raw,
         "weekly": weekly, "daily": daily, "dates": dates,
         "model": model, "cov_spec": cov_spec,
+        # The model's own style columns, in its own order: the X_T slices in
+        # the stages below count on being told which columns they are reading.
+        "styles": ch.resolve_styles(cov_spec.factor_model.styles),
         # K_char is the characteristic block alone: the model's whole factor
         # count less the residual PCA factors stacked on it.
         "K_char": model.n_factors - cov_spec.factor_model.n_factors,
@@ -330,7 +350,7 @@ def quantile_bucket(values: np.ndarray, n_buckets: int) -> np.ndarray:
 
 
 def basket_dictionary(win, present: np.ndarray, tickers, sectors: pd.Series,
-                      industries: pd.Series) -> dict:
+                      industries: pd.Series, styles: list = None) -> dict:
     """``{name: column indices}`` -- every group this script tests, for one window.
 
     Four families, all restricted to the names in ``present``:
@@ -348,8 +368,9 @@ def basket_dictionary(win, present: np.ndarray, tickers, sectors: pd.Series,
     """
     idx = np.flatnonzero(present)
     names = pd.Index(tickers)[idx]
+    styles = STYLES if styles is None else styles
     style_columns = {s: win.X_T[idx, 1 + len(ch.SECTOR_COLUMNS) + j]
-                     for j, s in enumerate(STYLES)}
+                     for j, s in enumerate(styles)}
     baskets = {}
 
     industry = industries.reindex(names).fillna("Unknown").to_numpy()
@@ -568,7 +589,7 @@ def ols_r2(y: np.ndarray, X: np.ndarray) -> float:
 
 
 def explain_loadings(loading: np.ndarray, win, idx: np.ndarray,
-                     sectors: np.ndarray) -> dict:
+                     sectors: np.ndarray, styles: list = None) -> dict:
     """Regress a basket's PC1 loadings on candidate exposures across its names.
 
     The question stage 2(b) asks is which *observable* number orders the names
@@ -585,7 +606,8 @@ def explain_loadings(loading: np.ndarray, win, idx: np.ndarray,
     raw standard deviation.
     """
     offset = 1 + len(ch.SECTOR_COLUMNS)
-    style = {s: win.X_T[idx, offset + j] for j, s in enumerate(STYLES)}
+    styles = STYLES if styles is None else styles
+    style = {s: win.X_T[idx, offset + j] for j, s in enumerate(styles)}
     candidates = {
         "vol": style["volatility"], "vol2": style["volatility"] ** 2,
         "beta": style["beta"], "beta2": style["beta"] ** 2,
@@ -908,7 +930,8 @@ def collect_stage1(ctx: dict, every: int, n_boot: int, log=print) -> tuple:
         null = NullCache(win.e, var_i, idx, n_boot, rng)
 
         for row in scan_baskets(win, basket_dictionary(win, present, tickers,
-                                                       sectors, industries), null):
+                                                       sectors, industries,
+                                                       ctx["styles"]), null):
             basket_rows.append({"date": date, **row})
 
         names = tickers[idx]
@@ -1010,7 +1033,8 @@ def collect_stages_234(ctx: dict, every: int, n_boot: int, discovery: list,
         idx_all = np.flatnonzero(present)
         industry = industries.reindex(tickers).fillna("Unknown").to_numpy()
         sector = sectors.reindex(tickers).fillna("Unknown").to_numpy()
-        baskets = basket_dictionary(win, present, tickers, sectors, industries)
+        baskets = basket_dictionary(win, present, tickers, sectors, industries,
+                                    ctx["styles"])
 
         # -- stage 2: name each discovery basket's leading eigenvector -------
         for label in discovery:
@@ -1025,7 +1049,7 @@ def collect_stages_234(ctx: dict, every: int, n_boot: int, discovery: list,
             row = {"date": date, "basket": label, **block}
             row.update(correlate_pc1(pc1, window.train_weekly.index, macro,
                                      win.f[:, 0]))
-            row.update(explain_loadings(loading, win, idx, sector))
+            row.update(explain_loadings(loading, win, idx, sector, ctx["styles"]))
             stage2_rows.append(row)
 
         # -- stage 3: re-fit with each candidate column ---------------------
@@ -1042,7 +1066,8 @@ def collect_stages_234(ctx: dict, every: int, n_boot: int, discovery: list,
         # -- stage 4: varimax on the whole-universe residual -----------------
         rotated = varimax(above_edge_eigenvectors(win.e, idx_all))
         offset = 1 + len(ch.SECTOR_COLUMNS)
-        styles = {s: win.X_T[idx_all, offset + j] for j, s in enumerate(STYLES)}
+        styles = {s: win.X_T[idx_all, offset + j]
+                  for j, s in enumerate(ctx["styles"])}
         described = [describe_rotated(rotated[:, j], tickers[idx_all],
                                       industry[idx_all], styles)
                      for j in range(rotated.shape[1])]

@@ -807,12 +807,39 @@ class TestReturnBasis:
 # ---------------------------------------------------------------------------
 
 class TestIndustryBlockSpec:
-    def test_defaults_are_off(self):
+    def test_defaults_are_on(self):
+        """Both became defaults on 2026-09-19; ``industry_cov`` stayed diagonal."""
+        from pipeline.estimation.characteristics import DEFAULT_STYLES, resolve_styles
+
         fm = FactorModelSpec()
-        assert fm.industries is False
+        assert fm.industries is True
         assert fm.industry_min_members == 5
-        assert fm.styles is None                 # the default four, no rate_beta
+        # ``styles: None`` means the module's default set, which is now five.
+        assert fm.styles is None
+        assert resolve_styles(fm.styles) == DEFAULT_STYLES
+        assert "rate_beta" in DEFAULT_STYLES
+        # The block is on, but its covariance stays restricted: the full 56 x 56
+        # named block was priced on 2026-09-19 and rejected.
         assert CovarianceSpec().factor_cov.industry_cov == "diagonal"
+
+    def test_the_pre_2026_09_19_model_is_two_lines_of_spec(self, tmp_path):
+        """A historical comparison pins the old column set; several specs do."""
+        p = tmp_path / "pinned.yaml"
+        p.write_text("""
+experiment:
+  name: pinned
+  defaults:
+    covariance:
+      method: characteristic
+      factor_model:
+        industries: false
+        styles: [beta, momentum, reversal, volatility]
+  strategies:
+    "Legacy": {}
+""")
+        fm = resolve_strategy(load_spec(p), "Legacy")[0].factor_model
+        assert fm.industries is False
+        assert fm.styles == ["beta", "momentum", "reversal", "volatility"]
 
     def test_round_trip_from_yaml(self, tmp_path):
         p = tmp_path / "industries.yaml"
@@ -854,6 +881,8 @@ experiment:
         plain = resolve_strategy(spec, "Plain")[0]
         assert plain.factor_model.industries is False
         assert plain.factor_model.industry_min_members == 8
+        # ``styles: null`` is "the module's default set", not "no styles".
+        assert plain.factor_model.styles is None
 
     def test_the_settings_reach_the_built_estimator(self):
         from pipeline.estimation import build_covariance_estimator

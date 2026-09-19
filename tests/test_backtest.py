@@ -238,11 +238,17 @@ class TestAlphaBasis:
 
         # The stacked correction does not leak into the risk diagnostics: those
         # still report the characteristic model's own K_primary factors — market,
-        # the twelve fixed sector columns, 4 styles and 3 residual PCs — which is
-        # the nominal count the model advertises.
+        # the twelve fixed sector columns, the default styles, the sub-industry
+        # dummies this fixture's constituents support, and 3 residual PCs —
+        # which is the nominal count the model advertises.
+        from pipeline.estimation.characteristics import (
+            DEFAULT_INDUSTRY_MIN_MEMBERS, DEFAULT_STYLES, industry_column_names)
+        n_ind = len(industry_column_names(data["constituents"],
+                                          DEFAULT_INDUSTRY_MIN_MEMBERS))
         risk = pd.read_parquet(tmp_path / "backtest" / "risk_diagnostics.parquet")
         n_factor_cols = len([c for c in risk.columns if c.startswith("pred_var_factor_")])
-        assert n_factor_cols == cov.factor_model.n_factors == 1 + 12 + 4 + 3
+        assert n_factor_cols == cov.factor_model.n_factors \
+            == 1 + 12 + len(DEFAULT_STYLES) + n_ind + 3
 
     def test_default_basis_is_recorded_as_nothing(self, data, cov_estimator, tmp_path):
         """With no alpha basis the mu diagnostics keep exactly their old columns."""

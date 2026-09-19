@@ -55,6 +55,14 @@ experiment:
       method: pca
       factor_model:
         n_factors: 10
+        # Pinned explicitly: FactorModelSpec.industries now defaults to true
+        # and FactorModelSpec.styles to five (`rate_beta` joined the four)
+        # since 2026-09-19. Only the `char *` rows read these two fields at all
+        # — the pca rows have no characteristic columns — and this is the
+        # historical pca-vs-characteristic comparison, so they keep the
+        # 17-column model they were run with.
+        industries: false
+        styles: [beta, momentum, reversal, volatility]
       idiosyncratic:
         refit_freq: 13
       # Pinned explicitly: FrameSpec.enabled now defaults to true. This is a
