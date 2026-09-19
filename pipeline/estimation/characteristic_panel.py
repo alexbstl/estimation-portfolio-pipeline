@@ -101,6 +101,26 @@ class DatePanel:
     e_daily: pd.DataFrame        # (n_days, N_t) daily residuals
     r2: float                    # share of the week's cross-sectional variation explained
 
+    @property
+    def live(self) -> np.ndarray:
+        """(K_char,) bool — the columns this date's regression actually estimated.
+
+        A column that is *not* live has a factor return of exactly 0 here, and
+        that zero is structural rather than a small realization: an empty
+        sector, or a sub-industry too small at this date, has no coefficient to
+        estimate at all (``live_columns``). The distinction matters one level
+        up, where a window of factor returns is turned into a covariance: the
+        sample variance of a series padded with structural zeros is not the
+        variance of the factor, it is the variance of the factor diluted by
+        however many weeks it did not exist
+        (``factor_cov.live_variances``).
+
+        Derived from ``X`` rather than stored, so the on-disk panel cache keeps
+        its current ``PANEL_VERSION`` and entries written before liveness was
+        asked for are still readable.
+        """
+        return live_columns(self.X.to_numpy(dtype=float), self.layout)
+
 
 # ---------------------------------------------------------------------------
 # The cross-section, and the cache key it belongs to
@@ -231,32 +251,48 @@ def compute_panel(date, weekly_ret: pd.DataFrame, daily_ret: pd.DataFrame,
     )
 
 
+def live_columns(X: np.ndarray, layout) -> np.ndarray:
+    """(K_char,) bool — the columns a cross-section can estimate a factor for.
+
+    The market column and every style are always live: the market is 1 for
+    every name and a style is a standardized number every name has. A sector
+    column is live when somebody is in it here, and a sub-industry column when
+    ``live_industries`` says its coefficient is identified. Everything else is
+    an all-zero column of X, contributes nothing to the fit, and is reported
+    with a factor return of exactly 0 — which is why the regression below
+    simply leaves it out.
+
+    The member counts come off X itself rather than from the layout, so the
+    same rule serves a date's own cross-section and any *other* one the same
+    exposures are applied to (``cross_section_factor_returns``), where dropping
+    names can empty a sector or take a sub-industry below its threshold.
+    """
+    sector_counts = X[:, layout.sectors].sum(axis=0)
+    industry_counts = X[:, layout.industries].sum(axis=0)
+
+    live = np.ones(layout.K, dtype=bool)                    # market + the styles
+    live[layout.sectors] = sector_counts > 0
+    live[layout.industries] = False
+    live[layout.industries.start
+         + live_industries(industry_counts, sector_counts, layout)] = True
+    return live
+
+
 def _date_solver(X: np.ndarray, weights: np.ndarray, layout):
     """``(M, kept)``: the constrained WLS solver ``f_kept = M r`` and its columns.
 
     ``kept`` indexes the columns of X the regression actually runs on — the
-    market column, the sector columns with at least one member at this date,
-    every style, and the live sub-industry columns (``live_industries``). The
-    columns left out are all-zero, so the fit they would contribute to is
-    unchanged and their factor returns are 0.
-
-    The member counts come off X itself rather than from the layout, so the
-    same function serves a date's own cross-section and any *other* one the
-    same exposures are applied to (``cross_section_factor_returns``), where
-    dropping names can empty a sector or take a sub-industry below its
-    threshold.
+    live ones (``live_columns``), in column order. The columns left out are
+    all-zero, so the fit they would contribute to is unchanged and their factor
+    returns are 0.
     """
     sector_counts = X[:, layout.sectors].sum(axis=0)
     industry_counts = X[:, layout.industries].sum(axis=0)
-    present = np.flatnonzero(sector_counts > 0)
-    live = live_industries(industry_counts, sector_counts, layout)
+    is_live = live_columns(X, layout)
+    present = np.flatnonzero(is_live[layout.sectors])
+    live = np.flatnonzero(is_live[layout.industries])
 
-    kept = np.concatenate([
-        [0],
-        1 + present,
-        np.arange(layout.styles.start, layout.styles.stop),
-        layout.industries.start + live,
-    ]).astype(int)
+    kept = np.flatnonzero(is_live)
     position = {int(column): j for j, column in enumerate(kept)}
 
     # One weighted sum-to-zero group per level of the hierarchy: the sectors

@@ -29,8 +29,10 @@ from pipeline.estimation.characteristics import (
     weekly_rate_changes,
     winsorize_and_standardize,
 )
-from pipeline.estimation import characteristic_panel, factor_models
-from pipeline.estimation.factor_cov import SampleFactorCov, VixScaledFactorCov
+from pipeline.estimation import characteristic_panel, factor_cov, factor_models
+from pipeline.estimation.factor_cov import (
+    EwmaFactorCov, SampleFactorCov, VixScaledFactorCov,
+)
 from pipeline.estimation.factor_models import CharacteristicFactorModel
 
 N_TICKERS = 36
@@ -1053,3 +1055,262 @@ class TestIndustryPanelCache:
         model.fit(weekly.iloc[-T_WINDOW - 1:-1])
         assert len(calls) == T_WINDOW + 1
         assert len(set(calls)) == len(calls)
+
+
+# ---------------------------------------------------------------------------
+# Columns that switch on and off: the live mask and the variance around it
+# ---------------------------------------------------------------------------
+
+# The Oil Majors sub-industry has exactly MIN_MEMBERS names in the fixture, so
+# removing one of them from a week's cross-section takes it below the threshold
+# and its column all-zero for that week. ``flickering`` does that on every
+# other week of the training window, which is the real artefact in miniature:
+# a sub-industry that exists in some weeks of a window and not in others.
+FLICKER_TICKER = "TICK012"          # one of the three Oil Majors
+FLICKER_COLUMN = "ind_Oil_Majors"
+# A sub-industry that covers its whole sector is never estimable at all
+# (``live_industries``), so this column is dead in every week of every window.
+NEVER_LIVE_COLUMN = "ind_Electric_Utilities"
+
+
+@pytest.fixture(scope="module")
+def flickering():
+    """A data dict where one sub-industry column is live on alternate weeks."""
+    data = _make_data()
+    weekly = data["weekly_ret"]
+    weekly.loc[weekly.index[-T_WINDOW::2], FLICKER_TICKER] = np.nan
+    return data
+
+
+def _live_fit(data, **kw):
+    kw.setdefault("n_factors", 3)
+    return _fit_industries(data, **kw)
+
+
+class TestLiveMask:
+    def test_the_mask_records_which_weeks_each_column_existed(self, flickering):
+        _, fit, _ = _live_fit(flickering)
+        assert fit.factor_live.shape == (T_WINDOW, fit.K)
+        live = pd.DataFrame(fit.factor_live, columns=fit.names)
+
+        # The market, the styles and the populated sectors are always there.
+        assert live["market"].all()
+        assert live[DEFAULT_STYLES].to_numpy().all()
+        assert live[f"sector_{SECTORS[0]}"].all()
+        # A sector with nobody in it is dead in every week...
+        assert not live["sector_Materials"].any()
+        # ...as is a sub-industry that is only ever its own sector.
+        assert not live[NEVER_LIVE_COLUMN].any()
+        # The residual PCA block is fitted on the whole window.
+        assert live[[n for n in fit.names if n.startswith("ResidPC")]].to_numpy().all()
+
+        # And the flickering column is live exactly on the weeks the third
+        # Oil Major had a return.
+        flicker = live[FLICKER_COLUMN].to_numpy()
+        expected = flickering["weekly_ret"][FLICKER_TICKER].iloc[-T_WINDOW:].notna()
+        assert np.array_equal(flicker, expected.to_numpy())
+        assert factor_cov.MIN_LIVE_WEEKS <= flicker.sum() < T_WINDOW
+
+    def test_a_dead_week_is_a_structural_zero(self, flickering):
+        """The mask says what the factor return already shows: exactly 0."""
+        _, fit, _ = _live_fit(flickering)
+        f = fit.factor_returns[FLICKER_COLUMN].to_numpy()
+        dead = ~fit.factor_live[:, fit.names.index(FLICKER_COLUMN)]
+        assert np.all(f[dead] == 0.0)
+        assert np.abs(f[~dead]).min() > 0.0
+
+    def test_a_model_whose_columns_never_die_reports_nothing_to_correct(self, data):
+        """The default path: ``live_block`` is None for every block, which is
+        what keeps the correction a no-op bit for bit."""
+        _, fit, _ = _fit(data, n_factors=3)
+        assert fit.factor_live is not None
+        for sl, _diagonal in fit.blocks:
+            if sl.start == 0:
+                continue                    # the named block *does* hold empty sectors
+            assert fit.live_block(sl) is None
+
+    def test_live_now_is_the_window_end_row(self, flickering):
+        _, fit, _ = _live_fit(flickering)
+        assert np.array_equal(fit.live_now, fit.factor_live[-1])
+        _, plain, _ = _fit(_make_data(), n_factors=0)
+        plain.factor_live = None
+        assert plain.live_now is None
+
+
+class TestLiveVariances:
+    def test_a_diagonal_block_is_estimated_on_the_live_weeks(self, flickering):
+        _, fit, _ = _live_fit(flickering)
+        F = SampleFactorCov().estimate(fit, fit.factor_returns.index[-1])
+
+        j = fit.names.index(FLICKER_COLUMN)
+        f = fit.factor_returns.to_numpy()[:, j]
+        live = fit.factor_live[:, j]
+        # ``_ensure_psd`` lifts the whole diagonal by its 1e-8 floor.
+        assert F[j, j] == pytest.approx(np.var(f[live], ddof=1), abs=2e-8)
+        # ...which is materially larger than the padded estimate it replaces:
+        # the dead weeks contribute exactly 0, so the padded variance is
+        # roughly (T_live / T) of the live one.
+        padded = float(np.cov(f))
+        assert F[j, j] > 1.5 * padded
+        assert padded / F[j, j] == pytest.approx(live.mean(), rel=0.2)
+
+    def test_an_always_live_column_is_untouched(self, flickering):
+        """Only the columns with a dead week move; the rest of the block is
+        the plain sample variance it always was."""
+        _, fit, _ = _live_fit(flickering)
+        F = SampleFactorCov().estimate(fit, fit.factor_returns.index[-1])
+        j = fit.names.index("ind_Oil_Services")
+        assert fit.factor_live[:, j].all()
+        f = fit.factor_returns.to_numpy()[:, j]
+        assert F[j, j] == pytest.approx(float(np.cov(f)), abs=2e-8)
+
+    def test_a_column_with_no_live_week_is_pooled_not_zeroed(self, flickering):
+        """The padded series is all zeros, so the plain sample variance would
+        be 0 — a factor the optimizer would read as riskless. It takes the
+        block's median instead; its exposure column is zero at the window end
+        either way, so this is about not leaving a hole in F."""
+        _, fit, _ = _live_fit(flickering)
+        F = SampleFactorCov().estimate(fit, fit.factor_returns.index[-1])
+        j = fit.names.index(NEVER_LIVE_COLUMN)
+        industry = fit.blocks[1][0]
+        assert not fit.factor_live[:, j].any()
+        assert np.abs(fit.factor_returns[NEVER_LIVE_COLUMN]).max() == 0.0
+        estimable = [i for i in range(industry.start, industry.stop)
+                     if fit.factor_live[:, i].sum() >= factor_cov.MIN_LIVE_WEEKS]
+        assert F[j, j] == pytest.approx(np.median([F[i, i] for i in estimable]),
+                                        abs=2e-8)
+        assert F[j, j] > 0
+
+    def test_a_full_block_is_left_alone(self, flickering):
+        """A dead column of a *full* block would need a pairwise-complete
+        covariance, which need not be PSD; the named block keeps its
+        whole-window estimate, empty sector columns and all."""
+        _, fit, _ = _live_fit(flickering)
+        named = fit.blocks[0][0]
+        fr = fit.factor_returns.to_numpy()
+        F = np.zeros((fit.K, fit.K))
+        F[named, named] = np.cov(fr[:, named].T)
+        before = F[named, named].copy()
+        factor_cov.apply_live_weeks(F, fit)
+        assert np.array_equal(F[named, named], before)
+        # The block really does hold dead columns — this is the case being
+        # deliberately left alone, not a vacuous check.
+        assert not fit.factor_live[:, named].all()
+
+    def test_the_ewma_path_reweights_the_live_weeks(self, flickering):
+        """The decay is still measured from the end of the *window*, not from
+        the end of the column's own live subsequence."""
+        _, fit, _ = _live_fit(flickering)
+        half_life = 13
+        F = EwmaFactorCov(half_life=half_life).estimate(
+            fit, fit.factor_returns.index[-1])
+
+        j = fit.names.index(FLICKER_COLUMN)
+        f = fit.factor_returns.to_numpy()[:, j]
+        live = fit.factor_live[:, j]
+        w = factor_cov.ewma_weights(T_WINDOW, half_life)[live]
+        x = f[live]
+        expected = np.average((x - np.average(x, weights=w)) ** 2, weights=w)
+        assert F[j, j] == pytest.approx(expected, abs=2e-8)
+        assert F[j, j] > 1.5 * factor_cov.ewma_cov(fit.factor_returns.values,
+                                                   half_life)[j, j]
+
+    def test_the_vix_estimator_scales_the_live_variance(self, flickering):
+        """``vix`` multiplies the base estimate, so it inherits the repair."""
+        _, fit, _ = _live_fit(flickering)
+        date = fit.factor_returns.index[-1]
+        vix = VixScaledFactorCov(gamma=1.0, gamma_named=1.25, gamma_pca=0.75)
+        vix.prepare(flickering)
+        F = vix.estimate(fit, date)
+        base = SampleFactorCov().estimate(fit, date)
+
+        j = fit.names.index(FLICKER_COLUMN)
+        r = vix.ratio(fit, date)
+        assert F[j, j] == pytest.approx(base[j, j] * r ** 1.25, abs=2e-8)
+
+    def test_a_column_with_too_few_live_weeks_takes_the_block_median(self):
+        """One live week is not a sample, and the padded estimate that would
+        otherwise stand in for it is orders of magnitude too small. The block's
+        own median is the reference class."""
+        rng = np.random.RandomState(0)
+        fr = rng.randn(40, 4) * 0.01
+        live = np.ones((40, 4), dtype=bool)
+        live[:, 3] = False
+        live[-1, 3] = True                      # one live week out of forty
+        out = factor_cov.live_variances(fr, live, min_weeks=26)
+        assert np.allclose(out[:3], fr[:, :3].var(axis=0, ddof=1))
+        assert out[3] == pytest.approx(np.median(out[:3]))
+
+    def test_nothing_to_pool_toward_reports_nan(self):
+        """No column of the block clears the minimum: the caller keeps the
+        base estimate rather than inventing a level."""
+        fr = np.array([[1.0, 2.0], [0.0, 3.0], [2.0, 4.0]])
+        live = np.array([[True, False], [False, False], [True, True]])
+        assert np.isnan(factor_cov.live_variances(fr, live, min_weeks=26)).all()
+        # ...and with the minimum relaxed, each column is its own live sample.
+        out = factor_cov.live_variances(fr, live, min_weeks=2)
+        assert out[0] == pytest.approx(np.var([1.0, 2.0], ddof=1))
+        assert out[1] == pytest.approx(out[0])  # one live week -> the median
+
+
+class TestDeadFactorDiagnostics:
+    def _estimate(self, flickering):
+        """A ``CovEstimate`` for the window end, as ``composite`` builds it."""
+        from pipeline.estimation.base import CovEstimate
+        model, fit, train_weekly = _live_fit(flickering)
+        F = SampleFactorCov().estimate(fit, fit.factor_returns.index[-1])
+        N = len(fit.universe)
+        est = CovEstimate(
+            B=np.asarray(fit.loadings), F=F, D_diag=np.full(N, 1e-4),
+            factor_returns=fit.factor_returns.values,
+            loadings=np.asarray(fit.loadings), universe=fit.universe,
+            K_primary=fit.K_primary, factor_live=fit.live_now,
+            _realized_factor_fn=fit.realize_factor_returns,
+        )
+        return est, fit, train_weekly
+
+    def test_a_dead_factor_is_nan_in_the_diagnostics_row(self, flickering):
+        from pipeline.backtest import risk_diagnostics_row
+        est, fit, train_weekly = self._estimate(flickering)
+        N = len(fit.universe)
+        w = np.full(N, 1.0 / N)
+        Sigma = est.B @ est.F @ est.B.T + np.diag(est.D_diag)
+        row = risk_diagnostics_row(train_weekly.index[-1], 0, N, est, Sigma, w,
+                                   train_weekly.iloc[-1].to_numpy())
+
+        dead = fit.names.index(NEVER_LIVE_COLUMN) + 1
+        assert np.isnan(row[f"pred_var_factor_{dead}"])
+        assert np.isnan(row[f"realized_var_factor_{dead}"])
+        # A live factor still reports both, and the predicted one is F's own
+        # diagonal entry.
+        live = fit.names.index("market") + 1
+        assert row[f"pred_var_factor_{live}"] == pytest.approx(est.F[live - 1, live - 1])
+        assert np.isfinite(row[f"realized_var_factor_{live}"])
+
+    def test_an_empty_sector_column_is_dead_too(self, data):
+        """The rule is about columns, not about the industry block: six of the
+        twelve sector columns are empty in the fixture, and a sector with
+        nobody in it has the same structural zero a pooled sub-industry has.
+        (On the real universe every sector column is live in every week, which
+        is why the default path's diagnostics are unchanged.)"""
+        from pipeline.backtest import risk_diagnostics_row
+        from pipeline.estimation.base import CovEstimate
+        _, fit, train_weekly = _fit(data, n_factors=3)
+        F = SampleFactorCov().estimate(fit, fit.factor_returns.index[-1])
+        N = len(fit.universe)
+        est = CovEstimate(
+            B=np.asarray(fit.loadings), F=F, D_diag=np.full(N, 1e-4),
+            loadings=np.asarray(fit.loadings), universe=fit.universe,
+            K_primary=fit.K_primary, factor_live=fit.live_now,
+            _realized_factor_fn=fit.realize_factor_returns,
+        )
+        w = np.full(N, 1.0 / N)
+        Sigma = est.B @ est.F @ est.B.T + np.diag(est.D_diag)
+        row = risk_diagnostics_row(train_weekly.index[-1], 0, N, est, Sigma, w,
+                                   train_weekly.iloc[-1].to_numpy())
+        empty = fit.names.index("sector_Materials") + 1
+        assert np.isnan(row[f"pred_var_factor_{empty}"])
+        populated = fit.names.index(f"sector_{SECTORS[0]}") + 1
+        assert np.isfinite(row[f"pred_var_factor_{populated}"])
+        assert all(np.isfinite(row[f"pred_var_factor_{k}"])
+                   for k in range(1, fit.K_primary + 1) if fit.live_now[k - 1])

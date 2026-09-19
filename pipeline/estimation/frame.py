@@ -369,6 +369,10 @@ class EigenFrame:
         # is a direction's realized return in the same sense ``lambda`` is its
         # predicted variance — the same pair ``direction_diagnostics`` scores.
         est._realized_factor_fn = None
+        # Liveness is a statement about the *named* columns — this sub-industry
+        # has no members here — and a frame direction is a mixture of all of
+        # them, so there is nothing left for it to describe.
+        est.factor_live = None
         if est.exposures is not None:
             # B_t in frame coordinates: the *loading* rotation (not the factor
             # return one), which satisfies B @ loading_map == Q exactly before

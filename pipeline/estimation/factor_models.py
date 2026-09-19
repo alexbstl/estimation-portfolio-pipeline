@@ -49,6 +49,17 @@ class FactorFit:
     # "label by position", which is what the two-block fits meant all along —
     # see ``labeled_blocks``.
     block_labels: Optional[list] = None
+    # Optional (T, K) boolean mask: which weeks of the window each factor
+    # column actually existed in. A factor model whose columns are fixed (PCA)
+    # reports None, which means "every week, every column". The characteristic
+    # model's dummy columns switch on and off with the cross-section — a sector
+    # with nobody in it, a sub-industry below ``industry_min_members`` — and a
+    # dead week's factor return is a *structural* zero, not a small
+    # realization. ``factor_cov`` reads this so that a diagonal-only block's
+    # variances are estimated on the weeks its factors existed, and
+    # ``backtest.risk_diagnostics_row`` so that a dead factor's predicted and
+    # realized variance are NaN rather than a ratio of two artefacts.
+    factor_live: Optional[np.ndarray] = None
     # Optional custom daily projection (T_d, K); default is daily @ loadings.
     daily_factor_fn: Optional[Callable] = None
     # Optional custom realization of one week's factor returns (K,), taking a
@@ -87,6 +98,35 @@ class FactorFit:
                     for (sl, diagonal), label in zip(blocks, self.block_labels)]
         return [(sl, diagonal, "named" if i == 0 else "pca")
                 for i, (sl, diagonal) in enumerate(blocks)]
+
+    def live_block(self, sl) -> Optional[np.ndarray]:
+        """The (T, k) live mask of block ``sl``, or None when it has no dead week.
+
+        "None" is the answer for a model that reports no mask at all *and* for
+        a block every one of whose columns was live in every week of the
+        window, so a caller can take None to mean "nothing to correct" and keep
+        the code path it had. That is what makes the correction a no-op — bit
+        for bit, not merely numerically — whenever the columns never switch
+        off, which is every model but the characteristic one with its dummy
+        blocks on.
+        """
+        if self.factor_live is None:
+            return None
+        mask = np.asarray(self.factor_live, dtype=bool)[:, sl]
+        return None if mask.all() else mask
+
+    @property
+    def live_now(self) -> Optional[np.ndarray]:
+        """(K,) bool — which factors the *window-end* cross-section supports.
+
+        The window end is the exposure date every forecast is made on: ``F`` is
+        a prediction about the factors the model holds at T, and
+        ``realize_factor_returns`` scores it by re-running the window-end
+        regression on the following week. A column dead at T is dead in both
+        halves of that comparison, and the risk diagnostics report NaN for it.
+        """
+        return None if self.factor_live is None else np.asarray(
+            self.factor_live, dtype=bool)[-1]
 
     def daily_factor_returns(self, train_daily: pd.DataFrame) -> np.ndarray:
         """Project daily asset returns onto this window's factors -> (T_d, K).
@@ -604,7 +644,12 @@ class CharacteristicFactorModel(FactorModel):
     method keeps ``F = blockdiag(F_char, diag(F_pca))``, or
     ``blockdiag(F_named, diag(F_ind), diag(F_pca))`` with the sub-industry
     block on. ``block_labels`` names them, which is how the VIX estimator knows
-    that the sub-industries take ``gamma_named``. Unlike PCA, the
+    that the sub-industries take ``gamma_named``. It also reports
+    ``factor_live``, the (T, K) mask of which weeks each column existed in: a
+    dummy column with nobody in it at a date has a factor return of exactly 0
+    there, and a diagonal-only block's variances are estimated on the live
+    weeks rather than on the padded series (``factor_cov.apply_live_weeks``).
+    Unlike PCA, the
     exposures here are *not* orthonormal and they change from week to week, so:
 
     * The daily factor returns are **not** ``daily @ loadings``. That projection
@@ -890,6 +935,16 @@ class CharacteristicFactorModel(FactorModel):
             names = char_names
         blocks, block_labels = self._blocks(panels[-1].layout, k)
 
+        # Which weeks each column existed in. A dummy column with nobody in it
+        # at a date -- an empty sector, a sub-industry below
+        # ``industry_min_members`` -- is all-zero there and its factor return
+        # is a structural 0 rather than a week in which the factor happened not
+        # to move; see ``DatePanel.live``. The residual PCA columns are fitted
+        # on the whole window and are live in all of it by construction.
+        factor_live = np.array([p.live for p in panels])              # (T, K_char)
+        if k > 0:
+            factor_live = np.hstack([factor_live, np.ones((T, k), dtype=bool)])
+
         # The exposure path B_t = [X_t | L]: X really does move within the
         # window, and ``RawExposures`` passes the path through unchanged.
         exposure_path = np.concatenate(
@@ -969,7 +1024,7 @@ class CharacteristicFactorModel(FactorModel):
             factor_returns=pd.DataFrame(factor_values, index=dates, columns=names),
             loadings=loadings, residuals=residuals, K_primary=K_char + k,
             names=names, universe=universe, blocks=blocks,
-            block_labels=block_labels,
+            block_labels=block_labels, factor_live=factor_live,
             daily_factor_fn=daily_factor_fn, realized_factor_fn=realized_factor_fn,
             exposure_path=exposure_path, meta=meta,
         )

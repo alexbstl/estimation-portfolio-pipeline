@@ -138,6 +138,18 @@ model written before labels existed needs no change. Set `block_labels` only whe
 would say the wrong thing — for instance a named block that is not first, or (as here) two blocks
 that are both named factors but want different covariance shapes.
 
+A model whose factor **columns switch on and off** — dummies, whose column is all zero at a date
+with nobody in it — sets `factor_live`, a boolean `(T, K)` mask of which weeks each column existed
+in. A dead week's factor return is a structural zero, and averaging it into a variance is averaging
+in a week the factor did not exist. `sample`, `ewma` and `vix` estimate a **diagonal-only** block's
+variances over each column's live weeks (`factor_cov.apply_live_weeks`), and
+`backtest.risk_diagnostics_row` writes NaN for a factor dead at the window end
+(`FactorFit.live_now` -> `CovEstimate.factor_live`) so the per-factor bias is not a ratio of two
+artefacts. Report `None` — the default — if your columns are fixed; `FactorFit.live_block(sl)` also
+returns `None` for a block with no dead week, so the correction is a no-op bit for bit rather than
+merely numerically. A *full* block's dead columns are left alone deliberately: its entries are
+covariances, and a pairwise-complete covariance need not be PSD.
+
 `FactorFit.realize_factor_returns(r_next)` is what the risk diagnostics score `diag(F)` against:
 the factor returns *this model* would assign to one week's cross-section with the window-end
 exposures held fixed. The default is the projection `r_next @ loadings`, which is exact for

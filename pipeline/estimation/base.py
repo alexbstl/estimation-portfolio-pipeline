@@ -62,6 +62,17 @@ class CovEstimate:
     # zero-pad to K_total, and project through the full B.
     K_primary: int = None
 
+    # (K,) bool: which factors the window-end cross-section actually supports,
+    # or None for "all of them". Only a model with dummy exposures that switch
+    # on and off reports it (``FactorFit.live_now``): a sub-industry below its
+    # member threshold at this date has an all-zero exposure column, so F's
+    # entry for it is a forecast about a factor that does not exist here and
+    # its realized return is a structural zero. The risk diagnostics report
+    # both as NaN rather than scoring one artefact against the other. A
+    # rotation into the eigenframe drops it — the frame's directions are
+    # mixtures and none of them is any one dummy.
+    factor_live: np.ndarray = None
+
     # What a post-processing step did to this estimate, for the diagnostics —
     # e.g. the volatility regime adjustment's ``vra_lambda`` (see
     # ``calibration.py``). The backtest copies the ``vra_*`` keys into the risk

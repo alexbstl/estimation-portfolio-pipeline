@@ -16,6 +16,10 @@
 # respect, at four settings.
 #
 #   default            17 characteristic factors + 5 residual PCs (K = 22)
+#   rate               + the `rate_beta` style alone, no sub-industries
+#                      (K = 23) -- the cheapest of the two options, and the
+#                      one the `ind+rate` rows suggested was carrying the
+#                      portfolio-side gain
 #   industries         + 38 sub-industry dummies, their own diagonal-only
 #                      block of F (K = 60)
 #   industries+rate    ...and the `rate_beta` style (K = 61)
@@ -23,6 +27,10 @@
 #                      whole 55 x 55 named covariance is estimated from 104
 #                      weekly observations. Two rows only -- this is the cost
 #                      of the full covariance, not a candidate default.
+#
+# The `rate` rows exist so that the two options can be told apart: `ind+rate`
+# moves both at once, and the gap between `rate` and `ind+rate` is what the 38
+# sub-industry columns are worth *on top of* one rate column.
 #
 # Everything else -- the alpha model, the constraints, the rebalance calendar,
 # the VIX exponents -- is `specs/champions.yaml`'s, so a difference between two
@@ -101,6 +109,56 @@ experiment:
           gross_exposure: null
 
     "LS minvar unconstrained":
+      returns: { method: risk_only }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    # ---- the rate_beta style on its own, no sub-industries ----------------
+    # One extra column (K_char 17 -> 18) against the industry block's 38, and
+    # it needs no GICS classification at all, so it carries none of the
+    # survivorship exposure the sub-industries do.
+    "GE 1.25 RA3 rate":
+      covariance:
+        factor_model:
+          styles: [beta, momentum, reversal, volatility, rate_beta]
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA2 rate":
+      covariance:
+        factor_model:
+          styles: [beta, momentum, reversal, volatility, rate_beta]
+
+    "GE 1.5 RA3 rate":
+      covariance:
+        factor_model:
+          styles: [beta, momentum, reversal, volatility, rate_beta]
+      backtest:
+        risk_aversion: 3.0
+        constraints: { gross_exposure: 1.5 }
+
+    "LO minvar tradable rate":
+      covariance:
+        factor_model:
+          styles: [beta, momentum, reversal, volatility, rate_beta]
+      returns: { method: risk_only }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: true
+          max_position: 0.02
+          gross_exposure: null
+
+    "LS minvar unconstrained rate":
+      covariance:
+        factor_model:
+          styles: [beta, momentum, reversal, volatility, rate_beta]
       returns: { method: risk_only }
       backtest:
         strategy: minvar

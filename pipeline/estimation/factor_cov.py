@@ -10,6 +10,16 @@ only one that looks outside the return panel: it scales F by where the VIX sits
 relative to the same window — the whole of it by one exponent, or each of the
 factor model's two blocks by its own, and optionally with that response bent
 convex (a softplus) above a knot in the VIX ratio.
+
+Every estimator here imposes the factor model's block structure
+(``_apply_blocks``). ``sample``, ``ewma`` and ``vix`` additionally estimate a
+*diagonal-only* block's variances over the weeks each of its columns existed
+(``apply_live_weeks``), which only a model with dummy exposures that switch on
+and off — the characteristic model's sub-industry block — ever needs.
+``ogarch`` and ``dcc`` read their variances off GARCH fits on the *daily*
+factor returns, where a dead week is a run of structural zeros in the
+conditional-variance recursion rather than a term in a sample mean; that is a
+different repair and is not attempted here.
 """
 from __future__ import annotations
 
@@ -81,7 +91,10 @@ class SampleFactorCov(FactorCovEstimator):
     Honours the factor model's block structure (blocks are kept uncorrelated,
     diagonal-only blocks keep only their variances — the residual PCA factors
     of a hybrid, and the characteristic model's sub-industry block under
-    ``factor_cov.industry_cov: diagonal``). Optional Ledoit-Wolf
+    ``factor_cov.industry_cov: diagonal``), and a diagonal-only block's
+    variances are estimated over the weeks each of its columns was *live*
+    rather than over the whole window (``apply_live_weeks``), which matters
+    only for a model whose dummy columns switch on and off. Optional Ledoit-Wolf
     shrinkage toward scaled identity, applied *inside* each full block — a
     diagonal-only block is diagonal by construction and shrinking it would
     invent correlations the factor model says are not there, and shrinking
@@ -104,7 +117,7 @@ class SampleFactorCov(FactorCovEstimator):
                     F[sl, sl], _ = ledoit_wolf_from_returns(fr[:, sl], alpha=self.lw_alpha)
                 else:
                     F[sl, sl] = np.atleast_2d(np.cov(fr[:, sl].T))
-            return _ensure_psd(F)
+            return _ensure_psd(apply_live_weeks(F, fit))
         if self.ledoit_wolf:
             F, _ = ledoit_wolf_from_returns(fr, alpha=self.lw_alpha)
             return F
@@ -239,6 +252,11 @@ def _apply_blocks(F: np.ndarray, blocks) -> np.ndarray:
     return out
 
 
+def ewma_weights(T: int, half_life: int) -> np.ndarray:
+    """(T,) exponential weights that halve every ``half_life`` steps back from the end."""
+    return 0.5 ** ((T - 1 - np.arange(T)) / float(half_life))
+
+
 def ewma_cov(returns, half_life: int) -> np.ndarray:
     """Exponentially weighted covariance of (T, K) returns about their weighted mean.
 
@@ -248,9 +266,146 @@ def ewma_cov(returns, half_life: int) -> np.ndarray:
     end of the window.
     """
     X = np.asarray(returns, dtype=float)
-    w = 0.5 ** ((len(X) - 1 - np.arange(len(X))) / float(half_life))
+    w = ewma_weights(len(X), half_life)
     X = X - np.average(X, axis=0, weights=w)
     return (X * w[:, None]).T @ X / w.sum()
+
+
+# ---------------------------------------------------------------------------
+# Factors that switch on and off: variances over the weeks they existed
+# ---------------------------------------------------------------------------
+
+# Live weeks a column needs before its own variance is used rather than the
+# block's. Half a year, the trailing sample the rest of the pipeline uses for a
+# weekly variance (``characteristics``' volatility style, the regression
+# weights). See ``live_variances`` for why the exact number matters little.
+MIN_LIVE_WEEKS = 26
+
+
+def _ewma_base(fit: FactorFit, half_life: int) -> np.ndarray:
+    """The EWMA covariance of a window's factor returns, with the model's shape imposed.
+
+    Shared by ``ewma`` and by ``vix``'s ``half_life`` path, which are the same
+    estimate before the VIX multiplier: the exponentially weighted covariance,
+    zeroed outside the blocks, and with each diagonal-only block's variances
+    re-estimated over its live weeks at the same half-life.
+    """
+    F = _apply_blocks(ewma_cov(fit.factor_returns.values, half_life), fit.blocks)
+    return apply_live_weeks(F, fit, half_life)
+
+
+def live_variances(fr: np.ndarray, live: np.ndarray,
+                   half_life: Optional[int] = None,
+                   min_weeks: int = MIN_LIVE_WEEKS) -> np.ndarray:
+    """(k,) variance of each column of ``fr`` over the weeks it was *live*.
+
+    A factor model with dummy exposures has columns that switch on and off with
+    the cross-section: the characteristic model's sub-industry dummies drop
+    below ``industry_min_members`` at some dates and its sector dummies can
+    empty out. At such a week the column of X is all zero, there is no
+    coefficient to estimate, and the reported factor return is a structural
+    zero — not a week in which the factor happened not to move.
+
+    The sample variance of that padded series is therefore not the variance of
+    the factor. With T_live of T weeks live and the dead weeks contributing
+    exactly 0, the padded estimate is roughly ``(T_live / T)`` times the live
+    one: too small when the factor exists at the window end (the forecast is
+    diluted by weeks it did not exist), and meaningless when it does not. On
+    the real universe that took ``Factor Bias Max`` from 1.12 to 15.3.
+
+    So a column with enough live weeks is estimated on its own:
+
+        F_jj = var({f_tj : column j live at t}),  ddof = 1
+
+    with, on the EWMA path, the window's own weights restricted to those weeks
+    and renormalized — so the decay is still measured from the end of the
+    window rather than from the end of the column's own live subsequence:
+
+        F_jj = Σ_{t live} w_t (f_tj - mu_j)^2 / Σ_{t live} w_t,
+        mu_j = Σ_{t live} w_t f_tj / Σ_{t live} w_t.
+
+    **And a column with too few is pooled**, because "estimate it on its live
+    weeks" is only an answer when there are some. Measured on the real
+    universe, a sub-industry column's live count over a 104-week window is
+    sharply bimodal — about 30% of the (window, column) pairs are dead in every
+    one of the 104 weeks and most of the rest are live in all of them — but the
+    handful in between are where the damage is: a column live in *one* week has
+    a variance of exactly nothing, and the padded estimate that would stand in
+    for it is ~1e-8 against a block median of ~1e-4, a forecast three orders of
+    magnitude too small on a factor the optimizer is free to load up on. Below
+    ``min_weeks`` live weeks the column therefore takes the **median of the
+    block's estimable variances** instead of its own: a sub-industry factor is
+    by construction a deviation from its sector, so the other sub-industries of
+    the same window are the right reference class for one that has no history
+    of its own here, and the median is robust to the block's own spread.
+    ``min_weeks`` is half a year, the same trailing sample the pipeline uses
+    elsewhere for a weekly variance; the bimodality means the exact number
+    changes almost nothing (2 vs 26 moves 0.8% of the pairs).
+
+    If *no* column of the block clears ``min_weeks`` there is nothing to pool
+    toward: every entry comes back NaN and the caller leaves whatever the base
+    estimator produced in place.
+    """
+    fr = np.asarray(fr, dtype=float)
+    live = np.asarray(live, dtype=bool)
+    w_full = None if half_life is None else ewma_weights(len(fr), half_life)
+
+    out = np.full(fr.shape[1], np.nan)
+    for j in range(fr.shape[1]):
+        rows = np.flatnonzero(live[:, j])
+        if len(rows) < max(2, min_weeks):
+            continue
+        x = fr[rows, j]
+        if w_full is None:
+            out[j] = np.var(x, ddof=1)
+        else:
+            w = w_full[rows]
+            out[j] = np.average((x - np.average(x, weights=w)) ** 2, weights=w)
+
+    too_few = np.isnan(out)
+    if too_few.any() and not too_few.all():
+        out[too_few] = np.median(out[~too_few])
+    return out
+
+
+def apply_live_weeks(F: np.ndarray, fit: FactorFit,
+                     half_life: Optional[int] = None) -> np.ndarray:
+    """Re-estimate each *diagonal-only* block's variances over its live weeks.
+
+    A correction pass on a finished F, run after ``_apply_blocks`` has imposed
+    the shape. It touches nothing unless the factor model reports a live mask
+    *and* some column of a diagonal-only block has a dead week
+    (``FactorFit.live_block`` returns None otherwise), so every model whose
+    columns are always live — every PCA-family fit, and the characteristic
+    model with its dummy blocks off — takes exactly the code path it had, bit
+    for bit.
+
+    A column with too few live weeks to have a variance of its own takes the
+    block's median instead (``live_variances``); one in a block where nothing
+    is estimable keeps whatever the base estimator produced.
+
+    **Only diagonal-only blocks.** Those are the blocks whose entries are
+    variances and nothing else, so a per-column estimate over a per-column set
+    of weeks is a well-defined matrix. A *full* block's columns can be dead too
+    — an empty sector column is all-zero at that date like any other dummy —
+    but there the entries are covariances, and estimating each pair on the
+    weeks both of its factors were live is a pairwise-complete covariance,
+    which need not be positive semi-definite and would have to be repaired by
+    something that then decides what the correlations are. That is a bigger
+    statement than this artefact justifies: the sector columns of a real
+    universe are live in essentially every week, and the block that motivated
+    this — the sub-industries — is diagonal by default for exactly the reason
+    that its 1485 covariances are not estimable from 104 weeks anyway. So a
+    dead column of a full block is left as it is, and documented here.
+    """
+    for sl, diagonal_only in (fit.blocks or []):
+        live = fit.live_block(sl)
+        if not diagonal_only or live is None:
+            continue
+        variances = live_variances(fit.factor_returns.values[:, sl], live, half_life)
+        unestimable = np.isnan(variances)          # fewer than two live weeks
+        F[sl, sl] = np.diag(np.where(unestimable, np.diag(F[sl, sl]), variances))
+    return F
 
 
 def correlation_from_cov(F: np.ndarray) -> np.ndarray:
@@ -278,8 +433,7 @@ class EwmaFactorCov(FactorCovEstimator):
         self.half_life = DEFAULT_HALF_LIFE if half_life is None else int(half_life)
 
     def estimate(self, fit: FactorFit, date, train_daily: pd.DataFrame = None) -> np.ndarray:
-        F = ewma_cov(fit.factor_returns.values, self.half_life)
-        return _ensure_psd(_apply_blocks(F, fit.blocks))
+        return _ensure_psd(_ewma_base(fit, self.half_life))
 
 
 # ---------------------------------------------------------------------------
@@ -471,8 +625,7 @@ class VixScaledFactorCov(SampleFactorCov):
     def _base(self, fit: FactorFit, date) -> np.ndarray:
         if self.half_life is None:
             return super().estimate(fit, date)
-        F = ewma_cov(fit.factor_returns.values, self.half_life)
-        return _ensure_psd(_apply_blocks(F, fit.blocks))
+        return _ensure_psd(_ewma_base(fit, self.half_life))
 
     def ratio(self, fit: FactorFit, date) -> float:
         """``VIX_t / median(VIX over the window)`` for this window, or 1.

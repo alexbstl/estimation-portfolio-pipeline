@@ -794,6 +794,50 @@ than assume it. The block structure is reported by the factor model and imposed 
 `industry`, `pca`); a fit that reports none is labelled by position — first block `named`, the rest
 `pca` — which is exactly what the VIX estimator assumed when it keyed on the index.
 
+**Dead weeks, and the variance around them.** A dummy column that is not live at a date is all zero
+there and its factor return that week is a structural zero — not a week the factor happened not to
+move. A sample variance taken over the padded series is therefore not the factor's variance: with
+`T_live` of `T` weeks live it is roughly `T_live / T` of it, too small when the column is live at
+the window end and meaningless when it is not. Measured, that took `Factor Bias Max` in
+`risk_metrics.parquet` from 1.12 to 15.3. So the factor model reports which weeks each column
+existed in (`FactorFit.factor_live`, a boolean `(T, K)` mask derived from the per-date panels' own
+`live_columns`) and a **diagonal-only block's variances are estimated over each column's live weeks**
+(`factor_cov.live_variances`, and `apply_live_weeks` which applies it after the block shape is
+imposed) — on the EWMA path with the window's own weights restricted to those weeks and
+renormalized, so the decay is still measured from the end of the window. `sample`, `ewma` and `vix`
+all do this; `ogarch`/`dcc` read their variances off GARCH fits on the *daily* factor returns, where
+a dead week is a run of zeros inside a conditional-variance recursion rather than a term in a sample
+mean, and that repair is not attempted.
+
+**A column with too few live weeks is pooled**, because "estimate it on its live weeks" is only an
+answer when there are some. A sub-industry column's live count over a 104-week window is sharply
+bimodal — about 30% of the (window, column) pairs are dead in all 104 weeks and most of the rest are
+live in all 104 — but the handful in between are where the damage is: a column live in *one* week
+has no variance at all, and the padded estimate that would stand in for it is ~1e-8 against a block
+median of ~1e-4, a forecast three orders of magnitude too small on a factor the optimizer is free to
+load up on. Below `factor_cov.MIN_LIVE_WEEKS` (26, half a year) a column takes the **median of the
+block's estimable variances** instead: a sub-industry factor is by construction a deviation from its
+sector, so the other sub-industries of the same window are the right reference class for one with no
+history of its own here. The bimodality means the threshold itself barely matters (2 against 26
+moves 0.8% of the pairs).
+
+A **full** block's dead columns are deliberately left alone: its entries are covariances, and a
+pairwise-complete covariance need not be positive semi-definite. That is visible rather than
+hypothetical — `industry_cov: full` puts the sub-industries in the named block and keeps
+`Factor Bias Max` at 21.6, which is one more reason the default is `diagonal`. On the real universe
+every *sector* column is live in every week, so nothing on the default path changes — a fit whose
+columns never die reports nothing to correct and takes exactly the code path it had, which is why
+the regression gate is 0 diff.
+
+The same mask makes the **factor-level diagnostics** readable: `risk_diagnostics_row` writes NaN for
+both `pred_var_factor_k` and `realized_var_factor_k` on a week factor *k*'s column is dead at the
+window end (`CovEstimate.factor_live`), so `factor_risk_metrics` scores each factor only over the
+weeks it existed rather than dividing one artefact by another. The portfolio-level columns are
+untouched: a dead column contributes nothing to `B F B'` either way. Together the two halves take
+the sub-industry rows' `Factor Bias Max` from **15.3 to 2.02** (median 1.20, min 0.59) against
+1.12 / 0.96 / 0.59 with the block off, and the portfolio bias is unmoved (0.913 -> 0.917 on
+`GE 1.25 RA3`), which is what it should be: these are diagonal entries carrying small exposure.
+
 **Survivorship, and why this is still off by default.** `constituents` is *today's* index membership
 and *today's* classification. A name that has left the index is filed under `Unknown` and gets no
 sub-industry; a name that has been reclassified is filed under its current sub-industry for its whole

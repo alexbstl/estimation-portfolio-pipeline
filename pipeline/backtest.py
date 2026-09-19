@@ -365,7 +365,15 @@ def risk_diagnostics_row(date, step, n_active, est, Sigma_t, w_opt_active,
       * ``realized_var_factor_k``  the squared realized return of factor k over
                                 the week after ``date``, the factor model's own
                                 (``CovEstimate.realize_factor_returns``); NaN on
-                                the last step, which has no next week
+                                the last step, which has no next week. Both
+                                halves are NaN for a factor whose exposure
+                                column is *dead* at this date — a sub-industry
+                                below its member threshold, an empty sector —
+                                because there F forecasts a factor that does
+                                not exist here and the realized return is a
+                                structural zero, so the ratio of the two is an
+                                artefact and not a bias
+                                (``CovEstimate.factor_live``)
       * ``r2_*``                what the factor model explained on this window,
                                 when it reports it: the characteristic model's
                                 ``r2_char`` (the weekly cross-sectional
@@ -451,10 +459,20 @@ def risk_diagnostics_row(date, step, n_active, est, Sigma_t, w_opt_active,
         "pred_var_ew": float(w_ew @ Sigma_t @ w_ew),
     }
     F_diag = np.diag(est.F)
-    for k in range(1, K_primary + 1):
-        row[f"pred_var_factor_{k}"] = float(F_diag[k - 1])
+    live = est.factor_live
     realized = None if r_next_active is None else est.realize_factor_returns(r_next_active)
     for k in range(1, K_primary + 1):
+        if live is not None and k <= len(live) and not live[k - 1]:
+            # The factor does not exist at this date: its exposure column is
+            # all zero, so F's entry for it is a forecast about nothing and its
+            # realized return is a structural zero. Scoring one against the
+            # other is what made ``Factor Bias Max`` unreadable with the
+            # sub-industry block on; both are NaN and the factor-level
+            # diagnostics skip the week (``risk_diagnostics._aligned``).
+            row[f"pred_var_factor_{k}"] = np.nan
+            row[f"realized_var_factor_{k}"] = np.nan
+            continue
+        row[f"pred_var_factor_{k}"] = float(F_diag[k - 1])
         # A factor the model does not realize — an extra one a residual step
         # stacked past K if K_primary was never set, or any of them on an
         # estimate with no factor space — has no realized variance.
