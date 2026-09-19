@@ -41,6 +41,37 @@ def _idiosyncratic(spec):
     return build_idio_estimator(idio.method, estimator_spec), shrinkage
 
 
+def _factor_cov_spec(spec):
+    """The ``factor_cov`` sub-spec with ``industry_cov`` reset to its default.
+
+    ``industry_cov`` is a factor-covariance setting that no factor-covariance
+    *estimator* takes as an argument: it describes the block structure of F,
+    which the factor model reports and every estimator then imposes
+    (``_factor_model`` below). Resetting it here is what keeps
+    ``base.instantiate`` from warning that the constructor dropped it — the
+    same treatment ``_idiosyncratic`` gives the shrinkage fields.
+    """
+    return replace(spec.factor_cov, industry_cov=type(spec.factor_cov)().industry_cov)
+
+
+def _factor_model(spec):
+    """The factor model, plus the one setting of its that lives elsewhere.
+
+    ``factor_cov.industry_cov`` says whether the characteristic model's
+    sub-industry columns are their own diagonal-only block of F or sit inside
+    the named block. It is a statement about F, so the spec files it with the
+    other factor-covariance settings — but the *block structure* is reported by
+    the factor model (every factor-cov estimator reads it off ``fit.blocks``
+    and imposes it through ``_apply_blocks``, which is what makes one setting
+    enough for all of them), and this function is where the two sub-specs meet.
+    No other factor model has an opinion about it, so no other one is told.
+    """
+    if spec.factor_model.method != "characteristic":
+        return build_factor_model(spec.factor_model.method, spec.factor_model)
+    return build_factor_model("characteristic", spec.factor_model,
+                              industry_cov=spec.factor_cov.industry_cov)
+
+
 def compose(spec) -> FactorCovarianceEstimator:
     """Build a ``FactorCovarianceEstimator`` exactly as the sub-specs describe."""
     residual = None
@@ -60,9 +91,9 @@ def compose(spec) -> FactorCovarianceEstimator:
     exposure_method = _EXPOSURE_ALIASES.get(spec.exposure.method, spec.exposure.method)
     idio, idio_shrinkage = _idiosyncratic(spec)
     return FactorCovarianceEstimator(
-        factor_model=build_factor_model(spec.factor_model.method, spec.factor_model),
+        factor_model=_factor_model(spec),
         exposures=build_exposure_estimator(exposure_method, spec.exposure),
-        factor_cov=build_factor_cov(spec.factor_cov.method, spec.factor_cov),
+        factor_cov=build_factor_cov(spec.factor_cov.method, _factor_cov_spec(spec)),
         idio=idio,
         residual=residual,
         idio_shrinkage=idio_shrinkage,

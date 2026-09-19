@@ -16,10 +16,14 @@ window's universe, with the columns in this fixed order:
                     estimates the factor returns drops it for that date only
                     (see ``characteristic_panel.py``).
     styles          beta, momentum, reversal, volatility -- in that order, and
-                    a spec may drop any of them.
+                    a spec may drop any of them -- optionally followed by
+                    ``rate_beta``, which is off by default.
+    industries      GICS sub-industry dummies, **off by default**: one column
+                    per sub-industry, nested inside the sectors. See
+                    "Sub-industries" below.
 
-The four styles, all measured on the *full* weekly return history available up
-to t (so the first week of a window still has two years of history behind it):
+The styles, all measured on the *full* weekly return history available up to t
+(so the first week of a window still has two years of history behind it):
 
     beta        slope of the stock's weekly return on SPY
                 (``data["benchmark_weekly_ret"]["SPY"]``) over the trailing 52
@@ -31,12 +35,24 @@ to t (so the first week of a window still has two years of history behind it):
                 definition: prod(1 + r) - 1 over those 48 weeks.
     reversal    cumulative return over the last 4 weeks, prod(1 + r) - 1.
     volatility  sample standard deviation of the last 26 weekly returns.
+    rate_beta   slope of the stock's weekly return on the weekly *change* in
+                the 10-year Treasury yield over the trailing 52 weeks -- the
+                same moment-difference regression as ``beta``, on a different
+                right-hand side. Opt-in (``styles: [beta, momentum, reversal,
+                volatility, rate_beta]``): it needs the macro panel, which the
+                other four do not. What it is for: the residual diagnostics
+                (``scripts/residual_clusters.py``) found a rate-sensitive
+                direction in the characteristic residual that no existing
+                column spans -- it is uncorrelated with the market factor
+                (0.04) and removing it lowers the residual co-movement of the
+                rate-sensitive sub-industries (Regional Banks 3.57 -> 3.19,
+                Payments 2.57 -> 2.05) and of the deployed books.
 
 **History requirements.** At each t a stock needs at least 26 of the last 26
 weekly returns for ``reversal`` and ``volatility``, and at least 52 of the last
-52 for ``beta`` and ``momentum``. A stock short of 26 gets 0 -- the
-cross-sectional mean -- for *every* style; one with 26 but not 52 gets 0 for
-beta and momentum and real values for reversal and volatility.
+52 for ``beta``, ``momentum`` and ``rate_beta``. A stock short of 26 gets 0 --
+the cross-sectional mean -- for *every* style; one with 26 but not 52 gets 0
+for the 52-week styles and real values for reversal and volatility.
 
 **Cross-sectional processing**, applied independently at each t and to each
 style column:
@@ -52,7 +68,9 @@ style column:
    listed above (Gram-Schmidt). Because the sector dummies sum to the market
    column, the residual is orthogonal to the constant too, so a style is
    orthogonal to the market column as well and its cross-sectional mean is
-   exactly 0.
+   exactly 0. The *sub-industry* dummies are deliberately not part of this
+   step, so that a style column is the same number whether the industry block
+   is on or off and the option changes only what it adds.
 4. *Rescale* to unit standard deviation. A pure rescale cannot disturb the
    orthogonality established in step 3, and it restores the "mean 0, standard
    deviation 1" reading that makes a factor return a per-unit-of-exposure
@@ -60,7 +78,38 @@ style column:
 
 So a style column ends up with mean 0, standard deviation 1, and exactly zero
 inner product with every sector dummy and with every preceding style. The
-market and sector columns are left as raw 0/1 indicators.
+market, sector and industry columns are left as raw 0/1 indicators.
+
+**Sub-industries** (``industries: true``, off by default). One 0/1 column per
+GICS sub-industry, nested inside the sectors exactly as the sectors are nested
+inside the market: the sector column stays the catch-all for its names, and a
+sub-industry column is a deviation from its sector (the restriction that makes
+that true is ``characteristic_panel.restriction_matrix``). Two thresholds, both
+``industry_min_members``:
+
+* which sub-industries get a column at all is decided once, on the *whole*
+  ``constituents`` table -- a sub-industry needs that many tickers in it. The
+  column set is therefore fixed, like the sector column set, so K_char does not
+  depend on the date;
+* whether a column is *live at a date* is decided on that date's cross-section:
+  a sub-industry with fewer than ``industry_min_members`` members there has an
+  all-zero column and its names are pooled into their sector, which is the same
+  treatment an empty sector column gets.
+
+A stock whose sector is ``Unknown`` never gets an industry dummy: the Unknown
+bucket is "not in today's ``constituents``", and a name that is not there has
+no sub-industry either.
+
+**Survivorship caveat, the same one the sectors carry.** ``constituents`` is
+*today's* index membership and *today's* classification: a name that has left
+the index is filed under ``Unknown`` and gets no sub-industry, and a name that
+has been reclassified is filed under its current sub-industry for the whole
+history. The industry block therefore sees the past through the present's
+taxonomy. It is the same trade the sector block already makes -- the
+point-in-time membership table decides *who is in the cross-section*, and only
+the classification is current -- but it is sharper here, because there are 38
+sub-industry columns against 12 sector ones and a sub-industry is a smaller,
+more reclassifiable box.
 
 Two notes on what these functions deliberately do *not* do:
 
@@ -74,11 +123,28 @@ Two notes on what these functions deliberately do *not* do:
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 import numpy as np
 import pandas as pd
 
-# The style factors, in the column order they are built and orthogonalized in.
-ALL_STYLES = ["beta", "momentum", "reversal", "volatility"]
+# The style factors a spec gets when it names none, in the column order they
+# are built and orthogonalized in.
+DEFAULT_STYLES = ["beta", "momentum", "reversal", "volatility"]
+
+# Styles that exist but are *not* in the default set, because they need an
+# input the four above do not (``rate_beta`` needs the macro panel).
+OPTIONAL_STYLES = ["rate_beta"]
+
+# Every style, in the fixed order they are orthogonalized in. A spec's
+# ``styles`` list is filtered and reordered to this (``resolve_styles``), since
+# each column is orthogonalized against its predecessors and the order is
+# therefore part of what a style *means*.
+STYLE_ORDER = DEFAULT_STYLES + OPTIONAL_STYLES
+
+# The macro column ``rate_beta`` regresses on -- the 10-year Treasury yield, as
+# ``DataConfig.fred_series`` names it (FRED DGS10).
+RATE_COLUMN = "treasury_10y"
 
 # Lookbacks, in weeks.
 BETA_WEEKS = 52
@@ -100,12 +166,76 @@ GICS_SECTORS = [
 ]
 SECTOR_COLUMNS = GICS_SECTORS + [UNKNOWN_SECTOR]
 
+# Sub-industry dummy columns are named ``ind_<sub-industry>`` with the spaces
+# and punctuation replaced, so a factor name is a legal identifier and reads
+# unambiguously next to ``sector_Financials``.
+INDUSTRY_PREFIX = "ind_"
+
+# How many members a sub-industry needs -- in ``constituents`` to get a column
+# at all, and in a date's cross-section for that column to be live there. Below
+# it, the names are pooled into their sector. Five is where the residual
+# diagnostics drew the line (``scripts/residual_clusters.py``, MIN_INDUSTRY):
+# a pairwise within-group correlation measured on four names is mostly noise.
+DEFAULT_INDUSTRY_MIN_MEMBERS = 5
+
 # Floor on the trailing 26-week volatility used for the regression weights
 # 1/sigma_i. 0.1% weekly volatility is two orders of magnitude below a normal
 # stock's week, so it only ever catches a degenerate series (a name whose
 # returns are mostly filled-in zeros) that would otherwise get an enormous
 # weight in the cross-sectional regression.
 VOL_FLOOR = 1e-3
+
+
+# ---------------------------------------------------------------------------
+# Which styles, and the inputs they need
+# ---------------------------------------------------------------------------
+
+def resolve_styles(styles=None) -> list:
+    """A spec's ``styles`` setting -> the style columns to build, in order.
+
+    ``None`` is the default set (``DEFAULT_STYLES``, the four that need nothing
+    but returns and SPY). A list is *filtered and reordered* to
+    ``STYLE_ORDER``, because each style is orthogonalized against the ones
+    before it: the order is part of what a column means, so it is the module's
+    to fix rather than the spec's to choose.
+
+    An unrecognised name raises rather than being quietly dropped -- a typo in
+    a spec would otherwise silently cost a factor.
+    """
+    if styles is None:
+        return list(DEFAULT_STYLES)
+    unknown = [s for s in styles if s not in STYLE_ORDER]
+    if unknown:
+        raise ValueError(
+            f"Unknown style(s) {unknown}. Available: {STYLE_ORDER} "
+            f"(the default set is {DEFAULT_STYLES})."
+        )
+    return [s for s in STYLE_ORDER if s in styles]
+
+
+def weekly_rate_changes(macro: pd.DataFrame, weekly_index: pd.DatetimeIndex,
+                        column: str = RATE_COLUMN) -> pd.Series:
+    """Weekly change in a macro level, on the weekly return index.
+
+    ``macro`` is the daily FRED panel. The level is taken as of each weekly
+    date -- the last quote on or before it, so a series that does not print
+    every day (or prints late) carries forward rather than dropping a week --
+    and then differenced. For the 10-year yield the result is in percentage
+    points per week, which is the unit ``rate_beta``'s slope is per.
+
+    The first week has no previous level and comes back NaN, which the rolling
+    regression behind ``rate_beta`` treats as it treats any missing week.
+    """
+    if macro is None or column not in getattr(macro, "columns", []):
+        raise ValueError(
+            f"The '{column}' macro column is required for the 'rate_beta' style. "
+            f"Run collect_data(), or drop 'rate_beta' from factor_model.styles."
+        )
+    level = pd.to_numeric(macro[column], errors="coerce").dropna()
+    if level.empty:
+        raise ValueError(f"The '{column}' macro column holds no observations.")
+    return level.reindex(level.index.union(weekly_index)).ffill() \
+                .reindex(weekly_index).diff()
 
 
 # ---------------------------------------------------------------------------
@@ -146,21 +276,198 @@ def sector_dummies(constituents: pd.DataFrame, universe: list):
 
 
 # ---------------------------------------------------------------------------
+# Sub-industry dummies
+# ---------------------------------------------------------------------------
+
+def industry_column_set(constituents: pd.DataFrame, min_members: int) -> tuple:
+    """The fixed sub-industry column set -> ``(labels, sector_index)``.
+
+    ``labels`` are the sub-industries of ``constituents`` with at least
+    ``min_members`` tickers in it, sorted so the column order is deterministic;
+    ``sector_index[j]`` is the position in ``SECTOR_COLUMNS`` of the sector
+    sub-industry ``labels[j]`` belongs to.
+
+    Deciding the column set on the whole table rather than on a date's
+    cross-section is what keeps K_char the same at every date, exactly as the
+    fixed ``SECTOR_COLUMNS`` does: a sub-industry that is short of members on
+    some date gets an all-zero column there (``industry_dummies``), not a
+    missing one.
+
+    GICS nests sub-industries strictly inside sectors, so a sub-industry that
+    ``constituents`` spreads over two sectors is a data error rather than
+    something to average over, and it raises.
+    """
+    frame = constituents[["ticker", "sector", "industry"]].copy() \
+        if "industry" in constituents else None
+    if frame is None:
+        raise ValueError(
+            "The sub-industry block needs an 'industry' column in "
+            "data['constituents']. Re-run collect_data(), or set "
+            "factor_model.industries: false."
+        )
+    frame = frame[frame["industry"].notna() & frame["sector"].notna()]
+    frame = frame[frame["sector"].isin(SECTOR_COLUMNS)]
+
+    spread = frame.groupby("industry")["sector"].nunique()
+    if (spread > 1).any():
+        raise ValueError(
+            f"constituents puts sub-industry(ies) {sorted(spread[spread > 1].index)} "
+            f"in more than one GICS sector; a sub-industry nests inside exactly one."
+        )
+
+    counts = frame["industry"].value_counts()
+    labels = sorted(counts[counts >= min_members].index)
+    sector_of = frame.drop_duplicates("industry").set_index("industry")["sector"]
+    sector_index = np.array([SECTOR_COLUMNS.index(sector_of[label]) for label in labels],
+                            dtype=int)
+    return labels, sector_index
+
+
+def industry_dummies(constituents: pd.DataFrame, universe: list, min_members: int):
+    """Sub-industry dummy block for a universe -> ``(names, D, sector_index)``.
+
+    ``D`` is (N, n_ind) of 0/1 over the fixed column set
+    (``industry_column_set``), with one rule on top of "1 where the stock is in
+    that sub-industry": a column with fewer than ``min_members`` members *in
+    this universe* is zeroed. Those names keep their sector dummy and nothing
+    else, which is what "pooled to their sector" means -- the estimate a
+    five-name group cannot support is simply not attempted, and the caller
+    drops the all-zero column from that date's regression (see
+    ``characteristic_panel._date_solver``).
+
+    A stock missing from ``constituents``, or with a null sector or industry,
+    gets no dummy at all: it is in the ``Unknown`` sector bucket, which has no
+    sub-industries under it.
+    """
+    labels, sector_index = industry_column_set(constituents, min_members)
+    names = [INDUSTRY_PREFIX + _industry_slug(label) for label in labels]
+    D = np.zeros((len(universe), len(labels)))
+    if not labels:
+        return names, D, sector_index
+
+    lookup = dict(zip(constituents["ticker"], constituents["industry"]))
+    sectors = dict(zip(constituents["ticker"], constituents["sector"]))
+    position = {label: j for j, label in enumerate(labels)}
+    for i, ticker in enumerate(universe):
+        sector = sectors.get(ticker)
+        if sector is None or pd.isna(sector) or sector not in SECTOR_COLUMNS:
+            continue                       # Unknown sector -> no sub-industry
+        j = position.get(lookup.get(ticker))
+        if j is not None:
+            D[i, j] = 1.0
+
+    D[:, D.sum(axis=0) < min_members] = 0.0
+    return names, D, sector_index
+
+
+def _industry_slug(label: str) -> str:
+    """``"Regional Banks"`` -> ``"Regional_Banks"`` -- a legal identifier.
+
+    Only the characters that would make a factor name awkward to type or to
+    read in a column header are touched; the words themselves are left alone,
+    so ``ind_Regional_Banks`` is still recognisably the GICS label.
+    """
+    out = []
+    for char in label:
+        out.append(char if char.isalnum() else "_")
+    slug = "".join(out)
+    while "__" in slug:
+        slug = slug.replace("__", "_")
+    return slug.strip("_")
+
+
+# ---------------------------------------------------------------------------
+# Which columns sit where
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class ColumnLayout:
+    """Where each kind of column sits in X, and which sector each industry is in.
+
+    The regression in ``characteristic_panel.py`` needs three things from the
+    exposure matrix that the numbers themselves do not say: which columns are
+    the sector dummies (they carry the ``sum_s n_s f_s = 0`` restriction),
+    which are the sub-industry dummies (they carry one such restriction per
+    sector), and which sector each sub-industry belongs to. This carries them,
+    so that the regression never has to guess from the column names.
+
+    The column order is always ``[market | sectors | styles | industries]``.
+    The industries come last, after the styles, so that the named part of the
+    factor space -- market, sectors and styles, the columns that were there
+    before the block existed -- stays a single contiguous slice and can be one
+    block of F (see ``factor_models.CharacteristicFactorModel``).
+    """
+    names: tuple                 # the K_char column names, in order
+    n_styles: int
+    industry_sector: tuple       # (n_ind,) index into SECTOR_COLUMNS per column
+
+    @property
+    def K(self) -> int:
+        return len(self.names)
+
+    @property
+    def n_industries(self) -> int:
+        return len(self.industry_sector)
+
+    @property
+    def sectors(self) -> slice:
+        return slice(1, 1 + len(SECTOR_COLUMNS))
+
+    @property
+    def styles(self) -> slice:
+        start = 1 + len(SECTOR_COLUMNS)
+        return slice(start, start + self.n_styles)
+
+    @property
+    def industries(self) -> slice:
+        start = 1 + len(SECTOR_COLUMNS) + self.n_styles
+        return slice(start, start + self.n_industries)
+
+    @property
+    def named(self) -> slice:
+        """Market, sectors and styles: the block the industries were added to."""
+        return slice(0, 1 + len(SECTOR_COLUMNS) + self.n_styles)
+
+
+# ---------------------------------------------------------------------------
 # Raw style values over a block of weekly dates
 # ---------------------------------------------------------------------------
 
+def rolling_slope(r: pd.DataFrame, driver: pd.Series, window: int) -> pd.DataFrame:
+    """(T, N) trailing ``window``-week regression slope of each column on ``driver``.
+
+    ``cov(r_i, d) / var(d)`` over the trailing window, written as differences
+    of rolling means so that the whole panel is one vectorised pass. Weeks
+    where the driver does not vary at all give NaN rather than a division by
+    zero. Both ``beta`` (driver = SPY's return) and ``rate_beta`` (driver = the
+    weekly change in the 10-year yield) are this function; the gating on how
+    many weeks the stock actually traded is the caller's.
+    """
+    d = driver.reindex(r.index).fillna(0.0)
+    mean_r = r.rolling(window).mean()
+    mean_d = d.rolling(window).mean()
+    mean_rd = r.mul(d, axis=0).rolling(window).mean()
+    mean_dd = (d * d).rolling(window).mean()
+    var_d = mean_dd - mean_d ** 2
+    cov = mean_rd.sub(mean_r.mul(mean_d, axis=0))
+    return cov.div(var_d.where(var_d > 0), axis=0)
+
+
 def raw_styles(weekly_history: pd.DataFrame, benchmark_weekly: pd.Series,
-               dates: pd.Index, styles: list, beta_shrink: float = 0.5):
+               dates: pd.Index, styles: list, beta_shrink: float = 0.5,
+               rate_changes: pd.Series = None):
     """Raw (pre-standardization) style values -> ``{style: (T, N) DataFrame}``.
 
     ``weekly_history`` is the full weekly return history for the window's
     universe, up to and including the last date in ``dates``; the extra history
     before ``dates[0]`` is the lookback the styles need. ``benchmark_weekly``
-    is SPY's weekly return over the same index. Each returned frame is indexed
-    by ``dates``; entries a stock does not have enough history for are NaN, and
+    is SPY's weekly return over the same index, and ``rate_changes`` the weekly
+    change in the 10-year yield over it (``weekly_rate_changes``), required
+    only when ``rate_beta`` is asked for. Each returned frame is indexed by
+    ``dates``; entries a stock does not have enough history for are NaN, and
     the caller turns them into the cross-sectional mean.
 
-    The formulas are in the module docstring. Returns and the benchmark are
+    The formulas are in the module docstring. Returns and the drivers are
     NaN-filled with 0 for the rolling arithmetic, and the *count* of genuinely
     observed weeks is what gates a value, so a filled zero never contributes to
     a value that is kept.
@@ -179,14 +486,20 @@ def raw_styles(weekly_history: pd.DataFrame, benchmark_weekly: pd.Series,
     out = {}
     if "beta" in styles:
         # b = cov_52(r_i, spy) / var_52(spy), both as moment differences.
-        mean_r = r.rolling(BETA_WEEKS).mean()
-        mean_s = spy.rolling(BETA_WEEKS).mean()
-        mean_rs = r.mul(spy, axis=0).rolling(BETA_WEEKS).mean()
-        mean_ss = (spy * spy).rolling(BETA_WEEKS).mean()
-        cov = mean_rs.sub(mean_r.mul(mean_s, axis=0))
-        var_s = mean_ss - mean_s ** 2
-        b_hat = cov.div(var_s.where(var_s > 0), axis=0)
+        b_hat = rolling_slope(r, spy, BETA_WEEKS)
         out["beta"] = ((1.0 - beta_shrink) * b_hat + beta_shrink).where(has_52)
+
+    if "rate_beta" in styles:
+        if rate_changes is None:
+            raise ValueError(
+                "The 'rate_beta' style needs the weekly change in the 10-year "
+                "yield; pass rate_changes=weekly_rate_changes(macro, index)."
+            )
+        # The same 52-week regression as beta, on d(10y yield) instead of SPY.
+        # Not shrunk toward anything: unlike a market beta, whose population
+        # mean is 1 by construction, a rate beta has no such anchor -- the
+        # cross-sectional standardization below is what controls its spread.
+        out["rate_beta"] = rolling_slope(r, rate_changes, BETA_WEEKS).where(has_52)
 
     if "momentum" in styles:
         # prod(1 + r) - 1 over weeks t-52 .. t-5: a 48-week rolling log sum,
@@ -291,41 +604,59 @@ def process_styles(raw: np.ndarray, sector_block: np.ndarray) -> np.ndarray:
 
 def exposure_panel(weekly_history: pd.DataFrame, benchmark_weekly: pd.Series,
                    constituents: pd.DataFrame, universe: list, dates: pd.Index,
-                   styles: list, beta_shrink: float = 0.5):
+                   styles: list, beta_shrink: float = 0.5,
+                   industries: bool = False,
+                   industry_min_members: int = DEFAULT_INDUSTRY_MIN_MEMBERS,
+                   rate_changes: pd.Series = None):
     """Exposures for every weekly date in a window.
 
-    Returns ``(X, names, sector_counts, vol)``:
+    Returns ``(X, layout, vol)``:
 
-      X               (T, N, K_char) -- ``X[t]`` is the exposure matrix at
-                      ``dates[t]``, columns ``[market | sectors | styles]``
-      names           the K_char column names
-      sector_counts   (12,) number of stocks in each sector column, the ``n_s``
-                      of the identification constraint. A sector with nobody in
-                      this universe counts 0; its column is all-zero, and the
-                      caller leaves it out of the regression.
-      vol             (T, N) trailing 26-week volatility, for the 1/sigma
-                      regression weights
+      X       (T, N, K_char) -- ``X[t]`` is the exposure matrix at ``dates[t]``,
+              columns ``[market | sectors | styles | industries]``
+      layout  the ``ColumnLayout``: the column names, how many of them are
+              styles, and which sector each industry column belongs to. The
+              per-date regression reads the sector and industry member counts
+              off X itself, so the layout carries only what X cannot say.
+      vol     (T, N) trailing 26-week volatility, for the 1/sigma regression
+              weights
 
-    ``weekly_history`` must cover ``dates`` plus at least 52 weeks before them.
+    ``industries=False`` (the default) leaves the industry slice empty, and
+    then every column and every number here is what it was before the block
+    existed. ``weekly_history`` must cover ``dates`` plus at least 52 weeks
+    before them.
     """
     sector_names, D = sector_dummies(constituents, universe)
     N, S = D.shape
     T = len(dates)
 
-    raw = raw_styles(weekly_history, benchmark_weekly, dates, styles,
-                     beta_shrink=beta_shrink)
-    # Keep the caller's order, not the dict's.
-    style_names = [s for s in styles if s in raw]
+    if industries:
+        industry_names, D_ind, industry_sector = industry_dummies(
+            constituents, universe, industry_min_members)
+    else:
+        industry_names, D_ind = [], np.zeros((N, 0))
+        industry_sector = np.zeros(0, dtype=int)
 
-    K_char = 1 + S + len(style_names)
-    X = np.zeros((T, N, K_char))
-    X[:, :, 0] = 1.0                      # market
-    X[:, :, 1:1 + S] = D                  # sectors, constant over the window
+    raw = raw_styles(weekly_history, benchmark_weekly, dates, styles,
+                     beta_shrink=beta_shrink, rate_changes=rate_changes)
+    # Keep the module's order, not the caller's and not the dict's.
+    style_names = [s for s in STYLE_ORDER if s in raw]
+
+    layout = ColumnLayout(
+        names=tuple(["market"] + [f"sector_{s}" for s in sector_names]
+                    + style_names + industry_names),
+        n_styles=len(style_names),
+        industry_sector=tuple(int(j) for j in industry_sector),
+    )
+
+    X = np.zeros((T, N, layout.K))
+    X[:, :, 0] = 1.0                        # market
+    X[:, :, layout.sectors] = D             # sectors, constant over the window
+    X[:, :, layout.industries] = D_ind      # industries, likewise
 
     raw_block = np.stack([raw[s].values for s in style_names], axis=-1) \
         if style_names else np.zeros((T, N, 0))
     for t in range(T):
-        X[t, :, 1 + S:] = process_styles(raw_block[t], D)
+        X[t, :, layout.styles] = process_styles(raw_block[t], D)
 
-    names = ["market"] + [f"sector_{s}" for s in sector_names] + style_names
-    return X, names, D.sum(axis=0), trailing_vol(weekly_history, dates)
+    return X, layout, trailing_vol(weekly_history, dates)

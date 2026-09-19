@@ -63,13 +63,31 @@ class FactorModelSpec:
     # pca_kalman only: the exposure filter's process noise and state decay.
     q_scale: float = 1e-4
     a_diag: float = 1.0
-    # characteristic only: which style factors to include, from
-    # ["beta", "momentum", "reversal", "volatility"]. None = all four. They are
-    # always built in that order, whatever order the list gives.
+    # characteristic only: which style factors to include. None = the default
+    # four, ["beta", "momentum", "reversal", "volatility"]. "rate_beta" (the
+    # 52-week slope of the stock's weekly return on the weekly change in the
+    # 10-year Treasury yield) exists but is opt-in, because it needs the macro
+    # panel that the other four do not: ask for it with the full list,
+    # `styles: [beta, momentum, reversal, volatility, rate_beta]`. Styles are
+    # always built in the module's own order, whatever order the list gives,
+    # since each is orthogonalized against the ones before it.
     styles: Optional[list] = None
     # characteristic only: how far the raw 52-week beta is shrunk toward 1
     # (0.5 = halfway, 0 = the raw regression slope).
     beta_shrink: float = 0.5
+    # characteristic only: add a GICS sub-industry dummy block, nested inside
+    # the sectors (the sub-industry factor returns of a sector sum to zero,
+    # weighted by member count, as the sectors do inside the market). OFF by
+    # default; it takes K from 17 to about 55 and carries a sharper version of
+    # the survivorship caveat the sector dummies already carry (`constituents`
+    # is today's classification). See the README's characteristic section.
+    industries: bool = False
+    # characteristic only: how many members a sub-industry needs — in
+    # `constituents` to get a column at all, and in a date's cross-section for
+    # that column to be live there. Below it the names are pooled into their
+    # sector and the column is all-zero for that date, exactly as an empty
+    # sector column is.
+    industry_min_members: int = 5
 
     # Extra keyword arguments for custom implementations; built-in settings
     # have their own fields above.
@@ -183,6 +201,17 @@ class FactorCovSpec:
     gamma_tail_pca: Optional[float] = None
     knot: float = 1.4
     width: float = 0.1
+    # The shape of F over the characteristic model's optional sub-industry
+    # block (`factor_model.industries`), and nothing at all without it.
+    # "diagonal" (the default) makes the sub-industries their own diagonal-only
+    # block: each keeps its variance, and every covariance — with the market,
+    # the sectors, the styles, the residual PCs and each other — is zero.
+    # "full" folds them into the named block and estimates the whole 55 x 55
+    # from 104 weekly observations. It is a statement about F, which is why it
+    # lives here; the factor model is what reports the block structure, and
+    # `presets.compose` is where the two meet. Every factor-cov estimator
+    # honours it, because every one of them imposes `fit.blocks`.
+    industry_cov: str = "diagonal"     # diagonal | full
 
     # Extra keyword arguments for custom implementations; built-in settings
     # have their own fields above.

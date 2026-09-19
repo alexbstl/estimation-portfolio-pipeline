@@ -1,0 +1,229 @@
+# Does the GICS sub-industry block earn its place in the default risk model?
+#
+# The residual diagnostics say the characteristic model's residual is not
+# diagonal and that what is left in it is *sub-industry shaped*:
+# `scripts/residual_clusters.py` flags 30 of 38 sub-industries with five or
+# more live names at a within-group residual correlation z above 3 (Regional
+# Banks 0.52, Multi-Family REITs 0.48, Payments 0.31), and a prototype block of
+# twelve sub-industry dummies collapses those groups and pulls the deployed
+# alpha book's residual co-movement ratio from 1.89 to 1.84 and tradable
+# minvar's from 1.20 to 1.09. A 52-week rate beta -- the slope of the stock's
+# weekly return on the weekly change in the 10-year yield -- does the same job
+# for the rate-sensitive groups from a single column.
+#
+# Both are spec options and both are OFF by default. This spec is what the
+# default decision is made on: the champion rows, unchanged in every other
+# respect, at four settings.
+#
+#   default            17 characteristic factors + 5 residual PCs (K = 22)
+#   industries         + 38 sub-industry dummies, their own diagonal-only
+#                      block of F (K = 60)
+#   industries+rate    ...and the `rate_beta` style (K = 61)
+#   industries full    the same 38 columns inside the *named* block, so the
+#                      whole 55 x 55 named covariance is estimated from 104
+#                      weekly observations. Two rows only -- this is the cost
+#                      of the full covariance, not a candidate default.
+#
+# Everything else -- the alpha model, the constraints, the rebalance calendar,
+# the VIX exponents -- is `specs/champions.yaml`'s, so a difference between two
+# rows here is the industry block and nothing else. The `default` rows are
+# named exactly as the champions spec names them so that the numbers are
+# comparable line for line, and "LO minvar tradable" is the extra benchmark:
+# it is the same risk model with no return signal, which is the floor the
+# industry block has to improve on to be worth 38 columns.
+experiment:
+  name: industry_compare
+  output_subdir: industry_compare
+
+  data:
+    source: sp500
+    start_date: "2010-01-01"
+    use_historical_constituents: true
+
+  evaluation:
+    extra_benchmarks: ["LO minvar tradable"]
+
+  defaults:
+    covariance:
+      method: characteristic
+      factor_model:
+        n_factors: 5
+      idiosyncratic:
+        refit_freq: 13
+
+    returns:
+      method: macro_kalman
+      frequency: daily
+      basis:
+        method: pca
+        n_factors: 10
+      params:
+        q_scale: 1.0e-6
+        burn_in: 26
+        robust: true
+        df: 3.0
+        fit_a: true
+        lasso_alpha: 0.02
+        phi_window: 26
+        phi_decay: 0.05
+        refit_freq: 4
+
+    backtest:
+      strategy: meanvar
+      window_weeks: 104
+      rebalance_freq: 2
+      risk_aversion: 2.0
+      constraints:
+        long_only: false
+        min_position: -0.01
+        max_position: 0.02
+        gross_exposure: 1.25
+
+  strategies:
+    # ---- the champions as deployed: no industry block, no rate beta --------
+    "GE 1.25 RA3":
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA2": {}
+
+    "GE 1.5 RA3":
+      backtest:
+        risk_aversion: 3.0
+        constraints: { gross_exposure: 1.5 }
+
+    "LO minvar tradable":
+      returns: { method: risk_only }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: true
+          max_position: 0.02
+          gross_exposure: null
+
+    "LS minvar unconstrained":
+      returns: { method: risk_only }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    # ---- the sub-industry block, its own diagonal-only block of F ----------
+    "GE 1.25 RA3 ind":
+      covariance:
+        factor_model: { industries: true }
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA2 ind":
+      covariance:
+        factor_model: { industries: true }
+
+    "GE 1.5 RA3 ind":
+      covariance:
+        factor_model: { industries: true }
+      backtest:
+        risk_aversion: 3.0
+        constraints: { gross_exposure: 1.5 }
+
+    "LO minvar tradable ind":
+      covariance:
+        factor_model: { industries: true }
+      returns: { method: risk_only }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: true
+          max_position: 0.02
+          gross_exposure: null
+
+    "LS minvar unconstrained ind":
+      covariance:
+        factor_model: { industries: true }
+      returns: { method: risk_only }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    # ---- ...and the rate_beta style on top ---------------------------------
+    "GE 1.25 RA3 ind+rate":
+      covariance:
+        factor_model:
+          industries: true
+          styles: [beta, momentum, reversal, volatility, rate_beta]
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA2 ind+rate":
+      covariance:
+        factor_model:
+          industries: true
+          styles: [beta, momentum, reversal, volatility, rate_beta]
+
+    "GE 1.5 RA3 ind+rate":
+      covariance:
+        factor_model:
+          industries: true
+          styles: [beta, momentum, reversal, volatility, rate_beta]
+      backtest:
+        risk_aversion: 3.0
+        constraints: { gross_exposure: 1.5 }
+
+    "LO minvar tradable ind+rate":
+      covariance:
+        factor_model:
+          industries: true
+          styles: [beta, momentum, reversal, volatility, rate_beta]
+      returns: { method: risk_only }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: true
+          max_position: 0.02
+          gross_exposure: null
+
+    "LS minvar unconstrained ind+rate":
+      covariance:
+        factor_model:
+          industries: true
+          styles: [beta, momentum, reversal, volatility, rate_beta]
+      returns: { method: risk_only }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    # ---- the full 55 x 55 named covariance, two rows -----------------------
+    # The same exposures as the `ind` rows; only the shape of F differs, so the
+    # gap between "GE 1.25 RA3 ind" and this is the price of estimating 1485
+    # covariances from 104 weeks.
+    "GE 1.25 RA3 ind full":
+      covariance:
+        factor_model: { industries: true }
+        factor_cov: { industry_cov: full }
+      backtest: { risk_aversion: 3.0 }
+
+    "LO minvar tradable ind full":
+      covariance:
+        factor_model: { industries: true }
+        factor_cov: { industry_cov: full }
+      returns: { method: risk_only }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: true
+          max_position: 0.02
+          gross_exposure: null

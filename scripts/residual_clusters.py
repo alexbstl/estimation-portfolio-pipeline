@@ -150,7 +150,7 @@ ANNUALISE = np.sqrt(52) * 100
 DEAD_COLUMN = 1e-8          # a candidate column flatter than this is dropped at that date
 
 CORNER = "corner(resid-var q1)"
-STYLES = ch.ALL_STYLES                         # beta, momentum, reversal, volatility
+STYLES = ch.DEFAULT_STYLES                         # beta, momentum, reversal, volatility
 
 # Macro series for stage 2(a), as (column, transform). "diff" is the weekly
 # change in the quoted level (yields and spreads are already in percentage
@@ -172,7 +172,7 @@ CANDIDATES = ["vol2", "lowvol", "rate_beta", "vix_beta", "subind"]
 # GARCH walk-forward
 # ---------------------------------------------------------------------------
 
-def setup(spec_path: Path, output_dir: Path) -> dict:
+def setup(spec_path: Path, output_dir: Path, options=None) -> dict:
     """The spec, the data, the prepared factor model and the rebalance calendar.
 
     Identical to the front half of ``residual_structure.collect`` and of
@@ -187,6 +187,9 @@ def setup(spec_path: Path, output_dir: Path) -> dict:
     """
     spec = rs.load_spec(spec_path)
     cov_spec, _, bt = rs.resolve_strategy(spec, next(iter(rs.PORTFOLIOS.values())))
+    if options is not None:
+        cov_spec = rs.apply_model_options(cov_spec, options)
+        print(f"  model: {rs.describe_model(cov_spec)}", file=sys.stderr, flush=True)
 
     data = rs.load_data(output_dir, rs._data_config(spec.data))
     universe = data["universe"]
@@ -201,10 +204,14 @@ def setup(spec_path: Path, output_dir: Path) -> dict:
 
     constituents = data["constituents"]
     dates = weekly.index
+    model = estimator.factor_model
     return {
         "bt": bt, "data": data, "universe": universe, "weekly_raw": weekly_raw,
         "weekly": weekly, "daily": daily, "dates": dates,
-        "model": estimator.factor_model,
+        "model": model, "cov_spec": cov_spec,
+        # K_char is the characteristic block alone: the model's whole factor
+        # count less the residual PCA factors stacked on it.
+        "K_char": model.n_factors - cov_spec.factor_model.n_factors,
         "sector_map": constituents.set_index("ticker")["sector"],
         "industry_map": constituents.set_index("ticker")["industry"],
         "weights": {label: rs.saved_weights(spec, name, output_dir)
@@ -872,22 +879,29 @@ def describe_rotated(factor: np.ndarray, names: pd.Index, industry: np.ndarray,
 def collect_stage1(ctx: dict, every: int, n_boot: int, log=print) -> tuple:
     """Walk the calendar once, scoring every basket and every sub-industry.
 
-    Returns two long frames -- one row per (date, basket) and one per
-    (date, sub-industry) -- because the basket dictionary changes from window to
-    window (a sub-industry can fall below ``MIN_INDUSTRY``, a sector x tercile
-    cell can empty out) and a wide frame would be mostly holes.
+    Returns three long frames -- one row per (date, basket), one per
+    (date, sub-industry) and one per (date, portfolio) -- because the basket
+    dictionary changes from window to window (a sub-industry can fall below
+    ``MIN_INDUSTRY``, a sector x tercile cell can empty out) and a wide frame
+    would be mostly holes.
+
+    The portfolio frame is the same ``ratio`` applied to the *saved* weights of
+    the deployed books rather than to an equal-weight basket: it is what the
+    baskets are a diagnosis of, and it is the number a model change has to move
+    to matter. The weights are held fixed across configurations (they come from
+    the champion comparison run), so a fall is the same names measured twice.
     """
     rebalances, sectors, industries = ctx["rebalances"], ctx["sector_map"], ctx["industry_map"]
     log(f"  stage 1: {len(rebalances)} rebalances, recording every {every}, "
         f"n_boot={n_boot}")
     rng = np.random.default_rng(RNG_SEED)
-    basket_rows, industry_rows = [], []
+    basket_rows, industry_rows, portfolio_rows = [], [], []
     start, recorded = time.perf_counter(), 0
 
     for step, date in enumerate(rebalances):
         if step % every:
             continue
-        window, win, present, _ = window_pieces(ctx, date)
+        window, win, present, weights = window_pieces(ctx, date)
         tickers = pd.Index(window.active_tickers)
         idx = np.flatnonzero(present)
         var_i = win.e.var(axis=0, ddof=1)
@@ -904,13 +918,20 @@ def collect_stage1(ctx: dict, every: int, n_boot: int, log=print) -> tuple:
                 sectors.reindex(names).fillna("Unknown").to_numpy(), win.shape[0]):
             industry_rows.append({"date": date, **row})
 
+        portfolio_rows.append({
+            "date": date,
+            **{label: weight_ratio(win.e, var_i, np.where(present, w, 0.0))
+               for label, w in weights.items()},
+        })
+
         recorded += 1
         if recorded % 25 == 0:
             log(f"    {recorded} windows ({date.date()}), "
                 f"{time.perf_counter() - start:.0f}s")
 
     log(f"  stage 1: {recorded} windows in {time.perf_counter() - start:.0f}s")
-    return pd.DataFrame(basket_rows), pd.DataFrame(industry_rows), recorded
+    return (pd.DataFrame(basket_rows), pd.DataFrame(industry_rows),
+            pd.DataFrame(portfolio_rows), recorded)
 
 
 def summarize_baskets(rows: pd.DataFrame, n_windows: int) -> pd.DataFrame:
@@ -1129,11 +1150,21 @@ def summarize_stage4(rows: pd.DataFrame) -> pd.DataFrame:
     return table
 
 
-def report(stage1: pd.DataFrame, industries: pd.DataFrame, stage2: pd.DataFrame,
-           stage3: pd.DataFrame, stage4: pd.DataFrame, last_factors,
-           discovery: list, holdout: list, flagged_industries: list, every: int,
-           n_boot: int, n_windows: int, out) -> None:
-    """Print every table, in the order the module docstring introduces them."""
+def report_stage1(stage1: pd.DataFrame, industries: pd.DataFrame,
+                  portfolios: pd.DataFrame, discovery: list,
+                  flagged_industries: list, every: int, n_boot: int,
+                  n_windows: int, ctx: dict, out) -> None:
+    """The header and stage 1's two tables — the scan and the Barra route.
+
+    Split out of ``report`` so that ``--stage1-only`` prints exactly the same
+    tables it always did. Stage 1 is the *score*: it says which groups co-move
+    inside the residual and by how much, which is the number to compare across
+    model configurations. Stages 2-4 are discovery — what the group is, what it
+    correlates with, whether a candidate column removes it — and they are the
+    expensive ones.
+    """
+    out.rule("CO-MOVING GROUPS IN THE CHARACTERISTIC MODEL'S RESIDUAL")
+    out(f"Model:    {rs.describe_model(ctx['cov_spec'])}, K_char = {ctx['K_char']}")
     out.rule("CO-MOVING GROUPS IN THE CHARACTERISTIC MODEL'S RESIDUAL")
     out(f"Windows:  {n_windows} rebalance dates (every {every}th of the champion "
         f"calendar), n_boot={n_boot} random baskets per basket per window")
@@ -1183,6 +1214,27 @@ def report(stage1: pd.DataFrame, industries: pd.DataFrame, stage2: pd.DataFrame,
     out(f"sub-industries with median z > 2: "
         f"{int((industries['z'] > 2).sum())} of {len(industries)}; "
         f"with median z > 3: {int((industries['z'] > 3).sum())}")
+    out("")
+    out("1c. THE SAME RATIO ON THE DEPLOYED WEIGHTS (median / IQR over windows)")
+    out("    w' Cov(e) w / w' diag(Cov(e)) w with the saved oos weights, not an")
+    out("    equal-weight basket. The weights come from the champion comparison")
+    out("    run and are the same in every configuration, so this is the same")
+    out("    names measured twice. 1.0 is a diagonal residual for that book.")
+    out("")
+    out.table(portfolios.describe().T[["50%", "25%", "75%", "mean"]]
+              .rename(columns={"50%": "median", "25%": "q25", "75%": "q75"}),
+              decimals=4)
+
+
+
+def report(stage1: pd.DataFrame, industries: pd.DataFrame, stage2: pd.DataFrame,
+           stage3: pd.DataFrame, stage4: pd.DataFrame, last_factors,
+           portfolios: pd.DataFrame, discovery: list, holdout: list,
+           flagged_industries: list, every: int, n_boot: int, n_windows: int,
+           ctx: dict, out) -> None:
+    """Print every table, in the order the module docstring introduces them."""
+    report_stage1(stage1, industries, portfolios, discovery, flagged_industries,
+                  every, n_boot, n_windows, ctx, out)
 
     out.rule("2. DISCOVERY ON THE FLAGGED BASKETS (median over windows)")
     out(f"Baskets carried forward: the corner plus the {len(discovery) - 1} flagged "
@@ -1305,6 +1357,11 @@ def main() -> int:
                         help="also write the printed report to this file")
     parser.add_argument("--save", type=Path, default=None,
                         help="write the per-window records to this directory")
+    parser.add_argument("--stage1-only", action="store_true",
+                        help="basket scan and within-sub-industry correlations only "
+                             "(stages 2-4 are the expensive ones, and they are a "
+                             "discovery step rather than a score)")
+    rs.add_model_options(parser)
     args = parser.parse_args()
 
     pd.set_option("display.width", 220, "display.max_columns", 80)
@@ -1312,9 +1369,10 @@ def main() -> int:
     every, n_boot = max(1, args.every), args.n_boot
 
     log("Loading data and preparing the characteristic factor model...")
-    ctx = setup(args.spec, args.output_dir)
+    ctx = setup(args.spec, args.output_dir, options=args)
 
-    basket_rows, industry_rows, n_windows = collect_stage1(ctx, every, n_boot, log=log)
+    basket_rows, industry_rows, portfolio_rows, n_windows = collect_stage1(
+        ctx, every, n_boot, log=log)
     stage1 = summarize_baskets(basket_rows, n_windows)
     industries = summarize_industries(industry_rows)
 
@@ -1335,12 +1393,23 @@ def main() -> int:
                and b.split(":", 1)[1] not in flagged_industries
                and b not in discovery][:3]
 
+    if args.stage1_only:
+        out = Report()
+        report_stage1(stage1, industries, portfolio_rows.set_index("date"),
+                      discovery, flagged_industries, every, n_boot, n_windows,
+                      ctx, out)
+        if args.out:
+            out.write(Path(args.out))
+            log(f"Wrote {args.out}")
+        return 0
+
     stage2, stage3, stage4, last_factors = collect_stages_234(
         ctx, every, n_boot, discovery, holdout, flagged_industries, log=log)
 
     out = Report()
     report(stage1, industries, stage2, stage3, stage4, last_factors,
-           discovery, holdout, flagged_industries, every, n_boot, n_windows, out)
+           portfolio_rows.set_index("date"), discovery, holdout,
+           flagged_industries, every, n_boot, n_windows, ctx, out)
     if args.out:
         out.write(Path(args.out))
         log(f"Wrote {args.out}")
@@ -1348,6 +1417,7 @@ def main() -> int:
         directory = Path(args.save)
         directory.mkdir(parents=True, exist_ok=True)
         for name, frame in [("baskets", basket_rows), ("industries", industry_rows),
+                            ("portfolios", portfolio_rows),
                             ("stage2", stage2), ("stage3", stage3.reset_index()),
                             ("stage4", stage4)]:
             frame.to_parquet(directory / f"residual_clusters_{name}.parquet")

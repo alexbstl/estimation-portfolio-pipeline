@@ -45,6 +45,13 @@ would break it (``n_s = 0`` in a denominator) and would make X singular, so
 those columns are dropped from *that date's* regression and their factor
 returns are reported as exactly 0. X keeps all seventeen columns either way, so
 K_char is the same number at every date.
+
+With the optional sub-industry block on there is one such restriction per
+level of the hierarchy: the sectors sum to zero inside the market, as above,
+and *within each sector* the sub-industry factor returns sum to zero weighted
+by their member counts. Nothing about the machinery is special-cased for
+either -- ``_date_solver`` builds a list of ``(columns, counts)`` groups and
+``restriction_matrix`` substitutes the last column of each out.
 """
 from __future__ import annotations
 
@@ -56,7 +63,8 @@ import pandas as pd
 
 from ..data import get_constituent_mask
 from .characteristics import (
-    ALL_STYLES, BETA_WEEKS, MOMENTUM_SKIP_WEEKS, exposure_panel,
+    BETA_WEEKS, DEFAULT_INDUSTRY_MIN_MEMBERS, DEFAULT_STYLES,
+    MOMENTUM_SKIP_WEEKS, ColumnLayout, exposure_panel,
 )
 
 # Default clip on any return entering the regression, matching
@@ -70,8 +78,9 @@ LOOKBACK_WEEKS = BETA_WEEKS + MOMENTUM_SKIP_WEEKS + 1
 
 # Bumped whenever ``DatePanel`` gains or loses a field, so that a cache written
 # by an older version is re-computed rather than read back a field short. The 2
-# is ``weights``, which arrived with ``cross_section_factor_returns``.
-PANEL_VERSION = 2
+# was ``weights``, which arrived with ``cross_section_factor_returns``; the 3 is
+# ``layout``, which arrived with the sub-industry block.
+PANEL_VERSION = 3
 
 
 @dataclass
@@ -84,6 +93,7 @@ class DatePanel:
     date: pd.Timestamp
     tickers: list                # the valid cross-section at this date, N_t names
     X: pd.DataFrame              # (N_t, K_char) exposures, indexed by ticker
+    layout: ColumnLayout         # which columns are sectors / styles / industries
     weights: pd.Series           # (N_t,) regression weights 1 / sigma_i, by ticker
     f: pd.Series                 # (K_char,) weekly factor returns
     e: pd.Series                 # (N_t,) weekly residuals, indexed by ticker
@@ -113,26 +123,47 @@ def _digest(*parts) -> str:
     return hashlib.sha1("|".join(str(p) for p in parts).encode("utf-8")).hexdigest()[:16]
 
 
-def sector_digest(constituents: pd.DataFrame) -> str:
-    """Hash of the ticker -> sector mapping, so a re-download re-keys the cache."""
-    pairs = sorted(f"{t}:{s}" for t, s in zip(constituents["ticker"],
-                                              constituents["sector"]))
+def classification_digest(constituents: pd.DataFrame, industries: bool = False) -> str:
+    """Hash of the ticker -> sector (and sub-industry) map, so a re-download re-keys.
+
+    The sub-industry half is included only when the industry block is on, so
+    turning it on changes the key — a panel built without the block and one
+    built with it are different objects and must never collide — while a run
+    that does not use it is keyed exactly as it always was.
+    """
+    sectors = constituents["sector"]
+    if not industries:
+        pairs = sorted(f"{t}:{s}" for t, s in zip(constituents["ticker"], sectors))
+        return _digest(*pairs)
+    pairs = sorted(f"{t}:{s}:{i}" for t, s, i in zip(constituents["ticker"], sectors,
+                                                     constituents["industry"]))
     return _digest(*pairs)
 
 
 def panel_cache_key(date, tickers, styles, beta_shrink, max_return,
-                    sectors: str) -> tuple:
+                    classification: str, industries: bool = False,
+                    industry_min_members: int = DEFAULT_INDUSTRY_MIN_MEMBERS,
+                    rates: str = "") -> tuple:
     """Cache key for one date's panel — every part stable across processes.
 
     ``"characteristic"`` also names the subdirectory the entry is filed under
     (see ``pipeline/cache.py``), so the panels can be dropped on their own.
     Everything the panel depends on is in the key: the date, the cross-section
-    it was estimated on, the style configuration, the return clip, and the
-    sector mapping — plus ``PANEL_VERSION``, so that entries written before a
-    field was added to ``DatePanel`` are recomputed instead of loaded short.
+    it was estimated on, the style configuration, the return clip, the
+    classification map (``classification_digest``, which already folds in
+    whether the sub-industries are part of it), the industry block's settings,
+    and — when ``rate_beta`` is one of the styles — a digest of the yield
+    series it regresses on. Plus ``PANEL_VERSION``, so that entries written
+    before a field was added to ``DatePanel`` are recomputed instead of loaded
+    short.
+
+    The industry settings and the rate digest are appended rather than folded
+    into the existing parts, so that with the block off and ``rate_beta``
+    unused the key is what it was, bar the version.
     """
     return ("characteristic", f"panel{PANEL_VERSION}", str(date), _digest(*tickers),
-            _digest(*styles, beta_shrink, max_return), sectors)
+            _digest(*styles, beta_shrink, max_return), classification,
+            _digest(industries, industry_min_members, rates))
 
 
 # ---------------------------------------------------------------------------
@@ -141,9 +172,12 @@ def panel_cache_key(date, tickers, styles, beta_shrink, max_return,
 
 def compute_panel(date, weekly_ret: pd.DataFrame, daily_ret: pd.DataFrame,
                   benchmark_weekly: pd.Series, constituents: pd.DataFrame,
-                  hist_constituents=None, styles: list = ALL_STYLES,
+                  hist_constituents=None, styles: list = None,
                   beta_shrink: float = 0.5,
-                  max_return: float = MAX_RETURN) -> DatePanel:
+                  max_return: float = MAX_RETURN,
+                  industries: bool = False,
+                  industry_min_members: int = DEFAULT_INDUSTRY_MIN_MEMBERS,
+                  rate_changes: pd.Series = None) -> DatePanel:
     """Exposures, factor returns and residuals at one weekly date.
 
     ``weekly_ret`` and ``daily_ret`` are the *full* panels (the clean universe's
@@ -152,16 +186,24 @@ def compute_panel(date, weekly_ret: pd.DataFrame, daily_ret: pd.DataFrame,
     trading days of the week are those in ``daily_ret`` after the previous
     weekly date and up to and including ``date`` — the W-FRI week ``date``
     closes.
+
+    ``industries`` adds the sub-industry dummy block and ``rate_changes`` is
+    the weekly change in the 10-year yield the ``rate_beta`` style regresses
+    on (``characteristics.weekly_rate_changes``); both are off / unused by
+    default.
     """
+    styles = DEFAULT_STYLES if styles is None else styles
     tickers = valid_cross_section(weekly_ret, date, hist_constituents)
     history = weekly_ret.loc[:date, tickers].iloc[-LOOKBACK_WEEKS:]
-    X3, names, sector_counts, vol = exposure_panel(
+    X3, layout, vol = exposure_panel(
         history, benchmark_weekly, constituents, tickers, pd.Index([date]),
-        styles=styles, beta_shrink=beta_shrink,
+        styles=styles, beta_shrink=beta_shrink, industries=industries,
+        industry_min_members=industry_min_members, rate_changes=rate_changes,
     )
+    names = list(layout.names)
     X, weights = X3[0], 1.0 / vol[0]                    # (N_t, K_char), (N_t,)
 
-    solver, kept = _date_solver(X, weights, sector_counts)
+    solver, kept = _date_solver(X, weights, layout)
 
     y = weekly_ret.loc[date, tickers].to_numpy(dtype=float)
     y = np.clip(y, -max_return, max_return)
@@ -178,7 +220,7 @@ def compute_panel(date, weekly_ret: pd.DataFrame, daily_ret: pd.DataFrame,
 
     total = float(y @ y)
     return DatePanel(
-        date=date, tickers=tickers,
+        date=date, tickers=tickers, layout=layout,
         X=pd.DataFrame(X, index=tickers, columns=names),
         weights=pd.Series(weights, index=tickers),
         f=pd.Series(f, index=names),
@@ -189,19 +231,75 @@ def compute_panel(date, weekly_ret: pd.DataFrame, daily_ret: pd.DataFrame,
     )
 
 
-def _date_solver(X: np.ndarray, weights: np.ndarray, sector_counts: np.ndarray):
+def _date_solver(X: np.ndarray, weights: np.ndarray, layout):
     """``(M, kept)``: the constrained WLS solver ``f_kept = M r`` and its columns.
 
     ``kept`` indexes the columns of X the regression actually runs on — the
     market column, the sector columns with at least one member at this date,
-    and the styles. The columns left out are all-zero, so the fit they would
-    contribute to is unchanged and their factor returns are 0.
+    every style, and the live sub-industry columns (``live_industries``). The
+    columns left out are all-zero, so the fit they would contribute to is
+    unchanged and their factor returns are 0.
+
+    The member counts come off X itself rather than from the layout, so the
+    same function serves a date's own cross-section and any *other* one the
+    same exposures are applied to (``cross_section_factor_returns``), where
+    dropping names can empty a sector or take a sub-industry below its
+    threshold.
     """
-    S = len(sector_counts)
+    sector_counts = X[:, layout.sectors].sum(axis=0)
+    industry_counts = X[:, layout.industries].sum(axis=0)
     present = np.flatnonzero(sector_counts > 0)
-    kept = np.concatenate([[0], 1 + present, np.arange(1 + S, X.shape[1])]).astype(int)
-    R = restriction_matrix(sector_counts[present], len(kept), len(present))
+    live = live_industries(industry_counts, sector_counts, layout)
+
+    kept = np.concatenate([
+        [0],
+        1 + present,
+        np.arange(layout.styles.start, layout.styles.stop),
+        layout.industries.start + live,
+    ]).astype(int)
+    position = {int(column): j for j, column in enumerate(kept)}
+
+    # One weighted sum-to-zero group per level of the hierarchy: the sectors
+    # inside the market, then each sector's live sub-industries inside it.
+    groups = [(np.array([position[int(1 + c)] for c in present]),
+               sector_counts[present])]
+    sector_of = np.asarray(layout.industry_sector, dtype=int)
+    for sector in np.unique(sector_of[live]):
+        members = live[sector_of[live] == sector]
+        if len(members) < 2:
+            continue                       # nothing to constrain, see live_industries
+        groups.append((
+            np.array([position[int(layout.industries.start + c)] for c in members]),
+            industry_counts[members],
+        ))
+
+    R = restriction_matrix(groups, len(kept))
     return constrained_wls_solver(X[:, kept], weights, R), kept
+
+
+def live_industries(industry_counts: np.ndarray, sector_counts: np.ndarray,
+                    layout) -> np.ndarray:
+    """Which sub-industry columns this cross-section can estimate a factor for.
+
+    An all-zero column is out — nobody in it here, or too few members to pass
+    the ``industry_min_members`` threshold that ``characteristics.
+    industry_dummies`` applies — exactly as an empty sector column is.
+
+    And a sector whose *only* live sub-industry covers every one of its members
+    is out too: that column is then the sector column repeated, the two are
+    indistinguishable, and there is no second sub-industry for a sum-to-zero
+    restriction to separate them with. Two or more live sub-industries in a
+    sector are always kept, however much of it they cover, because the
+    restriction ``sum_i n_i f_i = 0`` within the sector is what identifies
+    them against it.
+    """
+    live = industry_counts > 0
+    sector_of = np.asarray(layout.industry_sector, dtype=int)
+    for sector in np.unique(sector_of[live]):
+        members = np.flatnonzero(live & (sector_of == sector))
+        if len(members) == 1 and industry_counts[members[0]] == sector_counts[sector]:
+            live[members[0]] = False
+    return np.flatnonzero(live)
 
 
 def cross_section_factor_returns(panel: DatePanel, returns: pd.Series,
@@ -242,8 +340,7 @@ def cross_section_factor_returns(panel: DatePanel, returns: pd.Series,
 
     X = panel.X.to_numpy(dtype=float)[ok]
     weights = panel.weights.to_numpy(dtype=float)[ok]
-    n_sectors = sum(name.startswith("sector_") for name in names)
-    solver, kept = _date_solver(X, weights, X[:, 1:1 + n_sectors].sum(axis=0))
+    solver, kept = _date_solver(X, weights, panel.layout)
     f[kept] = solver @ np.clip(y[ok], -max_return, max_return)
     return f
 
@@ -268,38 +365,59 @@ def _week_days(daily_index: pd.DatetimeIndex, weekly_index: pd.DatetimeIndex,
 # The constrained weighted cross-sectional regression
 # ---------------------------------------------------------------------------
 
-def restriction_matrix(sector_counts: np.ndarray, K_char: int, S: int) -> np.ndarray:
-    """(K_char, K_char - 1) matrix imposing ``sum_s n_s f_s = 0`` by substitution.
+def restriction_matrix(groups, K: int) -> np.ndarray:
+    """(K, K - len(groups)) matrix imposing ``sum_j n_j f_j = 0`` on each group.
 
-    The market column is the sum of the sector dummies, so X has exactly one
-    redundant column and the cross-sectional regression is not identified
-    without a constraint. The standard one is that the sector factor returns,
-    weighted by the number of stocks in each sector, sum to zero: the market
-    factor then carries the universe's average return and a sector factor is a
-    deviation from it.
+    ``groups`` is a list of ``(columns, counts)`` pairs: the column indices the
+    restriction runs over and the member count weighting each. There is one
+    group for the sector dummies inside the market, and — when the sub-industry
+    block is on — one more for each sector's live sub-industries inside it.
+    Groups are disjoint, which is what lets them be imposed together.
 
-    The constraint is imposed by substitution rather than with a Lagrangian.
-    Write the last sector's factor return in terms of the others,
+    **Why any restriction is needed.** The market column is the sum of the
+    sector dummies, so X has a redundant column and the cross-sectional
+    regression is not identified without one. The standard choice is that the
+    factor returns of a level, weighted by the number of stocks at each node,
+    sum to zero: the market factor then carries the universe's average return,
+    a sector factor is a deviation from it, and a sub-industry factor is a
+    deviation from its sector.
 
-        f_S = -(1 / n_S) * sum_{s < S} n_s f_s,
+    **How.** By substitution rather than with a Lagrangian. For one group,
+    write the last column's factor return in terms of the others,
 
-    so the full coefficient vector is ``f = R g`` for the free parameters
-    ``g = (market, sectors 1..S-1, styles)``. ``R`` is the identity on every
-    free coefficient, with one extra row -- the one for sector S -- holding
-    ``-n_s / n_S``. Regressing on ``X R`` and mapping back with ``R`` then gives
-    the constrained fit, and since ``X`` has rank ``K_char - 1`` and ``X R`` has
-    ``K_char - 1`` independent columns, the two span the same space: the
-    residual is exactly the unconstrained one, and the constraint only picks
-    which of the equivalent coefficient vectors is reported.
+        f_J = -(1 / n_J) * sum_{j < J} n_j f_j,
+
+    so the full coefficient vector is ``f = R g`` for the free parameters ``g``
+    (everything but the substituted columns). ``R`` is the identity on every
+    free coefficient, with one extra row per group — the substituted one —
+    holding ``-n_j / n_J``. Regressing on ``X R`` and mapping back with ``R``
+    gives the constrained fit.
+
+    **What it costs.** For the sector group, and for a sector whose live
+    sub-industries cover every one of its members, the restriction is exactly a
+    reparameterization: X R has as many independent columns as X has rank, the
+    two span the same space, the residual is exactly the unconstrained one, and
+    the constraint only picks which of the equivalent coefficient vectors is
+    reported. For a sector whose sub-industries do *not* cover it — some of its
+    names were pooled for being in a sub-industry too small to estimate — the
+    restriction is genuine: it removes one degree of freedom that the data
+    could in principle have identified, namely the contrast between the
+    sector's pooled names and the average of its named sub-industries. That is
+    deliberate. That contrast is estimated off whatever handful of names
+    happened to be pooled, and letting it float makes every sub-industry factor
+    return in the sector depend on them.
     """
-    R = np.zeros((K_char, K_char - 1))
-    last = S                                   # row index of the last sector column
-    free = [j for j in range(K_char) if j != last]
-    for col, row in enumerate(free):
-        R[row, col] = 1.0
-    n_last = sector_counts[-1]
-    for s in range(S - 1):                     # sector columns 1 .. S-1 live at rows 1..S-1
-        R[last, s + 1] = -sector_counts[s] / n_last
+    substituted = {int(columns[-1]) for columns, _ in groups}
+    free = [j for j in range(K) if j not in substituted]
+    position = {j: c for c, j in enumerate(free)}
+
+    R = np.zeros((K, len(free)))
+    for column, j in enumerate(free):
+        R[j, column] = 1.0
+    for columns, counts in groups:
+        last, n_last = int(columns[-1]), counts[-1]
+        for j, n in zip(columns[:-1], counts[:-1]):
+            R[last, position[int(j)]] = -n / n_last
     return R
 
 

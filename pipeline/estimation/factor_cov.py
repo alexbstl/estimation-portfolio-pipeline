@@ -79,7 +79,9 @@ class SampleFactorCov(FactorCovEstimator):
     """Sample covariance of the window's factor returns.
 
     Honours the factor model's block structure (blocks are kept uncorrelated,
-    diagonal-only blocks keep only their variances). Optional Ledoit-Wolf
+    diagonal-only blocks keep only their variances — the residual PCA factors
+    of a hybrid, and the characteristic model's sub-industry block under
+    ``factor_cov.industry_cov: diagonal``). Optional Ledoit-Wolf
     shrinkage toward scaled identity, applied *inside* each full block — a
     diagonal-only block is diagonal by construction and shrinking it would
     invent correlations the factor model says are not there, and shrinking
@@ -361,9 +363,12 @@ class VixScaledFactorCov(SampleFactorCov):
         S = diag(r ** (g_k / 2)),   F_t = S F_base S,   r = VIX_t / median
 
     with ``g_k = gamma_named`` for the columns of the first block and
-    ``gamma_pca`` for those of the second. A model reporting no blocks at all —
-    plain PCA — has no such split to make, and takes ``gamma`` for every
-    factor. Written that way the correlations of ``F_base`` are preserved
+    ``gamma_pca`` for those of the second. The split is by block *label*, not
+    by position, so the characteristic model's optional sub-industry block —
+    a third block of F, and a block of *named* factors whose covariance is
+    restricted — takes ``gamma_named`` along with the market, the sectors and
+    the styles. A model reporting no blocks at all — plain PCA — has no such
+    split to make, and takes ``gamma`` for every factor. Written that way the correlations of ``F_base`` are preserved
     exactly, whatever the two exponents are: the off-diagonal entries pick up
     ``r ** ((g_i + g_j) / 2)``, which is the geometric mean of what the two
     variances picked up. Every zero still survives, so the block structure and
@@ -511,18 +516,28 @@ class VixScaledFactorCov(SampleFactorCov):
                   default: float) -> np.ndarray:
         """(K,) laid out by the factor model's blocks.
 
-        ``named`` over the first block's columns, ``pca`` over the second's,
-        and ``default`` anywhere the blocks do not reach. A fit reporting no
-        blocks — plain PCA — has no named/residual-PCA split to make, so it
-        takes ``default`` (which is ``gamma``) throughout rather than either
-        block's exponent.
+        Keyed on each block's *label* rather than its position
+        (``FactorFit.labeled_blocks``): ``named`` over every block of named
+        factors and ``pca`` over the residual PCA one, with ``default``
+        anywhere the blocks do not reach. A fit reporting no blocks — plain PCA
+        — has no named/residual-PCA split to make, so it takes ``default``
+        (which is ``gamma``) throughout rather than either block's exponent.
+
+        Labels matter because the characteristic model can report *three*
+        blocks, the third being its sub-industry columns. Those are named
+        factors with observable exposures, so they take ``gamma_named``; only
+        their covariance is restricted, which is a separate statement carried
+        by the block's ``diagonal_only`` flag. A fit that reports no labels is
+        labelled by position — first block named, the rest PCA — so every
+        two-block fit keeps exactly the treatment the index-keyed version gave
+        it.
         """
         K = fit.factor_returns.shape[1]
-        if not fit.blocks:
-            return np.full(K, default)
         out = np.full(K, default)
-        for i, (sl, _diagonal_only) in enumerate(fit.blocks):
-            out[sl] = named if i == 0 else pca
+        if not fit.blocks:
+            return out
+        for sl, _diagonal_only, label in fit.labeled_blocks:
+            out[sl] = pca if label == "pca" else named
         return out
 
     def exponents(self, fit: FactorFit) -> np.ndarray:
@@ -581,9 +596,11 @@ class VixScaledFactorCov(SampleFactorCov):
         """
         phi = self.log_scales(fit, date)
         meta = {"vix_ratio": float(self.ratio(fit, date))}
-        blocks = fit.blocks or []
-        named = phi[blocks[0][0]] if len(blocks) > 1 else phi[:0]
-        pca = phi[blocks[1][0]] if len(blocks) > 1 else phi[:0]
+        blocks = fit.labeled_blocks
+        named = np.concatenate([phi[sl] for sl, _d, label in blocks if label != "pca"]) \
+            if len(blocks) > 1 else phi[:0]
+        pca = np.concatenate([phi[sl] for sl, _d, label in blocks if label == "pca"]) \
+            if len(blocks) > 1 else phi[:0]
         if len(named) and len(pca) and not np.allclose(phi, phi[0]):
             meta["vix_scale_named"] = float(named[0])
             meta["vix_scale_pca"] = float(pca[0])

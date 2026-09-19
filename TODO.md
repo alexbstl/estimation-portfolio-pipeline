@@ -140,7 +140,45 @@ Part A's stationarity/lag/transform findings apply directly here — the return 
       option. Owner's call; see the Completed entry for what the comparison measured.
 - [ ] **Residual correlation**: shrinkage cannot touch it — a diagonal D cannot represent it at all.
       `residual: poet` is the existing answer; the per-stock decile tables say how much of the
-      minvar gap is left after D is fixed.
+      minvar gap is left after D is fixed. **Named columns now reach most of it** — see the next
+      entry.
+- [ ] **Decide whether the sub-industry block and `rate_beta` become defaults** (built 2026-09-19,
+      both **off** by default). `covariance.factor_model.industries: true` adds 38 GICS
+      sub-industry dummies nested inside the sectors (K_char 17 -> 55, a sum-to-zero restriction per
+      sector) in their own diagonal-only block of F (`factor_cov.industry_cov`), and
+      `styles: [..., rate_beta]` adds a 52-week beta on the weekly change in the 10-year yield.
+      They do what the diagnostics asked for and then some:
+      * `scripts/residual_clusters.py --stage1-only`: sub-industries with median within-group
+        z > 2 fall **33/38 -> 5/38** (z > 3: 30 -> 3), flagged baskets **41/95 -> 10/95**, and the
+        ratio `w' Cov(e) w / w' diag(Cov(e)) w` on the *deployed* weights falls from **1.204 to
+        1.062 to 1.009** (tradable minvar) and **1.893 to 1.796 to 1.692** (the alpha book) across
+        default / industries / industries + rate_beta. 1.0 is a diagonal residual.
+      * `scripts/residual_structure.py --industries`: mean |residual corr| 0.0973 -> 0.0953 ->
+        0.0949 against a 0.0786 noise floor, and `resid_full / pred_diag` 1.40 -> 1.28 -> 1.22
+        (minvar) and 2.61 -> 2.45 -> 2.35 (alpha). `garch_D/pred_diag` moves 0.914 -> 0.978, i.e.
+        D stops being asked to carry structure it cannot represent.
+      * The **portfolio** numbers barely move (`specs/industry_compare.yaml`): the champion
+        `GE 1.25 RA3` goes 0.755 -> 0.750 (industries) -> 0.769 Sharpe (+ rate_beta), `LO minvar
+        tradable` 0.719 -> 0.725 -> 0.697, `LS minvar unconstrained` 0.828 -> 0.856 -> 0.856 with
+        `% Out [0.8,1.25]` 79.6 -> 69.5. `industry_cov: full` (the whole 55 x 55 from 104 weeks) is
+        no better than `diagonal` anywhere and worse on tradable minvar.
+      So: a clearly better-specified residual, a flat-to-slightly-better book, and **almost no
+      steady-state cost** — with the panel cache warm, 48.9s -> 52.1s on the mean-variance rows and
+      42.0s -> 45.3s on tradable minvar (~7%), against a one-off ~30s per configuration to build
+      the wider per-date panels. Open questions before flipping the default: (a) the survivorship
+      exposure is sharper with 38 boxes than with 12 (`constituents` is today's classification);
+      (b) `rate_beta` carries most of the portfolio-side gain and could be adopted **on its own**,
+      which has not been measured separately; (c) the factor-bias artefact below.
+- [ ] **Sub-industry factors that switch on and off have a mis-scaled variance.** With the block on,
+      `Factor Bias Max` in `risk_metrics.parquet` jumps from 1.12 to 15.3 (`ind_Building_Products`)
+      and `Factor Bias Min` to 0.00 (`ind_Semiconductor_Materials_Equipment`). Cause: a
+      sub-industry below `industry_min_members` at a date has an all-zero column and a factor
+      return of exactly 0 there, so the window's sample variance is computed over a series padded
+      with structural zeros — too small if the column is live at the window end, and meaningless if
+      it is dead. 6 of 38 columns are not live in all 104 weeks of a typical window. The portfolio
+      bias is unaffected (0.913 -> 0.918 on `GE 1.25 RA3`), because these are diagonal entries with
+      small exposure, but the factor-level diagnostic is not readable as it stands. Fix: estimate
+      each industry factor's variance on the weeks its column was *live*, not on the padded series.
 - [ ] **Tradable `LO minvar`'s tail under-forecast is a D / cross-term problem, not an F exponent**:
       at the new `factor_cov` default (`gamma_named: 1.25`, `gamma_pca: 0.75`) the top-VIX-decile
       forecast bias lands at ~1.00 on the alpha rows but stays at 1.34 on `LO minvar`. That row is

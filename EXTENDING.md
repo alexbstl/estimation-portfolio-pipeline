@@ -121,6 +121,23 @@ own answer for one week's factor returns (see below), and `meta`, a dict copied
 onto `CovEstimate.meta` — the backtest writes its `r2_*` keys into the risk diagnostics
 (`characteristic` reports the explained variance of its cross-sectional regression there).
 
+A `FactorFit` may also carry `blocks`, a list of `(slice, diagonal_only)` pairs saying that factors
+in different blocks are uncorrelated by construction and that a `diagonal_only` block keeps only its
+variances. Every `FactorCovEstimator` imposes it through `factor_cov._apply_blocks`, so a model that
+reports blocks gets the structure honoured by `sample`, `vix`, `ewma`, `ogarch` and `dcc` alike —
+there is nothing to add per estimator.
+
+Since the characteristic model grew a third block (its optional sub-industry columns), blocks also
+carry an optional **label** each: `block_labels`, parallel to `blocks`, one of `named`, `industry` or
+`pca`. An estimator that only imposes the *shape* of F ignores them and keeps unpacking
+`(slice, diagonal_only)`; one that treats blocks differently reads `FactorFit.labeled_blocks`, which
+yields `(slice, diagonal_only, label)` — `VixScaledFactorCov` does, to give each block its own VIX
+exponent. **A fit that reports no labels is labelled by position**: first block `named`, the rest
+`pca`. That is exactly the rule the VIX estimator applied when it keyed on the block index, so a
+model written before labels existed needs no change. Set `block_labels` only when the positional rule
+would say the wrong thing — for instance a named block that is not first, or (as here) two blocks
+that are both named factors but want different covariance shapes.
+
 `FactorFit.realize_factor_returns(r_next)` is what the risk diagnostics score `diag(F)` against:
 the factor returns *this model* would assign to one week's cross-section with the window-end
 exposures held fixed. The default is the projection `r_next @ loadings`, which is exact for

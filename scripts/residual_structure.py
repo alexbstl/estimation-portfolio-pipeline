@@ -91,6 +91,8 @@ Usage::
 
     python scripts/residual_structure.py
     python scripts/residual_structure.py --every 4 --out residual_structure.txt
+    python scripts/residual_structure.py --industries \
+        --styles beta,momentum,reversal,volatility,rate_beta
 
 The walk-forward is driven off ``specs/champions.yaml``: the covariance settings
 of "LO minvar tradable" (which are the spec's defaults — characteristic model,
@@ -101,13 +103,20 @@ weights come from each strategy's saved ``oos_weights.parquet``. Fits are read
 through the same on-disk caches the backtest used
 (``output/cache/characteristic`` and ``output/cache/garch``), so a run whose
 champions backtest is already on disk costs a few minutes.
+
+``--industries`` and ``--styles`` override the spec's characteristic columns
+(``add_model_options``), so the same diagnostic can be run against the model
+with the optional sub-industry block and rate-beta style switched on. The
+*weights* are unchanged either way — they are the deployed book's, fitted with
+the block off — which is exactly the comparison this script is for: the same
+names, measured twice, with a different residual underneath them.
 """
 from __future__ import annotations
 
 import argparse
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -430,7 +439,62 @@ def block_d(win: Window, fit, est, r_next: pd.Series, weights: dict) -> dict:
 # The walk-forward
 # ---------------------------------------------------------------------------
 
-def collect(spec_path: Path, every: int, output_dir: Path, log=print) -> pd.DataFrame:
+def add_model_options(parser) -> None:
+    """The two optional characteristic columns, as command-line flags.
+
+    Both scripts measure the residual of *the model as configured*, and the
+    whole point of the industry block and the rate-beta style is to change that
+    residual. The flags override the spec's covariance settings so the same
+    diagnostic can be pointed at the model with and without them.
+
+    They do not touch the saved portfolio weights, which come from the champion
+    comparison run and are the deployed book's, fitted with the block off. That
+    is deliberate and it is the right comparison for this question: the weights
+    are held fixed and the residual structure underneath them is re-measured,
+    so a fall in ``w' Cov(e) w / w' diag(Cov(e)) w`` is the same names measured
+    twice rather than two different portfolios.
+    """
+    parser.add_argument("--industries", action="store_true",
+                        help="add the GICS sub-industry dummy block to X")
+    parser.add_argument("--industry-min-members", type=int, default=None,
+                        help="members a sub-industry needs (default: the spec's)")
+    parser.add_argument("--styles", type=str, default=None,
+                        help="comma-separated style list, e.g. "
+                             "beta,momentum,reversal,volatility,rate_beta")
+    parser.add_argument("--industry-cov", choices=["diagonal", "full"], default=None,
+                        help="shape of F over the sub-industry block")
+
+
+def apply_model_options(cov_spec, args):
+    """``cov_spec`` with whichever of ``add_model_options``' flags were given."""
+    factor_model, factor_cov = cov_spec.factor_model, cov_spec.factor_cov
+    if args.industries:
+        factor_model = replace(factor_model, industries=True)
+    if args.industry_min_members is not None:
+        factor_model = replace(factor_model,
+                               industry_min_members=args.industry_min_members)
+    if args.styles is not None:
+        factor_model = replace(
+            factor_model, styles=[s.strip() for s in args.styles.split(",") if s.strip()])
+    if args.industry_cov is not None:
+        factor_cov = replace(factor_cov, industry_cov=args.industry_cov)
+    return replace(cov_spec, factor_model=factor_model, factor_cov=factor_cov)
+
+
+def describe_model(cov_spec) -> str:
+    """One line naming the optional columns this covariance spec turns on."""
+    factor_model = cov_spec.factor_model
+    styles = factor_model.styles
+    bits = [f"industries={factor_model.industries}"]
+    if factor_model.industries:
+        bits.append(f"min_members={factor_model.industry_min_members}")
+        bits.append(f"industry_cov={cov_spec.factor_cov.industry_cov}")
+    bits.append(f"styles={','.join(styles) if styles else 'default'}")
+    return "  ".join(bits)
+
+
+def collect(spec_path: Path, every: int, output_dir: Path, log=print,
+            options=None) -> pd.DataFrame:
     """One row per recorded rebalance date, with every block's columns.
 
     ``fit_window`` runs at *every* rebalance even when only every ``every``-th is
@@ -444,6 +508,9 @@ def collect(spec_path: Path, every: int, output_dir: Path, log=print) -> pd.Data
     spec = load_spec(spec_path)
     cov_strategy = next(iter(PORTFOLIOS.values()))
     cov_spec, _, bt = resolve_strategy(spec, cov_strategy)
+    if options is not None:
+        cov_spec = apply_model_options(cov_spec, options)
+    log(f"  model: {describe_model(cov_spec)}")
 
     data = load_data(output_dir, _data_config(spec.data))
     universe = data["universe"]
@@ -695,12 +762,14 @@ def main() -> int:
                         help="also write the printed report to this file")
     parser.add_argument("--save", type=Path, default=None,
                         help="write the per-window records to this parquet")
+    add_model_options(parser)
     args = parser.parse_args()
 
     pd.set_option("display.width", 200, "display.max_columns", 60)
     log = lambda text: print(text, file=sys.stderr, flush=True)     # noqa: E731
     log("Rebuilding the characteristic fits along the champion walk-forward...")
-    records = collect(args.spec, max(1, args.every), args.output_dir, log=log)
+    records = collect(args.spec, max(1, args.every), args.output_dir, log=log,
+                      options=args)
 
     out = Report()
     report(records, max(1, args.every), out)

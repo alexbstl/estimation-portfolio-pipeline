@@ -105,7 +105,7 @@ import pandas as pd
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
-from pipeline.estimation.characteristics import ALL_STYLES, SECTOR_COLUMNS  # noqa: E402
+from pipeline.estimation.characteristics import DEFAULT_STYLES, SECTOR_COLUMNS  # noqa: E402
 from pipeline.estimation.factor_cov import convex_log_scale, softplus  # noqa: E402
 
 DEFAULT_RUN = "output/backtest_compare/timing_compare/LO_minvar_sample"
@@ -157,7 +157,7 @@ def factor_names(n_factors: int, k_char: int) -> list:
     style set, say) the named block falls back to positional labels — the block
     split, which is all the pooling needs, is ``k_char`` either way.
     """
-    named = ["market"] + [f"sector_{s}" for s in SECTOR_COLUMNS] + list(ALL_STYLES)
+    named = ["market"] + [f"sector_{s}" for s in SECTOR_COLUMNS] + list(DEFAULT_STYLES)
     if len(named) != k_char:
         named = [f"named_{i + 1}" for i in range(k_char)]
     return named + [f"ResidPC{i + 1}" for i in range(n_factors - k_char)]
@@ -489,7 +489,7 @@ def main() -> int:
 
     n_factors = sum(c.startswith("pred_var_factor_") for c in risk_diag.columns)
     k_char = args.k_char if args.k_char is not None \
-        else 1 + len(SECTOR_COLUMNS) + len(ALL_STYLES)
+        else 1 + len(SECTOR_COLUMNS) + len(DEFAULT_STYLES)
     names = factor_names(n_factors, k_char)
 
     vix = pd.to_numeric(pd.read_parquet(args.macro)["vix"], errors="coerce").dropna()

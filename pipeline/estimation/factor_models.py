@@ -9,6 +9,7 @@ factor space for the window.
 """
 from __future__ import annotations
 
+import hashlib
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Callable, Optional
@@ -19,10 +20,13 @@ from sklearn.decomposition import PCA
 
 from .base import make_registry, project_daily
 from .characteristic_panel import (
-    MAX_RETURN, compute_panel, cross_section_factor_returns, panel_cache_key,
-    sector_digest, valid_cross_section,
+    MAX_RETURN, classification_digest, compute_panel,
+    cross_section_factor_returns, panel_cache_key, valid_cross_section,
 )
-from .characteristics import ALL_STYLES, SECTOR_COLUMNS
+from .characteristics import (
+    DEFAULT_INDUSTRY_MIN_MEMBERS, DEFAULT_STYLES, RATE_COLUMN, SECTOR_COLUMNS,
+    industry_column_set, resolve_styles, weekly_rate_changes,
+)
 from .shrinkage import shrink_and_project, shrink_eigenvectors
 
 
@@ -38,6 +42,13 @@ class FactorFit:
     # Optional block structure for F: list of (slice, diagonal_only). Used by
     # models whose factor blocks are orthogonal by construction (e.g. FWL).
     blocks: Optional[list] = None
+    # Optional name per block, parallel to ``blocks``. A factor-covariance
+    # estimator that treats blocks differently reads the name rather than the
+    # position (``factor_cov.VixScaledFactorCov`` gives each block its own VIX
+    # exponent); one that only needs the *shape* of F ignores it. None means
+    # "label by position", which is what the two-block fits meant all along —
+    # see ``labeled_blocks``.
+    block_labels: Optional[list] = None
     # Optional custom daily projection (T_d, K); default is daily @ loadings.
     daily_factor_fn: Optional[Callable] = None
     # Optional custom realization of one week's factor returns (K,), taking a
@@ -55,6 +66,27 @@ class FactorFit:
     @property
     def K(self) -> int:
         return self.factor_returns.shape[1]
+
+    @property
+    def labeled_blocks(self) -> list:
+        """``[(slice, diagonal_only, label)]`` — the blocks, each with a name.
+
+        ``blocks`` stays a list of ``(slice, diagonal_only)`` pairs, which is
+        all an estimator that only imposes the *shape* of F needs
+        (``factor_cov._apply_blocks``). This adds the names.
+
+        A fit that reports no ``block_labels`` is labelled by position:
+        ``"named"`` first and ``"pca"`` for the rest. That is exactly the rule
+        the VIX estimator applied when it keyed on the index, so every fit
+        written before labels existed — the FWL model's ETF + residual-PCA
+        pair, the characteristic model's own — keeps the treatment it had.
+        """
+        blocks = self.blocks or []
+        if self.block_labels is not None:
+            return [(sl, diagonal, label)
+                    for (sl, diagonal), label in zip(blocks, self.block_labels)]
+        return [(sl, diagonal, "named" if i == 0 else "pca")
+                for i, (sl, diagonal) in enumerate(blocks)]
 
     def daily_factor_returns(self, train_daily: pd.DataFrame) -> np.ndarray:
         """Project daily asset returns onto this window's factors -> (T_d, K).
@@ -489,6 +521,20 @@ class KalmanPCAFactorModel(FactorModel):
 # Characteristic ("small Barra") factors + PCA on the residuals
 # ---------------------------------------------------------------------------
 
+def _series_digest(series: pd.Series) -> str:
+    """Short, process-stable hash of a float Series — its values and its dates.
+
+    The panel cache is keyed on everything a panel depends on. ``rate_beta``
+    depends on a macro series, which a re-download can revise; this is how that
+    revision reaches the key. ``hash()`` is salted per process and would not.
+    """
+    values = np.ascontiguousarray(series.to_numpy(dtype=float))
+    index = np.ascontiguousarray(series.index.view("int64"))
+    digest = hashlib.sha1(values.tobytes())
+    digest.update(index.tobytes())
+    return digest.hexdigest()[:16]
+
+
 @register_factor_model("characteristic")
 class CharacteristicFactorModel(FactorModel):
     """Characteristic factors + PCA on what they leave: an FWL hybrid.
@@ -496,8 +542,9 @@ class CharacteristicFactorModel(FactorModel):
         Sigma = X F_char X' + L F_pca L' + diag(D)
 
     Stage 1 is a *known-exposure* model. The exposures X_t are built from
-    observable characteristics (market, GICS sector dummies, and the beta /
-    momentum / reversal / volatility styles -- see
+    observable characteristics (market, GICS sector dummies, the beta /
+    momentum / reversal / volatility styles, and optionally a GICS sub-industry
+    dummy block and a ``rate_beta`` style -- see
     ``pipeline/estimation/characteristics.py`` for every formula), and the
     factor returns are what a weighted cross-sectional regression of that
     week's returns on them gives:
@@ -507,7 +554,21 @@ class CharacteristicFactorModel(FactorModel):
     with ``sigma_i`` the stock's trailing 26-week volatility (floored) -- the
     usual weighting, which stops the noisiest names from setting the factor
     returns. The regression is identified by ``sum_s n_s f_s = 0`` over the
-    sector factors (``characteristic_panel.restriction_matrix``).
+    sector factors, and -- with the sub-industry block on -- by one such
+    restriction per sector over its sub-industries
+    (``characteristic_panel.restriction_matrix``).
+
+    **The sub-industry block** (``industries``, off by default) adds one dummy
+    per GICS sub-industry with at least ``industry_min_members`` names, nested
+    inside the sectors: a sub-industry factor is a deviation from its sector
+    just as a sector factor is a deviation from the market. It takes K_char
+    from 17 to about 55, which is why ``factor_cov.industry_cov`` defaults to
+    giving it its own diagonal-only block of F rather than estimating a 55 x 55
+    covariance from 104 weeks (see ``_blocks``). A sub-industry too small at a
+    date has its names pooled into their sector for that date, exactly as an
+    empty sector column is dropped. It carries the sector block's survivorship
+    caveat in a sharper form -- ``constituents`` is today's classification --
+    which is documented in ``characteristics.py`` and in the README.
 
     **None of stage 1 depends on the training window**, so none of it is done
     here: ``characteristic_panel.compute_panel`` builds X_t, f_t, e_t and that
@@ -538,9 +599,12 @@ class CharacteristicFactorModel(FactorModel):
     characteristic block alone.
 
     The fit reports ``loadings = [X_T | L]``, ``factor_returns = [f | E L]`` and
-    ``K_primary = K_char + k``, with ``blocks`` saying that the two halves are
+    ``K_primary = K_char + k``, with ``blocks`` saying that the halves are
     uncorrelated and that the PCA half is diagonal -- so every ``factor_cov``
-    method keeps ``F = blockdiag(F_char, diag(F_pca))``. Unlike PCA, the
+    method keeps ``F = blockdiag(F_char, diag(F_pca))``, or
+    ``blockdiag(F_named, diag(F_ind), diag(F_pca))`` with the sub-industry
+    block on. ``block_labels`` names them, which is how the VIX estimator knows
+    that the sub-industries take ``gamma_named``. Unlike PCA, the
     exposures here are *not* orthonormal and they change from week to week, so:
 
     * The daily factor returns are **not** ``daily @ loadings``. That projection
@@ -568,18 +632,28 @@ class CharacteristicFactorModel(FactorModel):
     shrinkage to that PCA block only, with the noise variance read off the
     *full* residual spectrum rather than the k kept eigenvalues (see ``fit``);
     ``beta_shrink`` is how far the raw 52-week beta is shrunk toward 1
-    (0.5 = halfway); ``styles`` selects which of
-    ``characteristics.ALL_STYLES`` to include, and is always ordered as that
-    list orders them, because the styles are orthogonalized against their
-    predecessors.
+    (0.5 = halfway); ``styles`` selects the style columns and is always
+    reordered to ``characteristics.STYLE_ORDER``, because each style is
+    orthogonalized against its predecessors -- ``None`` is the default four and
+    ``rate_beta`` is opt-in; ``industries`` and ``industry_min_members``
+    configure the sub-industry block above, and ``industry_cov`` its block of F
+    (it reaches here from ``FactorCovSpec`` -- see ``presets._factor_model``).
     """
 
     def __init__(self, n_factors: int = 5, jse_pc1: bool = False,
                  shrink_all_pcs: bool = False, beta_shrink: float = 0.5,
-                 styles: Optional[list] = None):
+                 styles: Optional[list] = None, industries: bool = False,
+                 industry_min_members: int = DEFAULT_INDUSTRY_MIN_MEMBERS,
+                 industry_cov: str = "diagonal"):
         self._K_pca = int(n_factors)
         self.beta_shrink = beta_shrink
-        self.styles = [s for s in ALL_STYLES if styles is None or s in styles]
+        self.styles = resolve_styles(styles)
+        self.industries = bool(industries)
+        self.industry_min_members = int(industry_min_members)
+        if industry_cov not in ("diagonal", "full"):
+            raise ValueError(f"industry_cov must be 'diagonal' or 'full', "
+                             f"got {industry_cov!r}")
+        self.industry_cov = industry_cov
         self._shrink_cfg = {"jse_pc1": jse_pc1, "shrink_all_pcs": shrink_all_pcs,
                             "ledoit_wolf": False}
         self._constituents = None
@@ -588,19 +662,26 @@ class CharacteristicFactorModel(FactorModel):
         self._daily_ret = None
         self._hist_constituents = None
         self._max_return = MAX_RETURN
-        self._sector_digest = None
+        self._classification_digest = None
+        self._rate_changes = None
+        self._rate_digest = ""
+        self._n_industries = 0
         self._cache = None
         self._panels = {}
 
     @property
     def n_factors(self) -> int:
-        """K = market + the twelve sector columns + styles + residual PCs.
+        """K = market + the twelve sector columns + styles + industries + residual PCs.
 
-        Exact, and the same at every date: the sector column set is fixed
-        (``characteristics.SECTOR_COLUMNS``), so this no longer depends on
-        which names a window happens to hold.
+        Exact, and the same at every date: both dummy column sets are fixed
+        (``characteristics.SECTOR_COLUMNS`` and ``industry_column_set``), so
+        this does not depend on which names a window happens to hold. The
+        industry count is only known once ``prepare`` has seen
+        ``constituents``; before that it reads as 0, which is what it is when
+        the block is off.
         """
-        return 1 + len(SECTOR_COLUMNS) + len(self.styles) + self._K_pca
+        return (1 + len(SECTOR_COLUMNS) + len(self.styles) + self._n_industries
+                + self._K_pca)
 
     def prepare(self, data: dict, cache=None) -> None:
         constituents = data.get("constituents")
@@ -608,6 +689,12 @@ class CharacteristicFactorModel(FactorModel):
             raise ValueError(
                 "The characteristic factor model needs data['constituents'] with a "
                 "'sector' column for the sector dummies."
+            )
+        if self.industries and "industry" not in constituents:
+            raise ValueError(
+                "factor_model.industries=True needs an 'industry' column in "
+                "data['constituents'] for the sub-industry dummies. Re-run "
+                "collect_data(), or set factor_model.industries: false."
             )
         benchmark = data.get("benchmark_weekly_ret")
         if benchmark is None or "SPY" not in getattr(benchmark, "columns", []):
@@ -630,7 +717,32 @@ class CharacteristicFactorModel(FactorModel):
         self._daily_ret = data["daily_ret"]
         self._hist_constituents = data.get("hist_constituents")
         self._max_return = float(data.get("max_weekly_return", MAX_RETURN))
-        self._sector_digest = sector_digest(constituents)
+        self._classification_digest = classification_digest(constituents,
+                                                            self.industries)
+        self._n_industries = 0
+        if self.industries:
+            labels, _ = industry_column_set(constituents, self.industry_min_members)
+            self._n_industries = len(labels)
+
+        # ``rate_beta`` is the one style that needs something other than the
+        # return panel and SPY. It is resolved here, once, so that a spec
+        # asking for it without the macro panel fails at setup with a sentence
+        # about the spec rather than mid-walk-forward with a KeyError -- and so
+        # that the per-date panels are handed a plain Series.
+        self._rate_changes, self._rate_digest = None, ""
+        if "rate_beta" in self.styles:
+            macro = data.get("macro")
+            if macro is None or getattr(macro, "empty", True) \
+                    or RATE_COLUMN not in getattr(macro, "columns", []):
+                raise ValueError(
+                    f"The 'rate_beta' style needs a '{RATE_COLUMN}' column in "
+                    f"data['macro'] (the 10-year Treasury yield). Run "
+                    f"collect_data(), or drop 'rate_beta' from "
+                    f"covariance.factor_model.styles."
+                )
+            self._rate_changes = weekly_rate_changes(macro, self._weekly_ret.index)
+            self._rate_digest = _series_digest(self._rate_changes)
+
         self._cache = cache
         self._panels = {}
 
@@ -643,13 +755,18 @@ class CharacteristicFactorModel(FactorModel):
 
         tickers = valid_cross_section(self._weekly_ret, date, self._hist_constituents)
         key = panel_cache_key(date, tickers, self.styles, self.beta_shrink,
-                              self._max_return, self._sector_digest)
+                              self._max_return, self._classification_digest,
+                              self.industries, self.industry_min_members,
+                              self._rate_digest)
         panel = self._cache.get(key) if self._cache is not None else None
         if panel is None:
             panel = compute_panel(
                 date, self._weekly_ret, self._daily_ret, self._benchmark_weekly,
                 self._constituents, self._hist_constituents, styles=self.styles,
                 beta_shrink=self.beta_shrink, max_return=self._max_return,
+                industries=self.industries,
+                industry_min_members=self.industry_min_members,
+                rate_changes=self._rate_changes,
             )
             if self._cache is not None:
                 self._cache[key] = panel
@@ -670,6 +787,56 @@ class CharacteristicFactorModel(FactorModel):
         return [self._panel(d) for d in dates]
 
     # -- the window ---------------------------------------------------------
+
+    def _blocks(self, layout, k: int):
+        """``(blocks, labels)`` — the block structure of F for this fit.
+
+        Two blocks without the sub-industry block, exactly as before: the named
+        characteristic factors (market, sectors, styles) full, and the residual
+        PCA factors diagonal because they are orthonormal directions of a
+        covariance and uncorrelated by construction.
+
+        With the sub-industry block on, ``industry_cov`` decides between two
+        and three:
+
+        * ``"diagonal"`` (the default) makes the industries a **third block,
+          diagonal-only**: each sub-industry factor keeps its own variance,
+          and every covariance — with the market, with the sectors, with the
+          styles, with the residual PCs, and with each other — is zero. This is
+          not cosmetic. F is estimated on T = 104 weekly observations; the
+          named block alone is 17 x 17, and the industries take it to 55 x 55,
+          where the sample covariance has more parameters than data and its
+          off-diagonal entries are mostly estimation noise that the optimizer
+          is free to arbitrage. A sub-industry factor is by construction a
+          *deviation* from its sector (the sum-to-zero restriction in
+          ``characteristic_panel``), so "uncorrelated with the level it is a
+          deviation from" is also the natural prior, not merely the convenient
+          one.
+        * ``"full"`` puts the industries in the named block and estimates the
+          whole 55 x 55, which is the honest comparison to make the choice
+          against rather than assume.
+
+        The industry block is **labelled** rather than merely positioned, and
+        its label is its own: it is a *named* block as far as the VIX exponent
+        goes (``factor_cov.VixScaledFactorCov`` gives it ``gamma_named``, since
+        a sub-industry factor is an observable-exposure factor like a sector
+        one), while its *covariance* is restricted. Those are two different
+        statements and the label keeps them apart.
+        """
+        K_named = layout.named.stop
+        K_char = layout.K
+        blocks = [(slice(0, K_named), False)]
+        labels = ["named"]
+        if layout.n_industries and self.industry_cov == "diagonal":
+            blocks.append((slice(K_named, K_char), True))
+            labels.append("industry")
+        else:
+            # No industries, or "full": one block over every named column.
+            blocks = [(slice(0, K_char), False)]
+        if k > 0:
+            blocks.append((slice(K_char, K_char + k), True))
+            labels.append("pca")
+        return blocks, labels
 
     def fit(self, train_weekly: pd.DataFrame) -> FactorFit:
         universe = list(train_weekly.columns)
@@ -715,14 +882,13 @@ class CharacteristicFactorModel(FactorModel):
             loadings = np.hstack([X[-1], L])
             factor_values = np.hstack([f_char, f_pca])
             names = char_names + [f"ResidPC{i+1}" for i in range(k)]
-            blocks = [(slice(0, K_char), False), (slice(K_char, K_char + k), True)]
         else:
             L = np.zeros((N, 0))
             residuals = E
             loadings = X[-1]
             factor_values = f_char
             names = char_names
-            blocks = [(slice(0, K_char), False)]
+        blocks, block_labels = self._blocks(panels[-1].layout, k)
 
         # The exposure path B_t = [X_t | L]: X really does move within the
         # window, and ``RawExposures`` passes the path through unchanged.
@@ -803,6 +969,7 @@ class CharacteristicFactorModel(FactorModel):
             factor_returns=pd.DataFrame(factor_values, index=dates, columns=names),
             loadings=loadings, residuals=residuals, K_primary=K_char + k,
             names=names, universe=universe, blocks=blocks,
+            block_labels=block_labels,
             daily_factor_fn=daily_factor_fn, realized_factor_fn=realized_factor_fn,
             exposure_path=exposure_path, meta=meta,
         )

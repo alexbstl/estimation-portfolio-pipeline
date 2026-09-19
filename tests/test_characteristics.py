@@ -15,17 +15,22 @@ import pandas as pd
 import pytest
 
 from pipeline.estimation.characteristics import (
-    ALL_STYLES,
+    DEFAULT_STYLES,
     GICS_SECTORS,
     SECTOR_COLUMNS,
+    STYLE_ORDER,
     UNKNOWN_SECTOR,
     exposure_panel,
+    industry_column_set,
+    industry_dummies,
     raw_styles,
+    resolve_styles,
     sector_dummies,
+    weekly_rate_changes,
     winsorize_and_standardize,
 )
 from pipeline.estimation import characteristic_panel, factor_models
-from pipeline.estimation.factor_cov import SampleFactorCov
+from pipeline.estimation.factor_cov import SampleFactorCov, VixScaledFactorCov
 from pipeline.estimation.factor_models import CharacteristicFactorModel
 
 N_TICKERS = 36
@@ -36,7 +41,34 @@ T_WINDOW = 60            # weeks in the training window
 SECTORS = ["Energy", "Financials", "Health Care", "Industrials",
            "Information Technology", "Utilities"]
 N_SECTOR_COLS = len(SECTOR_COLUMNS)          # always 12: 11 GICS + Unknown
-K_CHAR = 1 + N_SECTOR_COLS + len(ALL_STYLES)  # market + sectors + styles = 17
+K_CHAR = 1 + N_SECTOR_COLS + len(DEFAULT_STYLES)  # market + sectors + styles = 17
+
+# Sub-industries for the optional industry block, six names per sector in the
+# order the fixture lays them out. Every case the block has to handle is here:
+#
+#   Energy / Financials / Industrials / IT   two sub-industries of three, which
+#                                            between them cover the sector --
+#                                            the restriction is needed there
+#   Health Care                              one sub-industry of four and one of
+#                                            two, so "Devices" never reaches
+#                                            MIN_MEMBERS and its names are
+#                                            pooled, leaving one live column
+#                                            that does *not* cover its sector
+#   Utilities                                a single sub-industry covering the
+#                                            whole sector -- the column is the
+#                                            sector column repeated, and is
+#                                            dropped
+SECTOR_INDUSTRIES = {
+    "Energy": ["Oil Majors"] * 3 + ["Oil Services"] * 3,
+    "Financials": ["Regional Banks"] * 3 + ["Insurance"] * 3,
+    "Health Care": ["Pharmaceuticals"] * 4 + ["Devices"] * 2,
+    "Industrials": ["Aerospace"] * 3 + ["Machinery"] * 3,
+    "Information Technology": ["Software"] * 3 + ["Semiconductors"] * 3,
+    "Utilities": ["Electric Utilities"] * 6,
+}
+MIN_MEMBERS = 3                              # the fixture's industry threshold
+# The columns MIN_MEMBERS leaves: everything but "Devices", which has two names.
+N_INDUSTRY_COLS = 10
 
 
 # ---------------------------------------------------------------------------
@@ -44,6 +76,18 @@ K_CHAR = 1 + N_SECTOR_COLS + len(ALL_STYLES)  # market + sectors + styles = 17
 # ---------------------------------------------------------------------------
 
 SHORT_WEEKS = 40         # history of a "short history" stock: >= 26, < 52
+
+
+def _fixture_industry(i: int) -> str:
+    """The sub-industry of the i-th fixture ticker.
+
+    Sectors are assigned round-robin, so a sector's names are ``i`` congruent
+    mod ``len(SECTORS)`` and ``i // len(SECTORS)`` is the position inside it.
+    The pattern repeats if the fixture is ever widened past 36 names.
+    """
+    sector = SECTORS[i % len(SECTORS)]
+    within = SECTOR_INDUSTRIES[sector]
+    return within[(i // len(SECTORS)) % len(within)]
 
 
 def _make_data(n_tickers=N_TICKERS, t_history=T_HISTORY, seed=3, n_short=0):
@@ -78,7 +122,14 @@ def _make_data(n_tickers=N_TICKERS, t_history=T_HISTORY, seed=3, n_short=0):
         "constituents": pd.DataFrame({
             "ticker": tickers,
             "sector": [SECTORS[i % len(SECTORS)] for i in range(n_tickers)],
+            "industry": [_fixture_industry(i) for i in range(n_tickers)],
         }),
+        # A 10-year yield for the optional ``rate_beta`` style: a random walk
+        # on the daily calendar, which is what the real macro panel is.
+        "macro": pd.DataFrame(
+            {"treasury_10y": 2.0 + np.cumsum(rng.randn(len(daily_idx)) * 0.02),
+             "vix": 15.0 + rng.rand(len(daily_idx)) * 5},
+            index=daily_idx),
     }
 
 
@@ -94,7 +145,7 @@ def _panel(data, styles=None, t_window=T_WINDOW):
     universe = list(weekly.columns)
     return exposure_panel(
         weekly, data["benchmark_weekly_ret"]["SPY"], data["constituents"],
-        universe, dates, styles=ALL_STYLES if styles is None else styles,
+        universe, dates, styles=DEFAULT_STYLES if styles is None else styles,
     )
 
 
@@ -139,17 +190,18 @@ class TestSectorDummies:
 
 class TestExposurePanel:
     def test_shape_and_column_names(self, data):
-        X, names, counts, vol = _panel(data)
+        X, layout, vol = _panel(data)
         assert X.shape == (T_WINDOW, N_TICKERS, K_CHAR)
-        assert names == (["market"] + [f"sector_{s}" for s in SECTOR_COLUMNS]
-                         + ALL_STYLES)
-        assert counts.shape == (N_SECTOR_COLS,)
-        assert counts.sum() == N_TICKERS
+        assert list(layout.names) == (["market"]
+                                      + [f"sector_{s}" for s in SECTOR_COLUMNS]
+                                      + DEFAULT_STYLES)
+        assert layout.n_industries == 0
+        assert X[0][:, layout.sectors].sum() == N_TICKERS
         assert vol.shape == (T_WINDOW, N_TICKERS)
         assert np.all(vol > 0)
 
     def test_market_and_sector_columns(self, data):
-        X, names, _, _ = _panel(data)
+        X, _layout, _ = _panel(data)
         assert np.all(X[:, :, 0] == 1.0)
         n_sec = N_SECTOR_COLS
         # The sector dummies are constant over the window and sum to the market.
@@ -157,13 +209,13 @@ class TestExposurePanel:
         assert np.allclose(X[0, :, 1:1 + n_sec], X[-1, :, 1:1 + n_sec])
 
     def test_styles_are_standardized(self, data):
-        X, names, _, _ = _panel(data)
+        X, _layout, _ = _panel(data)
         styles = X[:, :, 1 + N_SECTOR_COLS:]
         assert np.allclose(styles.mean(axis=1), 0.0, atol=1e-10)
         assert np.allclose(styles.std(axis=1), 1.0, atol=1e-10)
 
     def test_styles_orthogonal_to_sectors(self, data):
-        X, names, _, _ = _panel(data)
+        X, _layout, _ = _panel(data)
         n_sec = N_SECTOR_COLS
         sectors = X[:, :, 1:1 + n_sec]
         styles = X[:, :, 1 + n_sec:]
@@ -171,7 +223,7 @@ class TestExposurePanel:
             assert np.abs(sectors[t].T @ styles[t]).max() < 1e-8
 
     def test_styles_orthogonal_to_preceding_styles(self, data):
-        X, _, _, _ = _panel(data)
+        X, _layout, _ = _panel(data)
         styles = X[:, :, 1 + N_SECTOR_COLS:]
         for t in range(X.shape[0]):
             gram = styles[t].T @ styles[t]
@@ -179,8 +231,8 @@ class TestExposurePanel:
             assert np.abs(gram).max() < 1e-8
 
     def test_dropping_a_style_drops_its_column(self, data):
-        X, names, _, _ = _panel(data, styles=["beta", "volatility"])
-        assert names[-2:] == ["beta", "volatility"]
+        X, layout, _ = _panel(data, styles=["beta", "volatility"])
+        assert list(layout.names[-2:]) == ["beta", "volatility"]
         assert X.shape[2] == 1 + N_SECTOR_COLS + 2
 
 
@@ -195,10 +247,10 @@ class TestShortHistory:
         weekly = data["weekly_ret"]
         dates = weekly.index[-T_WINDOW:]
         raw = raw_styles(weekly, data["benchmark_weekly_ret"]["SPY"], dates,
-                         ALL_STYLES)
+                         DEFAULT_STYLES)
 
         short = list(weekly.columns)[:3]        # no history at all at dates[0]
-        for style in ALL_STYLES:
+        for style in DEFAULT_STYLES:
             assert raw[style].loc[dates[0], short].isna().all()
             # A standardized column puts a missing stock at the cross-sectional mean.
             x = winsorize_and_standardize(raw[style].loc[dates[0]].values)
@@ -213,7 +265,7 @@ class TestShortHistory:
 
     def test_panel_is_finite_with_short_history(self):
         data = _make_data(n_short=3, seed=9)
-        X, _, _, vol = _panel(data)
+        X, _layout, vol = _panel(data)
         assert np.all(np.isfinite(X))
         assert np.all(vol > 0)
 
@@ -253,7 +305,8 @@ class TestCharacteristicFactorModel:
     def test_identification_constraint(self, data):
         """``sum_s n_s f_s = 0`` over the sector factor returns, every week."""
         _, fit, _ = _fit(data, n_factors=3)
-        _, _, counts, _ = _panel(data)
+        _, layout, _ = _panel(data)
+        counts = _panel(data)[0][0][:, layout.sectors].sum(axis=0)
         sector_cols = [n for n in fit.names if n.startswith("sector_")]
         f_sectors = fit.factor_returns[sector_cols].values      # (T, S)
         weighted_sum = f_sectors @ counts
@@ -262,7 +315,7 @@ class TestCharacteristicFactorModel:
     def test_residuals_orthogonal_to_exposures_under_the_wls_weights(self, data):
         """``X_t' W_t e_t = 0`` with ``W_t = diag(1 / sigma_i)``."""
         _, fit, train_weekly = _fit(data, n_factors=0)
-        X, _, _, vol = _panel(data)
+        X, _layout, vol = _panel(data)
         E = np.asarray(fit.residuals)
         scale = np.abs(train_weekly.values).max()
         for t in range(X.shape[0]):
@@ -586,24 +639,24 @@ class TestDatePanel:
 
     def test_cache_key_depends_on_the_date_the_names_and_the_config(self, data):
         key = characteristic_panel.panel_cache_key(
-            data["weekly_ret"].index[-1], ["A", "B"], ALL_STYLES, 0.5, 1.0, "sec")
+            data["weekly_ret"].index[-1], ["A", "B"], DEFAULT_STYLES, 0.5, 1.0, "sec")
         assert key[0] == "characteristic"          # the cache subdirectory
         same = characteristic_panel.panel_cache_key(
-            data["weekly_ret"].index[-1], ["A", "B"], list(ALL_STYLES), 0.5, 1.0, "sec")
+            data["weekly_ret"].index[-1], ["A", "B"], list(DEFAULT_STYLES), 0.5, 1.0, "sec")
         assert key == same
         for changed in (
             characteristic_panel.panel_cache_key(
-                data["weekly_ret"].index[-2], ["A", "B"], ALL_STYLES, 0.5, 1.0, "sec"),
+                data["weekly_ret"].index[-2], ["A", "B"], DEFAULT_STYLES, 0.5, 1.0, "sec"),
             characteristic_panel.panel_cache_key(
-                data["weekly_ret"].index[-1], ["A", "C"], ALL_STYLES, 0.5, 1.0, "sec"),
+                data["weekly_ret"].index[-1], ["A", "C"], DEFAULT_STYLES, 0.5, 1.0, "sec"),
             characteristic_panel.panel_cache_key(
                 data["weekly_ret"].index[-1], ["A", "B"], ["beta"], 0.5, 1.0, "sec"),
             characteristic_panel.panel_cache_key(
-                data["weekly_ret"].index[-1], ["A", "B"], ALL_STYLES, 0.25, 1.0, "sec"),
+                data["weekly_ret"].index[-1], ["A", "B"], DEFAULT_STYLES, 0.25, 1.0, "sec"),
             characteristic_panel.panel_cache_key(
-                data["weekly_ret"].index[-1], ["A", "B"], ALL_STYLES, 0.5, 0.5, "sec"),
+                data["weekly_ret"].index[-1], ["A", "B"], DEFAULT_STYLES, 0.5, 0.5, "sec"),
             characteristic_panel.panel_cache_key(
-                data["weekly_ret"].index[-1], ["A", "B"], ALL_STYLES, 0.5, 1.0, "other"),
+                data["weekly_ret"].index[-1], ["A", "B"], DEFAULT_STYLES, 0.5, 1.0, "other"),
         ):
             assert changed != key
 
@@ -622,3 +675,381 @@ class TestDatePanel:
         pd.testing.assert_frame_equal(clipped.X, unclipped.X)
         assert np.abs(clipped.f["market"]) < 0.1
         assert np.abs(unclipped.f["market"]) > 10.0
+
+
+# ---------------------------------------------------------------------------
+# Which styles get built
+# ---------------------------------------------------------------------------
+
+class TestResolveStyles:
+    def test_none_is_the_default_four(self):
+        assert resolve_styles(None) == DEFAULT_STYLES
+        assert "rate_beta" not in DEFAULT_STYLES     # opt-in, never a default
+
+    def test_a_list_is_reordered_to_the_module_order(self):
+        """The order is the module's, because each style is orthogonalized
+        against the ones before it."""
+        assert resolve_styles(["volatility", "beta"]) == ["beta", "volatility"]
+        assert resolve_styles(list(reversed(STYLE_ORDER))) == STYLE_ORDER
+
+    def test_an_unknown_style_raises(self):
+        with pytest.raises(ValueError, match="Unknown style"):
+            resolve_styles(["beta", "momentumm"])
+
+
+# ---------------------------------------------------------------------------
+# The rate_beta style
+# ---------------------------------------------------------------------------
+
+STYLES_WITH_RATE = DEFAULT_STYLES + ["rate_beta"]
+
+
+class TestRateBeta:
+    def test_weekly_rate_changes_are_the_week_on_week_difference(self, data):
+        weekly_index = data["weekly_ret"].index
+        changes = weekly_rate_changes(data["macro"], weekly_index)
+        assert changes.index.equals(weekly_index)
+        assert np.isnan(changes.iloc[0])            # no previous level
+        assert changes.iloc[1:].notna().all()
+
+        # The level as of each weekly date is the last daily quote on or before
+        # it, and the change is the difference of two consecutive such levels.
+        level = data["macro"]["treasury_10y"]
+        asof = level.reindex(level.index.union(weekly_index)).ffill().reindex(weekly_index)
+        assert np.allclose(changes.iloc[1:], asof.diff().iloc[1:])
+
+    def test_a_missing_macro_column_raises(self, data):
+        with pytest.raises(ValueError, match="rate_beta"):
+            weekly_rate_changes(pd.DataFrame({"vix": [1.0]}),
+                                data["weekly_ret"].index)
+
+    def test_it_is_a_column_like_the_other_styles(self, data):
+        """Built, standardized, orthogonal to the sectors and to its predecessors."""
+        weekly = data["weekly_ret"]
+        dates = weekly.index[-T_WINDOW:]
+        changes = weekly_rate_changes(data["macro"], weekly.index)
+        X, layout, _ = exposure_panel(
+            weekly, data["benchmark_weekly_ret"]["SPY"], data["constituents"],
+            list(weekly.columns), dates, styles=STYLES_WITH_RATE,
+            rate_changes=changes)
+
+        assert list(layout.names[layout.styles]) == STYLES_WITH_RATE
+        rate = X[:, :, layout.styles][:, :, -1]
+        assert np.allclose(rate.mean(axis=1), 0.0, atol=1e-10)
+        assert np.allclose(rate.std(axis=1), 1.0, atol=1e-10)
+        sectors = X[:, :, layout.sectors]
+        others = X[:, :, layout.styles][:, :, :-1]
+        for t in range(X.shape[0]):
+            assert np.abs(sectors[t].T @ rate[t]).max() < 1e-8
+            assert np.abs(others[t].T @ rate[t]).max() < 1e-8
+
+    def test_it_is_not_the_market_beta(self, data):
+        """A different right-hand side gives a different column."""
+        weekly = data["weekly_ret"]
+        dates = weekly.index[-T_WINDOW:]
+        X, layout, _ = exposure_panel(
+            weekly, data["benchmark_weekly_ret"]["SPY"], data["constituents"],
+            list(weekly.columns), dates, styles=STYLES_WITH_RATE,
+            rate_changes=weekly_rate_changes(data["macro"], weekly.index))
+        styles = X[-1, :, layout.styles]
+        assert not np.allclose(styles[:, 0], styles[:, -1])
+
+    def test_asking_for_it_without_the_macro_panel_raises(self, data):
+        model = CharacteristicFactorModel(n_factors=0, styles=STYLES_WITH_RATE)
+        with pytest.raises(ValueError, match="rate_beta"):
+            model.prepare({k: v for k, v in data.items() if k != "macro"})
+
+    def test_the_model_builds_it_and_the_cache_key_moves(self, data):
+        model, fit, _ = _fit(data, n_factors=0, styles=STYLES_WITH_RATE)
+        assert fit.names[-1] == "rate_beta"
+        assert model.n_factors == K_CHAR + 1
+
+        # The key carries a digest of the yield series, so a revision to it
+        # cannot be served a stale panel.
+        plain = CharacteristicFactorModel(n_factors=0)
+        plain.prepare(data)
+        assert model._rate_digest and not plain._rate_digest
+
+
+# ---------------------------------------------------------------------------
+# The sub-industry block
+# ---------------------------------------------------------------------------
+
+def _industry_panel(data, universe=None, min_members=MIN_MEMBERS):
+    """``exposure_panel`` with the industry block on, over the window's dates."""
+    weekly = data["weekly_ret"]
+    universe = list(weekly.columns) if universe is None else universe
+    return exposure_panel(
+        weekly, data["benchmark_weekly_ret"]["SPY"], data["constituents"],
+        universe, weekly.index[-T_WINDOW:], styles=DEFAULT_STYLES,
+        industries=True, industry_min_members=min_members)
+
+
+class TestIndustryColumns:
+    def test_the_column_set_is_fixed_by_the_whole_table(self, data):
+        """A sub-industry needs MIN_MEMBERS tickers in ``constituents`` to exist."""
+        labels, sector_index = industry_column_set(data["constituents"], MIN_MEMBERS)
+        assert len(labels) == N_INDUSTRY_COLS
+        assert "Devices" not in labels               # only two names in the table
+        assert "Pharmaceuticals" in labels
+        # Each column knows the sector it nests in.
+        assert sector_index.shape == (N_INDUSTRY_COLS,)
+        pharma = SECTOR_COLUMNS.index("Health Care")
+        assert sector_index[labels.index("Pharmaceuticals")] == pharma
+
+    def test_a_sub_industry_in_two_sectors_raises(self, data):
+        mixed = data["constituents"].copy()
+        mixed.loc[mixed.index[0], "sector"] = "Materials"
+        with pytest.raises(ValueError, match="more than one GICS sector"):
+            industry_column_set(mixed, MIN_MEMBERS)
+
+    def test_names_are_legal_identifiers(self, data):
+        names, _, _ = industry_dummies(data["constituents"],
+                                       list(data["weekly_ret"].columns), MIN_MEMBERS)
+        assert "ind_Oil_Majors" in names
+        assert all(n.startswith("ind_") and n.replace("_", "").isalnum()
+                   for n in names)
+
+    def test_a_stock_is_in_at_most_one_industry(self, data):
+        _, D, _ = industry_dummies(data["constituents"],
+                                   list(data["weekly_ret"].columns), MIN_MEMBERS)
+        assert set(np.unique(D.sum(axis=1))) <= {0.0, 1.0}
+
+    def test_below_the_minimum_the_names_are_pooled(self, data):
+        """A column short of members *in this universe* is zeroed, not dropped."""
+        tickers = list(data["weekly_ret"].columns)
+        oil_majors = [t for t, i in zip(data["constituents"]["ticker"],
+                                        data["constituents"]["industry"])
+                      if i == "Oil Majors"]
+        thinned = [t for t in tickers if t != oil_majors[0]]     # three -> two
+
+        names, D_full, _ = industry_dummies(data["constituents"], tickers, MIN_MEMBERS)
+        names_thin, D_thin, _ = industry_dummies(data["constituents"], thinned,
+                                                 MIN_MEMBERS)
+        j = names.index("ind_Oil_Majors")
+        assert names_thin == names                  # same K_char either way
+        assert D_full[:, j].sum() == 3
+        assert D_thin[:, j].sum() == 0              # pooled into sector_Energy
+
+    def test_unknown_sector_gets_no_industry_dummy(self, data):
+        """A name that is not in ``constituents`` has no sub-industry either."""
+        tickers = list(data["weekly_ret"].columns) + ["GHOST"]
+        _, D, _ = industry_dummies(data["constituents"], tickers, MIN_MEMBERS)
+        sector_names, D_sector = sector_dummies(data["constituents"], tickers)
+        assert D_sector[-1, sector_names.index(UNKNOWN_SECTOR)] == 1.0
+        assert D[-1].sum() == 0.0
+
+    def test_the_panel_puts_the_industries_after_the_styles(self, data):
+        X, layout, _ = _industry_panel(data)
+        assert layout.n_industries == N_INDUSTRY_COLS
+        assert list(layout.names[layout.styles]) == DEFAULT_STYLES
+        assert all(n.startswith("ind_") for n in layout.names[layout.industries])
+        assert X.shape[2] == K_CHAR + N_INDUSTRY_COLS
+        # Constant over the window, like the sector dummies.
+        assert np.allclose(X[0, :, layout.industries], X[-1, :, layout.industries])
+
+    def test_the_styles_do_not_move_when_the_block_is_switched_on(self, data):
+        """The option adds columns; it does not change the ones already there."""
+        X_off, layout_off, _ = _panel(data)
+        X_on, layout_on, _ = _industry_panel(data)
+        assert np.allclose(X_off[:, :, layout_off.styles],
+                           X_on[:, :, layout_on.styles])
+        assert np.allclose(X_off[:, :, layout_off.sectors],
+                           X_on[:, :, layout_on.sectors])
+
+
+def _fit_industries(data, **kw):
+    kw.setdefault("industries", True)
+    kw.setdefault("industry_min_members", MIN_MEMBERS)
+    return _fit(data, **kw)
+
+
+class TestIndustryFactorModel:
+    def test_factor_count_and_names(self, data):
+        model, fit, _ = _fit_industries(data, n_factors=3)
+        assert model.n_factors == K_CHAR + N_INDUSTRY_COLS + 3
+        assert fit.K == model.n_factors
+        assert fit.names[K_CHAR + N_INDUSTRY_COLS:] == ["ResidPC1", "ResidPC2",
+                                                       "ResidPC3"]
+
+    def test_the_sector_restriction_still_holds(self, data):
+        """Adding a level below the sectors does not disturb the one above."""
+        model, fit, _ = _fit_industries(data, n_factors=2)
+        sector_cols = [n for n in fit.names if n.startswith("sector_")]
+        for date in fit.factor_returns.index:
+            panel = model._panels[date]
+            counts = panel.X[sector_cols].to_numpy().sum(axis=0)
+            f = fit.factor_returns.loc[date, sector_cols].to_numpy()
+            assert abs(float(counts @ f)) < 1e-8 * max(np.abs(f).max(), 1e-12)
+
+    def test_sub_industries_sum_to_zero_inside_their_sector(self, data):
+        """``sum_i n_i f_i = 0`` over each sector's live sub-industries."""
+        model, fit, _ = _fit_industries(data, n_factors=2)
+        checked = 0
+        for date in fit.factor_returns.index:
+            panel = model._panels[date]
+            layout = panel.layout
+            X = panel.X.to_numpy()
+            counts = X[:, layout.industries].sum(axis=0)
+            f = fit.factor_returns.loc[date].to_numpy()[layout.industries]
+            sector_of = np.asarray(layout.industry_sector)
+            for sector in np.unique(sector_of[counts > 0]):
+                idx = np.flatnonzero((sector_of == sector) & (counts > 0))
+                if len(idx) < 2:
+                    continue
+                total = float(counts[idx] @ f[idx])
+                assert abs(total) < 1e-8 * max(np.abs(f[idx]).max(), 1e-12)
+                checked += 1
+        assert checked > 0
+
+    def test_a_sole_sub_industry_covering_its_sector_is_dropped(self, data):
+        """It *is* the sector column; the pair would be singular."""
+        _, fit, _ = _fit_industries(data, n_factors=0)
+        electric = fit.factor_returns["ind_Electric_Utilities"]
+        assert np.abs(electric).max() == 0.0
+        # ...while one that leaves some of its sector pooled is estimated.
+        assert np.abs(fit.factor_returns["ind_Pharmaceuticals"]).max() > 0
+
+    def test_a_pooled_sub_industry_has_a_zero_factor_return(self, data):
+        """"Devices" has no column at all; its names are only in their sector."""
+        _, fit, _ = _fit_industries(data, n_factors=0)
+        assert "ind_Devices" not in fit.names
+
+    def test_residuals_stay_orthogonal_to_the_widened_exposures(self, data):
+        """``X_t' W_t e_t = 0`` — the restriction is imposed by substitution,
+        so it costs the fit nothing it was entitled to."""
+        model, fit, train_weekly = _fit_industries(data, n_factors=0)
+        scale = np.abs(train_weekly.values).max()
+        for t, date in enumerate(fit.factor_returns.index):
+            panel = model._panels[date]
+            X = panel.X.to_numpy()
+            w = panel.weights.to_numpy()
+            e = panel.e.to_numpy()
+            assert np.abs(X.T @ (e * w)).max() < 1e-6 * scale / (1.0 / w.max())
+
+    def test_the_fit_explains_more_than_without_the_block(self, data):
+        _, plain, _ = _fit(data, n_factors=0)
+        _, wide, _ = _fit_industries(data, n_factors=0)
+        assert wide.meta["r2_char"] > plain.meta["r2_char"]
+
+    def test_the_fixed_point_holds(self, data):
+        """Feeding the window-end week back through reproduces that week's
+        factor returns — the realized-return path is the model's own solve."""
+        for kw in ({"n_factors": 2}, {"n_factors": 0},
+                   {"n_factors": 2, "styles": STYLES_WITH_RATE}):
+            model, fit, train_weekly = _fit_industries(data, **kw)
+            r_last = train_weekly.iloc[-1]
+            realized = fit.realize_factor_returns(r_last)
+            expected = fit.factor_returns.iloc[-1].to_numpy()
+            assert np.allclose(realized, expected, atol=1e-10), kw
+
+    def test_the_daily_factor_returns_come_from_the_panels(self, data):
+        model, fit, train_weekly = _fit_industries(data, n_factors=2)
+        daily = data["daily_ret"].loc[:train_weekly.index[-1]]
+        f_daily = fit.daily_factor_returns(daily)
+        assert f_daily.shape == (len(daily), fit.K)
+        assert np.isfinite(f_daily).all()
+
+
+class TestIndustryBlockOfF:
+    def test_three_blocks_with_the_industries_diagonal(self, data):
+        _, fit, _ = _fit_industries(data, n_factors=4)
+        K_named, K_char = K_CHAR, K_CHAR + N_INDUSTRY_COLS
+        assert fit.blocks == [(slice(0, K_named), False),
+                              (slice(K_named, K_char), True),
+                              (slice(K_char, K_char + 4), True)]
+        assert fit.block_labels == ["named", "industry", "pca"]
+
+    def test_industry_cov_full_folds_them_into_the_named_block(self, data):
+        _, fit, _ = _fit_industries(data, n_factors=4, industry_cov="full")
+        K_char = K_CHAR + N_INDUSTRY_COLS
+        assert fit.blocks == [(slice(0, K_char), False),
+                              (slice(K_char, K_char + 4), True)]
+        assert fit.block_labels == ["named", "pca"]
+
+    def test_an_unknown_industry_cov_raises(self):
+        with pytest.raises(ValueError, match="industry_cov"):
+            CharacteristicFactorModel(industry_cov="blockwise")
+
+    def test_sample_factor_cov_isolates_the_industry_block(self, data):
+        _, fit, _ = _fit_industries(data, n_factors=4)
+        F = SampleFactorCov().estimate(fit, fit.factor_returns.index[-1])
+        named, industry = slice(0, K_CHAR), slice(K_CHAR, K_CHAR + N_INDUSTRY_COLS)
+        pca = slice(K_CHAR + N_INDUSTRY_COLS, fit.K)
+        assert np.abs(F[named, industry]).max() == 0.0
+        assert np.abs(F[industry, pca]).max() == 0.0
+        block = F[industry, industry].copy()
+        np.fill_diagonal(block, 0.0)
+        assert np.abs(block).max() == 0.0
+        assert np.all(np.diag(F[industry, industry]) > 0)
+
+    def test_industry_cov_full_keeps_the_covariances(self, data):
+        _, fit, _ = _fit_industries(data, n_factors=4, industry_cov="full")
+        F = SampleFactorCov().estimate(fit, fit.factor_returns.index[-1])
+        named, industry = slice(0, K_CHAR), slice(K_CHAR, K_CHAR + N_INDUSTRY_COLS)
+        assert np.abs(F[named, industry]).max() > 0.0
+
+    def test_the_vix_exponent_of_the_industry_block_is_gamma_named(self, data):
+        """They are named factors; only their *covariance* is restricted."""
+        _, fit, _ = _fit_industries(data, n_factors=4)
+        vix = VixScaledFactorCov(gamma=1.0, gamma_named=1.25, gamma_pca=0.75)
+        g = vix.exponents(fit)
+        assert np.all(g[:K_CHAR + N_INDUSTRY_COLS] == 1.25)
+        assert np.all(g[K_CHAR + N_INDUSTRY_COLS:] == 0.75)
+
+    def test_the_vix_estimator_keeps_the_industry_block_diagonal(self, data):
+        _, fit, _ = _fit_industries(data, n_factors=4)
+        vix = VixScaledFactorCov(gamma=1.0, gamma_named=1.25, gamma_pca=0.75)
+        vix.prepare(data)
+        F = vix.estimate(fit, fit.factor_returns.index[-1])
+        industry = slice(K_CHAR, K_CHAR + N_INDUSTRY_COLS)
+        assert np.abs(F[slice(0, K_CHAR), industry]).max() == 0.0
+        block = F[industry, industry].copy()
+        np.fill_diagonal(block, 0.0)
+        assert np.abs(block).max() == 0.0
+
+    def test_a_fit_with_no_labels_is_labelled_by_position(self, data):
+        """Backward compatibility: a two-block fit built before labels existed
+        keeps the treatment the index-keyed version gave it."""
+        _, fit, _ = _fit(data, n_factors=4)
+        fit.block_labels = None
+        assert [label for _sl, _d, label in fit.labeled_blocks] == ["named", "pca"]
+        vix = VixScaledFactorCov(gamma=1.0, gamma_named=1.25, gamma_pca=0.75)
+        g = vix.exponents(fit)
+        assert np.all(g[:K_CHAR] == 1.25) and np.all(g[K_CHAR:] == 0.75)
+
+
+class TestIndustryPanelCache:
+    def test_the_key_separates_the_options(self, data):
+        """A panel built with the block on must never be served to a run
+        without it, or vice versa."""
+        date = data["weekly_ret"].index[-1]
+        base = dict(date=date, tickers=["A", "B"], styles=DEFAULT_STYLES,
+                    beta_shrink=0.5, max_return=1.0)
+        off = characteristic_panel.panel_cache_key(**base, classification="sec")
+        on = characteristic_panel.panel_cache_key(**base, classification="sec",
+                                                  industries=True)
+        coarser = characteristic_panel.panel_cache_key(
+            **base, classification="sec", industries=True, industry_min_members=8)
+        rates = characteristic_panel.panel_cache_key(**base, classification="sec",
+                                                     rates="abc")
+        assert len({off, on, coarser, rates}) == 4
+
+    def test_the_classification_digest_moves_with_the_industries(self, data):
+        constituents = data["constituents"]
+        reclassified = constituents.copy()
+        reclassified.loc[reclassified.index[0], "industry"] = "Something Else"
+        digest = characteristic_panel.classification_digest
+        assert digest(constituents, False) == digest(reclassified, False)
+        assert digest(constituents, True) != digest(reclassified, True)
+
+    def test_a_date_is_still_computed_once(self, data, monkeypatch):
+        calls = _counting_compute(monkeypatch)
+        model = CharacteristicFactorModel(n_factors=0, industries=True,
+                                          industry_min_members=MIN_MEMBERS)
+        model.prepare(data, cache={})
+        weekly = data["weekly_ret"]
+        model.fit(weekly.iloc[-T_WINDOW:])
+        model.fit(weekly.iloc[-T_WINDOW - 1:-1])
+        assert len(calls) == T_WINDOW + 1
+        assert len(set(calls)) == len(calls)

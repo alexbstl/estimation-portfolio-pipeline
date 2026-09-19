@@ -800,3 +800,79 @@ class TestReturnBasis:
         # ... and one that sets it back to null forecasts in the risk model's.
         _, ret_own, _ = resolve_strategy(spec, "own factors")
         assert ret_own.basis is None
+
+
+# ---------------------------------------------------------------------------
+# The characteristic model's sub-industry block and rate_beta style
+# ---------------------------------------------------------------------------
+
+class TestIndustryBlockSpec:
+    def test_defaults_are_off(self):
+        fm = FactorModelSpec()
+        assert fm.industries is False
+        assert fm.industry_min_members == 5
+        assert fm.styles is None                 # the default four, no rate_beta
+        assert CovarianceSpec().factor_cov.industry_cov == "diagonal"
+
+    def test_round_trip_from_yaml(self, tmp_path):
+        p = tmp_path / "industries.yaml"
+        p.write_text("""
+experiment:
+  name: industry_test
+  defaults:
+    covariance:
+      method: characteristic
+      factor_model:
+        n_factors: 5
+        industries: true
+        industry_min_members: 8
+        styles: [beta, momentum, reversal, volatility, rate_beta]
+  strategies:
+    "With industries": {}
+    "Full industry cov":
+      covariance:
+        factor_cov: { industry_cov: full }
+    "Plain":
+      covariance:
+        factor_model: { industries: false, styles: null }
+""")
+        spec = load_spec(p)
+        assert spec.covariance.factor_model.industries is True
+
+        wide = resolve_strategy(spec, "With industries")[0]
+        assert wide.factor_model.industries is True
+        assert wide.factor_model.industry_min_members == 8
+        assert wide.factor_model.styles[-1] == "rate_beta"
+        assert wide.factor_cov.industry_cov == "diagonal"
+        assert wide.factor_model.params == {}     # declared fields, not params
+
+        # An override deep-merges, so the rest of the block survives it.
+        full = resolve_strategy(spec, "Full industry cov")[0]
+        assert full.factor_cov.industry_cov == "full"
+        assert full.factor_model.industries is True
+
+        plain = resolve_strategy(spec, "Plain")[0]
+        assert plain.factor_model.industries is False
+        assert plain.factor_model.industry_min_members == 8
+
+    def test_the_settings_reach_the_built_estimator(self):
+        from pipeline.estimation import build_covariance_estimator
+
+        spec = load_spec_from_dict({
+            "experiment": {
+                "name": "industry_build",
+                "defaults": {"covariance": {
+                    "method": "characteristic",
+                    "factor_model": {"industries": True, "industry_min_members": 4},
+                    "factor_cov": {"industry_cov": "full"},
+                }},
+                "strategies": {"A": {}},
+            }
+        })
+        cov_spec = resolve_strategy(spec, "A")[0]
+        model = build_covariance_estimator(cov_spec).factor_model
+        assert model.industries is True
+        assert model.industry_min_members == 4
+        # ``industry_cov`` lives on the factor-cov sub-spec but describes the
+        # block structure, which the factor model is what reports.
+        assert model.industry_cov == "full"
