@@ -156,7 +156,13 @@ class TestLegacyPriceSource:
         # None on the factor covariance means "the estimator's own default" — 26
         # weeks for ewma/ogarch/dcc, and no decay at all (a plain sample F) for vix.
         assert c.factor_cov.half_life is None
+        # One exponent per block of F since 2026-09-18 — the named
+        # characteristic block and the residual PCA block. ``gamma`` is what a
+        # model with no blocks (plain PCA) falls back to.
         assert c.factor_cov.gamma == 1.0
+        assert (c.factor_cov.gamma_named, c.factor_cov.gamma_pca) == (1.25, 0.75)
+        assert c.factor_cov.gamma_tail is None       # the convex option is off
+        assert (c.factor_cov.gamma_tail_named, c.factor_cov.gamma_tail_pca) == (None, None)
         assert (c.factor_cov.p, c.factor_cov.o, c.factor_cov.q) == (1, 1, 1)
         assert c.factor_cov.refit_freq == 13
         assert c.idiosyncratic.method == "garch"

@@ -327,12 +327,15 @@ class VixScaledFactorCov(SampleFactorCov):
     forward-looking input the pipeline has, and this is the cheapest possible
     way to use it.
 
-    Two things follow from the multiplier being a single scalar. It moves the
+    Two things follow from the multiplier being a single scalar, which is what
+    it is for a factor model with no blocks. It moves the
     *whole* of F — the level and the timing together — so correlations and the
     relative sizes of the factor variances are exactly ``F_base``'s, and only
     the overall scale of factor risk moves week to week. And because it
     multiplies, every zero of ``F_base`` stays a zero: the factor model's block
-    structure survives untouched, as does a diagonal-only block.
+    structure survives untouched, as does a diagonal-only block. A model *with*
+    blocks gets one exponent per block instead (below); it is still a diagonal
+    rescaling, and both of those properties still hold.
 
     ``VIX_t`` is the last daily VIX quote on or before the rebalance date, and
     the median is taken over the same daily quotes the window spans (its first
@@ -341,23 +344,36 @@ class VixScaledFactorCov(SampleFactorCov):
     ``gamma`` is the exponent: 1.0 moves the factor *variance* one-for-one with
     the VIX ratio, 0.5 moves the volatility with it.
 
-    **One gamma per block.** A single exponent asserts that every factor
+    **Only F is scaled — never D.** The VIX multiplier is applied to the
+    factor covariance and to nothing else. The idiosyncratic variances D_t are
+    whatever their own estimator made them, and ``Sigma = B F_t B' + D_t``
+    carries the VIX response only through its factor part. So neither exponent
+    below is about the *idiosyncratic residual*: both name a block of F.
+
+    **One gamma per block of F.** A single exponent asserts that every factor
     responds to the VIX in the same way, which the named factors (market,
-    sectors, styles) and the residual PCA block need not. ``gamma_named`` and
-    ``gamma_resid`` give the factor model's two blocks their own exponents;
-    either left unset falls back to ``gamma``, so the default is exactly the
-    single-gamma estimator. They are applied as a *diagonal rescaling*
+    sectors, styles) and the residual PCA factors need not. ``gamma_named`` and
+    ``gamma_pca`` give the factor model's two blocks their own exponents — the
+    named characteristic block and the residual PCA block of F — and either
+    left unset falls back to ``gamma``. They are applied as a *diagonal
+    rescaling*
 
         S = diag(r ** (g_k / 2)),   F_t = S F_base S,   r = VIX_t / median
 
     with ``g_k = gamma_named`` for the columns of the first block and
-    ``gamma_resid`` for those of the second (a model reporting no blocks at all
-    — plain PCA — is all "named"). Written that way the correlations of
-    ``F_base`` are preserved exactly, whatever the two exponents are: the
-    off-diagonal entries pick up ``r ** ((g_i + g_j) / 2)``, which is the
-    geometric mean of what the two variances picked up. Every zero still
-    survives, so the block structure and a diagonal-only block are untouched,
-    and equal exponents reproduce the scalar multiplier term by term.
+    ``gamma_pca`` for those of the second. A model reporting no blocks at all —
+    plain PCA — has no such split to make, and takes ``gamma`` for every
+    factor. Written that way the correlations of ``F_base`` are preserved
+    exactly, whatever the two exponents are: the off-diagonal entries pick up
+    ``r ** ((g_i + g_j) / 2)``, which is the geometric mean of what the two
+    variances picked up. Every zero still survives, so the block structure and
+    a diagonal-only block are untouched, and equal exponents reproduce the
+    scalar multiplier term by term.
+
+    ``FactorCovSpec`` defaults the two to ``gamma_named: 1.25`` and
+    ``gamma_pca: 0.75`` (since 2026-09-18) and leaves ``gamma`` at 1.0 for the
+    blockless models that fall back to it; see the spec's docstring and the
+    README for what those numbers were fitted on.
 
     **A convex response in the tail, as an option.** A constant exponent is a
     *linear* response in log space: with ``x = log r``, the log multiplier on
@@ -394,7 +410,7 @@ class VixScaledFactorCov(SampleFactorCov):
     ``(g_tail_k - g_k)(x - x0)`` — the extra elasticity the tail asked for.
 
     ``gamma_tail`` sets the tail exponent for both blocks; ``gamma_tail_named``
-    and ``gamma_tail_resid`` set it per block. Each falls back to ``gamma_tail``
+    and ``gamma_tail_pca`` set it per block. Each falls back to ``gamma_tail``
     and then to that block's own ``g_k``, which makes the extra term identically
     zero — so the default, and any setting with ``g_tail == g``, is the linear
     estimator above *term by term*: the code keeps the power-of-r path rather
@@ -404,20 +420,20 @@ class VixScaledFactorCov(SampleFactorCov):
     def __init__(self, gamma: float = 1.0, half_life: Optional[int] = None,
                  ledoit_wolf: bool = False, lw_alpha: Optional[float] = None,
                  gamma_named: Optional[float] = None,
-                 gamma_resid: Optional[float] = None,
+                 gamma_pca: Optional[float] = None,
                  gamma_tail: Optional[float] = None,
                  gamma_tail_named: Optional[float] = None,
-                 gamma_tail_resid: Optional[float] = None,
+                 gamma_tail_pca: Optional[float] = None,
                  knot: float = 1.4, width: float = 0.1):
         super().__init__(ledoit_wolf=ledoit_wolf, lw_alpha=lw_alpha)
         self.gamma = float(gamma)
         self.gamma_named = None if gamma_named is None else float(gamma_named)
-        self.gamma_resid = None if gamma_resid is None else float(gamma_resid)
+        self.gamma_pca = None if gamma_pca is None else float(gamma_pca)
         self.gamma_tail = None if gamma_tail is None else float(gamma_tail)
         self.gamma_tail_named = (None if gamma_tail_named is None
                                  else float(gamma_tail_named))
-        self.gamma_tail_resid = (None if gamma_tail_resid is None
-                                 else float(gamma_tail_resid))
+        self.gamma_tail_pca = (None if gamma_tail_pca is None
+                               else float(gamma_tail_pca))
         self.knot = float(knot)
         self.width = float(width)
         if self.knot <= 0:
@@ -429,12 +445,6 @@ class VixScaledFactorCov(SampleFactorCov):
                              f"got {self.width}")
         self.half_life = None if half_life is None else int(half_life)
         self._vix = None
-
-    @property
-    def per_block(self) -> bool:
-        """Whether any per-block exponent was asked for; False is the scalar path."""
-        return any(v is not None for v in (self.gamma_named, self.gamma_resid,
-                                           self.gamma_tail_named, self.gamma_tail_resid))
 
     @property
     def x0(self) -> float:
@@ -483,10 +493,12 @@ class VixScaledFactorCov(SampleFactorCov):
         """The scalar multiplier for this window's F, or 1.
 
         ``(VIX_t / median) ** gamma`` on the linear path, and ``exp(phi(log r))``
-        when a tail exponent bends it (see ``convex_log_scale``). Only
-        meaningful when the per-block exponents are unset; with any of them set
-        there is no single multiplier, and ``exponents`` / ``tail_exponents``
-        describe what happens instead.
+        when a tail exponent bends it (see ``convex_log_scale``). This is the
+        ``gamma``-only multiplier: it ignores the per-block exponents, so it
+        describes what ``estimate`` does only when those resolve to ``gamma``
+        for every factor (a model with no blocks, or exponents that agree).
+        Otherwise there is no single multiplier and ``exponents`` /
+        ``tail_exponents`` describe what happens instead.
         """
         r = self.ratio(fit, date)
         g_tail = self.gamma if self.gamma_tail is None else self.gamma_tail
@@ -495,36 +507,39 @@ class VixScaledFactorCov(SampleFactorCov):
         return float(np.exp(convex_log_scale(np.log(r), self.gamma, g_tail,
                                              self.x0, self.width)))
 
-    def _by_block(self, fit: FactorFit, named: float, resid: float,
+    def _by_block(self, fit: FactorFit, named: float, pca: float,
                   default: float) -> np.ndarray:
         """(K,) laid out by the factor model's blocks.
 
-        ``named`` over the first block's columns, ``resid`` over the second's,
+        ``named`` over the first block's columns, ``pca`` over the second's,
         and ``default`` anywhere the blocks do not reach. A fit reporting no
-        blocks has no residual block to separate off, so it is all "named".
+        blocks — plain PCA — has no named/residual-PCA split to make, so it
+        takes ``default`` (which is ``gamma``) throughout rather than either
+        block's exponent.
         """
         K = fit.factor_returns.shape[1]
         if not fit.blocks:
-            return np.full(K, named)
+            return np.full(K, default)
         out = np.full(K, default)
         for i, (sl, _diagonal_only) in enumerate(fit.blocks):
-            out[sl] = named if i == 0 else resid
+            out[sl] = named if i == 0 else pca
         return out
 
     def exponents(self, fit: FactorFit) -> np.ndarray:
         """(K,) per-factor exponent ``g_k`` on the VIX ratio.
 
-        ``gamma_named`` over the first block's columns and ``gamma_resid`` over
-        the rest, each falling back to ``gamma`` when unset.
+        ``gamma_named`` over the first block's columns and ``gamma_pca`` over
+        the rest, each falling back to ``gamma`` when unset — as does every
+        column of a fit that reports no blocks.
         """
         g_named = self.gamma if self.gamma_named is None else self.gamma_named
-        g_resid = self.gamma if self.gamma_resid is None else self.gamma_resid
-        return self._by_block(fit, g_named, g_resid, self.gamma)
+        g_pca = self.gamma if self.gamma_pca is None else self.gamma_pca
+        return self._by_block(fit, g_named, g_pca, self.gamma)
 
     def tail_exponents(self, fit: FactorFit) -> np.ndarray:
         """(K,) per-factor tail exponent ``g_tail_k``, laid out like ``exponents``.
 
-        ``gamma_tail_named`` / ``gamma_tail_resid`` per block, each falling back
+        ``gamma_tail_named`` / ``gamma_tail_pca`` per block, each falling back
         to ``gamma_tail`` and then to that block's own ``g_k`` — the last of
         which is what makes the convex term vanish, so an unset tail returns
         exactly ``exponents(fit)`` and asks for no convexity at all.
@@ -535,9 +550,9 @@ class VixScaledFactorCov(SampleFactorCov):
             return self.gamma_tail if self.gamma_tail is not None else g
 
         g_named = self.gamma if self.gamma_named is None else self.gamma_named
-        g_resid = self.gamma if self.gamma_resid is None else self.gamma_resid
+        g_pca = self.gamma if self.gamma_pca is None else self.gamma_pca
         return self._by_block(fit, tail(g_named, self.gamma_tail_named),
-                              tail(g_resid, self.gamma_tail_resid),
+                              tail(g_pca, self.gamma_tail_pca),
                               tail(self.gamma, None))
 
     def log_scales(self, fit: FactorFit, date) -> np.ndarray:
@@ -560,18 +575,18 @@ class VixScaledFactorCov(SampleFactorCov):
         the *log* multipliers on the factor variances above. One number when
         every factor gets the same one (the scalar path, and any setting whose
         exponents happen to agree), otherwise one per block: ``vix_scale_named``
-        for the factor model's first block and ``vix_scale_resid`` for its
-        second, which is all the resolution there is, the exponents being
-        constant within a block by construction.
+        for the factor model's named block and ``vix_scale_pca`` for its
+        residual PCA block, which is all the resolution there is, the exponents
+        being constant within a block by construction.
         """
         phi = self.log_scales(fit, date)
         meta = {"vix_ratio": float(self.ratio(fit, date))}
         blocks = fit.blocks or []
         named = phi[blocks[0][0]] if len(blocks) > 1 else phi[:0]
-        resid = phi[blocks[1][0]] if len(blocks) > 1 else phi[:0]
-        if len(named) and len(resid) and not np.allclose(phi, phi[0]):
+        pca = phi[blocks[1][0]] if len(blocks) > 1 else phi[:0]
+        if len(named) and len(pca) and not np.allclose(phi, phi[0]):
             meta["vix_scale_named"] = float(named[0])
-            meta["vix_scale_resid"] = float(resid[0])
+            meta["vix_scale_pca"] = float(pca[0])
         else:
             meta["vix_scale"] = float(phi[0])
         return meta
@@ -584,11 +599,12 @@ class VixScaledFactorCov(SampleFactorCov):
         if np.array_equal(g, g_tail):
             # The linear response, written in powers of r so that it is what it
             # always was, bit for bit — not exp(g log r), which need not be.
-            if not self.per_block:
-                return _ensure_psd(float(r ** self.gamma) * F)
+            if np.all(g == g[0]):
+                # One exponent for every factor: the scalar multiplier, whether
+                # it came from ``gamma`` alone, from a fit with no blocks, or
+                # from per-block exponents that happen to agree.
+                return _ensure_psd(float(r ** g[0]) * F)
             # M_ij = r ** ((g_i + g_j) / 2), i.e. S F S with S = diag(r ** (g/2)).
-            # Equal exponents make every entry r ** gamma exactly, so the scalar
-            # path is reproduced term by term rather than only to rounding.
             M = r ** ((g[:, None] + g[None, :]) / 2.0)
             return _ensure_psd(M * F)
 

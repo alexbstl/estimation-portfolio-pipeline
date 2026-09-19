@@ -1420,42 +1420,57 @@ class TestVixScaledFactorCov:
         est.prepare(_vix_data(index, values))
         return est, index[-1]
 
-    def test_block_gammas_default_to_gamma(self):
-        """Unset block exponents leave the scalar estimator exactly as it was."""
+    def test_block_gammas_set_to_null_fall_back_to_gamma(self):
+        """Nulled block exponents leave the scalar estimator exactly as it was."""
         fit = self._blocked_fit()
-        est, date = self._prepared(fit, 2.0, gamma=0.5)
-        assert est.per_block is False
+        est, date = self._prepared(fit, 2.0, gamma=0.5,
+                                   gamma_named=None, gamma_pca=None)
         assert np.array_equal(est.exponents(fit), np.full(6, 0.5))
+        base = build_factor_cov("sample", FactorCovSpec()).estimate(fit, None)
+        assert np.allclose(est.estimate(fit, date), 2.0 ** 0.5 * base)
+
+    def test_the_spec_defaults_split_the_two_blocks_of_f(self):
+        """1.25 over the named block, 0.75 over the residual PCA block."""
+        fit = self._blocked_fit()
+        est, date = self._prepared(fit, 2.0)
+        assert np.array_equal(est.exponents(fit),
+                              np.array([1.25] * 3 + [0.75] * 3))
+        base = build_factor_cov("sample", FactorCovSpec()).estimate(fit, None)
+        assert np.allclose(np.diag(est.estimate(fit, date))[:3],
+                           np.diag(base)[:3] * 2.0 ** 1.25)
+        assert np.allclose(np.diag(est.estimate(fit, date))[3:],
+                           np.diag(base)[3:] * 2.0 ** 0.75)
 
     def test_equal_block_gammas_reproduce_the_single_gamma_result(self):
         fit = self._blocked_fit()
-        single, date = self._prepared(fit, 2.5, gamma=0.5)
-        split, _ = self._prepared(fit, 2.5, gamma_named=0.5, gamma_resid=0.5)
-        assert split.per_block is True
+        single, date = self._prepared(fit, 2.5, gamma=0.5,
+                                      gamma_named=None, gamma_pca=None)
+        split, _ = self._prepared(fit, 2.5, gamma_named=0.5, gamma_pca=0.5)
+        assert np.array_equal(split.exponents(fit), single.exponents(fit))
         assert np.array_equal(split.estimate(fit, date), single.estimate(fit, date))
 
     def test_block_variances_scale_by_the_ratio_to_their_own_gamma(self):
         fit = self._blocked_fit()
         base = build_factor_cov("sample", FactorCovSpec()).estimate(fit, None)
         ratio = 2.0
-        est, date = self._prepared(fit, ratio, gamma_named=0.75, gamma_resid=0.0)
+        est, date = self._prepared(fit, ratio, gamma_named=0.75, gamma_pca=0.0)
         F = est.estimate(fit, date)
 
         assert est.ratio(fit, date) == pytest.approx(ratio)
         assert np.allclose(np.diag(F)[:3], np.diag(base)[:3] * ratio ** 0.75)
-        # gamma_resid 0 freezes the residual block at the sample variances.
+        # gamma_pca 0 freezes the residual block at the sample variances.
         assert np.allclose(np.diag(F)[3:], np.diag(base)[3:])
 
     def test_correlations_are_preserved_by_unequal_block_gammas(self):
         fit = self._blocked_fit()
         base = build_factor_cov("sample", FactorCovSpec()).estimate(fit, None)
-        est, date = self._prepared(fit, 1.8, gamma_named=1.0, gamma_resid=0.25)
+        est, date = self._prepared(fit, 1.8, gamma_named=1.0, gamma_pca=0.25)
         F = est.estimate(fit, date)
         assert np.allclose(correlation_from_cov(F), correlation_from_cov(base))
 
     def test_blocks_survive_unequal_block_gammas(self):
         fit = self._blocked_fit()
-        est, date = self._prepared(fit, 1.8, gamma_named=1.0, gamma_resid=0.0)
+        est, date = self._prepared(fit, 1.8, gamma_named=1.0, gamma_pca=0.0)
         F = est.estimate(fit, date)
         assert np.all(F[:3, 3:] == 0)
         assert np.all(F[3:, :3] == 0)
@@ -1466,7 +1481,8 @@ class TestVixScaledFactorCov:
     def test_meta_records_the_ratio_and_a_single_log_scale(self):
         """One exponent for every factor: one scale, ``gamma log r``."""
         fit = self._blocked_fit()
-        est, date = self._prepared(fit, 2.0, gamma=0.5)
+        est, date = self._prepared(fit, 2.0, gamma=0.5,
+                                   gamma_named=None, gamma_pca=None)
         meta = est.meta(fit, date)
         assert meta["vix_ratio"] == pytest.approx(2.0)
         assert meta["vix_scale"] == pytest.approx(0.5 * np.log(2.0))
@@ -1478,29 +1494,56 @@ class TestVixScaledFactorCov:
 
     def test_meta_splits_by_block_when_the_exponents_differ(self):
         fit = self._blocked_fit()
-        est, date = self._prepared(fit, 2.0, gamma_named=1.0, gamma_resid=0.25)
+        est, date = self._prepared(fit, 2.0, gamma_named=1.0, gamma_pca=0.25)
         meta = est.meta(fit, date)
         assert meta["vix_scale_named"] == pytest.approx(np.log(2.0))
-        assert meta["vix_scale_resid"] == pytest.approx(0.25 * np.log(2.0))
+        assert meta["vix_scale_pca"] == pytest.approx(0.25 * np.log(2.0))
         assert "vix_scale" not in meta
 
     def test_meta_is_empty_for_the_estimators_that_have_nothing_to_report(self):
         fit = self._blocked_fit()
         assert build_factor_cov("sample", FactorCovSpec()).meta(fit, None) == {}
 
-    def test_gamma_named_covers_a_fit_with_no_blocks(self):
-        """A plain PCA fit has no residual block to separate off."""
+    def test_a_fit_with_no_blocks_falls_back_to_gamma(self):
+        """A plain PCA fit has no named / residual-PCA split, so it takes gamma."""
         fit = self._fit(K=3)
         assert not fit.blocks
         base = build_factor_cov("sample", FactorCovSpec()).estimate(fit, None)
-        est, date = self._prepared(fit, 4.0, gamma_named=0.5, gamma_resid=0.0)
+        est, date = self._prepared(fit, 4.0, gamma=0.5,
+                                   gamma_named=1.25, gamma_pca=0.75)
         assert np.array_equal(est.exponents(fit), np.full(3, 0.5))
         assert np.allclose(est.estimate(fit, date), 2.0 * base)
 
+    def test_the_default_spec_leaves_a_blockless_fit_at_gamma(self):
+        """The 1.25 / 0.75 defaults do not reach a model that reports no blocks."""
+        fit = self._fit(K=3)
+        base = build_factor_cov("sample", FactorCovSpec()).estimate(fit, None)
+        est, date = self._prepared(fit, 3.0)
+        assert np.array_equal(est.exponents(fit), np.full(3, 1.0))
+        assert np.allclose(est.estimate(fit, date), 3.0 * base)
+
     def test_the_spec_carries_the_block_gammas_through(self):
-        spec = FactorCovSpec(method="vix", gamma=1.0, gamma_named=0.5, gamma_resid=0.0)
+        spec = FactorCovSpec(method="vix", gamma=1.0, gamma_named=0.5, gamma_pca=0.0)
         est = build_factor_cov("vix", spec)
-        assert (est.gamma_named, est.gamma_resid) == (0.5, 0.0)
+        assert (est.gamma_named, est.gamma_pca) == (0.5, 0.0)
+
+    def test_the_loader_maps_the_legacy_resid_keys(self):
+        """``gamma_resid`` / ``gamma_tail_resid`` still load, under the new names."""
+        from pipeline.specs.loader import load_spec_from_dict
+        with pytest.warns(UserWarning) as record:
+            spec = load_spec_from_dict({
+                "name": "t",
+                "defaults": {"covariance": {"factor_cov": {
+                    "method": "vix", "gamma_named": 1.0, "gamma_resid": 0.25,
+                    "gamma_tail_resid": 0.5}}},
+                "strategies": {"A": {}},
+            })
+        said = " | ".join(str(w.message) for w in record)
+        assert "gamma_resid is deprecated in favour of gamma_pca" in said
+        assert "gamma_tail_resid is deprecated in favour of gamma_tail_pca" in said
+        fc = spec.covariance.factor_cov
+        assert (fc.gamma_named, fc.gamma_pca, fc.gamma_tail_pca) == (1.0, 0.25, 0.5)
+        assert fc.params == {}          # mapped onto declared fields, not passed through
 
     # -- the convex tail -----------------------------------------------------
 
@@ -1548,22 +1591,23 @@ class TestVixScaledFactorCov:
     def test_a_tail_equal_to_gamma_is_the_linear_estimator_exactly(self):
         """``g_tail == g`` kills the extra term, and the power path is kept."""
         fit = self._blocked_fit()
-        plain, date = self._prepared(fit, 2.2, gamma=0.75)
-        flat, _ = self._prepared(fit, 2.2, gamma=0.75, gamma_tail=0.75)
+        blocks_off = {"gamma_named": None, "gamma_pca": None}
+        plain, date = self._prepared(fit, 2.2, gamma=0.75, **blocks_off)
+        flat, _ = self._prepared(fit, 2.2, gamma=0.75, gamma_tail=0.75, **blocks_off)
         assert np.array_equal(flat.estimate(fit, date), plain.estimate(fit, date))
         assert flat.scale(fit, date) == plain.scale(fit, date)
 
     def test_per_block_tails_equal_to_their_own_gammas_change_nothing(self):
         fit = self._blocked_fit()
-        plain, date = self._prepared(fit, 1.9, gamma_named=1.0, gamma_resid=0.25)
-        flat, _ = self._prepared(fit, 1.9, gamma_named=1.0, gamma_resid=0.25,
-                                 gamma_tail_named=1.0, gamma_tail_resid=0.25)
+        plain, date = self._prepared(fit, 1.9, gamma_named=1.0, gamma_pca=0.25)
+        flat, _ = self._prepared(fit, 1.9, gamma_named=1.0, gamma_pca=0.25,
+                                 gamma_tail_named=1.0, gamma_tail_pca=0.25)
         assert np.array_equal(flat.estimate(fit, date), plain.estimate(fit, date))
 
     def test_tail_exponents_fall_back_block_then_scalar_then_gamma(self):
         fit = self._blocked_fit()
-        est, _ = self._prepared(fit, 1.0, gamma_named=1.0, gamma_resid=0.5,
-                                gamma_tail=2.0, gamma_tail_resid=0.5)
+        est, _ = self._prepared(fit, 1.0, gamma_named=1.0, gamma_pca=0.5,
+                                gamma_tail=2.0, gamma_tail_pca=0.5)
         # named: no gamma_tail_named, so gamma_tail; resid: its own, = its gamma.
         assert np.array_equal(est.tail_exponents(fit), np.array([2.0] * 3 + [0.5] * 3))
         bare, _ = self._prepared(fit, 1.0, gamma=0.5)
@@ -1597,8 +1641,8 @@ class TestVixScaledFactorCov:
     def test_blocks_and_correlations_survive_the_convex_path(self):
         fit = self._blocked_fit()
         base = build_factor_cov("sample", FactorCovSpec()).estimate(fit, None)
-        est, date = self._prepared(fit, 2.4, gamma_named=1.0, gamma_resid=0.5,
-                                   gamma_tail_named=2.0, gamma_tail_resid=0.5)
+        est, date = self._prepared(fit, 2.4, gamma_named=1.0, gamma_pca=0.5,
+                                   gamma_tail_named=2.0, gamma_tail_pca=0.5)
         F = est.estimate(fit, date)
         assert np.all(F[:3, 3:] == 0)
         assert np.all(F[3:, :3] == 0)
@@ -1613,10 +1657,10 @@ class TestVixScaledFactorCov:
 
     def test_the_spec_carries_the_convex_settings_through(self):
         spec = FactorCovSpec(method="vix", gamma=1.0, gamma_tail=1.25,
-                             gamma_tail_named=2.0, gamma_tail_resid=0.5,
+                             gamma_tail_named=2.0, gamma_tail_pca=0.5,
                              knot=1.5, width=0.2)
         est = build_factor_cov("vix", spec)
-        assert (est.gamma_tail, est.gamma_tail_named, est.gamma_tail_resid) == (1.25, 2.0, 0.5)
+        assert (est.gamma_tail, est.gamma_tail_named, est.gamma_tail_pca) == (1.25, 2.0, 0.5)
         assert (est.knot, est.width) == (1.5, 0.2)
         assert est.x0 == pytest.approx(np.log(1.5))
 

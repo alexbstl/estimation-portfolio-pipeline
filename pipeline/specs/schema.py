@@ -108,21 +108,31 @@ class FactorCovSpec:
     ``vix`` (sample or EWMA F scaled by where VIX stands in the window, by one
     exponent or by one per factor-model block).
 
-    The default is ``vix`` at ``gamma: 1.0``: r = VIX_t / window median, F
-    scaled by r ** gamma (a variance), so gamma 1.0 moves the factor
-    *volatility* with r ** 0.5. Set ``method: sample`` to restore the plain
-    sample covariance. Why ``vix`` at all: of every variant
-    `specs/timing_compare.yaml` scored, it was the only one that raised the
-    forecast's correlation with realized variance and the only one that held
-    its ranking across the COVID split. Why gamma 1.0 rather than 0.5: bucketing
-    the forecast bias by the VIX ratio shows 0.5 under-reacting at both ends —
-    it over-forecasts calm weeks (bias 0.6-0.9) and under-forecasts the top
-    decile (1.28-1.87) — while 1.0 sits closer to a bias of 1 in every bucket.
-    Neither is right everywhere, which is the point: the true response is
-    convex in the VIX ratio (the raw per-factor regression gives an exponent
-    near 2, `specs/vix_gamma_compare.yaml`), and a single constant gamma can
-    only trade off which part of the range it fits. A convex ``gamma(r)`` — not
-    a bigger constant — is the recorded next step; see the README and TODO.
+    The default is ``vix`` with one exponent per block of F — ``gamma_named:
+    1.25`` over the named characteristic factors (market, sectors, styles) and
+    ``gamma_pca: 0.75`` over the residual PCA factors — on r = VIX_t / window
+    median. ``gamma`` stays 1.0 and is the fallback for a model with no blocks
+    (plain PCA), which has no named / residual-PCA split to make. Only F is
+    scaled: D is never touched by the VIX. Set ``method: sample`` to restore
+    the plain sample covariance.
+
+    Why ``vix`` at all: of every variant `specs/timing_compare.yaml` scored, it
+    was the only one that raised the forecast's correlation with realized
+    variance and the only one that held its ranking across the COVID split.
+
+    Why 1.25 / 0.75 rather than a uniform 1.0 (2026-09-18). The corrected
+    factor-level fit — `scripts/vix_gamma_fit.py` run on realized factor
+    returns from the model's own cross-sectional solve — gives a named-block
+    elasticity of 1.28 (first half of the rebalance dates) and 1.26 (second),
+    and a residual-PCA one of 0.86 / 0.67, with no convex knee. On the
+    portfolios the top-VIX-decile forecast bias goes 1.07 -> 0.99 (`GE 1.5
+    RA2`) and 1.09 -> 1.00 (`LO RA2`) with the calm quintiles unchanged; the
+    champion `GE 1.25 RA3` moves 0.765 -> 0.755 Sharpe (noise) and 1.520 ->
+    1.492 QLIKE. `LO minvar`'s tail stays under-forecast at 1.34, which is a D
+    / cross-term problem rather than an F exponent. The residual PCA exponent
+    is immaterial on every metric (0.75 and 1.0 are indistinguishable); it is
+    set to the fitted value. The convex option (``gamma_tail``) stays off: the
+    corrected fit asks for a straight line. See the README and TODO.
     """
     method: str = "vix"           # sample | macro | ewma | ogarch | dcc | vix
     ledoit_wolf: bool = False
@@ -142,19 +152,21 @@ class FactorCovSpec:
     # ogarch/dcc: daily -> weekly variance multiplier for the GARCH forecast.
     # None measures it on the window, per factor (5.0 is the i.i.d. convention).
     weekly_scale: Optional[float] = None
-    # vix: exponent on the VIX ratio. F is multiplied by
+    # vix: exponent on the VIX ratio for a factor model that reports no blocks
+    # (plain PCA). The whole of F is multiplied by
     # (VIX_t / median(VIX over the window)) ** gamma, so 1.0 moves the factor
     # *variance* one-for-one with VIX and 0.5 moves the volatility with it.
-    # 1.0 is the default gamma (see the class docstring).
+    # It is also what either block exponent below falls back to when set to
+    # null. D is never scaled by the VIX, whatever these are.
     gamma: float = 1.0
-    # vix: one exponent per factor-model block, applied as the diagonal
-    # rescaling F -> S F S with S = diag(r ** (g_k / 2)) — correlations kept,
-    # zeros kept. ``gamma_named`` covers the named block (market + sectors +
-    # styles, and the whole of F for a model that reports no blocks),
-    # ``gamma_resid`` the residual PCA block. None = fall back to ``gamma``,
-    # which is what makes the single-gamma estimator the default.
-    gamma_named: Optional[float] = None
-    gamma_resid: Optional[float] = None
+    # vix: one exponent per block of F, applied as the diagonal rescaling
+    # F -> S F S with S = diag(r ** (g_k / 2)) — correlations kept, zeros kept.
+    # ``gamma_named`` covers the named characteristic block (market + sectors +
+    # styles), ``gamma_pca`` the residual PCA block; neither is about D.
+    # 1.25 / 0.75 are the fitted defaults (see the class docstring); null on
+    # either falls back to ``gamma``, which is the old single-gamma estimator.
+    gamma_named: Optional[float] = 1.25
+    gamma_pca: Optional[float] = 0.75
     # vix: bend the response convex above a knot in the VIX ratio. The log
     # multiplier on factor k's variance becomes
     #   phi_k(x) = g_k x + (g_tail_k - g_k) * width * softplus((x - x0) / width)
@@ -162,13 +174,13 @@ class FactorCovSpec:
     # so the slope rolls from g_k below the knot to g_tail_k above it over
     # ``width`` in log-ratio units (width -> 0 is a hard hinge), and the curve
     # is convex whenever g_tail_k >= g_k. ``gamma_tail`` covers both blocks,
-    # ``gamma_tail_named`` / ``gamma_tail_resid`` one each; each falls back to
+    # ``gamma_tail_named`` / ``gamma_tail_pca`` one each; each falls back to
     # ``gamma_tail`` and then to that block's own g_k, which is no convexity at
     # all and is the default. ``knot`` is in *ratio* units (1.4 = the VIX 40%
     # above its window median).
     gamma_tail: Optional[float] = None
     gamma_tail_named: Optional[float] = None
-    gamma_tail_resid: Optional[float] = None
+    gamma_tail_pca: Optional[float] = None
     knot: float = 1.4
     width: float = 0.1
 

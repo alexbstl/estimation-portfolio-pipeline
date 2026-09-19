@@ -100,6 +100,8 @@ def _build_covariance_spec(d: dict) -> CovarianceSpec:
       factors.n_factors               -> factor_model.n_factors
       shrinkage.jse_pc1/shrink_all_pcs -> factor_model.*
       shrinkage.ledoit_wolf/lw_alpha  -> factor_cov.*
+      factor_cov.gamma_resid          -> factor_cov.gamma_pca
+      factor_cov.gamma_tail_resid     -> factor_cov.gamma_tail_pca
       poet_C / poet_n_resid_factors   -> residual.C / residual.n_factors
       exposure.method: pca_raw        -> raw
       method: data_factor_model       -> pca
@@ -119,6 +121,16 @@ def _build_covariance_spec(d: dict) -> CovarianceSpec:
     for k in ("ledoit_wolf", "lw_alpha"):
         if k in legacy_shrink:
             fc[k] = legacy_shrink[k]
+    # The VIX block exponents were named *_resid until 2026-09-18, which read as
+    # the idiosyncratic residual D; they are exponents on the residual PCA block
+    # of F, and D is never scaled by the VIX at all.
+    for old, new in (("gamma_resid", "gamma_pca"),
+                     ("gamma_tail_resid", "gamma_tail_pca")):
+        if old in fc:
+            warnings.warn(f"covariance.factor_cov.{old} is deprecated in favour "
+                          f"of {new} (it is the residual *PCA block of F*, not D)",
+                          UserWarning)
+            fc.setdefault(new, fc.pop(old))
 
     res = dict(d.pop("residual", None) or {})
     if "poet_C" in d:

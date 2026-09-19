@@ -1,7 +1,8 @@
 # `specs/champions.yaml` with the VIX-scaled factor covariance made explicit.
 #
-# `covariance.factor_cov: { method: vix, gamma: 1.0 }` is now the schema
-# default (`FactorCovSpec` in pipeline/specs/schema.py, since 2026-09-18), and
+# `covariance.factor_cov: { method: vix, gamma_named: 1.25, gamma_pca: 0.75 }`
+# is now the schema default (`FactorCovSpec` in pipeline/specs/schema.py, since
+# 2026-09-18 — it was a uniform `gamma: 1.0` for the first half of that day), and
 # `specs/champions.yaml` sets no `factor_cov:` block at all, so this spec's
 # defaults block is now byte-identical to that default and this file's runs
 # reproduce `specs/champions.yaml`'s exactly. It predates the default change —
@@ -10,7 +11,7 @@
 # `champions.yaml`'s numbers ever drift from this file's, the default stopped
 # being what this file says it is.
 #
-# Why `vix` at all, and why gamma 1.0 rather than 0.5. `specs/timing_compare.yaml`
+# Why `vix` at all, and why the exponents are what they are. `specs/timing_compare.yaml`
 # scored nine `factor_cov` variants on three base rows and found `vix` the only
 # one that raised the forecast's correlation with realized variance; `gamma: 0.5`
 # was that comparison's pick, on those three rows, at a cost of 0.00-0.02 Sharpe
@@ -20,12 +21,16 @@
 # the forecast bias by the VIX ratio and found 0.5 under-reacting at both ends
 # (over-forecasting calm weeks at bias 0.6-0.9, under-forecasting the top decile
 # at 1.28-1.87) while 1.0 sits closer to a bias of 1 throughout, so the default
-# moved to 1.0. Neither is right everywhere — the true response looks convex in
-# the VIX ratio (the raw per-factor regression gives an exponent near 2,
-# `specs/vix_gamma_compare.yaml`) — so a non-constant `gamma(r)` is the open next
-# step (TODO), not a claim that 1.0 is the last word. `specs/vix_gamma_compare.yaml`
-# is the separate question of whether the named and residual blocks want
-# *different* exponents; this spec is the single gamma checked where it matters.
+# moved to 1.0. The uniform exponent then split by block: re-fitting
+# `scripts/vix_gamma_fit.py` on realized factor returns from the model's own
+# cross-sectional solve gives 1.28 / 1.26 (pre/post-2020 halves) on the named
+# characteristic block of F and 0.86 / 0.67 on its residual PCA block, with no
+# convex knee, and on these rows the top-VIX-decile bias goes 1.07 -> 0.99 at
+# 1.25 / 0.75 with the calm quintiles unchanged. So the default is now
+# `gamma_named: 1.25, gamma_pca: 0.75`, which is what this file pins. Neither
+# exponent touches D — the VIX scales F and nothing else, and `LO minvar`'s
+# remaining tail under-forecast is a D / cross-term problem (TODO), not an F
+# exponent.
 #
 # It writes to its own `output_subdir`, so the champions output it is read
 # against is not overwritten.
@@ -69,13 +74,15 @@ experiment:
         refit_freq: 13
       # The line this spec exists for, pinned explicitly even though it now
       # matches the schema default: F is the block-aware sample covariance of
-      # the window's weekly factor returns multiplied by (VIX_t / median(VIX
-      # over the window)) ** 1.0, so the factor *variance* moves one-for-one
-      # with the VIX ratio and the correlations, the relative factor variances
-      # and the block structure are untouched.
+      # the window's weekly factor returns, rescaled by (VIX_t / median(VIX
+      # over the window)) raised to 1.25 on the named characteristic block and
+      # 0.75 on the residual PCA block. It is a diagonal rescaling
+      # `F -> S F S`, so the correlations and the block structure are
+      # untouched; D is not scaled at all.
       factor_cov:
         method: vix
-        gamma: 1.0
+        gamma_named: 1.25
+        gamma_pca: 0.75
       # No `frame:` block: this spec follows the schema default, which is
       # OFF since 2026-09-17 (the k-frame presentation is an option) — see
       # `FrameSpec` in pipeline/specs/schema.py and "The k-frame presentation"

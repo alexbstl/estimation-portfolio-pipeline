@@ -22,10 +22,11 @@ experiment:
       # keep its numbers from moving. "char macro" below overrides it back on
       # to cover the new default.
       frame: { enabled: false }
-      # Pinned explicitly: FactorCovSpec.method now defaults to "vix" (gamma
-      # 0.5), so every pre-existing row here pins it back to "sample" to keep
-      # its numbers from moving. "char macro" below overrides it back to the
-      # new default to cover that path.
+      # Pinned explicitly: FactorCovSpec.method now defaults to "vix" (one
+      # exponent per block of F: gamma_named 1.25, gamma_pca 0.75), so every
+      # pre-existing row here pins it back to "sample" to keep its numbers from
+      # moving. "char macro" below sets no factor_cov at all, so it follows the
+      # default and covers that path.
       factor_cov: { method: sample }
 
     returns:
@@ -72,7 +73,12 @@ experiment:
         method: characteristic
         factor_model: { n_factors: 5 }
         frame: { enabled: true, rank: mp, shrink: jse_pc1 }
-        factor_cov: { method: vix, gamma: 1.0 }
+        # `method: vix` only (the defaults block above pins "sample", so the
+        # method has to be overridden); every exponent is left at the schema
+        # default, so this row covers whatever that default is — currently
+        # gamma_named 1.25 over the named block of F and gamma_pca 0.75 over
+        # the residual PCA block.
+        factor_cov: { method: vix }
       returns: { basis: { method: pca, n_factors: 10 } }
       backtest:
         constraints: { factor_exp_limit: null }

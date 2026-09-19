@@ -407,8 +407,10 @@ def risk_diagnostics_row(date, step, n_active, est, Sigma_t, w_opt_active,
                                 estimator: ``vix_ratio`` and the log multiplier
                                 on the factor variances — ``vix_scale`` when
                                 every factor gets the same one, else
-                                ``vix_scale_named`` / ``vix_scale_resid`` per
-                                block. Absent for every other ``factor_cov``.
+                                ``vix_scale_named`` / ``vix_scale_pca`` per
+                                block of F (the named characteristic block and
+                                the residual PCA block — D is never scaled).
+                                Absent for every other ``factor_cov``.
 
     ``Sigma_t`` and ``est.F`` are the *corrected* ones (after
     ``apply_cov_corrections``), so the row scores what the optimizer actually

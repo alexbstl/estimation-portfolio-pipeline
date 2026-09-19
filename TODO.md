@@ -72,7 +72,15 @@ Part A's stationarity/lag/transform findings apply directly here — the return 
 - [x] **O-GARCH on factors**: `factor_cov: { method: ogarch }` — GJR-GARCH per factor on *daily* factor returns (104 weeks is too few observations), one-step-ahead variance x 5, EWMA correlations off-diagonal. Also `ewma` (exponentially weighted weekly F) as the cheap baseline.
 - [x] **DCC-MGARCH on factors**: `factor_cov: { method: dcc }` — `arch` 8.0 has no `arch.multivariate`, so DCC(1,1) with correlation targeting is implemented in `factor_cov.py`; same GARCH variances as `ogarch`, correlations from the standardized residuals.
 - [x] **VIX-scaled F**: `factor_cov: { method: vix }` — the sample (or EWMA, via `half_life`) F multiplied by `(VIX_t / median(VIX over the window)) ** gamma`. The only forward-looking input in the covariance; a single scalar, so it scales level and timing together and leaves correlations and the block structure alone. Compared against the trailing estimators in `specs/timing_compare.yaml`.
-- [ ] **Per-factor VIX gammas with shrinkage**: `gamma_named`/`gamma_resid` already split the exponent by block (`specs/vix_gamma_compare.yaml`, fitted by `scripts/vix_gamma_fit.py` — on the corrected realized factor returns, pooled `gamma_named` 1.28 (first half) / 1.26 (second) and `gamma_resid` 0.86 / 0.67, so the two blocks do differ and the named one sits just above the deployed 1.0); the next step is one gamma per factor, shrunk toward its block's pooled estimate, plus sector implied vols (VXN, RVX, VIX3M, GVZ, EVZ on FRED) as regressors so a sector's own option market, not just the S&P's, moves its factor variance.
+- [x] **One VIX gamma per block of F becomes the default (2026-09-18)**: `gamma_named: 1.25`,
+      `gamma_pca: 0.75` — the fitted values, rounded — replace the uniform `gamma: 1.0`; `gamma`
+      stays 1.0 and is now only what a model with no blocks (plain PCA) falls back to. Also a
+      **rename**: the residual-block exponents were `gamma_resid` / `gamma_tail_resid`, which read
+      as the idiosyncratic residual D; they are exponents on the residual *PCA block of F* and are
+      now `gamma_pca` / `gamma_tail_pca` (the loader maps the old keys with a deprecation warning,
+      and the diagnostics column is `vix_scale_pca`). D is never scaled by the VIX at all. See the
+      Completed entry below for the numbers.
+- [ ] **Per-factor VIX gammas with shrinkage**: `gamma_named`/`gamma_pca` split the exponent by block and are now the default at 1.25 / 0.75 (`specs/vix_gamma_compare.yaml`, fitted by `scripts/vix_gamma_fit.py` — on the corrected realized factor returns, pooled `gamma_named` 1.28 (first half) / 1.26 (second) and `gamma_pca` 0.86 / 0.67); the next step is one gamma per factor, shrunk toward its block's pooled estimate, plus sector implied vols (VXN, RVX, VIX3M, GVZ, EVZ on FRED) as regressors so a sector's own option market, not just the S&P's, moves its factor variance.
 - [x] **Convex `gamma(r)` on the VIX ratio — built as an option, default off (2026-09-18)**: a
       single constant `gamma` trades off which part of the VIX-ratio range it fits — bucketing the
       deployed champion rows' forecast bias by `r` shows `gamma: 0.5` under-reacting at both ends
@@ -84,11 +92,15 @@ Part A's stationarity/lag/transform findings apply directly here — the return 
       `x0 = log(knot)` and `softplus(z) = log(1 + e^z)`, so the slope rolls from `gamma` below the
       knot to `gamma_tail` above it over `width` in log-ratio units. One-sided on purpose: the calm
       quintiles are already over-forecast (bias 0.78-0.99 at `gamma: 1.0`), so a symmetric
-      quadratic, which is large at both ends, would push them further out. Spec: `factor_cov: { gamma_tail, gamma_tail_named, gamma_tail_resid, knot, width }`;
+      quadratic, which is large at both ends, would push them further out. Spec: `factor_cov: { gamma_tail, gamma_tail_named, gamma_tail_pca, knot, width }`;
       **`gamma_tail` unset is the default and reproduces the linear estimator bit for bit**
       (`specs/regression_small.yaml` diffs to exactly 0). `scripts/vix_gamma_fit.py --convex` fits
       `(g0, g_tail)` over a grid of knots and widths, picked by QLIKE.
-      **Decision still pending** — the option is built and measured, not adopted. On the regime
+      **Decided 2026-09-18: not adopted, and the default went to the block split instead**
+      (`gamma_named: 1.25` / `gamma_pca: 0.75`, above) — a straight line per block is what the
+      corrected factor-level fit asks for, and it takes the top-decile bias to ~1.00 on the alpha
+      rows without a knot or a second parameter per block. `gamma_tail` stays unset by default and
+      the option stays in the estimator. On the regime
       table (three base rows x VIX-ratio quintile) `gamma_tail: 2.0` at knot 1.4, width 0.1 takes
       the top-decile bias from 1.07 -> 0.92 (`GE 1.5 RA2`), 1.09 -> 0.92 (`LO RA2`) and 1.49 -> 1.15
       (`LO minvar`) while leaving Q1-Q3 within 0.005 of the default, which is exactly what the
@@ -103,7 +115,9 @@ Part A's stationarity/lag/transform findings apply directly here — the return 
       and the per-bucket factor bias at the deployed `gamma: 1.0` is 0.88-0.95 in every quintile
       with no top-decile shortfall (0.84 on the fitting half, 1.01 on the check half). So the whole
       case rests on the portfolio-level regime split, which the factor panel does not corroborate.
-      `specs/vix_convex_compare.yaml` scores the champion rows at the three settings.
+      `specs/vix_convex_compare.yaml` scores the champion rows at the three settings (its rows now
+      pin `gamma_named`/`gamma_pca` to their `gamma` so they stay the uniform-exponent comparison
+      they were).
 - [ ] **State-space filter on F (Harvey-Ruiz-Shephard 1994)**: log factor variances as a latent multivariate AR(1) observed through `log f_kt^2`, QML via the Kalman filter — the principled version of the `ewma` half-life, with the persistence estimated per factor rather than chosen. Worth doing only if the `timing_compare` gains justify it; see `docs/sources.md`.
 - [ ] **Multi-scale estimation (sequential Kalman)**: decompose factor returns into slow + medium components by running the existing robust Kalman twice with different timescales.
 - [ ] **Multi-scale estimation (block state-space)**: formal joint estimation via expanded state vector [x_slow, x_med].
@@ -127,6 +141,14 @@ Part A's stationarity/lag/transform findings apply directly here — the return 
 - [ ] **Residual correlation**: shrinkage cannot touch it — a diagonal D cannot represent it at all.
       `residual: poet` is the existing answer; the per-stock decile tables say how much of the
       minvar gap is left after D is fixed.
+- [ ] **Tradable `LO minvar`'s tail under-forecast is a D / cross-term problem, not an F exponent**:
+      at the new `factor_cov` default (`gamma_named: 1.25`, `gamma_pca: 0.75`) the top-VIX-decile
+      forecast bias lands at ~1.00 on the alpha rows but stays at 1.34 on `LO minvar`. That row is
+      the one whose predicted variance is *not* dominated by `B F B'` — minvar spends its freedom
+      getting the factor exposure small, so D and the cross terms are most of what is left, and no
+      exponent on F can reach them. Next: bucket `LO minvar`'s residual variance by the VIX ratio
+      the way `scripts/vix_gamma_fit.py` buckets the factor variances, and see whether D wants a
+      VIX response of its own (which the estimator deliberately does not have today).
 
 ### Factor count / selection (K=10 is likely too many)
 
@@ -321,6 +343,39 @@ not keep yet.
       scaling widens the week-to-week swing in predicted vol, so a forecast that is right on average
       is wrong in more individual weeks; worth watching if `calibration: vra` is layered on top later.
       Solver fallbacks: not measured separately for this run (none reported by either runner).
+- [x] **One gamma per block of F becomes the default: `gamma_named: 1.25`, `gamma_pca: 0.75`
+      (2026-09-18)**, replacing the uniform `gamma: 1.0` of the entry above, decided on the same day.
+      `gamma` stays 1.0 and now applies only to a factor model that reports no blocks (plain PCA);
+      `null` on either block exponent falls back to it. **Rename**: `gamma_resid` /
+      `gamma_tail_resid` are now `gamma_pca` / `gamma_tail_pca`, and the diagnostics column
+      `vix_scale_resid` is `vix_scale_pca` — "resid" read as the idiosyncratic D, and these are
+      exponents on the residual *PCA block of F*. D is never scaled by the VIX. The loader maps the
+      old keys with a deprecation warning, so old YAMLs still run.
+      **Why these numbers**: the corrected factor-level fit — `scripts/vix_gamma_fit.py` on realized
+      factor returns from the model's own cross-sectional solve — gives a named-block elasticity of
+      1.28 / 1.26 on the pre/post-2020 halves and a residual-PCA one of 0.86 / 0.67, and shows no
+      convex knee (see the convex entry above, now closed). On the portfolios the top-VIX-decile
+      forecast bias goes 1.07 -> 0.99 (`GE 1.5 RA2`) and 1.09 -> 1.00 (`LO RA2`) with the calm
+      quintiles unchanged, checked for within-bucket cancellation (the within-tail slope is flat and
+      the result survives dropping COVID). The residual PCA exponent is immaterial on every metric
+      (0.75 and 1.0 are indistinguishable); it is set to the fitted value. The convex option stays
+      off.
+      **Champions** (`specs/champions.yaml`, `GE 1.25 RA3` the live deployment): Sharpe 0.765 ->
+      0.755 (noise), QLIKE 1.520 -> 1.492, Vol Bias 0.925 -> 0.913, Ann. Vol 21.78 -> 21.24, Max
+      Drawdown -45.60 -> -44.76, MZ Slope 0.340 -> 0.310, Info Ratio vs SPY 0.149. Every other row
+      moves by less than 0.01 Sharpe; `LO minvar tradable` is 0.721 -> 0.719 with QLIKE 1.681 ->
+      1.637. **Regression** (`specs/regression_small.yaml`): the seven pinned `sample` rows are
+      exactly 0 diff; `"char macro"` — which now follows the bare default — moves Sharpe 0.840 ->
+      0.837, QLIKE 1.428 -> 1.471, Vol Bias 0.939 -> 0.936, MZ Slope 0.232 -> 0.192, and its
+      `risk_diagnostics` swaps `vix_scale` for `vix_scale_named` / `vix_scale_pca`.
+      **Specs**: `champions.yaml` takes the new default with no `factor_cov` block;
+      `champions_vix.yaml` pins it explicitly (the standing check that the default is what it says);
+      `regression_small.yaml`'s `"char macro"` pins only `method: vix` so the gate follows the
+      default. The three historical comparisons that scored the uniform exponent —
+      `timing_compare.yaml`, `vix_gamma_compare.yaml`'s `g0.5` row and every `vix_convex_compare.yaml`
+      row — now pin `gamma_named`/`gamma_pca` to their `gamma` so they stay the comparisons they were.
+      **Not fixed by this**: tradable `LO minvar`'s top-decile bias stays at 1.34 — a D / cross-term
+      problem, kept open under "Idiosyncratic variance" above.
 - [x] **Specific-risk shrinkage of D, as an option (2026-09)**: `covariance.idiosyncratic.shrink:
       group` shrinks each name's specific volatility toward its GICS-sector x volatility-tercile
       mean with weight `v = 1/(1 + q |sigma - sigma_bar|/Delta)` (Barra USE4), recorded per step as

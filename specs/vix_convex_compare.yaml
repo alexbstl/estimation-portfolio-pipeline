@@ -1,6 +1,9 @@
 # Does bending the VIX response convex help the champion rows?
 #
-# `factor_cov: vix` at `gamma: 1.0` is the default: the factor covariance is
+# `factor_cov: vix` at a uniform `gamma: 1.0` was the default when this ran (the
+# default is now one exponent per block of F — `gamma_named: 1.25`,
+# `gamma_pca: 0.75`, 2026-09-18 — so every row here pins the uniform exponent
+# explicitly to stay the comparison it was): the factor covariance is
 # multiplied by `r ** 1` with `r = VIX_t / median(VIX over the window)`. That is
 # a *linear* response in `x = log r`, so one number has to describe the whole
 # range of r at once. Bucketing the deployed rows' forecast bias by r
@@ -25,7 +28,7 @@
 # and the tradable long-only minvar (the covariance with no return signal, where
 # the tail miscalibration is worst):
 #
-#   default    `gamma: 1.0`, no tail                      (the current default)
+#   default    `gamma: 1.0`, no tail                      (the default when this ran)
 #   cvx1.25    `gamma_tail: 1.25`, knot 1.4, width 0.1    a gentle knee
 #   cvx2.0     `gamma_tail: 2.0`,  knot 1.4, width 0.1    a hard knee
 #   cvxfit     `gamma: 2.11, gamma_tail: 0.14`, knot 1.6, width 0.05
@@ -96,58 +99,58 @@ experiment:
   strategies:
     # --- GE 1.25 RA3: the live deployment ---
     "GE 1.25 RA3 default":
-      covariance: { factor_cov: { method: vix, gamma: 1.0 } }
+      covariance: { factor_cov: { method: vix, gamma: 1.0, gamma_named: 1.0, gamma_pca: 1.0 } }
 
     "GE 1.25 RA3 cvx1.25":
-      covariance: { factor_cov: { method: vix, gamma: 1.0, gamma_tail: 1.25, knot: 1.4, width: 0.1 } }
+      covariance: { factor_cov: { method: vix, gamma: 1.0, gamma_named: 1.0, gamma_pca: 1.0, gamma_tail: 1.25, knot: 1.4, width: 0.1 } }
 
     "GE 1.25 RA3 cvx2.0":
-      covariance: { factor_cov: { method: vix, gamma: 1.0, gamma_tail: 2.0, knot: 1.4, width: 0.1 } }
+      covariance: { factor_cov: { method: vix, gamma: 1.0, gamma_named: 1.0, gamma_pca: 1.0, gamma_tail: 2.0, knot: 1.4, width: 0.1 } }
 
     "GE 1.25 RA3 cvxfit":
-      covariance: { factor_cov: { method: vix, gamma: 2.11, gamma_tail: 0.14, knot: 1.6, width: 0.05 } }
+      covariance: { factor_cov: { method: vix, gamma: 2.11, gamma_named: 2.11, gamma_pca: 2.11, gamma_tail: 0.14, knot: 1.6, width: 0.05 } }
 
     # --- GE 1.25 RA2: the same constraints, half the risk aversion ---
     "GE 1.25 RA2 default":
-      covariance: { factor_cov: { method: vix, gamma: 1.0 } }
+      covariance: { factor_cov: { method: vix, gamma: 1.0, gamma_named: 1.0, gamma_pca: 1.0 } }
       backtest: { risk_aversion: 2.0 }
 
     "GE 1.25 RA2 cvx1.25":
-      covariance: { factor_cov: { method: vix, gamma: 1.0, gamma_tail: 1.25, knot: 1.4, width: 0.1 } }
+      covariance: { factor_cov: { method: vix, gamma: 1.0, gamma_named: 1.0, gamma_pca: 1.0, gamma_tail: 1.25, knot: 1.4, width: 0.1 } }
       backtest: { risk_aversion: 2.0 }
 
     "GE 1.25 RA2 cvx2.0":
-      covariance: { factor_cov: { method: vix, gamma: 1.0, gamma_tail: 2.0, knot: 1.4, width: 0.1 } }
+      covariance: { factor_cov: { method: vix, gamma: 1.0, gamma_named: 1.0, gamma_pca: 1.0, gamma_tail: 2.0, knot: 1.4, width: 0.1 } }
       backtest: { risk_aversion: 2.0 }
 
     "GE 1.25 RA2 cvxfit":
-      covariance: { factor_cov: { method: vix, gamma: 2.11, gamma_tail: 0.14, knot: 1.6, width: 0.05 } }
+      covariance: { factor_cov: { method: vix, gamma: 2.11, gamma_named: 2.11, gamma_pca: 2.11, gamma_tail: 0.14, knot: 1.6, width: 0.05 } }
       backtest: { risk_aversion: 2.0 }
 
     # --- LO minvar tradable: the covariance alone, under the live position limits ---
     "LO minvar default":
-      covariance: { factor_cov: { method: vix, gamma: 1.0 } }
+      covariance: { factor_cov: { method: vix, gamma: 1.0, gamma_named: 1.0, gamma_pca: 1.0 } }
       returns: { method: risk_only, basis: null, params: {} }
       backtest:
         strategy: minvar
         constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
 
     "LO minvar cvx1.25":
-      covariance: { factor_cov: { method: vix, gamma: 1.0, gamma_tail: 1.25, knot: 1.4, width: 0.1 } }
+      covariance: { factor_cov: { method: vix, gamma: 1.0, gamma_named: 1.0, gamma_pca: 1.0, gamma_tail: 1.25, knot: 1.4, width: 0.1 } }
       returns: { method: risk_only, basis: null, params: {} }
       backtest:
         strategy: minvar
         constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
 
     "LO minvar cvx2.0":
-      covariance: { factor_cov: { method: vix, gamma: 1.0, gamma_tail: 2.0, knot: 1.4, width: 0.1 } }
+      covariance: { factor_cov: { method: vix, gamma: 1.0, gamma_named: 1.0, gamma_pca: 1.0, gamma_tail: 2.0, knot: 1.4, width: 0.1 } }
       returns: { method: risk_only, basis: null, params: {} }
       backtest:
         strategy: minvar
         constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
 
     "LO minvar cvxfit":
-      covariance: { factor_cov: { method: vix, gamma: 2.11, gamma_tail: 0.14, knot: 1.6, width: 0.05 } }
+      covariance: { factor_cov: { method: vix, gamma: 2.11, gamma_named: 2.11, gamma_pca: 2.11, gamma_tail: 0.14, knot: 1.6, width: 0.05 } }
       returns: { method: risk_only, basis: null, params: {} }
       backtest:
         strategy: minvar

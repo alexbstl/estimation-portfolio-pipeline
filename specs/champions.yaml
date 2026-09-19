@@ -44,10 +44,12 @@ experiment:
       # `FrameSpec` in pipeline/specs/schema.py and "The k-frame presentation"
       # in the README.
       # No `factor_cov:` block either: this spec follows the schema default,
-      # which is `{ method: vix, gamma: 1.0 }` since 2026-09-18 — see
-      # `FactorCovSpec` in pipeline/specs/schema.py. `specs/champions_vix.yaml`
-      # made this pin explicit before it was the default; it is now redundant
-      # with this file.
+      # which since 2026-09-18 is `vix` with one exponent per block of F —
+      # `{ method: vix, gamma_named: 1.25, gamma_pca: 0.75 }`, the corrected
+      # factor-level fit — see `FactorCovSpec` in pipeline/specs/schema.py.
+      # (It was a uniform `gamma: 1.0` from 2026-09-18 until the block split
+      # later the same day.) `specs/champions_vix.yaml` made this pin explicit
+      # before it was the default; it is now redundant with this file.
 
     returns:
       method: macro_kalman

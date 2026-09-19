@@ -340,8 +340,8 @@ def run_convex(real: pd.DataFrame, pred: pd.DataFrame, log_r: pd.Series,
     column is held out of the pool for the same reason it is held out there.
     """
     named = [c for c in real.columns[:k_char] if keep_market or c != "market"]
-    resid = list(real.columns[k_char:])
-    cols = named + resid
+    pca = list(real.columns[k_char:])
+    cols = named + pca
     real, pred = real[cols].values, pred[cols].values
     x = log_r.values
 
@@ -383,7 +383,7 @@ def run_convex(real: pd.DataFrame, pred: pd.DataFrame, log_r: pd.Series,
           f"g0 {grid[alt]['g0']:.3f}  g_tail {grid[alt]['g_tail']:.3f}")
 
     for tag, idx in (("named block", range(len(named))),
-                     ("residual block", range(len(named), len(cols)))):
+                     ("residual PCA", range(len(named), len(cols)))):
         idx = list(idx)
         if not idx:
             continue
@@ -445,17 +445,17 @@ def fit_half(panel: pd.DataFrame, log_r: pd.Series, names: list, k_char: int,
         y = panel[name].values
         ok = np.isfinite(y) & np.isfinite(x)
         slope, se, n = ols_slope(y[ok], x[ok])
-        rows[name] = {"Block": "named" if k < k_char else "resid",
+        rows[name] = {"Block": "named" if k < k_char else "pca",
                       "gamma": slope, "se": se, "n": n}
     table = pd.DataFrame(rows).T
 
     named_cols = list(panel.columns[:k_char])
     if not keep_market and "market" in named_cols:
         named_cols.remove("market")
-    resid_cols = list(panel.columns[k_char:])
+    pca_cols = list(panel.columns[k_char:])
 
     pooled = {}
-    for tag, cols in (("named", named_cols), ("resid", resid_cols)):
+    for tag, cols in (("named", named_cols), ("pca", pca_cols)):
         slope, se, T, K = pooled_slope(panel[cols].values, x)
         pooled[tag] = {"gamma": slope, "se": se, "T": T, "K": K}
     return table, pooled
@@ -543,10 +543,10 @@ def main() -> int:
     print("\n=== Pooled (factor fixed effect, se clustered by rebalance date) ===\n")
     pooled_table = pd.DataFrame({
         tag: {f"gamma_{block}_hat": round(pools[tag][block]["gamma"], 3)
-              for block in ("named", "resid")}
+              for block in ("named", "pca")}
         | {f"se_{block}": round(pools[tag][block]["se"], 3)
-           for block in ("named", "resid")}
-        | {f"K_{block}": pools[tag][block]["K"] for block in ("named", "resid")}
+           for block in ("named", "pca")}
+        | {f"K_{block}": pools[tag][block]["K"] for block in ("named", "pca")}
         | {"T": pools[tag]["named"]["T"]}
         for tag in halves
     })
@@ -555,8 +555,8 @@ def main() -> int:
     print(f"\nFIRST-HALF ESTIMATES:  gamma_named_hat = "
           f"{pools['H1']['named']['gamma']:.3f}  "
           f"(rounded {round(pools['H1']['named']['gamma'], 2)}),  "
-          f"gamma_resid_hat = {pools['H1']['resid']['gamma']:.3f}  "
-          f"(rounded {round(pools['H1']['resid']['gamma'], 2)})")
+          f"gamma_pca_hat = {pools['H1']['pca']['gamma']:.3f}  "
+          f"(rounded {round(pools['H1']['pca']['gamma'], 2)})")
 
     if args.save:
         args.save.parent.mkdir(parents=True, exist_ok=True)
