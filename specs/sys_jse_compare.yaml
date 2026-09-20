@@ -1,0 +1,247 @@
+# The dispersion-bias correction against Ledoit-Wolf, on the rows
+# `specs/sys_remedies.yaml` measured the systematic-side gap on.
+#
+# The diagnosis this spec is priced against (scratchpad sys_side_gap /
+# sys_side_regime, 2026-09-20): "LO minvar tradable" under-forecasts in stress
+# on the *systematic* side, 90% of the top-quintile gap is w' B F B' w, and
+# inside that 62-69% of it is realized covariance BETWEEN the eigen-directions
+# of F — directions the model declares uncorrelated. The named block's
+# market-hedge cross term is where it shows: minvar expects a cancellation of
+# -0.80 (x1e4) between the market column and the sectors+styles and the market
+# delivers -0.48. That is the dispersion-bias signature: the leading direction
+# the optimizer hedges is not the leading direction the market has.
+#
+# Two remedies, one on each side of that sentence:
+#
+#   lw    Ledoit-Wolf on the factor covariance — it shrinks F's *correlations*
+#         toward a scaled identity and so weakens the cancellation the optimizer
+#         is allowed to expect. `industry_cov: diagonal` means it only touches
+#         the 18 x 18 market + sectors + styles block, which is exactly the
+#         block the cancellation lives in. Measured on sys_remedies it takes
+#         minvar's bias 1.136 -> 0.997 and the top decile 1.337 -> 1.167.
+#   jse   The Goldberg-Papanicolaou-Shkolnik / Goldberg-Kercheval correction of
+#         the leading *direction*: present B F B' in its own eigenframe
+#         (`rank: none`, every direction kept, no Marchenko-Pastur fold) and
+#         shrink q_1 toward the constant vector by the James-Stein rule, with
+#         the bulk noise level taken from D. It attacks the other half of the
+#         same sentence — not how much F lets the optimizer cancel, but whether
+#         the direction it cancels along is the right one.
+#   jse lw Both, to see whether they are the same fix twice or two fixes.
+#   jse old The pre-2026-09-20 hook (`shrink: jse_pc1_frame_eigs`), whose noise
+#         estimate came from the retained frame eigenvalues and which put the
+#         frame back together by projecting the shrunk vector off the other
+#         columns. Both are defects; this row is the before to the `jse` after.
+#         It should land on top of `default`: the characteristic model's B has
+#         an all-ones market column, so the shrinkage target lies inside the
+#         frame's span and that projection gives q_1 back exactly.
+#
+# Base rows and defaults are copied verbatim from specs/sys_remedies.yaml so
+# `default` and `lw` reproduce its rows and the two experiments can be read
+# side by side.
+experiment:
+  name: sys_jse_compare
+  output_subdir: sys_jse_compare
+
+  data:
+    source: sp500
+    start_date: "2010-01-01"
+    use_historical_constituents: true
+
+  evaluation:
+    benchmark: spy
+    rank_by: "Info Ratio"
+    extra_benchmarks: ["LO minvar tradable"]
+
+  defaults:
+    covariance:
+      method: characteristic
+      factor_model:
+        n_factors: 5
+      idiosyncratic:
+        refit_freq: 13
+
+    returns:
+      method: macro_kalman
+      frequency: daily
+      basis:
+        method: pca
+        n_factors: 10
+      params:
+        q_scale: 1.0e-6
+        burn_in: 26
+        robust: true
+        df: 3.0
+        fit_a: true
+        lasso_alpha: 0.02
+        phi_window: 26
+        phi_decay: 0.05
+        refit_freq: 4
+
+    backtest:
+      strategy: meanvar
+      window_weeks: 104
+      rebalance_freq: 2
+      risk_aversion: 2.0
+      constraints:
+        long_only: false
+        min_position: -0.01
+        max_position: 0.02
+        gross_exposure: 1.25
+
+  strategies:
+
+    # --- Tradable long-only minvar (the row the diagnosis is about) ----------
+    "LO minvar tradable":
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar lw":
+      covariance: { factor_cov: { ledoit_wolf: true } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar jse":
+      covariance: { frame: { enabled: true, rank: none, shrink: jse_pc1 } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar jse lw":
+      covariance:
+        factor_cov: { ledoit_wolf: true }
+        frame: { enabled: true, rank: none, shrink: jse_pc1 }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar jse old":
+      covariance: { frame: { enabled: true, rank: none, shrink: jse_pc1_frame_eigs } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+
+    # --- Unconstrained long-short minvar ------------------------------------
+    "LS minvar unconstrained":
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "LS minvar unc lw":
+      covariance: { factor_cov: { ledoit_wolf: true } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "LS minvar unc jse":
+      covariance: { frame: { enabled: true, rank: none, shrink: jse_pc1 } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "LS minvar unc jse lw":
+      covariance:
+        factor_cov: { ledoit_wolf: true }
+        frame: { enabled: true, rank: none, shrink: jse_pc1 }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "LS minvar unc jse old":
+      covariance: { frame: { enabled: true, rank: none, shrink: jse_pc1_frame_eigs } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+
+    # --- GE 1.25 RA3 (the deployed champion) --------------------------------
+    "GE 1.25 RA3":
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA3 lw":
+      covariance: { factor_cov: { ledoit_wolf: true } }
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA3 jse":
+      covariance: { frame: { enabled: true, rank: none, shrink: jse_pc1 } }
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA3 jse lw":
+      covariance:
+        factor_cov: { ledoit_wolf: true }
+        frame: { enabled: true, rank: none, shrink: jse_pc1 }
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA3 jse old":
+      covariance: { frame: { enabled: true, rank: none, shrink: jse_pc1_frame_eigs } }
+      backtest: { risk_aversion: 3.0 }
+
+
+    # --- GE 1.5 RA2 ---------------------------------------------------------
+    "GE 1.5 RA2":
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 RA2 lw":
+      covariance: { factor_cov: { ledoit_wolf: true } }
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 RA2 jse":
+      covariance: { frame: { enabled: true, rank: none, shrink: jse_pc1 } }
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 RA2 jse lw":
+      covariance:
+        factor_cov: { ledoit_wolf: true }
+        frame: { enabled: true, rank: none, shrink: jse_pc1 }
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 RA2 jse old":
+      covariance: { frame: { enabled: true, rank: none, shrink: jse_pc1_frame_eigs } }
+      backtest:
+        constraints: { gross_exposure: 1.5 }

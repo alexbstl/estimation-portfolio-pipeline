@@ -1,0 +1,305 @@
+# Cheap, already-implemented remedies for tradable minvar's stress under-forecast.
+#
+# The diagnosis this spec is priced against: "LO minvar tradable" is calibrated
+# on the *residual* side out of sample (oos e^2/(D+pca) mean 1.02 in
+# scripts/residual_structure.py block D), yet its portfolio bias in the top VIX
+# decile is ~1.34 and in the top VIX quintile ~1.48. By subtraction the missing
+# variance is systematic: w' B F B' w in stress. The alpha rows (GE) are at
+# 0.98-1.00 in the same buckets, so whatever is done to F has to reach minvar
+# without breaking them.
+#
+# Four base rows, seven settings each:
+#
+#   default        the deployed model: characteristic (market + 12 sectors + 5
+#                  styles + 38 sub-industries, K_char 56, industry block
+#                  diagonal-only) + k = 5 residual PCA, F = VIX-scaled sample
+#                  with gamma_named 1.25 / gamma_pca 0.75, GJR-GARCH D.
+#   lw             Ledoit-Wolf shrinkage of F toward scaled identity, at the
+#                  analytical alpha. It only touches the *full* block, which
+#                  under industry_cov: diagonal is the 18 x 18 market + sectors
+#                  + styles block: the 38 industries and the 5 residual PCs are
+#                  diagonal-only and shrinking them would invent correlations
+#                  the model says are not there.
+#   lw0.2          the same at a manual alpha of 0.2, in case the analytical
+#                  one is tiny on an 18 x 18 estimated from 104 weeks.
+#   gn1.5 / gn1.75 more VIX response on the named block alone (gamma_pca stays
+#                  0.75). Does raising the elasticity that already exists reach
+#                  minvar's stress bucket before it breaks the alpha rows' tail?
+#   frame mp       present B F B' in its own eigenframe and fold every direction
+#                  below the Marchenko-Pastur noise edge back into D. It
+#                  contradicts "D is purely idiosyncratic" — the folded variance
+#                  is systematic — but it is the one existing option that
+#                  attacks the low-eigenvalue directions a minimum-variance
+#                  optimizer deliberately loads on, which is the dispersion-bias
+#                  signature.
+#   vra            Barra's volatility regime adjustment on top: scale F and D by
+#                  the model's own trailing-26-step bias on the equal-weight
+#                  reference portfolio.
+#
+# Base rows: "LO minvar tradable" and "GE 1.25 RA3" are the champions rows the
+# diagnosis was measured on (same names, same constraints, same defaults as
+# specs/champions.yaml); "LS minvar unconstrained" is minvar with nothing
+# binding, where the covariance is the whole story; "GE 1.5 RA2" is the second
+# alpha row whose tail calibration a fix must not break.
+#
+# `extra_benchmarks: ["LO minvar tradable"]` gives every row a second relative
+# column group against the default minvar book, exactly as champions.yaml does.
+experiment:
+  name: sys_remedies
+  output_subdir: sys_remedies
+
+  data:
+    source: sp500
+    start_date: "2010-01-01"
+    use_historical_constituents: true
+
+  evaluation:
+    benchmark: spy
+    rank_by: "Info Ratio"
+    extra_benchmarks: ["LO minvar tradable"]
+
+  defaults:
+    # Copied from specs/champions.yaml so the `default` rows reproduce its rows.
+    covariance:
+      method: characteristic
+      factor_model:
+        n_factors: 5
+      idiosyncratic:
+        refit_freq: 13
+
+    returns:
+      method: macro_kalman
+      frequency: daily
+      basis:
+        method: pca
+        n_factors: 10
+      params:
+        q_scale: 1.0e-6
+        burn_in: 26
+        robust: true
+        df: 3.0
+        fit_a: true
+        lasso_alpha: 0.02
+        phi_window: 26
+        phi_decay: 0.05
+        refit_freq: 4
+
+    backtest:
+      strategy: meanvar
+      window_weeks: 104
+      rebalance_freq: 2
+      risk_aversion: 2.0
+      constraints:
+        long_only: false
+        min_position: -0.01
+        max_position: 0.02
+        gross_exposure: 1.25
+
+  strategies:
+
+    # --- Tradable long-only minvar (the row the diagnosis is about) ----------
+    # Named exactly as in champions.yaml because it is also the extra benchmark.
+    "LO minvar tradable":
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar lw":
+      covariance: { factor_cov: { ledoit_wolf: true } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar lw0.2":
+      covariance: { factor_cov: { ledoit_wolf: true, lw_alpha: 0.2 } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar gn1.5":
+      covariance: { factor_cov: { gamma_named: 1.5 } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar gn1.75":
+      covariance: { factor_cov: { gamma_named: 1.75 } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar frame mp":
+      covariance: { frame: { enabled: true, rank: mp, shrink: none } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar vra":
+      covariance: { calibration: { method: vra } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+
+    # --- Unconstrained long-short minvar ------------------------------------
+    "LS minvar unconstrained":
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "LS minvar unc lw":
+      covariance: { factor_cov: { ledoit_wolf: true } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "LS minvar unc lw0.2":
+      covariance: { factor_cov: { ledoit_wolf: true, lw_alpha: 0.2 } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "LS minvar unc gn1.5":
+      covariance: { factor_cov: { gamma_named: 1.5 } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "LS minvar unc gn1.75":
+      covariance: { factor_cov: { gamma_named: 1.75 } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "LS minvar unc frame mp":
+      covariance: { frame: { enabled: true, rank: mp, shrink: none } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "LS minvar unc vra":
+      covariance: { calibration: { method: vra } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+
+    # --- GE 1.25 RA3 (the deployed champion) --------------------------------
+    "GE 1.25 RA3":
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA3 lw":
+      covariance: { factor_cov: { ledoit_wolf: true } }
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA3 lw0.2":
+      covariance: { factor_cov: { ledoit_wolf: true, lw_alpha: 0.2 } }
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA3 gn1.5":
+      covariance: { factor_cov: { gamma_named: 1.5 } }
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA3 gn1.75":
+      covariance: { factor_cov: { gamma_named: 1.75 } }
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA3 frame mp":
+      covariance: { frame: { enabled: true, rank: mp, shrink: none } }
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA3 vra":
+      covariance: { calibration: { method: vra } }
+      backtest: { risk_aversion: 3.0 }
+
+
+    # --- GE 1.5 RA2 ---------------------------------------------------------
+    "GE 1.5 RA2":
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 RA2 lw":
+      covariance: { factor_cov: { ledoit_wolf: true } }
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 RA2 lw0.2":
+      covariance: { factor_cov: { ledoit_wolf: true, lw_alpha: 0.2 } }
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 RA2 gn1.5":
+      covariance: { factor_cov: { gamma_named: 1.5 } }
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 RA2 gn1.75":
+      covariance: { factor_cov: { gamma_named: 1.75 } }
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 RA2 frame mp":
+      covariance: { frame: { enabled: true, rank: mp, shrink: none } }
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 RA2 vra":
+      covariance: { calibration: { method: vra } }
+      backtest:
+        constraints: { gross_exposure: 1.5 }

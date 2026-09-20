@@ -407,9 +407,14 @@ def risk_diagnostics_row(date, step, n_active, est, Sigma_t, w_opt_active,
                                 coefficient and the cross-sectional mean it
                                 shrinks toward. Absent unless
                                 ``covariance.factor_model.jse_pc1`` is on,
-                                which is not the default. (The *frame's*
-                                ``shrink: jse_pc1`` is a separate step and does
-                                not write these.)
+                                which is not the default. The *frame's*
+                                ``shrink: jse_pc1`` is a separate step and
+                                writes its own ``jse_*`` set here — ``jse_c``,
+                                ``jse_hz``, ``jse_ell_sq``, ``jse_lambda_1``,
+                                ``jse_sin_sq``, ``jse_angle_moved`` (see
+                                ``pipeline/estimation/frame.py::_jse_pc1``);
+                                it runs last, so if both are on the frame's
+                                ``jse_c`` is the one in the row.
       * ``vix_*``               where the VIX stood at this step and what it did
                                 to F, when the factor covariance is the ``vix``
                                 estimator: ``vix_ratio`` and the log multiplier
