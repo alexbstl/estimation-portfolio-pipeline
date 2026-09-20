@@ -408,6 +408,37 @@ def apply_live_weeks(F: np.ndarray, fit: FactorFit,
     return F
 
 
+def apply_factor_var_scale(F: np.ndarray, fit: FactorFit) -> np.ndarray:
+    """``S F S`` with ``S = diag(sqrt(fit.factor_var_scale))``, or ``F`` itself.
+
+    The factor model's last word on its own F: a per-factor multiplier on the
+    *variance*, applied after the factor covariance estimator has finished, so
+    that it composes with whatever that estimator did rather than replacing it.
+    The characteristic model reports one under
+    ``factor_model.pca_variance: debiased``, where the residual PCA block's
+    sample eigenvalues are shrunk toward what they are worth out of sample.
+
+    A congruence by a positive diagonal is the same shape of operation as the
+    VIX rescaling two classes up, and it has the same three properties: every
+    zero of F stays a zero (so the block structure and any diagonal-only block
+    survive), every correlation is untouched, and PSD-ness cannot be broken.
+    Order does not matter either — two diagonal congruences commute — so this
+    running last says nothing about how it interacts with the VIX scale.
+
+    A fit reporting no scale (every model but that one, and that one on its
+    default) returns ``F`` unchanged, the same object, so the pipeline's
+    numbers are bit-identical with the option off.
+    """
+    scale = fit.factor_var_scale
+    if scale is None:
+        return F
+    s = np.sqrt(np.clip(np.asarray(scale, dtype=float), 0.0, None))
+    if len(s) != len(F):
+        raise ValueError(f"factor_var_scale has {len(s)} entries for a "
+                         f"{len(F)} x {len(F)} F")
+    return F * np.outer(s, s)
+
+
 def correlation_from_cov(F: np.ndarray) -> np.ndarray:
     """Correlation matrix of a covariance (or quasi-covariance) matrix."""
     sd = np.sqrt(np.maximum(np.diag(F), 0.0))

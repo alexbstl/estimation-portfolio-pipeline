@@ -353,13 +353,13 @@ only what differs.
 | --- | --- |
 | `data` | `source: "sp500"`, `path: null`, `start_date: "2010-01-01"`, `use_historical_constituents: false`, `min_price: 1.0`, `max_weekly_return: 1.0`, `price_source: "yfinance"`, `alpaca_paper: true`, `fred_api_key: null`, `fred_series: null` |
 | `covariance` | `method: "characteristic"`, `params: {}` |
-| `covariance.factor_model` | `method: "pca"`, `n_factors: 5`, `jse_pc1: false`, `shrink_all_pcs: false`, `half_life: null`, `q_scale: 0.0001`, `a_diag: 1.0`, `styles: null`, `beta_shrink: 0.5`, `industries: true`, `industry_min_members: 5`, `params: {}` — `n_factors` is K (the total factor count) for `pca`-family models and k (the residual PCA count) for `characteristic`; specs that want a 10-factor PCA model set it explicitly. `styles: null` is the default **five** (`beta`, `momentum`, `reversal`, `volatility`, `rate_beta`) and `industries: true` adds the GICS sub-industry dummy block, both **since 2026-09-19** — that is `K_char = 1 + 12 + 5 + 38 = 56` on the real universe, against 17 before. A spec that wants the older, narrower model — every historical comparison under `specs/` does — pins `industries: false` and `styles: [beta, momentum, reversal, volatility]`, which is also what a run with no macro panel needs, since `rate_beta` is the one style that reads one. See [the characteristic model](#the-characteristic-small-barra-model) for why both are defaults and what the standing survivorship caveat is |
+| `covariance.factor_model` | `method: "pca"`, `n_factors: 5`, `jse_pc1: false`, `shrink_all_pcs: false`, `half_life: null`, `q_scale: 0.0001`, `a_diag: 1.0`, `styles: null`, `beta_shrink: 0.5`, `industries: true`, `industry_min_members: 5`, `pca_variance: "sample"`, `params: {}` — `n_factors` is K (the total factor count) for `pca`-family models and k (the residual PCA count) for `characteristic`; specs that want a 10-factor PCA model set it explicitly. `styles: null` is the default **five** (`beta`, `momentum`, `reversal`, `volatility`, `rate_beta`) and `industries: true` adds the GICS sub-industry dummy block, both **since 2026-09-19** — that is `K_char = 1 + 12 + 5 + 38 = 56` on the real universe, against 17 before. A spec that wants the older, narrower model — every historical comparison under `specs/` does — pins `industries: false` and `styles: [beta, momentum, reversal, volatility]`, which is also what a run with no macro panel needs, since `rate_beta` is the one style that reads one. See [the characteristic model](#the-characteristic-small-barra-model) for why both are defaults and what the standing survivorship caveat is. `pca_variance: debiased` replaces the residual PCA block's in-sample eigenvalues by what each direction is worth out of sample and hands the difference back to `D` — **off by default, decision pending**, see [where the residual variance goes](#where-the-residual-variance-goes-d-or-the-residual-pca-block-measured-2026-09-20) |
 | `covariance.exposure` | `method: "raw"`, `q_scale: 0.0001`, `a_diag: 1.0`, `params: {}` |
 | `covariance.factor_cov` | `method: "vix"`, `ledoit_wolf: false`, `lw_alpha: null`, `window: 63`, `n_factors: null`, `ridge_alpha: 0.0`, `half_life: null`, `p: 1`, `o: 1`, `q: 1`, `refit_freq: 13`, `weekly_scale: null`, `gamma: 1.0`, `gamma_named: 1.25`, `gamma_pca: 0.75`, `gamma_tail: null`, `gamma_tail_named: null`, `gamma_tail_pca: null`, `knot: 1.4`, `width: 0.1`, `industry_cov: "diagonal"`, `params: {}` — `half_life: null` means each estimator's own default: 26 weeks for `ewma`/`ogarch`/`dcc`, and no decay at all (a plain sample `F`) for `vix`. `vix`'s exponents on the VIX ratio are one per *block of F*: `gamma_named` over the named characteristic factors and `gamma_pca` over the residual PCA factors (they were called `gamma_named`/`gamma_resid` until 2026-09-18, which read as the idiosyncratic `D` — the loader still accepts the old names with a warning). Neither touches `D`, which the VIX never scales. `gamma` is what a factor model with no blocks (plain PCA) uses, and what either block exponent falls back to when set to `null`. `gamma_tail` (with `gamma_tail_named`/`gamma_tail_pca`, `knot` and `width`) optionally bends the response convex above a knot and is **off by default**. `industry_cov` is the shape of `F` over the characteristic model's sub-industry block (on by default since 2026-09-19), and nothing at all without it: `diagonal` gives the sub-industries their own diagonal-only block — variances kept, every covariance with the market, the sectors, the styles, the residual PCs and each other set to zero — and `full` folds them into the named block and estimates the whole 56 x 56 from 104 weekly observations, which was priced on 2026-09-19 and rejected (`Factor Bias Max` 21.6 against 2.0). Every factor-cov estimator honours it, because every one of them imposes `fit.blocks`. It is — unset, the estimator is the linear one bit for bit. **`vix` at `gamma_named: 1.25` / `gamma_pca: 0.75` is the default since 2026-09-18** — see "Factor covariance (F_t)" below; `method: "sample"` restores the plain sample covariance |
-| `covariance.idiosyncratic` | `method: "garch"`, `p: 1`, `o: 1`, `q: 1`, `refit_freq: 13`, `weekly_scale: null`, `n_jobs: -1`, `shrink: "none"`, `shrink_q: 0.1`, `shrink_groups: "sector_vol"`, `params: {}` — `shrink: group` turns on the cross-sectional shrinkage of D described below; `none` (the default) leaves D exactly as the estimator produced it |
+| `covariance.idiosyncratic` | `method: "garch"`, `p: 1`, `o: 1`, `q: 1`, `refit_freq: 13`, `weekly_scale: null`, `scale_shrink: 0.5`, `n_jobs: -1`, `shrink: "none"`, `shrink_q: 0.1`, `shrink_groups: "sector_vol"`, `params: {}` — `shrink: group` turns on the cross-sectional shrinkage of D described below; `none` (the default) leaves D exactly as the estimator produced it. `scale_shrink` is how much of the measured daily -> weekly variance scale is the stock's own ratio rather than the panel's median (a declared field since 2026-09-20; it was reachable as `params.scale_shrink` before, at the same default) |
 | `covariance.residual` | `method: "none"`, `C: 0.5`, `n_factors: null`, `params: {}` |
 | `covariance.calibration` | `method: "none"`, `window: 26`, `mode: "total"`, `floor: 0.5`, `cap: 2.0`, `params: {}` |
-| `covariance.frame` | `enabled: false`, `rank: "mp"`, `shrink: "jse_pc1"`, `mp_scale: 1.0` — the k-frame presentation; `rank: mp` picks the active factor count per window off the Marchenko-Pastur edge, `shrink` names a registered frame shrinkage (`jse_pc1` is the James-Stein correction of the leading frame vector). **Off by default** (2026-09-17: the jse_pc1 hook's eigenvector-noise estimate lacks the bulk, so its coefficient sits near one and the measured MP + JSE gain is not the shrinkage working as intended); set `frame: {enabled: true}` to turn it on |
+| `covariance.frame` | `enabled: false`, `rank: "mp"`, `shrink: "jse_pc1"`, `mp_scale: 1.0` — the k-frame presentation; `rank: mp` picks the active factor count per window off the Marchenko-Pastur edge, `shrink` names a registered frame shrinkage (`jse_pc1` is the dispersion-bias correction of the leading frame vector, `jse_pc1_frame_eigs` its broken pre-2026-09-20 form, kept only for reproducibility). **Off by default**; set `frame: {enabled: true}` to turn it on. The 2026-09-17 note that the jse_pc1 hook was not working as intended is fixed as of 2026-09-20 — the noise level now comes from the bulk (`mean(D)`) and the frame is rebuilt around the corrected direction rather than projected back onto the old one; see [*The k-frame presentation*](#the-k-frame-presentation) |
 | `covariance.sector_stress` | `enabled: false`, `lookback: 52`, `scale: 1.0`, `cap: 3.0` |
 | `returns` | `method: "bl"`, `frequency: "weekly"`, `basis: null`, `params: {}` |
 | `returns.basis` | `null` = the risk model's own factors. Otherwise a `FactorModelSpec`, same keys as `covariance.factor_model` |
@@ -430,7 +430,7 @@ Each has its own registry and its own block in `CovarianceSpec`.
 | `FactorCovEstimator` | `factor_cov` | `sample`, `macro`, `ewma`, `ogarch`, `dcc`, `vix` | Estimates `F` |
 | `IdioVarEstimator` | `idiosyncratic` | `garch`, `sample` | Estimates `D_diag` and the weekly residual-variance panel; `shrink: group` then shrinks `D_diag` across the cross-section |
 | `ResidualStructure` | `residual` | `none`, `poet` | Optionally absorbs residual structure into extra stacked factors |
-| `EigenFrame` | `frame` | shrink: `none`, `jse_pc1` | Optionally rewrites the finished factor block as `Q Lambda Q'` with Q orthonormal, with a per-window rank rule and a shrinkage hook — see [*The k-frame presentation*](#the-k-frame-presentation) |
+| `EigenFrame` | `frame` | shrink: `none`, `jse_pc1`, `jse_pc1_frame_eigs` | Optionally rewrites the finished factor block as `Q Lambda Q'` with Q orthonormal, with a per-window rank rule and a shrinkage hook — see [*The k-frame presentation*](#the-k-frame-presentation) |
 | `Calibration` | `calibration` | `none`, `vra` | Optionally rescales `F` and `D` by the model's own recent forecast bias |
 
 - **`pca`** runs PCA on demeaned weekly returns and keeps `n_factors` components, optionally with
@@ -598,8 +598,8 @@ Each has its own registry and its own block in `CovarianceSpec`.
   residual daily returns are mildly mean-reverting, so `scale_i` is measured on the window as
   `var(weekly resid_i) / var(daily resid_i)`, clipped to `[1, 10]` and shrunk halfway toward the
   cross-sectional median because 104 weekly points make a per-stock ratio noisy
-  (`params: { scale_shrink: ... }` moves that weight; `weekly_scale: 5.0` pins the old fixed
-  multiplier). On 2025 windows D was 1.16-1.32x the weekly residual variance with the fixed 5 and
+  (`scale_shrink` moves that weight — 1.0 is each stock's own ratio, 0.0 the panel's median;
+  `weekly_scale: 5.0` pins the old fixed multiplier). On 2025 windows D was 1.16-1.32x the weekly residual variance with the fixed 5 and
   is 0.88-0.97x with the measured scale. The parameters are re-optimised every `refit_freq` steps
   and memoised by (GARCH order, window dates, universe); the *variance path* is re-run at those
   fixed parameters at **every** step ([`garch.py`](pipeline/estimation/garch.py)), so D always ends
@@ -637,6 +637,103 @@ Each has its own registry and its own block in `CovarianceSpec`.
   factor span (the leading principal component is close to uniform), so the projection absorbs most
   of its idiosyncratic return and a residual-of-the-portfolio bias would sit on its floor whatever
   D did.
+
+#### Where the residual variance goes: `D` or the residual PCA block (measured 2026-09-20)
+
+`Sigma = X F_char X' + L F_pca L' + diag(D)` splits a stock's residual variance in two, and
+[`scripts/residual_structure.py`](scripts/residual_structure.py)'s block D scores each half
+separately against the week after each window. On the champion calendar, against the deployed
+books:
+
+| the week after each window | minvar (LO minvar tradable) | alpha (GE 1.25 RA3) |
+| --- | --- | --- |
+| realized `u^2` / `D` | 1.22 | 1.84 |
+| realized `(Lg)^2` / `F_pca` | 0.42 | 0.42 |
+| realized `e^2` / (`D` + `F_pca`) | 1.06 | 1.25 |
+
+(`bias^2` statistics — the mean of a one-observation variance ratio; 1.0 is calibrated.) **The
+total is about right and the split is wrong.** `F_pca` is the top-k eigenvalues of `E'E/T` measured
+on the same window the eigenvectors `L` were chosen on, and a sample eigenvalue is the variance
+along the direction *picked* to maximise it. Per direction, the week after the window realises
+0.58 / 0.43 / 0.37 / 0.37 / 0.36 of the in-sample eigenvalue for k = 1..5 — and there is no
+spectral gap for the choice of k to sit in (eigenvalue 5 is 0.029 of the residual trace,
+eigenvalue 6 is 0.027), so what the block mostly holds is estimation noise. `D`, fitted on what is
+left once those directions are removed, is short by the same amount.
+
+`covariance.factor_model.pca_variance: debiased` (**off by default**) replaces the block's
+variances with `spiked_oos_variance` in
+[`factor_models.py`](pipeline/estimation/factor_models.py) — the spiked-covariance (BBP) estimate
+of `v' Sigma v` for a *sample* eigenvector `v`, in units of the direction's own noise level
+`L_k' diag(var(u)) L_k` rather than a flat `sigma^2` (the residual panel is heteroskedastic by two
+orders of magnitude; a flat `sigma^2` puts the leading eigenvalue at 91 noise units where the
+direction's own puts it at 17, and barely shrinks it at all). What the correction takes off the
+block is handed straight back to `D`, `shift_i = sum_k (1 - scale_k) lambda_k L_ik^2`, so **each
+name's total residual variance is unchanged** — the correction is a claim about where a name's
+residual variance sits, not about how much of it there is. The alternative — refitting the GARCH
+on `e - L g'` with `g'` the shrunk projection — leaves `(1 - sqrt(scale))^2 lambda` against the
+`scale * lambda` the block claims, which sums to `lambda` only at `scale` of 0 or 1, and would
+also invalidate every cached GARCH fit.
+
+`factor_model.n_factors: 0` is the same reallocation taken all the way (no block, `D` fitted on
+`e` directly), and is the comparison row for it. The per-name diagnosis behind all of this:
+
+- **`D` is short across the whole cross-section, most where the optimizer looks.** Per name and
+  pooled over 320 windows x ~430 names, `u^2/D` has a median of 0.596 against the 0.455 a
+  calibrated forecast gives. By within-window decile of predicted `D` the bias runs monotonically
+  from 2.81 (`bias^2`) in the lowest decile to 1.37 in the highest — the names a
+  minimum-variance book overweights are the ones `D` understates most, which is the winner's curse
+  the [specific-risk shrinkage](#specific-risk-shrinkage-optional-off-by-default) below exists for.
+- **The daily -> weekly scale is not the level problem.** The measured `scale_i` averages 2.3, far
+  below the i.i.d. 5.0, and by decile of it the bias runs 2.57 (lowest) to 1.55 (highest) — so the
+  names whose *own* ratio came out low are the under-forecast ones, which argues for shrinking
+  harder toward the median, not for a different level. `scale_shrink` 0.0 / 1.0 are the rows that
+  price it.
+- **The alpha book's extra shortfall is mostly concentration, not name selection.** Names the
+  alpha book holds and minvar does not carry a 2.17 `bias^2` against 1.89 for minvar-only names,
+  and its shorts 2.14 — a real but small effect. The portfolio-level gap (1.84 vs 1.22) is
+  bigger than that because the alpha book holds 82 names against minvar's 282, and a mean of
+  one-week squared ratios is dominated by its tail. Noted for champion re-selection rather than
+  fixed here.
+
+`specs/d_split_compare.yaml` is the comparison: the two deployed champions and the two minvar
+baselines at `default` / `debiased` / `k0` / `scale_shrink 0.0` / `scale_shrink 1.0`.
+`scripts/residual_structure.py` takes `--pca-variance`, `--n-factors` and `--scale-shrink` so the
+same block D can be re-measured under each. What they measured (320 windows; `mean` is the
+`bias^2` statistic, `med` the median of the ratio, which is 0.455 for a calibrated forecast and is
+the robust reading — a squared weekly return is a one-observation variance and the mean is
+dominated by a handful of crisis weeks):
+
+| | | `u^2/D` mean | med | `(Lg)^2/F_pca` mean | med | total mean | med |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| minvar | default | 1.22 | 0.545 | 0.42 | 0.135 | 1.06 | 0.382 |
+| | **debiased** | **1.08** | **0.482** | 1.61 | **0.490** | **1.03** | 0.372 |
+| | k0 | 1.07 | 0.379 | — | — | 1.07 | 0.379 |
+| | scale_shrink 0.0 / 1.0 | 1.22 | 0.550 / 0.539 | 0.42 | 0.135 | 1.06 | 0.378 / 0.380 |
+| alpha | default | 1.84 | 0.629 | 0.42 | 0.150 | 1.25 | 0.475 |
+| | **debiased** | **1.43** | **0.518** | 1.37 | **0.410** | 1.62 | 0.593 |
+| | k0 | 2.37 | 0.899 | — | — | 2.37 | 0.899 |
+| | scale_shrink 0.0 / 1.0 | 1.83 / 1.86 | 0.609 / 0.644 | 0.42 | 0.150 | 1.24 / 1.26 | 0.468 / 0.484 |
+
+Read across: **`scale_shrink` moves nothing** — the daily -> weekly scale is not where D's level
+is lost. **`k0` over-corrects** — handing the block's whole variance to D takes minvar's median to
+0.379 (over-forecast) and makes the alpha book worse on every reading. **`debiased` fixes the
+split**: both halves land within a few percent of the 0.455 median on both books, and D's `bias^2`
+falls from 1.22 to 1.08 (minvar) and 1.84 to 1.43 (alpha). On the `bias^2` reading it overshoots
+the PCA block, from over-forecasting by 2.4x to under-forecasting by about 1.5x, and the cause is
+identifiable: directions 3-5 sit at or below the BBP phase transition on most windows (the
+realised shrink is a median 0.52 / 0.35 / 0.21 / 0.16 / 0.14 for k = 1..5) and the single-spike
+asymptotics collapse a sub-threshold direction to `sigma^2`, where out of sample it still carries
+roughly 2.5x that. A Donoho-Gavish-Johnstone loss-optimal shrinker, or a floor on the
+sub-threshold branch, is the refinement.
+
+Portfolio-side (`specs/d_split_compare.yaml`) the change is small and points the right way on the
+rows a covariance change should be judged on: `QLIKE` 1.607 -> **1.549** on `LO minvar tradable`
+and 1.953 -> **1.898** on `LS minvar unconstrained` (the best of the five settings on both), with
+`% out [0.8, 1.25]` 77.0 -> 72.9 on the latter; on the mean-variance rows it is 1.529 -> 1.513 on
+`GE 1.25 RA3` and 1.473 -> 1.495 on `GE 1.25 RA2`. Sharpe moves by at most 0.015 anywhere.
+
+**Both options are off by default and the decision is pending**; the criterion is block D's two
+halves near calibrated *separately* without hurting the total, plus `QLIKE` on the champions.
 
 `sector_stress` is a post-processor on `D_diag`, not a component: it multiplies each GICS sector's
 idiosyncratic variance by `1 + scale * max(z, 0)` capped at `cap`, where `z` is the rolling z-score
@@ -969,7 +1066,9 @@ static.
 
 ### The k-frame presentation
 
-**Off by default** (2026-09-17) pending a fix to the jse_pc1 noise estimator; when enabled, `rank: mp` and `shrink: jse_pc1` are the settings — every covariance estimator gets
+**Off by default.** The jse_pc1 noise estimator that the 2026-09-17 note was waiting on was fixed
+on 2026-09-20 (see *Shrinkage hook* below); whether the presentation goes back on by default is
+what `specs/sys_jse_compare.yaml` is measuring. When enabled, `rank: mp` and `shrink: jse_pc1` are the settings — every covariance estimator gets
 the k-frame presentation, MP rank selection and James-Stein shrinkage of the leading frame vector
 unless a spec says otherwise. Set `covariance.frame.enabled: false` to fall back to the plain named
 model (Sigma exactly what the components built, `B`/`loadings` the named exposures, `K_primary` the
@@ -1027,16 +1126,58 @@ the correlation those directions implied. The active count, the edge and the dro
 are recorded in `meta["frame"]`, and `K_primary` follows, so the CVXPY problem cache simply keys a
 new (N, k). The leading direction is never dropped.
 
-**Shrinkage hook (`shrink`).** A registry of callables `(Q, Lambda, T, N, D) -> (Q', Lambda')`, run
-after rank selection, so a research function can act on the frame directly rather than on whatever
-eigenvectors happened to exist inside one block of the named model. `none` is the default;
-`jse_pc1` applies the Goldberg-Kercheval James-Stein correction to the *leading frame vector*,
-shrinking it toward the uniform direction by `c = max(0, 1 - nu^2 / var(q_1))` and leaving the
-eigenvalues alone — a statement about the direction of the leading risk, not about how much of it
-there is. The frame is then re-orthonormalised by projecting the shrunk vector off the other
-columns, which leaves those columns untouched: the replacement is confined to the direction the
-shrinkage was about. Registering one from a notebook is three lines — see
+**Shrinkage hook (`shrink`).** A registry of callables `(Q, Lambda, T, N, D) -> (Q', Lambda')` —
+or `(Q', Lambda', info)`, whose `jse_*` keys land on the per-rebalance `risk_diagnostics.parquet`
+row — run after rank selection, so a research function can act on the frame directly rather than
+on whatever eigenvectors happened to exist inside one block of the named model. `none` leaves the
+frame exactly as the rotation built it. Registering one from a notebook is three lines — see
 [`EXTENDING.md`](EXTENDING.md#5-add-a-frame-shrinkage).
+
+`jse_pc1` is the **dispersion-bias correction** of the leading direction (Goldberg, Papanicolaou &
+Shkolnik 2022; Goldberg & Kercheval 2023). In their asymptotics — N large against a fixed T, ours
+being N ~ 660 against T = 104 — an estimated leading direction is the true one plus *isotropic*
+noise, and isotropic noise has the same cross-sectional spread in every direction, so the estimate
+is systematically **more dispersed** than the truth. A minimum-variance portfolio built on it
+hedges a market that is not quite there and under-forecasts its own risk. The misalignment and the
+noise's share of a component's cross-sectional variance are
+
+```
+sin^2(theta) = N l^2 / (T lambda_1 + N l^2),        nu^2 = sin^2(theta) / N
+```
+
+and the James-Stein rule shrinks `q_1` toward the constant vector `z = 1_N/sqrt(N)`:
+
+```
+q_1 <- <q_1,z> z + c (q_1 - <q_1,z> z)
+c   = max(0, 1 - nu^2 / var_cs(q_1)) = max(0, 1 - sin^2(theta) / (1 - <q_1,z>^2))
+```
+
+— give up exactly the share of `q_1`'s off-`z` dispersion that isotropic noise alone accounts for.
+`l^2` is the level of the bulk the spike sits on: in a full-spectrum PCA setting the mean of the
+trailing sample eigenvalues, and here it comes from D, because in a factor model the trailing
+spectrum *is* the specific block — the same noise level the MP edge above is measured against.
+GPS's bulk is isotropic and every direction sits on the same noise; ours is a per-name GJR-GARCH
+forecast, so the level used is the leading direction's own, `l^2 = q_1' D q_1 = sum_i q_1i^2 D_i`
+(D is diagonal, so it is a dot product). It is `mean(D)` exactly when D is flat, and larger
+whenever the direction loads on the volatile names — which it does, so the flat mean understates
+the noise and under-shrinks. `mean(D)`, the literal GPS reading, is the documented fallback; both
+are recorded (`jse_ell_sq_dir`, `jse_ell_sq_mean`) and `jse_ell_sq` is the one used. Lambda is
+left alone: the sample-eigenvalue inflation `N l^2 / T` that the same asymptotics give is not
+present in a `B F B'` whose B is observed and whose F is the covariance of cross-sectionally
+estimated factor returns, and it is recorded but not applied (`jse_lambda1_noise`). `jse_c`,
+`jse_hz` (`<q_1,z>`), `jse_ell_sq`, `jse_lambda_1`, `jse_sin_sq` and `jse_angle_moved` are written
+to every `risk_diagnostics.parquet` row. On the real universe (N ~ 490, T = 104) the
+direction's own level runs about 1.3x the flat mean, `c` sits at 0.89–0.99 (median 0.95), the
+leading direction moves 0.1°–2.1° (median 1.2°), and `N l^2 / T` is about 1% of `lambda_1`.
+
+The frame is then rebuilt **around** the corrected direction: it is kept exactly and the other
+columns are Gram-Schmidted against it, which preserves the span (and so the trace) and moves them
+as little as orthogonality allows. The other order — project the shrunk vector off the other
+columns and keep them — is what the hook did before 2026-09-20, and for the characteristic model
+it is an exact no-op: B has an all-ones market column, so the target `z` lies *inside* the frame's
+span and that projection returns `q_1` unchanged. That, together with a `nu^2` taken from the k
+retained frame eigenvalues with no bulk in it, is what made the old hook measure as nothing; it is
+kept as `shrink: jse_pc1_frame_eigs` only so the runs that used it stay reproducible.
 
 **Per-direction bias.** With Q orthonormal and Lambda diagonal the portfolio's predicted variance
 splits with no cross terms, so the forecast error is attributable direction by direction. Writing

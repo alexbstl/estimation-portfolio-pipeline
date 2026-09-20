@@ -134,6 +134,20 @@ class FactorModelSpec:
     # sector and the column is all-zero for that date, exactly as an empty
     # sector column is.
     industry_min_members: int = 5
+    # characteristic only: how the residual PCA block's variances are
+    # estimated. "sample" (the default) is the top-k eigenvalues of the
+    # residual panel's own covariance, which is what `F_pca` has always been.
+    # "debiased" replaces them with the spiked-covariance estimate of what
+    # each sample eigenvector direction is worth *out* of sample, and hands
+    # the difference back to `D` so that each name's total residual variance
+    # is unchanged. It is off by default, and the case for turning it on is a
+    # measurement: the residual PCA block's out-of-sample bias statistic is
+    # 0.42 on both deployed books where a calibrated block gives 1, and `D`'s
+    # is 1.22 (minvar) / 1.84 (alpha) where it should also be 1, while the two
+    # *together* are 1.06 / 1.25 — the residual side is split wrong rather
+    # than mis-levelled. See `factor_models.CharacteristicFactorModel` and the
+    # README's idiosyncratic-variance section.
+    pca_variance: str = "sample"     # sample | debiased
 
     # Extra keyword arguments for custom implementations; built-in settings
     # have their own fields above.
@@ -286,8 +300,18 @@ class IdiosyncraticSpec:
     refit_freq: int = 13          # GARCH refit interval (walk-forward steps)
     # Daily -> weekly variance multiplier for the GARCH forecast. None measures
     # it on the window, per stock, shrunk toward the cross-sectional median
-    # (5.0 is the i.i.d. convention; the shrink weight is ``params.scale_shrink``).
+    # (5.0 is the i.i.d. convention).
     weekly_scale: Optional[float] = None
+    # How much of that measurement is the stock's *own* ratio, the rest being
+    # the cross-sectional median of the same ratio:
+    # ``scale_i = scale_shrink * ratio_i + (1 - scale_shrink) * median(ratio)``.
+    # 0.5 splits the difference (the default and what the pipeline has always
+    # used — it was reachable as ``params.scale_shrink`` before it became a
+    # field on 2026-09-20); 1.0 trusts each stock's own 104-week ratio; 0.0
+    # gives every name the panel's median. Ignored when ``weekly_scale`` pins
+    # a fixed multiplier, and meaningless for ``method: sample``, whose
+    # estimate is already weekly.
+    scale_shrink: float = 0.5
     # Cores for the GARCH fits (-1 = all). The runner lowers it when it is
     # already running strategies in parallel, so the two levels do not fight.
     n_jobs: int = -1

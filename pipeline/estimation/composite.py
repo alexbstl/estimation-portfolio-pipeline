@@ -25,10 +25,11 @@ import pandas as pd
 from .base import CovarianceEstimator, CovEstimate
 from .calibration import Calibration
 from .exposures import ExposureEstimator
-from .factor_cov import FactorCovEstimator
+from .factor_cov import FactorCovEstimator, apply_factor_var_scale
 from .factor_models import FactorModel
 from .frame import EigenFrame
-from .idio import IdioVarEstimator, SectorStress, SpecificRiskShrinkage
+from .idio import (IdioVarEstimator, SectorStress, SpecificRiskShrinkage,
+                   apply_variance_shift)
 from .residual import ResidualStructure
 
 
@@ -71,13 +72,19 @@ class FactorCovarianceEstimator(CovarianceEstimator):
 
         fit = self.factor_model.fit(train_weekly)
         D_diag, idio_panel = self.idio.estimate(train_weekly, train_daily, fit, date, step)
+        # Variance the factor model moved out of its own factor block (the
+        # characteristic model's `pca_variance: debiased`) lands in D here,
+        # before the two post-processors, so that both see a name's whole
+        # specific risk. A model that moved nothing returns the pair unchanged.
+        D_diag, idio_panel = apply_variance_shift(D_diag, idio_panel, fit)
         shrink_meta = {}
         if self.idio_shrinkage is not None:
             D_diag, shrink_meta = self.idio_shrinkage.apply(D_diag, universe, fit)
         if self.sector_stress is not None:
             D_diag = self.sector_stress.apply(D_diag, universe, date)
         B_t, exposures = self.exposures.estimate(train_weekly, fit, idio_panel)
-        F = self.factor_cov.estimate(fit, date, train_daily)
+        F = apply_factor_var_scale(
+            self.factor_cov.estimate(fit, date, train_daily), fit)
         # What the factor covariance did to F at this step, for the diagnostics
         # (the VIX estimator's ratio and log scales); empty for every estimator
         # that has nothing to report.

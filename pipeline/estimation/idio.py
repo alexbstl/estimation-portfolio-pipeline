@@ -31,6 +31,36 @@ from .garch import MIN_OBSERVATIONS, fit_garch_parallel, garch_variance_paths
 VAR_FLOOR = 1e-6
 
 
+def apply_variance_shift(D_diag: np.ndarray, panel, fit: FactorFit):
+    """``(D + fit.residual_var_shift, panel + it)``, or the pair unchanged.
+
+    The other half of ``factor_cov.apply_factor_var_scale``: when the factor
+    model shrinks one of its own factor variances it also says, per name, how
+    much weekly variance that took out of ``B F B'``, and this puts it back
+    into ``D`` so that ``diag(Sigma)`` — each name's total forecast variance —
+    is exactly what it was. The correction is a claim about *where* a name's
+    residual variance sits, not about how much of it there is.
+
+    The weekly variance panel the exposure filters use as observation noise
+    gets the same constant, for the same reason: it is the same quantity
+    measured per week.
+
+    A fit reporting no shift (every model but the characteristic one under
+    ``factor_model.pca_variance: debiased``) returns both objects unchanged.
+    """
+    shift = fit.residual_var_shift
+    if shift is None:
+        return D_diag, panel
+    shift = np.asarray(shift, dtype=float)
+    if len(shift) != len(D_diag):
+        raise ValueError(f"residual_var_shift has {len(shift)} entries for "
+                         f"{len(D_diag)} assets")
+    shifted = np.maximum(np.asarray(D_diag, dtype=float) + shift, VAR_FLOOR)
+    if panel is not None:
+        panel = (panel + pd.Series(shift, index=panel.columns)).clip(lower=VAR_FLOOR)
+    return shifted, panel
+
+
 class IdioVarEstimator(ABC):
     def prepare(self, data: dict, cache=None) -> None:
         """Called once before the walk-forward loop.

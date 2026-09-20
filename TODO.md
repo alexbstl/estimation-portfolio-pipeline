@@ -138,6 +138,44 @@ Part A's stationarity/lag/transform findings apply directly here — the return 
 - [ ] **Decide the D-shrinkage default**: whether `shrink: group` (and at which `q`, with or without
       `calibration: {method: vra, mode: blocks}` behind it) should become the default, or stay an
       option. Owner's call; see the Completed entry for what the comparison measured.
+- [ ] **Decide `factor_model.pca_variance`** (built 2026-09-20, default stays `sample`). Block D of
+      `scripts/residual_structure.py` says the residual side of Sigma is calibrated in *total* and
+      split wrong: the week after each window realises `u^2/D` of 1.22 (minvar) / 1.84 (alpha),
+      `(Lg)^2/F_pca` of 0.42 on both, and `e^2/(D + F_pca)` of 1.06 / 1.25. `F_pca` is the top-k
+      eigenvalues of `E'E/T` from the window `L` was chosen on, and per direction the next week
+      realises 0.58 / 0.43 / 0.37 / 0.37 / 0.36 of them; there is no spectral gap for k to sit in.
+      `pca_variance: debiased` replaces them with the spiked-covariance (BBP + Paul) estimate of
+      what a *sample* eigenvector is worth out of sample — in the direction's own noise level, not
+      a flat `sigma^2`, since the residual panel is heteroskedastic by two orders of magnitude —
+      and hands the difference back to D per name so each name's total residual variance is
+      unchanged. `n_factors: 0` is the same reallocation taken all the way. Comparison:
+      `specs/d_split_compare.yaml`; re-measure block D with
+      `scripts/residual_structure.py --pca-variance debiased` / `--n-factors 0`.
+      **What it measured**: `debiased` puts both halves within a few percent of the 0.455 chi^2_1
+      median on both books (minvar `u^2/D` median 0.545 -> 0.482 and `(Lg)^2/F_pca` 0.135 ->
+      0.490; alpha 0.629 -> 0.518 and 0.150 -> 0.410), takes D's `bias^2` from 1.22 -> 1.08
+      (minvar) and 1.84 -> 1.43 (alpha), and is the best of the five settings on `QLIKE` for both
+      minvar rows (1.607 -> 1.549 tradable, 1.953 -> 1.898 unconstrained). `k0` over-corrects
+      (minvar median 0.379, alpha worse on everything) and `scale_shrink` does nothing at all.
+      The one thing against it: on the `bias^2` reading it overshoots the PCA block (0.42 -> 1.6),
+      because directions 3-5 sit at or below the BBP phase transition and the single-spike
+      asymptotics collapse a sub-threshold direction to `sigma^2` where out of sample it still
+      carries ~2.5x that. Owner's call; the refinement, if it is wanted, is a
+      Donoho-Gavish-Johnstone loss-optimal shrinker or a floor on the sub-threshold branch.
+- [ ] **D's level is short across the whole cross-section, worst where minvar looks.** Per name,
+      `u^2/D` has a median of 0.596 against the 0.455 a calibrated forecast gives, and by
+      within-window decile of predicted D the bias runs 2.81 (lowest decile) to 1.37 (highest) —
+      the winner's curse the D-shrinkage entry above is for, measured directly rather than
+      inferred. Not the daily -> weekly scale: `scale_shrink` 0.0 / 1.0 are priced in
+      `specs/d_split_compare.yaml`, and the names whose *own* measured ratio came out low are the
+      under-forecast ones, which argues for shrinking harder toward the median rather than for a
+      different level.
+- [ ] **The alpha book's extra D shortfall is mostly concentration, not name selection** — noted
+      for champion re-selection, not fixed in the risk model. Names `GE 1.25 RA3` holds and
+      `LO minvar tradable` does not carry a 2.17 `bias^2` against 1.89 for minvar-only names, and
+      its shorts 2.14: real but small. The portfolio-level gap (1.84 vs 1.22) is larger because
+      the alpha book holds 82 names against minvar's 282 and the statistic is a mean of one-week
+      squared ratios, which its tail dominates.
 - [ ] **Residual correlation**: shrinkage cannot touch it — a diagonal D cannot represent it at all.
       `residual: poet` is the existing answer; the per-stock decile tables say how much of the
       minvar gap is left after D is fixed. **Named columns now reach most of it** — see the next

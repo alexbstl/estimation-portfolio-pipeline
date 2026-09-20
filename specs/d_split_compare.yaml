@@ -1,0 +1,242 @@
+# Where the residual variance goes: the residual PCA block or D.
+#
+# `scripts/residual_structure.py` block D, run against the default model on the
+# champion calendar, says the residual side of Sigma is calibrated in *total*
+# and split wrong. The week after each window, on the deployed books:
+#
+#                         minvar   alpha
+#     realized u^2 / D      1.22    1.84      D is too small
+#     realized (Lg)^2 / F   0.42    0.42      the residual PCA block is too big
+#     realized e^2 / both   1.06    1.25      together, about right (minvar)
+#
+# The k = 5 residual PCA block's variance is the top-5 eigenvalues of E'E/T
+# measured on the same window the eigenvectors were chosen on, and there is no
+# spectral gap for that choice to sit in (eigenvalue 5 is 0.029 of the residual
+# trace, eigenvalue 6 is 0.027). D is then fitted on what is left after those
+# directions were removed, so it is short by whatever they over-took.
+#
+# Five settings per champion row, four of them off by default:
+#
+#   default        `pca_variance: sample`, k = 5, `scale_shrink: 0.5`
+#   debiased       `factor_model.pca_variance: debiased` — the block's
+#                  variances replaced by the spiked-covariance estimate of what
+#                  each sample eigenvector is worth out of sample, with the
+#                  difference handed back to D per name so that every name's
+#                  total residual variance is unchanged
+#   k0             `factor_model.n_factors: 0` — the same reallocation taken
+#                  all the way: no residual PCA block at all, D fitted on e
+#   shrink0 / 1    `idiosyncratic.scale_shrink` at 0.0 and 1.0, to price the
+#                  other candidate explanation of D's level: the daily -> weekly
+#                  variance scale. 0.0 gives every name the cross-sectional
+#                  median ratio, 1.0 each name its own 104-week measurement,
+#                  0.5 (the default) splits the difference.
+#
+# The four rows are the two deployed mean-variance champions and the two minvar
+# baselines — the books block D was measured on, plus the unconstrained
+# long/short one, where a covariance error has nothing to hide behind.
+#
+# Judged on: the risk table (Vol Bias, QLIKE, the calibration band) first,
+# since this is a covariance change and the return effect is incidental; then
+# `scripts/residual_structure.py --pca-variance debiased` / `--n-factors 0` /
+# `--scale-shrink ...` for the same block D the diagnosis came from.
+experiment:
+  name: d_split_compare
+  output_subdir: d_split_compare
+
+  data:
+    source: sp500
+    start_date: "2010-01-01"
+    use_historical_constituents: true
+
+  evaluation:
+    extra_benchmarks: ["LO minvar tradable"]
+
+  defaults:
+    # specs/champions.yaml's defaults, unchanged — this comparison is about one
+    # setting at a time on the deployed model, so everything else is pinned to
+    # what the champions run uses.
+    covariance:
+      method: characteristic
+      factor_model:
+        n_factors: 5
+      idiosyncratic:
+        refit_freq: 13
+
+    returns:
+      method: macro_kalman
+      frequency: daily
+      basis:
+        method: pca
+        n_factors: 10
+      params:
+        q_scale: 1.0e-6
+        burn_in: 26
+        robust: true
+        df: 3.0
+        fit_a: true
+        lasso_alpha: 0.02
+        phi_window: 26
+        phi_decay: 0.05
+        refit_freq: 4
+
+    backtest:
+      strategy: meanvar
+      window_weeks: 104
+      rebalance_freq: 2
+      risk_aversion: 2.0
+      constraints:
+        long_only: false
+        min_position: -0.01
+        max_position: 0.02
+        gross_exposure: 1.25
+
+  strategies:
+    # ---- GE 1.25 RA3: the deployed champion --------------------------------
+    "GE 1.25 RA3":
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA3 debiased":
+      covariance: { factor_model: { n_factors: 5, pca_variance: debiased } }
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA3 k0":
+      covariance: { factor_model: { n_factors: 0 } }
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA3 shrink0":
+      covariance: { idiosyncratic: { refit_freq: 13, scale_shrink: 0.0 } }
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA3 shrink1":
+      covariance: { idiosyncratic: { refit_freq: 13, scale_shrink: 1.0 } }
+      backtest: { risk_aversion: 3.0 }
+
+    # ---- GE 1.25 RA2 -------------------------------------------------------
+    "GE 1.25 RA2": {}
+
+    "GE 1.25 RA2 debiased":
+      covariance: { factor_model: { n_factors: 5, pca_variance: debiased } }
+
+    "GE 1.25 RA2 k0":
+      covariance: { factor_model: { n_factors: 0 } }
+
+    "GE 1.25 RA2 shrink0":
+      covariance: { idiosyncratic: { refit_freq: 13, scale_shrink: 0.0 } }
+
+    "GE 1.25 RA2 shrink1":
+      covariance: { idiosyncratic: { refit_freq: 13, scale_shrink: 1.0 } }
+
+    # ---- LO minvar tradable: no return signal, the same position limits ----
+    "LO minvar tradable":
+      returns: { method: risk_only }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: true
+          max_position: 0.02
+          gross_exposure: null
+
+    "LO minvar tradable debiased":
+      covariance: { factor_model: { n_factors: 5, pca_variance: debiased } }
+      returns: { method: risk_only }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: true
+          max_position: 0.02
+          gross_exposure: null
+
+    "LO minvar tradable k0":
+      covariance: { factor_model: { n_factors: 0 } }
+      returns: { method: risk_only }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: true
+          max_position: 0.02
+          gross_exposure: null
+
+    "LO minvar tradable shrink0":
+      covariance: { idiosyncratic: { refit_freq: 13, scale_shrink: 0.0 } }
+      returns: { method: risk_only }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: true
+          max_position: 0.02
+          gross_exposure: null
+
+    "LO minvar tradable shrink1":
+      covariance: { idiosyncratic: { refit_freq: 13, scale_shrink: 1.0 } }
+      returns: { method: risk_only }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: true
+          max_position: 0.02
+          gross_exposure: null
+
+    # ---- LS minvar unconstrained: nowhere for a covariance error to hide ---
+    "LS minvar unconstrained":
+      returns: { method: risk_only }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "LS minvar unconstrained debiased":
+      covariance: { factor_model: { n_factors: 5, pca_variance: debiased } }
+      returns: { method: risk_only }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "LS minvar unconstrained k0":
+      covariance: { factor_model: { n_factors: 0 } }
+      returns: { method: risk_only }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "LS minvar unconstrained shrink0":
+      covariance: { idiosyncratic: { refit_freq: 13, scale_shrink: 0.0 } }
+      returns: { method: risk_only }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "LS minvar unconstrained shrink1":
+      covariance: { idiosyncratic: { refit_freq: 13, scale_shrink: 1.0 } }
+      returns: { method: risk_only }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null

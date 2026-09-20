@@ -473,11 +473,28 @@ def add_model_options(parser) -> None:
                              "beta,momentum,reversal,volatility,rate_beta")
     parser.add_argument("--industry-cov", choices=["diagonal", "full"], default=None,
                         help="shape of F over the sub-industry block")
+    parser.add_argument("--n-factors", type=int, default=None,
+                        help="residual PCA factors k (0 drops the block entirely; "
+                             "default: the spec's, which is 5)")
+    parser.add_argument("--pca-variance", choices=["sample", "debiased"], default=None,
+                        help="how the residual PCA block's variances are estimated "
+                             "(default: the spec's, which is 'sample')")
+    parser.add_argument("--scale-shrink", type=float, default=None,
+                        help="weight on each stock's own daily->weekly variance "
+                             "ratio in D, the rest going to the panel median "
+                             "(default: the spec's, which is 0.5)")
 
 
 def apply_model_options(cov_spec, args):
     """``cov_spec`` with whichever of ``add_model_options``' flags were given."""
     factor_model, factor_cov = cov_spec.factor_model, cov_spec.factor_cov
+    if getattr(args, "n_factors", None) is not None:
+        factor_model = replace(factor_model, n_factors=args.n_factors)
+    if getattr(args, "pca_variance", None) is not None:
+        factor_model = replace(factor_model, pca_variance=args.pca_variance)
+    if getattr(args, "scale_shrink", None) is not None:
+        cov_spec = replace(cov_spec, idiosyncratic=replace(
+            cov_spec.idiosyncratic, scale_shrink=args.scale_shrink))
     if args.industries is not None:
         factor_model = replace(factor_model, industries=args.industries)
     if args.industry_min_members is not None:
@@ -504,12 +521,15 @@ def describe_model(cov_spec) -> str:
         bits.append(f"min_members={factor_model.industry_min_members}")
         bits.append(f"industry_cov={cov_spec.factor_cov.industry_cov}")
     bits.append(f"styles={','.join(resolve_styles(factor_model.styles))}")
+    bits.append(f"k={factor_model.n_factors}")
+    bits.append(f"pca_variance={factor_model.pca_variance}")
+    bits.append(f"scale_shrink={cov_spec.idiosyncratic.scale_shrink}")
     return "  ".join(bits)
 
 
 def collect(spec_path: Path, every: int, output_dir: Path, log=print,
-            options=None) -> pd.DataFrame:
-    """One row per recorded rebalance date, with every block's columns.
+            options=None) -> tuple[pd.DataFrame, str]:
+    """``(one row per recorded rebalance date, the model line)``.
 
     ``fit_window`` runs at *every* rebalance even when only every ``every``-th is
     recorded: the estimator carries state across steps (the GARCH refit schedule
@@ -524,7 +544,8 @@ def collect(spec_path: Path, every: int, output_dir: Path, log=print,
     cov_spec, _, bt = resolve_strategy(spec, cov_strategy)
     if options is not None:
         cov_spec = apply_model_options(cov_spec, options)
-    log(f"  model: {describe_model(cov_spec)}")
+    model = describe_model(cov_spec)
+    log(f"  model: {model}")
 
     data = load_data(output_dir, _data_config(spec.data))
     universe = data["universe"]
@@ -578,7 +599,7 @@ def collect(spec_path: Path, every: int, output_dir: Path, log=print,
 
     log(f"  {len(rows)} of {len(rebalances)} windows recorded in "
         f"{time.perf_counter() - start:.0f}s")
-    return pd.DataFrame(rows).set_index("date")
+    return pd.DataFrame(rows).set_index("date"), model
 
 
 def saved_weights(spec, strategy: str, output_dir: Path) -> pd.DataFrame:
@@ -659,7 +680,8 @@ C_TERMS = ["vol% total", "vol% pred_diag", "gross", "sys/total", "resid_full/tot
 D_TERMS = ["oos_u2/D", "oos_Lg2/pca", "oos_e2/(D+pca)"]
 
 
-def report(records: pd.DataFrame, every: int, out: Report) -> None:
+def report(records: pd.DataFrame, every: int, out: Report,
+           model: str = "") -> None:
     """Print every table, in the order the module docstring introduces them."""
     out.rule("RESIDUAL STRUCTURE OF THE CHARACTERISTIC FACTOR MODEL")
     out(f"Windows:    {len(records)} rebalance dates, {records.index[0].date()} -> "
@@ -667,6 +689,8 @@ def report(records: pd.DataFrame, every: int, out: Report) -> None:
     out(f"Universe:   N median {records['N'].median():.0f} "
         f"(min {records['N'].min():.0f}, max {records['N'].max():.0f}) "
         f"active names, T = {records['T'].median():.0f} weekly returns")
+    if model:
+        out(f"Model:      {model}")
     out("Residuals:  e = stage-1 characteristic residual (before the k = 5 residual PCA)")
     out("            u = e - g L' (after it) -- the panel GJR-GARCH fits D on")
     out("")
@@ -782,11 +806,11 @@ def main() -> int:
     pd.set_option("display.width", 200, "display.max_columns", 60)
     log = lambda text: print(text, file=sys.stderr, flush=True)     # noqa: E731
     log("Rebuilding the characteristic fits along the champion walk-forward...")
-    records = collect(args.spec, max(1, args.every), args.output_dir, log=log,
-                      options=args)
+    records, model = collect(args.spec, max(1, args.every), args.output_dir,
+                             log=log, options=args)
 
     out = Report()
-    report(records, max(1, args.every), out)
+    report(records, max(1, args.every), out, model=model)
     if args.out:
         out.write(Path(args.out))
         log(f"Wrote {args.out}")

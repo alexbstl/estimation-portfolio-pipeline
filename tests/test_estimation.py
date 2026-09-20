@@ -27,8 +27,13 @@ from pipeline.estimation import (
 )
 from pipeline.estimation.calibration import VolatilityRegimeAdjustment
 from pipeline.estimation.characteristics import DEFAULT_STYLES, SECTOR_COLUMNS
-from pipeline.estimation.factor_models import build_factor_model
+from pipeline.estimation.factor_models import (
+    build_factor_model,
+    direction_noise,
+    spiked_oos_variance,
+)
 from pipeline.estimation.factor_cov import (
+    apply_factor_var_scale,
     build_factor_cov,
     convex_log_scale,
     correlation_from_cov,
@@ -37,6 +42,7 @@ from pipeline.estimation.factor_cov import (
 from pipeline.estimation.frame import (
     EigenFrame,
     build_frame_shrinkage,
+    dispersion_noise_variance,
     eigenframe,
     list_frame_shrinkages,
     mp_noise_edge,
@@ -47,6 +53,7 @@ from pipeline.estimation.garch import fit_garch_single, forecast_next_variance
 from pipeline.estimation.idio import (
     POOLED_GROUP,
     SpecificRiskShrinkage,
+    apply_variance_shift,
     shrink_specific_risk,
     shrinkage_groups,
 )
@@ -545,6 +552,206 @@ class TestKalmanPCAFactorModel:
         est, out, tw, _ = self._fit(data)
         L = PCAFactorModel(n_factors=6).fit(tw).loadings
         assert np.linalg.norm(out.B - L) / np.linalg.norm(L) > 0.01
+
+
+# ---------------------------------------------------------------------------
+# (b3) The residual PCA block's debiased variance
+# ---------------------------------------------------------------------------
+
+def _characteristic(k=3, **factor_model):
+    """The characteristic preset with a plain sample F and a sample D.
+
+    ``factor_cov: sample`` is what makes the trace test below exact: the VIX
+    estimator multiplies ``F`` by a power of the VIX ratio *after* the
+    debiasing computed what it was handing back, so with it on the two halves
+    of the reallocation are measured on scales that differ by that ratio. The
+    debiasing is a statement about the factor model's own sample variances,
+    and this is the estimator that uses them unaltered.
+    """
+    return build_covariance_estimator(CovarianceSpec(
+        method="characteristic",
+        factor_model=FactorModelSpec(n_factors=k, **factor_model),
+        factor_cov=FactorCovSpec(method="sample"),
+        idiosyncratic=IdiosyncraticSpec(method="sample"),
+        frame=FrameSpec(enabled=False)))
+
+
+class TestSpikedOosVariance:
+    """The closed form itself, before it is wired to anything."""
+
+    def test_never_above_the_sample_eigenvalue(self):
+        lam = np.array([1.0, 3.0, 10.0, 50.0, 400.0])
+        for gamma in (0.2, 1.0, 4.26, 12.0):
+            out = spiked_oos_variance(lam, 1.0, gamma)
+            assert np.all(out <= lam + 1e-12)
+            assert np.all(out > 0)
+
+    def test_noise_below_the_phase_transition(self):
+        """Under ``(1 + sqrt(gamma))^2`` a direction is worth its noise level."""
+        gamma, sigma2 = 4.0, 2.0
+        edge = (1.0 + np.sqrt(gamma)) ** 2
+        below = np.array([0.5, 1.0, edge - 0.5]) * sigma2
+        assert np.allclose(spiked_oos_variance(below, sigma2, gamma),
+                           np.minimum(sigma2, below))
+
+    def test_continuous_at_the_phase_transition(self):
+        gamma, sigma2 = 4.0, 1.5
+        edge = (1.0 + np.sqrt(gamma)) ** 2 * sigma2
+        just_above = spiked_oos_variance(np.array([edge * (1 + 1e-9)]), sigma2, gamma)
+        assert just_above[0] == pytest.approx(sigma2, rel=1e-4)
+
+    def test_shrinks_harder_the_worse_the_aspect_ratio(self):
+        lam = np.array([30.0])
+        ratios = [spiked_oos_variance(lam, 1.0, g)[0] / lam[0]
+                  for g in (0.5, 2.0, 8.0)]
+        assert ratios[0] > ratios[1] > ratios[2]
+
+    def test_one_sigma2_per_direction(self):
+        """A per-direction noise level is what ``direction_noise`` hands over.
+
+        The same sample eigenvalue means less when the direction's own noise
+        floor is higher: more of it is explained by the noise, so less of it
+        survives. Which is the whole reason the noise level is measured per
+        direction rather than pooled over the panel.
+        """
+        lam = np.array([40.0, 40.0])
+        out = spiked_oos_variance(lam, np.array([1.0, 4.0]), 4.0)
+        assert out[0] > out[1]
+
+    def test_direction_noise_is_the_quadratic_form(self):
+        L = np.array([[0.6, 0.0], [0.8, 0.0], [0.0, 1.0]])
+        var_u = np.array([1.0, 4.0, 9.0])
+        assert np.allclose(direction_noise(L, var_u),
+                           [0.36 * 1.0 + 0.64 * 4.0, 9.0])
+
+
+class TestPcaVarianceDebias:
+    def test_off_is_bit_identical(self, data):
+        """The default reports no scale and no shift, and nothing moves."""
+        tw, td, date = _window(data)
+        base = _characteristic()
+        base.prepare_walk_forward(data)
+        out = base.fit_window(tw, td, date, 0)
+
+        pinned = _characteristic(pca_variance="sample")
+        pinned.prepare_walk_forward(data)
+        same = pinned.fit_window(tw, td, date, 0)
+
+        fit = base.factor_model.fit(tw)
+        assert fit.factor_var_scale is None and fit.residual_var_shift is None
+        assert np.array_equal(out.F, same.F)
+        assert np.array_equal(out.D_diag, same.D_diag)
+
+    def test_rejects_an_unknown_setting(self):
+        with pytest.raises(ValueError, match="pca_variance"):
+            _characteristic(pca_variance="mp")
+
+    def test_debiased_variances_are_below_the_sample_ones(self, data):
+        tw, td, date = _window(data)
+        K_char = K_CHAR_DEFAULT
+        sample = _characteristic()
+        sample.prepare_walk_forward(data)
+        a = sample.fit_window(tw, td, date, 0)
+
+        debiased = _characteristic(pca_variance="debiased")
+        debiased.prepare_walk_forward(data)
+        b = debiased.fit_window(tw, td, date, 0)
+
+        lam, lam_hat = np.diag(a.F)[K_char:], np.diag(b.F)[K_char:]
+        assert np.all(lam_hat <= lam + 1e-18)
+        assert np.any(lam_hat < lam)                     # it does something
+        # ...and only to the residual PCA block.
+        assert np.allclose(a.F[:K_char, :K_char], b.F[:K_char, :K_char])
+        # More D, to make up for it.
+        assert np.all(b.D_diag >= a.D_diag - 1e-18)
+
+    def test_total_residual_variance_per_name_is_unchanged(self, data):
+        """``diag(Sigma)`` is the invariant: the split moves, the total does not.
+
+        To a relative 1e-6 rather than to machine precision, and the gap is
+        not the debiasing's. ``factor_cov._ensure_psd`` puts a 1e-8 ridge on
+        F's diagonal — the characteristic block's dead sector columns have no
+        variance, so its smallest eigenvalue is always below the threshold —
+        and the scale multiplies the ridge along with the variance while the
+        shift hands back the variance alone. The residue is
+        ``(1 - scale_k) * 1e-8`` per factor, which is 3e-11 on a
+        ``diag(Sigma)`` of 6e-4 here.
+        """
+        tw, td, date = _window(data)
+        sample = _characteristic()
+        sample.prepare_walk_forward(data)
+        a = sample.fit_window(tw, td, date, 0)
+        debiased = _characteristic(pca_variance="debiased")
+        debiased.prepare_walk_forward(data)
+        b = debiased.fit_window(tw, td, date, 0)
+
+        def diag_sigma(est):
+            return np.einsum("ik,kl,il->i", est.B, est.F, est.B) + est.D_diag
+
+        assert np.allclose(diag_sigma(a), diag_sigma(b), rtol=1e-6, atol=0.0)
+
+    def test_shift_accounts_for_exactly_what_the_scale_removed(self, data):
+        """``sum_i shift_i == sum_k (1 - scale_k) lambda_k``, L being orthonormal."""
+        tw, _, _ = _window(data)
+        model = _characteristic(pca_variance="debiased").factor_model
+        model.prepare(data)
+        fit = model.fit(tw)
+        K_char = K_CHAR_DEFAULT
+        lam = np.var(fit.factor_returns.values[:, K_char:], axis=0, ddof=1)
+        scale = np.asarray(fit.factor_var_scale)
+        assert np.allclose(scale[:K_char], 1.0)
+        assert np.all(scale[K_char:] <= 1.0)
+        assert np.all(fit.residual_var_shift >= 0)
+        assert fit.residual_var_shift.sum() == pytest.approx(
+            float(((1.0 - scale[K_char:]) * lam).sum()))
+
+    def test_no_residual_pca_block_leaves_it_a_no_op(self, data):
+        """``n_factors: 0`` has no block to debias, so the option cannot bite."""
+        tw, td, date = _window(data)
+        est = _characteristic(k=0, pca_variance="debiased")
+        est.prepare_walk_forward(data)
+        out = est.fit_window(tw, td, date, 0)
+        fit = est.factor_model.fit(tw)
+        assert fit.factor_var_scale is None and fit.residual_var_shift is None
+        _assert_valid(out, N_TICKERS, K_CHAR_DEFAULT, K_CHAR_DEFAULT, T_WEEKLY)
+
+    def test_reported_in_meta(self, data):
+        tw, td, date = _window(data)
+        est = _characteristic(pca_variance="debiased")
+        est.prepare_walk_forward(data)
+        out = est.fit_window(tw, td, date, 0)
+        assert 0.0 < out.meta["pca_var_scale"] <= 1.0
+        assert 0.0 < out.meta["pca_var_scale_pc1"] <= 1.0
+
+    def test_factor_var_scale_length_is_checked(self):
+        fit = _toy_fit(np.random.RandomState(0).randn(50, 3))
+        fit.factor_var_scale = np.ones(2)
+        with pytest.raises(ValueError, match="factor_var_scale"):
+            apply_factor_var_scale(np.eye(3), fit)
+
+    def test_residual_var_shift_length_is_checked(self):
+        fit = _toy_fit(np.random.RandomState(0).randn(50, 3))
+        fit.residual_var_shift = np.ones(2)
+        with pytest.raises(ValueError, match="residual_var_shift"):
+            apply_variance_shift(np.ones(4), None, fit)
+
+
+class TestScaleShrinkField:
+    """``idiosyncratic.scale_shrink`` is a declared field, not a params key."""
+
+    def test_reaches_the_estimator(self):
+        for value in (0.0, 0.5, 1.0):
+            est = build_covariance_estimator(_spec(
+                "characteristic",
+                idiosyncratic=IdiosyncraticSpec(method="garch",
+                                                scale_shrink=value)))
+            assert est.idio.scale_shrink == value
+
+    def test_default_is_a_half(self):
+        assert IdiosyncraticSpec().scale_shrink == 0.5
+        est = build_covariance_estimator(_spec(
+            "characteristic", idiosyncratic=IdiosyncraticSpec(method="garch")))
+        assert est.idio.scale_shrink == 0.5
 
 
 # ---------------------------------------------------------------------------
@@ -2245,19 +2452,155 @@ class TestEigenFrame:
         assert est.K_primary == K
         assert "mp_edge" not in est.meta["frame"]
 
-    def test_jse_pc1_keeps_the_frame_orthonormal_and_moves_only_pc1(self):
+    def test_jse_pc1_keeps_the_frame_orthonormal_and_the_trace(self):
         rng = np.random.RandomState(3)
         N, T = 80, 104
         Q, lam = eigenframe(rng.randn(N, 6), np.diag(np.linspace(1.0, 0.2, 6) * 1e-3))
         D = np.full(N, 1e-4)
 
-        Q_shrunk, lam_shrunk = build_frame_shrinkage("jse_pc1")(Q, lam, T, N, D)
+        Q_shrunk, lam_shrunk, info = build_frame_shrinkage("jse_pc1")(Q, lam, T, N, D)
         assert Q_shrunk.T @ Q_shrunk == pytest.approx(np.eye(6), abs=1e-10)
-        assert lam_shrunk == pytest.approx(lam)
+        # Lambda is untouched, so the factor block's trace is too: the
+        # correction is about the direction of the leading risk, not its size.
+        assert lam_shrunk is lam
+        assert np.trace(Q_shrunk @ np.diag(lam_shrunk) @ Q_shrunk.T) == pytest.approx(
+            np.trace(Q @ np.diag(lam) @ Q.T), rel=1e-12)
         assert not np.allclose(Q_shrunk[:, 0], Q[:, 0])
-        assert Q_shrunk[:, 1:] == pytest.approx(Q[:, 1:])
         # Shrinkage pulls the leading vector toward the uniform direction.
         assert abs(Q_shrunk[:, 0].std()) < abs(Q[:, 0].std())
+        # The other directions are Gram-Schmidted against the new leading one
+        # and so move only by what orthogonality demands.
+        assert np.abs(np.sum(Q_shrunk[:, 1:] * Q[:, 1:], axis=0)).min() > 0.99
+        assert 0.0 < info["jse_c"] < 1.0
+
+    def test_jse_pc1_finds_the_true_beta_better_than_the_sample_eigenvector(self):
+        """A dispersed one-factor panel, T=104: the JSE direction is closer to beta.
+
+        This is the Goldberg-Papanicolaou-Shkolnik setup — one spike on an
+        isotropic bulk, N large against a fixed T — so the sample leading
+        eigenvector carries the dispersion bias the correction is for.
+        """
+        rng = np.random.RandomState(0)
+        N, T = 660, 104
+        beta = 1.0 + 0.35 * rng.randn(N)                 # genuinely dispersed
+        delta = 0.035 * np.exp(0.25 * rng.randn(N))      # specific vol
+        f = 0.022 * rng.randn(T)
+        X = np.outer(f, beta) + rng.randn(T, N) * delta
+
+        values, vectors = np.linalg.eigh(X.T @ X / T)
+        sample = vectors[:, -1] * np.sign(vectors[:, -1].mean())
+        B = sample.reshape(N, 1) * np.sqrt(values[-1])
+        Q, lam = eigenframe(B, np.eye(1))
+        D = delta ** 2
+
+        Q_shrunk, _, info = build_frame_shrinkage("jse_pc1")(Q, lam, T, N, D)
+
+        def angle(u, v):
+            return np.degrees(np.arccos(abs(np.clip(u @ v, -1.0, 1.0))))
+
+        truth = beta / np.linalg.norm(beta)
+        assert 0.0 < info["jse_c"] < 1.0
+        assert angle(Q_shrunk[:, 0], truth) < angle(Q[:, 0], truth)
+        # And the noise model is not only directionally right: the predicted
+        # misalignment is the one the panel actually shows.
+        assert info["jse_sin_sq"] == pytest.approx(
+            1.0 - (Q[:, 0] @ truth) ** 2, rel=0.25)
+
+    def test_jse_pc1_acts_when_the_uniform_direction_is_inside_the_frame(self):
+        """The characteristic model's case — B has an all-ones market column.
+
+        Then ``z = 1/sqrt(N)`` lies in the frame's span, and re-orthonormalising
+        by projecting the shrunk vector off the *other* columns returns exactly
+        ``q_1`` again: the correction is a no-op. Rebuilding the frame around
+        the corrected direction instead is what makes it bite, and this is the
+        regression test for it.
+        """
+        rng = np.random.RandomState(7)
+        N, T, K = 300, 104, 8
+        B = np.column_stack([np.ones(N), rng.randn(N, K - 1)])
+        F = np.diag(np.linspace(5e-4, 5e-5, K))
+        D = (0.035 * np.exp(0.25 * rng.randn(N))) ** 2
+        Q, lam = eigenframe(B, F)
+        z = np.ones(N) / np.sqrt(N)
+        assert np.linalg.norm(z - Q @ (Q.T @ z)) < 1e-10      # z is in the span
+
+        Q_shrunk, lam_shrunk, info = build_frame_shrinkage("jse_pc1")(Q, lam, T, N, D)
+        stuck = build_frame_shrinkage("jse_pc1_frame_eigs")(
+            Q, lam, T, N, D)[2]["jse_angle_moved"]
+        assert info["jse_angle_moved"] > 0.1                  # degrees
+        assert stuck == pytest.approx(0.0, abs=1e-6)
+        # With z in the span the corrected frame spans the same subspace, so
+        # trace(Sigma) is preserved twice over — by Lambda and by the span.
+        assert Q_shrunk @ Q_shrunk.T == pytest.approx(Q @ Q.T, abs=1e-10)
+        assert np.trace(Q_shrunk @ np.diag(lam_shrunk) @ Q_shrunk.T) == pytest.approx(
+            np.trace(Q @ np.diag(lam) @ Q.T), rel=1e-12)
+
+    def test_dispersion_noise_variance_is_the_two_formulas(self):
+        """``nu^2 = sin^2(theta)/N`` and ``sin^2 = N l^2 / (T lam + N l^2)``."""
+        nu_sq, sin_sq = dispersion_noise_variance(0.25, 1.2e-3, 660, 104)
+        assert sin_sq == pytest.approx(660 * 1.2e-3 / (104 * 0.25 + 660 * 1.2e-3))
+        assert nu_sq == pytest.approx(sin_sq / 660)
+        # No bulk, no noise; a spike that vanishes into the bulk is all noise.
+        assert dispersion_noise_variance(0.25, 0.0, 660, 104) == (0.0, 0.0)
+        assert dispersion_noise_variance(1e-12, 1.2e-3, 660, 104)[1] == pytest.approx(1.0)
+
+    def test_shrink_none_leaves_the_frame_exactly_as_the_rotation_built_it(self, data):
+        """``shrink: none`` is bit-identical to the plain rotation, and to no frame."""
+        est, train_weekly = self._fitted(
+            data, "characteristic",
+            factor_model=FactorModelSpec(method="characteristic", n_factors=3))
+        Sigma_named = est.B @ est.F @ est.B.T + np.diag(est.D_diag)
+        Q_plain, lam_plain = eigenframe(est.B, est.F)
+
+        EigenFrame(rank="none", shrink="none").apply(est, train_weekly)
+        assert np.array_equal(est.B, Q_plain)
+        assert np.array_equal(np.diag(est.F), lam_plain)
+        assert est.B @ est.F @ est.B.T + np.diag(est.D_diag) == pytest.approx(
+            Sigma_named, abs=1e-14)
+        assert not any(k.startswith("jse_") for k in est.meta)
+
+    def test_jse_pc1_records_what_it_did(self, data):
+        """The ``jse_*`` keys reach ``est.meta``, which is what puts them in the row."""
+        est, train_weekly = self._fitted(
+            data, "characteristic",
+            factor_model=FactorModelSpec(method="characteristic", n_factors=3))
+        EigenFrame(rank="none", shrink="jse_pc1").apply(est, train_weekly)
+        expected = {"jse_c", "jse_hz", "jse_ell_sq", "jse_ell_sq_dir",
+                    "jse_ell_sq_mean", "jse_lambda_1", "jse_nu_sq", "jse_sin_sq",
+                    "jse_lambda1_noise", "jse_angle_moved"}
+        assert expected <= set(est.meta)
+        assert expected <= set(est.meta["frame"])
+        assert all(isinstance(float(est.meta[k]), float) for k in expected)
+        assert 0.0 <= est.meta["jse_c"] <= 1.0
+        # The level used is the leading direction's own, not the flat mean.
+        assert est.meta["jse_ell_sq"] == est.meta["jse_ell_sq_dir"]
+        assert est.meta["jse_ell_sq_mean"] == pytest.approx(float(np.mean(est.D_diag)))
+
+    def test_jse_pc1_uses_the_leading_directions_own_specific_level(self):
+        """``ell^2 = q_1' D q_1``, which is ``mean(D)`` only when D is flat."""
+        rng = np.random.RandomState(5)
+        N, T, K = 200, 104, 5
+        B = np.column_stack([1.0 + 0.5 * rng.randn(N), rng.randn(N, K - 1) * 0.3])
+        F = np.diag(np.linspace(6e-4, 4e-5, K))
+        Q, lam = eigenframe(B, F)
+        jse = build_frame_shrinkage("jse_pc1")
+
+        flat = np.full(N, 1.2e-3)
+        info = jse(Q, lam, T, N, flat)[2]
+        assert info["jse_ell_sq_dir"] == pytest.approx(info["jse_ell_sq_mean"])
+        assert 0.0 < info["jse_c"] < 1.0
+
+        # Load the volatile names exactly where the leading direction is
+        # largest: the flat mean is unchanged, the direction's own level is not.
+        heavy = np.full(N, 1.2e-3)
+        loud = np.argsort(np.abs(Q[:, 0]))[-N // 4:]
+        heavy[loud] *= 4.0
+        heavy *= flat.sum() / heavy.sum()                 # same mean(D)
+        info_h = jse(Q, lam, T, N, heavy)[2]
+        assert info_h["jse_ell_sq_mean"] == pytest.approx(info["jse_ell_sq_mean"])
+        assert info_h["jse_ell_sq_dir"] > info_h["jse_ell_sq_mean"]
+        # More noise on the direction means more of its dispersion given up.
+        assert info_h["jse_c"] < info["jse_c"]
 
     def test_a_custom_hook_registered_in_a_test_is_invoked(self, data):
         calls = []

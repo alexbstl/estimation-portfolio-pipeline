@@ -1,0 +1,228 @@
+# Does `idiosyncratic: {shrink: group}` fix the per-stock winner's curse under
+# the CURRENT default risk model (38 sub-industries + rate_beta, K_char 56,
+# k=5 residual PCA, factor_cov: vix gamma_named 1.25 / gamma_pca 0.75)?
+#
+# specs/dshrink_compare.yaml priced this question under the *old* 17-column
+# characteristic model (industries: false, four styles, factor_cov: sample)
+# and found shrinkage helped the minvar rows without a clear read on the
+# per-stock decile shape (no decile tool existed yet). Since then,
+# scripts/stock_bias_deciles.py has measured the winner's curse directly on
+# the current default: pooled over 320 windows x ~430 names, u^2/D bias^2
+# runs monotonically from 2.81 in the lowest within-window decile of predicted
+# D to 1.37 in the highest, median u^2/D 0.596 against the calibrated 0.455
+# (README "Specific-risk shrinkage" / "where the residual variance goes").
+# `scale_shrink` was already shown inert on this question (d_split_compare).
+#
+# This spec re-runs the shrinkage sweep on the current default model and
+# `scripts/stock_bias_deciles.py` reads the per-decile shape for each row —
+# the acceptance criterion is a flat line at 1.0 (bias) / 0.455 (median
+# u^2/D), not just a portfolio-level QLIKE improvement.
+#
+# Three base rows (the two tradable minvar floors the winner's curse was
+# diagnosed on, plus the deployed champion) x five idiosyncratic settings:
+#
+#   none            default, no shrinkage
+#   q 0.1           shrink: group, shrink_groups: sector_vol (schema default q)
+#   q 0.3           harder shrinkage, same groups
+#   q 1.0           hardest shrinkage, same groups
+#   sector q 0.1    shrink_groups: sector instead of sector_vol, at the
+#                   default q — the only other grouping IdiosyncraticSpec
+#                   supports (checked pipeline/specs/schema.py: shrink_groups
+#                   is "sector_vol" | "sector" only, no finer "industry"
+#                   option exists to try)
+#
+# Everything else is specs/champions.yaml's defaults, unchanged: no
+# `factor_model.industries` / `styles` override (schema default since
+# 2026-09-19 is sub-industries on + all five styles, K_char 56) and no
+# `factor_cov` override (schema default since 2026-09-18 is
+# `{method: vix, gamma_named: 1.25, gamma_pca: 0.75}`).
+#
+# Read with `scripts/stock_bias_deciles.py specs/dshrink_decile.yaml "<row>"`
+# for the per-decile table, and the risk/relative/absolute tables from this
+# run for the portfolio-level QLIKE / Vol Bias read.
+experiment:
+  name: dshrink_decile
+  output_subdir: dshrink_decile
+
+  data:
+    source: sp500
+    start_date: "2010-01-01"
+    use_historical_constituents: true
+
+  evaluation:
+    extra_benchmarks: ["LO minvar tradable"]
+
+  defaults:
+    covariance:
+      method: characteristic
+      factor_model:
+        n_factors: 5
+      idiosyncratic:
+        refit_freq: 13
+
+    returns:
+      method: macro_kalman
+      frequency: daily
+      basis:
+        method: pca
+        n_factors: 10
+      params:
+        q_scale: 1.0e-6
+        burn_in: 26
+        robust: true
+        df: 3.0
+        fit_a: true
+        lasso_alpha: 0.02
+        phi_window: 26
+        phi_decay: 0.05
+        refit_freq: 4
+
+    backtest:
+      strategy: meanvar
+      window_weeks: 104
+      rebalance_freq: 2
+      risk_aversion: 2.0
+      constraints:
+        long_only: false
+        min_position: -0.01
+        max_position: 0.02
+        gross_exposure: 1.25
+
+  strategies:
+    # ---- LO minvar tradable: no return signal, tradable position limits ----
+    "LO minvar tradable":
+      returns: { method: risk_only }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: true
+          max_position: 0.02
+          gross_exposure: null
+
+    "LO minvar tradable q 0.1":
+      covariance: { idiosyncratic: { shrink: group, shrink_q: 0.1 } }
+      returns: { method: risk_only }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: true
+          max_position: 0.02
+          gross_exposure: null
+
+    "LO minvar tradable q 0.3":
+      covariance: { idiosyncratic: { shrink: group, shrink_q: 0.3 } }
+      returns: { method: risk_only }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: true
+          max_position: 0.02
+          gross_exposure: null
+
+    "LO minvar tradable q 1.0":
+      covariance: { idiosyncratic: { shrink: group, shrink_q: 1.0 } }
+      returns: { method: risk_only }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: true
+          max_position: 0.02
+          gross_exposure: null
+
+    "LO minvar tradable sector q 0.1":
+      covariance:
+        idiosyncratic: { shrink: group, shrink_q: 0.1, shrink_groups: sector }
+      returns: { method: risk_only }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: true
+          max_position: 0.02
+          gross_exposure: null
+
+    # ---- LS minvar unconstrained: nowhere for a covariance error to hide ---
+    "LS minvar unconstrained":
+      returns: { method: risk_only }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "LS minvar unconstrained q 0.1":
+      covariance: { idiosyncratic: { shrink: group, shrink_q: 0.1 } }
+      returns: { method: risk_only }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "LS minvar unconstrained q 0.3":
+      covariance: { idiosyncratic: { shrink: group, shrink_q: 0.3 } }
+      returns: { method: risk_only }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "LS minvar unconstrained q 1.0":
+      covariance: { idiosyncratic: { shrink: group, shrink_q: 1.0 } }
+      returns: { method: risk_only }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "LS minvar unconstrained sector q 0.1":
+      covariance:
+        idiosyncratic: { shrink: group, shrink_q: 0.1, shrink_groups: sector }
+      returns: { method: risk_only }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    # ---- GE 1.25 RA3: the deployed champion --------------------------------
+    "GE 1.25 RA3":
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA3 q 0.1":
+      covariance: { idiosyncratic: { shrink: group, shrink_q: 0.1 } }
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA3 q 0.3":
+      covariance: { idiosyncratic: { shrink: group, shrink_q: 0.3 } }
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA3 q 1.0":
+      covariance: { idiosyncratic: { shrink: group, shrink_q: 1.0 } }
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA3 sector q 0.1":
+      covariance:
+        idiosyncratic: { shrink: group, shrink_q: 0.1, shrink_groups: sector }
+      backtest: { risk_aversion: 3.0 }

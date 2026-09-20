@@ -69,6 +69,29 @@ class FactorFit:
     # Optional (T, N, K) path of loadings, for models that estimate one
     # (``pca_kalman``). ``RawExposures`` passes it through as B_t's history.
     exposure_path: Optional[np.ndarray] = None
+    # Optional pair that moves variance out of the factor block and into D
+    # without changing the total. A model that wants its factor covariance
+    # scaled down — the characteristic model under
+    # ``factor_model.pca_variance: debiased``, whose residual PCA eigenvalues
+    # are inflated by estimation noise — reports both:
+    #
+    #   ``factor_var_scale``   (K,) multiplier on each factor's variance, 1.0
+    #                          where nothing changes. ``composite`` applies it
+    #                          to the finished F as the congruence
+    #                          ``S F S``, ``S = diag(sqrt(scale))``, so it
+    #                          composes with whatever the factor covariance
+    #                          estimator did (the VIX rescaling is the same
+    #                          shape of operation), keeps every zero and every
+    #                          correlation of F, and cannot break its PSD-ness.
+    #   ``residual_var_shift`` (N,) weekly variance the scaling took out of
+    #                          ``B F B'``, per name, for ``D`` to pick up:
+    #                          ``sum_k (1 - scale_k) var(f_k) B_ik^2``. Adding
+    #                          it leaves ``diag(Sigma)`` exactly where it was.
+    #
+    # None for both is "nothing to move", which is every model but that one and
+    # is the code path the pipeline had before they existed.
+    factor_var_scale: Optional[np.ndarray] = None
+    residual_var_shift: Optional[np.ndarray] = None
     # Whatever the model wants to report about this window, copied onto
     # ``CovEstimate.meta``. The backtest writes the ``r2_*`` keys (the
     # characteristic model's explained variance) into the risk diagnostics.
@@ -575,6 +598,104 @@ def _series_digest(series: pd.Series) -> str:
     return digest.hexdigest()[:16]
 
 
+# ---------------------------------------------------------------------------
+# Debiasing a sample eigenvalue (factor_model.pca_variance: "debiased")
+# ---------------------------------------------------------------------------
+
+def direction_noise(loadings: np.ndarray, residual_var: np.ndarray) -> np.ndarray:
+    """``sigma^2`` *along each factor direction* — ``sum_i L_ik^2 var(u_i)``.
+
+    Marchenko-Pastur and the spiked-covariance results below are statements
+    about a panel whose noise is homoskedastic: every column the same variance
+    ``sigma^2``. A panel of stock residuals is nothing of the sort — the
+    per-name residual variances span two orders of magnitude — and one flat
+    ``sigma^2 = mean var(u_i)`` is the wrong unit for a leading eigenvector,
+    which loads on the *high*-variance names precisely because that is where
+    the variance is. Measured on the real windows, a flat ``sigma^2`` puts the
+    leading residual eigenvalue at 91 noise units, where the direction's own
+    noise level puts it at 17; the first reads as an overwhelming signal and
+    barely shrinks at all (0.92), the second as a solid but noisy one (0.56),
+    and what the next week actually delivers is 0.58 of the sample eigenvalue.
+
+    The direction's own noise level is the honest local unit: the variance the
+    model's *diagonal* already claims along ``L_k``, which for an orthonormal
+    ``L_k`` is the quadratic form ``L_k' diag(var(u)) L_k``. ``var(u_i)`` is
+    the window's leftover after the k directions were projected out, so it is
+    the estimator's own answer to "what is name i's noise", and using it keeps
+    the correction inside the model rather than importing a second one.
+    """
+    L = np.asarray(loadings, dtype=float)
+    return (L ** 2 * np.asarray(residual_var, dtype=float)[:, None]).sum(axis=0)
+
+
+def spiked_oos_variance(lam, sigma2, gamma: float) -> np.ndarray:
+    """Variance a *sample* eigenvector direction carries out of sample.
+
+    The sample eigenvalue of a leading direction is not an estimate of anything
+    a forecast wants: it is the variance of the panel along the direction
+    chosen to maximise it, so it is biased up twice over — the population spike
+    is smaller than the sample eigenvalue, *and* the sample eigenvector is not
+    the population one, so even that smaller spike is only partly captured.
+    Both effects have a closed form in the spiked-covariance model
+    (Baik-Ben Arous-Peche; see docs/sources.md).
+
+    Write ``s = lambda / sigma^2`` for the sample eigenvalue in units of the
+    direction's own noise level (``direction_noise``) and ``gamma = N / df``.
+    A population eigenvalue ``ell`` in the same units, above the phase
+    transition ``ell > 1 + sqrt(gamma)``, shows up at
+
+        s  =  ell (1 + gamma / (ell - 1))                                 (1)
+
+    which inverts to
+    ``ell = [(s + 1 - gamma) + sqrt((s + 1 - gamma)^2 - 4 s)] / 2``, and the
+    squared overlap of the sample eigenvector ``v_hat`` with the population one
+    is
+
+        cos^2 = (1 - gamma / (ell - 1)^2) / (1 + gamma / (ell - 1)).       (2)
+
+    What the factor covariance is a forecast *of* is next week's
+    ``var(e v_hat) = v_hat' Sigma v_hat``, and under ``Sigma = sigma^2 (I +
+    (ell - 1) v v')`` that is
+
+        sigma^2 (1 + (ell - 1) cos^2)                                      (3)
+
+    — the noise the direction carries whatever happens, plus the part of the
+    spike the *estimated* direction actually points at. (3) is what is
+    returned. It is not ``sigma^2 ell``, the population eigenvalue: that would
+    be the right answer only if ``v_hat`` were the population eigenvector,
+    which at ``gamma`` around 4 it is emphatically not (``cos^2`` runs 0.7 down
+    to 0 over the five kept directions on the real panel).
+
+    Below the transition ``s <= (1 + sqrt(gamma))^2`` the discriminant in (1)
+    vanishes: no population spike is distinguishable from noise at this
+    ``N/df``, ``cos^2`` is 0, and the direction is worth ``sigma^2``. The two
+    branches meet exactly there, so the correction is continuous in ``lambda``.
+
+    ``sigma2`` is a scalar or one value per direction; the result is capped at
+    ``lambda``, so the correction never *raises* a variance. The cap can only
+    bind at ``gamma < 1`` — more observations than names, where (3) exceeds the
+    sample eigenvalue by ``sigma^2 (1 - gamma)`` — which is not the regime this
+    is for.
+    """
+    lam = np.asarray(lam, dtype=float)
+    sigma2 = np.broadcast_to(np.asarray(sigma2, dtype=float), lam.shape)
+    out = np.array(lam, dtype=float, copy=True)
+    usable = (sigma2 > 0) & np.isfinite(sigma2) & np.isfinite(lam)
+    if not usable.any():
+        return out
+    s = np.where(usable, lam / np.where(usable, sigma2, 1.0), 0.0)
+    detectable = usable & (s > (1.0 + np.sqrt(gamma)) ** 2)
+    disc = np.maximum((s + 1.0 - gamma) ** 2 - 4.0 * s, 0.0)
+    ell = ((s + 1.0 - gamma) + np.sqrt(disc)) / 2.0
+    with np.errstate(divide="ignore", invalid="ignore"):
+        spread = gamma / (ell - 1.0)
+        cos2 = (1.0 - spread / (ell - 1.0)) / (1.0 + spread)
+    cos2 = np.clip(np.nan_to_num(cos2, nan=0.0, posinf=0.0, neginf=0.0), 0.0, 1.0)
+    out[usable] = np.where(detectable, sigma2 * (1.0 + (ell - 1.0) * cos2),
+                           sigma2)[usable]
+    return np.minimum(out, lam)
+
+
 @register_factor_model("characteristic")
 class CharacteristicFactorModel(FactorModel):
     """Characteristic factors + PCA on what they leave: an FWL hybrid.
@@ -674,8 +795,30 @@ class CharacteristicFactorModel(FactorModel):
       so the two differ only in the style columns -- and it is the one place in
       the pipeline where this model's exposures are treated as static.
 
+    **The residual PCA block's variance** (``pca_variance``, 2026-09-20). By
+    default ``F_pca`` is the sample variance of ``g = E L`` over the same
+    window ``L`` was fitted on, which is the top-k eigenvalues of ``E'E/T``.
+    Those overstate what the block is worth out of sample, badly and
+    measurably: on the champion walk-forward the week after each window
+    realises 0.43 of the in-sample eigenvalue (0.58 at k = 1, 0.36 by k = 5),
+    and the deployed books' residual-PCA bias statistic sits at 0.42 where a
+    calibrated block would give 1. There is no spectral gap in the residual
+    spectrum for the choice of k to sit in — eigenvalue 5 is 0.029 of the
+    residual trace and eigenvalue 6 is 0.027 — so the kept directions are
+    largely estimation noise, and a sample eigenvalue is the variance along
+    the direction *chosen* to maximise it.
+
+    ``pca_variance: debiased`` replaces them with ``spiked_oos_variance``, the
+    spiked-covariance (BBP) estimate of what a sample eigenvector direction
+    carries out of sample, and hands the difference back to ``D`` so that each
+    name's total residual variance is unchanged (see ``_debias``). ``sample``
+    is the default and leaves every number exactly where it was.
+
     Parameters: ``n_factors`` is the number of *residual PCA* factors k (0 is
-    allowed); ``jse_pc1`` and ``shrink_all_pcs`` apply James-Stein eigenvector
+    allowed, and is the other end of the same question ``pca_variance`` asks —
+    the block's variance shrunk all the way to nothing, rather than partway);
+    ``pca_variance`` is ``"sample"`` or ``"debiased"`` above;
+    ``jse_pc1`` and ``shrink_all_pcs`` apply James-Stein eigenvector
     shrinkage to that PCA block only, with the noise variance read off the
     *full* residual spectrum rather than the k kept eigenvalues (see ``fit``);
     ``beta_shrink`` is how far the raw 52-week beta is shrunk toward 1
@@ -699,7 +842,8 @@ class CharacteristicFactorModel(FactorModel):
                  shrink_all_pcs: bool = False, beta_shrink: float = 0.5,
                  styles: Optional[list] = None, industries: bool = True,
                  industry_min_members: int = DEFAULT_INDUSTRY_MIN_MEMBERS,
-                 industry_cov: str = "diagonal"):
+                 industry_cov: str = "diagonal",
+                 pca_variance: str = "sample"):
         self._K_pca = int(n_factors)
         self.beta_shrink = beta_shrink
         self.styles = resolve_styles(styles)
@@ -709,6 +853,10 @@ class CharacteristicFactorModel(FactorModel):
             raise ValueError(f"industry_cov must be 'diagonal' or 'full', "
                              f"got {industry_cov!r}")
         self.industry_cov = industry_cov
+        if pca_variance not in ("sample", "debiased"):
+            raise ValueError(f"factor_model.pca_variance must be 'sample' or "
+                             f"'debiased', got {pca_variance!r}")
+        self.pca_variance = pca_variance
         self._shrink_cfg = {"jse_pc1": jse_pc1, "shrink_all_pcs": shrink_all_pcs,
                             "ledoit_wolf": False}
         self._constituents = None
@@ -939,6 +1087,7 @@ class CharacteristicFactorModel(FactorModel):
             L = L.T                                        # (N, k)
             f_pca = E @ L                                  # (T, k)
             residuals = E - f_pca @ L.T
+            pca_debias = self._debias(L, f_pca, residuals, E, K_char)
             loadings = np.hstack([X[-1], L])
             factor_values = np.hstack([f_char, f_pca])
             names = char_names + [f"ResidPC{i+1}" for i in range(k)]
@@ -948,6 +1097,7 @@ class CharacteristicFactorModel(FactorModel):
             loadings = X[-1]
             factor_values = f_char
             names = char_names
+            pca_debias = {}
         blocks, block_labels = self._blocks(panels[-1].layout, k)
 
         # Which weeks each column existed in. A dummy column with nobody in it
@@ -981,6 +1131,7 @@ class CharacteristicFactorModel(FactorModel):
             "r2_cross_section": float(np.nanmedian([p.r2 for p in panels])),
             "n_absent": n_absent,
             **jse,
+            **pca_debias.get("meta", {}),
         }
 
         def daily_factor_fn(train_daily: pd.DataFrame) -> np.ndarray:
@@ -1042,4 +1193,69 @@ class CharacteristicFactorModel(FactorModel):
             block_labels=block_labels, factor_live=factor_live,
             daily_factor_fn=daily_factor_fn, realized_factor_fn=realized_factor_fn,
             exposure_path=exposure_path, meta=meta,
+            factor_var_scale=pca_debias.get("factor_var_scale"),
+            residual_var_shift=pca_debias.get("residual_var_shift"),
         )
+
+    def _debias(self, L, f_pca, residuals, E, K_char: int) -> dict:
+        """The residual PCA block's variance correction, or ``{}`` when off.
+
+        ``pca_variance: "sample"`` (the default) returns an empty dict, the
+        ``FactorFit`` reports no ``factor_var_scale`` and no
+        ``residual_var_shift``, and ``composite`` takes the code path it had
+        before this existed — bit for bit, not merely numerically.
+
+        ``"debiased"`` replaces the block's variances by
+        ``spiked_oos_variance``: what each sample eigenvector direction is
+        worth *out* of sample, measured in the direction's own noise level
+        (``direction_noise``). That is strictly less than the in-sample
+        eigenvalue, so the correction only ever takes variance away, and what
+        it takes is handed straight back to ``D``:
+
+            scale_k     = lambda'_k / lambda_k                      (<= 1)
+            shift_i     = sum_k (1 - scale_k) lambda_k L_ik^2
+
+        **Why hand it back, rather than refit the GARCH on ``e - L g'`` with
+        ``g' = sqrt(scale) g`` the shrunk projection.** The criterion is that
+        the *total* residual variance of each name comes out unchanged — the
+        correction is a claim about how the residual splits between the block
+        and the diagonal, not about how much of it there is, and the total is
+        the one part of the split the in-sample decomposition already gets
+        right (``var(e_i) = var(u_i) + sum_k lambda_k L_ik^2`` exactly). The
+        shift above does that by construction: ``D_i + sum_k lambda'_k L_ik^2
+        = D_i^old + sum_k lambda_k L_ik^2``. Refitting on the shrunk residual
+        does not — it leaves ``(1 - sqrt(scale_k))^2 lambda_k`` in direction k
+        against the ``scale_k lambda_k`` the block claims, and those sum to
+        ``lambda_k`` only at ``scale_k`` of 0 or 1, undershooting the total by
+        ``2 sqrt(scale_k) (1 - sqrt(scale_k)) lambda_k`` everywhere in
+        between — 46% of the block's variance at the measured ``scale`` of
+        0.36. It is also the more expensive of the two: the GARCH fits are
+        keyed on the daily residual panel, so changing that panel means
+        refitting every name on every window, where the shift is a vector add
+        on a finished ``D``.
+
+        ``gamma = N / df`` counts the names whose residual actually varies: a
+        name outside a date's cross-section has an all-zero column, and
+        counting those would understate the aspect ratio the correction is a
+        function of.
+        """
+        if self.pca_variance != "debiased":
+            return {}
+        T = E.shape[0]
+        lam = np.var(f_pca, axis=0, ddof=1)
+        noise = direction_noise(L, np.var(residuals, axis=0, ddof=1))
+        n_eff = int((E.var(axis=0) > 0).sum())
+        lam_hat = spiked_oos_variance(lam, noise, n_eff / max(T - 1, 1))
+        scale = np.where(lam > 0, lam_hat / np.where(lam > 0, lam, 1.0), 1.0)
+        shift = (L ** 2) @ (lam - lam_hat)
+        return {
+            "factor_var_scale": np.concatenate([np.ones(K_char), scale]),
+            "residual_var_shift": shift,
+            "meta": {
+                # The variance-weighted shrink the block took, which is the one
+                # number that says how hard the correction bit this window.
+                "pca_var_scale": float(lam_hat.sum() / lam.sum()) if lam.sum() > 0
+                                 else np.nan,
+                "pca_var_scale_pc1": float(scale[0]) if len(scale) else np.nan,
+            },
+        }

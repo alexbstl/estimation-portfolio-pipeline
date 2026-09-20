@@ -43,9 +43,28 @@ here. Add to this file rather than to the README or the math notes.
   constrained minimum variance beats unconstrained out of sample.
 - Goldberg, L. R., Papanicolaou, A. and Shkolnik, A. (2022). "The Dispersion Bias." *SIAM
   Journal on Financial Mathematics* 13(2). Minimum-variance portfolios on PCA factor models are
-  under-forecast because of dispersion error in the leading eigenvector.
+  under-forecast because of dispersion error in the leading eigenvector. Their asymptotic regime
+  is the relevant one here — N large against a *fixed* T, ours being N ~ 660 against T = 104 — and
+  in it the estimated leading direction is the true one plus isotropic noise, so it is
+  systematically more dispersed than the truth. The misalignment is
+  `sin^2(theta) = N l^2 / (T lambda_1 + N l^2)` with `l^2` the level of the bulk the spike sits
+  on; the same asymptotics inflate a *sample* leading eigenvalue by `N l^2 / T`, which is why
+  `T lambda_1 + N l^2 = T lambda_hat_1`.
 - Goldberg, L. R. and Kercheval, A. N. (2023). "James-Stein for the Leading Eigenvector."
-  *PNAS*. The eigenvector shrinkage implemented in `pipeline/estimation/shrinkage.py`.
+  *PNAS* 120(2). The James-Stein rule that corrects it: shrink the leading eigenvector toward the
+  constant vector `z = 1_N/sqrt(N)` by `c = max(0, 1 - nu^2 / var_cs(q_1))` with
+  `nu^2 = sin^2(theta)/N` the noise's share of a component's cross-sectional variance —
+  equivalently `c = max(0, 1 - sin^2(theta) / (1 - <q_1,z>^2))`, "give up the share of the
+  vector's off-`z` dispersion that isotropic noise alone accounts for". Implemented on the
+  k-frame's leading direction as `covariance.frame.shrink: jse_pc1`
+  (`pipeline/estimation/frame.py::_jse_pc1`, which carries the derivation), where `l^2` comes from
+  D: in a factor model the trailing spectrum *is* the specific block. GPS's bulk is isotropic, so
+  they never have to say *which* summary of it; ours is a per-name GARCH forecast, and the level
+  used is the corrected direction's own, `l^2 = q_1' D q_1`, with the flat `mean(D)` kept as the
+  literal-GPS fallback (both recorded). The James-Stein
+  algebra itself — `jse_shrink_eigenvector` — lives in `pipeline/estimation/shrinkage.py`, and
+  the PCA factor model applies the same rule to its own PC1 under
+  `covariance.factor_model.jse_pc1`.
 - DeMiguel, V., Garlappi, L. and Uppal, R. (2009). "Optimal Versus Naive Diversification: How
   Inefficient is the 1/N Portfolio Strategy?" *Review of Financial Studies* 22(5). The
   equal-weight benchmark.
@@ -71,6 +90,23 @@ here. Add to this file rather than to the README or the math notes.
   Matrices." *Matematicheskii Sbornik* 72(4). The noise eigenvalue edge
   `sigma^2 (1 + sqrt(N/T))^2` that `covariance.frame.rank: mp` keeps directions above
   (`pipeline/estimation/frame.py`).
+- Baik, J., Ben Arous, G. and Peche, S. (2005). "Phase Transition of the Largest Eigenvalue for
+  Non-null Complex Sample Covariance Matrices." *Annals of Probability* 33(5). The spiked
+  covariance model behind `factor_model.pca_variance: debiased`
+  (`factor_models.spiked_oos_variance`): a population spike `ell` (in units of the noise level)
+  is invisible below `1 + sqrt(gamma)` with `gamma = N/df`, and above it the *sample* eigenvalue
+  converges to `ell (1 + gamma/(ell - 1))` — the relation that is inverted there to recover
+  `ell` from the sample eigenvalue.
+- Paul, D. (2007). "Asymptotics of Sample Eigenstructure for a Large Dimensional Spiked
+  Covariance Model." *Statistica Sinica* 17(4). The companion result used in the same place: the
+  squared overlap between the sample and population eigenvectors,
+  `cos^2 = (1 - gamma/(ell-1)^2) / (1 + gamma/(ell-1))`, which is what makes the out-of-sample
+  variance of a *sample* direction `sigma^2 (1 + (ell - 1) cos^2)` rather than the population
+  eigenvalue `sigma^2 ell`.
+- Donoho, D., Gavish, M. and Johnstone, I. (2018). "Optimal Shrinkage of Eigenvalues in the
+  Spiked Covariance Model." *Annals of Statistics* 46(4). Optimal nonlinear shrinkers built from
+  exactly those two relations, by loss function; the operator-norm and Frobenius shrinkers are
+  the principled next step past the plain `v' Sigma v` estimate used now.
 - Engle, R. (2002). "Dynamic Conditional Correlation: A Simple Class of Multivariate GARCH
   Models." *Journal of Business and Economic Statistics* 20(3). `factor_cov: dcc`.
 - J.P. Morgan / Reuters (1996). *RiskMetrics — Technical Document*, 4th edition. The

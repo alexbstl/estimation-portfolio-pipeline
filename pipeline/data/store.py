@@ -403,7 +403,11 @@ def update_data(cfg: DataConfig, output_dir: Path, verbose=True):
     from_date = (last_date + pd.Timedelta(days=1)).strftime("%Y-%m-%d")
     today = pd.Timestamp.now().normalize()
 
-    if last_date >= today - pd.Timedelta(days=1):
+    # Up to date means "holds the last business day before today": on a
+    # weekend or Monday the newest possible bar is the previous Friday's, and
+    # asking for anything after it just downloads nothing.
+    last_business_day = pd.bdate_range(end=today - pd.Timedelta(days=1), periods=1)[0]
+    if last_date >= last_business_day:
         if verbose:
             print("  Data is up to date — nothing to fetch.")
         # Still reload and return
