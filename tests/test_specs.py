@@ -539,6 +539,12 @@ class TestComponentParams:
         assert cov.factor_cov.ledoit_wolf is True
         assert cov.factor_cov.params == {}
 
+    def test_eig_shrink_is_a_declared_field_defaulting_off(self):
+        assert _cov_from({}).factor_cov.eig_shrink == "none"
+        cov = _cov_from({"factor_cov": {"method": "vix", "eig_shrink": "nonlinear"}})
+        assert cov.factor_cov.eig_shrink == "nonlinear"
+        assert cov.factor_cov.params == {}
+
     def test_every_component_block_passes_params_through(self):
         cov = _cov_from({
             "factor_model": {"method": "m", "a": 1},

@@ -85,7 +85,18 @@ here. Add to this file rather than to the README or the math notes.
 - Ledoit, O. and Wolf, M. (2004). "A Well-Conditioned Estimator for Large-Dimensional Covariance
   Matrices." *Journal of Multivariate Analysis* 88(2). Linear shrinkage (`ledoit_wolf`).
 - Ledoit, O. and Wolf, M. (2020). "Analytical Nonlinear Shrinkage of Large-Dimensional
-  Covariance Matrices." *Annals of Statistics* 48(5). Eigenvalue shrinkage (open TODO).
+  Covariance Matrices." *Annals of Statistics* 48(5). Nonlinear eigenvalue shrinkage
+  (`factor_cov.eig_shrink: nonlinear`, `shrinkage.nonlinear_eigenvalue_shrinkage`): keep the sample
+  eigenvectors and replace each sample eigenvalue by the Ledoit-Peche oracle value
+  `d_i = lam_i / [(pi q lam_i f(lam_i))^2 + (1 - q - pi q lam_i Hf(lam_i))^2]`, with `f` the density
+  of the limiting sample spectral distribution and `Hf` its Hilbert transform. The contribution of
+  this paper over their earlier QuEST procedure is that both can be estimated straight off the
+  sample eigenvalues with a kernel instead of by numerically inverting Marchenko-Pastur: bandwidth
+  `h = n^(-1/3)` scaled per eigenvalue (`h_j = h lam_j`), an Epanechnikov kernel, and its Hilbert
+  transform in closed form — which is why it is that kernel and not a Gaussian. Applied here to the
+  named block's sub-spectrum `lam_2 .. lam_K` at `q = (K-1)/(T-1)`, the leading eigenvalue being
+  kept as the sample value; see `pipeline/estimation/factor_cov.py::shrink_block_eigenvalues` for
+  why the spike is removed first and why the asymptotics are rough at K = 18.
 - Marchenko, V. A. and Pastur, L. A. (1967). "Distribution of Eigenvalues for Some Sets of Random
   Matrices." *Matematicheskii Sbornik* 72(4). The noise eigenvalue edge
   `sigma^2 (1 + sqrt(N/T))^2` that `covariance.frame.rank: mp` keeps directions above
@@ -105,8 +116,12 @@ here. Add to this file rather than to the README or the math notes.
   eigenvalue `sigma^2 ell`.
 - Donoho, D., Gavish, M. and Johnstone, I. (2018). "Optimal Shrinkage of Eigenvalues in the
   Spiked Covariance Model." *Annals of Statistics* 46(4). Optimal nonlinear shrinkers built from
-  exactly those two relations, by loss function; the operator-norm and Frobenius shrinkers are
-  the principled next step past the plain `v' Sigma v` estimate used now.
+  exactly those two relations, by loss function. Checked against `spiked_oos_variance` on
+  2026-09-20 and found to be the *same* estimator for the loss that matters here: their Frobenius
+  shrinker for `Sigma` is `eta = 1 + (ell - 1) cos^2` in noise units, which is (3) there term for
+  term. In particular it does not rescue a direction below the phase transition — every loss they
+  treat sends `cos^2` to 0 there — which is what the measured sub-threshold floor
+  (`factor_models.SUBTHRESHOLD_EXCESS_FLOOR`) is for.
 - Engle, R. (2002). "Dynamic Conditional Correlation: A Simple Class of Multivariate GARCH
   Models." *Journal of Business and Economic Statistics* 20(3). `factor_cov: dcc`.
 - J.P. Morgan / Reuters (1996). *RiskMetrics — Technical Document*, 4th edition. The

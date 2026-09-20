@@ -602,6 +602,13 @@ def _series_digest(series: pd.Series) -> str:
 # Debiasing a sample eigenvalue (factor_model.pca_variance: "debiased")
 # ---------------------------------------------------------------------------
 
+# The fraction of a direction's in-sample excess variance that
+# ``spiked_oos_variance`` never shrinks below. Measured, not derived — see the
+# "floor below the transition" paragraph there for what it is a measurement of
+# and why the asymptotics leave room for one.
+SUBTHRESHOLD_EXCESS_FLOOR = 0.30
+
+
 def direction_noise(loadings: np.ndarray, residual_var: np.ndarray) -> np.ndarray:
     """``sigma^2`` *along each factor direction* — ``sum_i L_ik^2 var(u_i)``.
 
@@ -628,7 +635,9 @@ def direction_noise(loadings: np.ndarray, residual_var: np.ndarray) -> np.ndarra
     return (L ** 2 * np.asarray(residual_var, dtype=float)[:, None]).sum(axis=0)
 
 
-def spiked_oos_variance(lam, sigma2, gamma: float) -> np.ndarray:
+def spiked_oos_variance(lam, sigma2, gamma: float,
+                        excess_floor: float = SUBTHRESHOLD_EXCESS_FLOOR
+                        ) -> np.ndarray:
     """Variance a *sample* eigenvector direction carries out of sample.
 
     The sample eigenvalue of a leading direction is not an estimate of anything
@@ -671,6 +680,42 @@ def spiked_oos_variance(lam, sigma2, gamma: float) -> np.ndarray:
     ``N/df``, ``cos^2`` is 0, and the direction is worth ``sigma^2``. The two
     branches meet exactly there, so the correction is continuous in ``lambda``.
 
+    **The floor below the transition** (``excess_floor``). (3) is also what
+    Donoho-Gavish-Johnstone (2018) call the optimal shrinker for Frobenius loss
+    on ``Sigma`` in this model — their ``eta = 1 + (ell - 1) cos^2`` in noise
+    units is (3) term for term — so moving to the DGJ shrinkers changes
+    nothing here and, in particular, does not rescue a sub-threshold
+    direction: every loss they treat sends ``cos^2`` to 0 below the
+    transition, because asymptotically the sample direction there is
+    orthogonal to the population one and carries only noise.
+
+    The pipeline's residual panel says otherwise. Measured on the champion
+    walk-forward, the five kept residual-PCA directions realise the week after
+    each window 0.60 / 0.29 / 0.44 / 0.39 / 0.30 of their sample eigenvalue,
+    while (3) gives them 0.53 / 0.33 / 0.24 / 0.22 / 0.18 — right at k = 1 and
+    k = 2, which are detectable, and roughly 1.6x too small at k = 3, 4, 5,
+    which are not and collapse to ``sigma^2``. Written as the fraction of the
+    *in-sample excess* each direction keeps,
+
+        rho   = (oos variance - sigma^2) / (lambda - sigma^2),               (4)
+
+    which is ``(ell - 1) cos^2 / (s - 1)`` above the transition and exactly 0
+    below it, the measurement is 0.57 / 0.23 / 0.38 / 0.32 / 0.21 — a median of
+    0.31 with no sign of the cliff the asymptotics put between k = 2 and k = 3.
+    So the correction is floored at that fraction:
+
+        lambda' = sigma^2 + max(rho, excess_floor) (lambda - sigma^2).        (5)
+
+    ``excess_floor`` is the one measured number in this estimator rather than a
+    derived one, and it is here precisely because the asymptotics have nothing
+    to say where it binds: at ``gamma`` around 4 the phase transition sits at
+    ``(1 + sqrt(gamma))^2`` around 9 noise units, and a direction carrying real
+    but sub-detectable residual structure is indistinguishable from one
+    carrying none. Above the transition (4) is already above the floor for the
+    directions that matter, so the floor changes those not at all: it is a
+    floor on the sub-threshold branch in everything but name.
+    ``excess_floor = 0.0`` recovers the pure BBP / DGJ estimator.
+
     ``sigma2`` is a scalar or one value per direction; the result is capped at
     ``lambda``, so the correction never *raises* a variance. The cap can only
     bind at ``gamma < 1`` — more observations than names, where (3) exceeds the
@@ -691,8 +736,13 @@ def spiked_oos_variance(lam, sigma2, gamma: float) -> np.ndarray:
         spread = gamma / (ell - 1.0)
         cos2 = (1.0 - spread / (ell - 1.0)) / (1.0 + spread)
     cos2 = np.clip(np.nan_to_num(cos2, nan=0.0, posinf=0.0, neginf=0.0), 0.0, 1.0)
-    out[usable] = np.where(detectable, sigma2 * (1.0 + (ell - 1.0) * cos2),
-                           sigma2)[usable]
+    oracle = np.where(detectable, sigma2 * (1.0 + (ell - 1.0) * cos2), sigma2)
+    # (5): the floor is on the *excess* over the direction's own noise level,
+    # not on the variance, so a direction whose sample eigenvalue is already at
+    # or below that level is left alone rather than raised to meet a floor.
+    excess = np.maximum(lam - sigma2, 0.0)
+    retained = np.where(excess > 0, (oracle - sigma2) / np.where(excess > 0, excess, 1.0), 0.0)
+    out[usable] = (sigma2 + np.maximum(retained, excess_floor) * excess)[usable]
     return np.minimum(out, lam)
 
 

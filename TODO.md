@@ -126,7 +126,16 @@ Part A's stationarity/lag/transform findings apply directly here — the return 
 - [ ] **Factor count sweep**: n_factors=10 is default; sweep 5-15 and measure impact on covariance accuracy and downstream portfolio.
 - [ ] **JSE eigenvector shrinkage**: turned off by default. Test with `shrink_all_pcs=True`.
 - [x] **Fix Ledoit-Wolf placement**: LW now applies inside each *full* block of F only — never to a diagonal-only block (diagonal by construction) and never across blocks. No spec sets `ledoit_wolf`, so the change is regression-neutral.
-- [ ] **Non-linear shrinkage** (Ledoit-Wolf 2020 analytical)
+- [x] **Non-linear shrinkage** (Ledoit-Wolf 2020 analytical) — `covariance.factor_cov.eig_shrink:
+      nonlinear`, applied inside each *full* block of F with the leading eigenvalue kept exactly,
+      on the sub-spectrum at `q = (K-1)/(T-1)`. Mutually exclusive with `ledoit_wolf`. **Off by
+      default, decision pending** (`specs/eig_shrink_compare.yaml`, 2026-09-20): it does exactly
+      what it was aimed at per direction — the bottom-10 eigen-directions of F_char go from a bias
+      of 1.36 to 1.16 with the top-10, the market factor (0.99 in stress) and the market-hedge
+      cancellation untouched — but the portfolio effect is a fifth of linear shrinkage's
+      (`LO minvar tradable` bias 1.136 -> 1.113 against 0.997) at a quarter of its factor-level
+      cost (`Factor Bias Min` 0.584 -> 0.532 against 0.227). It improves QLIKE on three of four
+      rows and moves neither Sharpe nor turnover. See the README, "Shrinking a full block of F".
 
 #### Idiosyncratic variance (D_t)
 
@@ -367,9 +376,22 @@ not keep yet.
       rather than on the residual block: `frame.rank: mp` tests every direction of
       `X F_char X' + L F_pca L'` at once, so a redundant sector column is as droppable as a noise
       PC. The spec's `k` is still what gets fitted; the frame decides what survives.*
-- [ ] **Nonlinear eigenvalue shrinkage**: Ledoit-Wolf's nonlinear shrinkage (or Donoho-Gavish
-      optimal singular-value shrinkage) on the residual PCA block, instead of keeping k raw
-      eigenvalues and JSE-shrinking the eigenvectors.
+- [x] **Nonlinear eigenvalue shrinkage of the residual PCA block**: done as
+      `factor_model.pca_variance: debiased`, which is the *spiked*-model version of the same idea —
+      each sample eigenvalue replaced by what its sample *direction* carries out of sample, with
+      the difference handed back to D. Donoho-Gavish-Johnstone was checked and turns out to be the
+      same estimator for Frobenius loss on Sigma, so it adds nothing and, like BBP, collapses a
+      sub-threshold direction to `sigma^2`; the refinement that was actually needed is the measured
+      floor on the retained excess (`factor_models.SUBTHRESHOLD_EXCESS_FLOOR`, 2026-09-20), which
+      takes block D's `(Lg)^2/F_pca` bias^2 from 1.35 / 1.44 to 0.89 / 1.05 on the minvar and alpha
+      books. Still **off by default, decision pending** — see the README, "Where the residual
+      variance goes".
+- [ ] **The eigenvectors, not the eigenvalues**: with both eigenvalue corrections in place, ~70% of
+      `LO minvar tradable`'s stress gap is still the realized covariance *between* the directions F
+      declares uncorrelated (3.36 of a 5.0 gap, x1e4, in the top VIX quintile, essentially the same
+      under default / `lw` / `eig_shrink`). No eigenvalue shrinkage can reach that. The open
+      candidates are the k-frame's James-Stein correction of the leading direction
+      (`frame.shrink: jse_pc1`) and a genuinely time-varying F (DCC on the K factor returns).
 
 ---
 

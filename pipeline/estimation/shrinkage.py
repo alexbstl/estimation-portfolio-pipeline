@@ -1,7 +1,7 @@
 """
 Shrinkage estimators for the factor model covariance.
 
-Three levels of shrinkage, independently configurable:
+Four levels of shrinkage, independently configurable:
 
 1. **JSE eigenvector shrinkage** (Goldberg-Kercheval 2023)
    Shrinks PC1 loading vector toward uniform (grand mean) direction.
@@ -11,10 +11,18 @@ Three levels of shrinkage, independently configurable:
    Shrinks all PC loading vectors toward a target (uniform by default).
    Uses the same JSE noise formula but applied to all PCs. Optional.
 
-3. **Ledoit-Wolf covariance shrinkage**
+3. **Ledoit-Wolf linear covariance shrinkage**
    Shrinks the full covariance matrix Σ toward a structured target
    (scaled identity by default): Σ_shrunk = (1-α)Σ + α·μ·I
    α estimated analytically (Ledoit-Wolf 2004) or set manually.
+
+4. **Ledoit-Wolf nonlinear eigenvalue shrinkage** (Ledoit-Wolf 2020)
+   Keeps the sample *eigenvectors* and replaces each sample *eigenvalue* by
+   its asymptotically optimal counterpart, so the correction is strong on the
+   small, badly estimated eigenvalues and weak on the well-separated large
+   ones — where (3) moves every eigenvalue by the same intensity. See
+   ``nonlinear_eigenvalue_shrinkage``; ``factor_cov.eig_shrink: nonlinear``
+   applies it inside a full block of F.
 """
 
 import numpy as np
@@ -244,6 +252,109 @@ def ledoit_wolf_from_returns(returns, alpha=None):
 
     Sigma_shrunk = (1 - alpha_lw) * Sigma + alpha_lw * mu * np.eye(N)
     return Sigma_shrunk, alpha_lw
+
+
+# --- Nonlinear eigenvalue shrinkage (Ledoit-Wolf 2020) ---
+
+def nonlinear_eigenvalue_shrinkage(eigenvalues, n: int) -> np.ndarray:
+    """Ledoit-Wolf (2020) analytical nonlinear shrinkage of a sample spectrum.
+
+    Linear shrinkage (``ledoit_wolf_from_returns``) pulls every eigenvalue the
+    same fraction of the way toward the grand mean. That is the wrong shape:
+    the *large*, well-separated eigenvalues of a sample covariance are close to
+    their population values and want almost no correction, while the small ones
+    are biased down hard by the same Marchenko-Pastur spreading that biases the
+    large ones up. Nonlinear shrinkage replaces each sample eigenvalue by its
+    own asymptotically optimal value, leaving the sample *eigenvectors* alone.
+
+    The oracle. With ``q = p / n`` the concentration ratio, the Ledoit-Peche
+    oracle says the best possible replacement for sample eigenvalue ``lam_i``,
+    given that the eigenvectors are the sample ones, is
+
+        d_i = lam_i / [ (pi q lam_i f(lam_i))^2
+                        + (1 - q - pi q lam_i Hf(lam_i))^2 ]              (*)
+
+    where ``f`` is the density of the limiting sample spectral distribution at
+    ``lam_i`` and ``Hf`` its Hilbert transform there — the imaginary and real
+    parts of the Stieltjes transform of the sample spectrum, evaluated on the
+    real axis. Both are unknown, and the contribution of Ledoit-Wolf (2020) is
+    that they can be *estimated straight off the sample eigenvalues*, with a
+    kernel, instead of by numerically inverting the Marchenko-Pastur equation
+    (their earlier QuEST procedure).
+
+    The kernel estimates. Bandwidth ``h = n ** (-1/3)``, applied
+    multiplicatively so that each eigenvalue carries its own window
+    ``h_j = h lam_j`` — the spacing of a sample spectrum scales with the
+    eigenvalue, so a single additive bandwidth would over-smooth the bottom and
+    under-smooth the top. With ``x_ij = (lam_i - lam_j) / (h lam_j)`` and the
+    Epanechnikov kernel ``k(x) = (3 / (4 sqrt 5)) (1 - x^2 / 5)_+`` on
+    ``[-sqrt 5, sqrt 5]``,
+
+        f(lam_i)  = (1/p) sum_j k(x_ij) / (h lam_j)
+        Hf(lam_i) = (1/p) sum_j hk(x_ij) / (h lam_j)
+        hk(x)     = -3x / (10 pi)
+                    + (3 / (4 sqrt 5 pi)) (1 - x^2/5) log|(sqrt5 - x)/(sqrt5 + x)|
+
+    ``hk`` is the Hilbert transform of the Epanechnikov kernel, which is why it
+    is this kernel rather than a Gaussian: the transform is available in closed
+    form. At ``|x| = sqrt 5`` the logarithm is singular but the factor in front
+    of it vanishes, and the limit is the first term alone.
+
+    Not trace-preserving, by design. (*) is a per-eigenvalue statement about
+    what minimises the loss in that direction; nothing in it constrains
+    ``sum_i d_i`` to equal ``sum_i lam_i``, and rescaling to make it would
+    reintroduce exactly the uniform, shape-blind correction nonlinear shrinkage
+    exists to avoid. In practice the trace moves by well under a percent (it
+    raises the bottom of the spectrum by more than it lowers the top).
+
+    Small ``p``. The derivation is asymptotic in ``p`` and ``n`` together, and
+    the pipeline's use of it is at ``p = 17``, which is small enough that the
+    limiting spectral density is a fiction and the kernel estimate of it is
+    doing little more than interpolating 17 points. It is used there for its
+    *shape* rather than its optimality — raise the small eigenvalues, barely
+    move the well-separated ones — and that shape is what the measured
+    per-direction bias asks for; see ``factor_cov.shrink_block_eigenvalues``.
+
+    Parameters
+    ----------
+    eigenvalues : array (p,) — sample eigenvalues, any order, strictly positive
+    n : int — the degrees of freedom the sample covariance was formed with
+        (``T - 1`` for a demeaned window of T observations)
+
+    Returns
+    -------
+    array (p,) — the shrunk eigenvalues, in the order they came in
+
+    The estimator is equivariant to scale (multiply the input by ``c`` and the
+    output multiplies by ``c``), because ``h`` is dimensionless, ``x`` is
+    dimensionless and both ``lam f`` and ``lam Hf`` are.
+    """
+    lam = np.asarray(eigenvalues, dtype=float)
+    p = len(lam)
+    if p < 2 or n < 2 or not np.all(np.isfinite(lam)) or lam.min() <= 0:
+        # Nothing the kernel can say: one point has no spectrum around it, and a
+        # non-positive eigenvalue has no bandwidth ``h lam_j`` to smooth with.
+        return lam.copy()
+
+    q = p / float(n)
+    h = float(n) ** (-1.0 / 3.0)
+    bandwidth = h * lam[None, :]                       # (1, p): h lam_j
+    x = (lam[:, None] - lam[None, :]) / bandwidth      # x_ij
+
+    epanechnikov = np.maximum(1.0 - x ** 2 / 5.0, 0.0) * (3.0 / (4.0 * np.sqrt(5.0)))
+    f = np.mean(epanechnikov / bandwidth, axis=1)
+
+    root5 = np.sqrt(5.0)
+    singular = np.isclose(np.abs(x), root5)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        hk = (-3.0 * x / (10.0 * np.pi)
+              + (3.0 / (4.0 * root5 * np.pi)) * (1.0 - x ** 2 / 5.0)
+              * np.log(np.abs((root5 - x) / (root5 + x))))
+    hk = np.where(singular, -3.0 * x / (10.0 * np.pi), hk)
+    Hf = np.mean(hk / bandwidth, axis=1)
+
+    return lam / ((np.pi * q * lam * f) ** 2
+                  + (1.0 - q - np.pi * q * lam * Hf) ** 2)
 
 
 # --- Convenience: full shrinkage pipeline ---

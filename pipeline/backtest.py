@@ -424,6 +424,15 @@ def risk_diagnostics_row(date, step, n_active, est, Sigma_t, w_opt_active,
                                 block of F (the named characteristic block and
                                 the residual PCA block — D is never scaled).
                                 Absent for every other ``factor_cov``.
+      * ``eig_*``               what ``factor_cov.eig_shrink: nonlinear`` did to
+                                the full (named) block of F at this step:
+                                ``eig_shrink_min_ratio`` and
+                                ``eig_shrink_max_ratio``, the extremes of
+                                ``lam_tilde / lam``, and ``eig_ratio_j`` for
+                                each direction counting from the largest — so
+                                ``eig_ratio_1`` is 1.0, the leading eigenvalue
+                                being kept exactly. Absent when the option is
+                                off, which is the default.
 
     ``Sigma_t`` and ``est.F`` are the *corrected* ones (after
     ``apply_cov_corrections``), so the row scores what the optimizer actually
@@ -487,7 +496,7 @@ def risk_diagnostics_row(date, step, n_active, est, Sigma_t, w_opt_active,
     if "frame" in est.meta:
         row.update(direction_diagnostics(est, w_opt_active, r_next_active))
     for key, value in est.meta.items():
-        if key.startswith(("vra_", "r2_", "dshrink_", "jse_", "pc1_", "vix_")):
+        if key.startswith(("vra_", "r2_", "dshrink_", "jse_", "pc1_", "vix_", "eig_")):
             row[key] = float(value)
     return row
 

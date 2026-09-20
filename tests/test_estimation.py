@@ -37,8 +37,10 @@ from pipeline.estimation.factor_cov import (
     build_factor_cov,
     convex_log_scale,
     correlation_from_cov,
+    shrink_block_eigenvalues,
     softplus,
 )
+from pipeline.estimation.shrinkage import nonlinear_eigenvalue_shrinkage
 from pipeline.estimation.frame import (
     EigenFrame,
     build_frame_shrinkage,
@@ -587,18 +589,51 @@ class TestSpikedOosVariance:
             assert np.all(out > 0)
 
     def test_noise_below_the_phase_transition(self):
-        """Under ``(1 + sqrt(gamma))^2`` a direction is worth its noise level."""
+        """Under ``(1 + sqrt(gamma))^2`` the spike branch is worth nothing.
+
+        With the floor switched off this is the pure BBP statement: no
+        population spike is detectable there, so the direction carries its own
+        noise level and nothing more.
+        """
         gamma, sigma2 = 4.0, 2.0
         edge = (1.0 + np.sqrt(gamma)) ** 2
         below = np.array([0.5, 1.0, edge - 0.5]) * sigma2
-        assert np.allclose(spiked_oos_variance(below, sigma2, gamma),
+        assert np.allclose(spiked_oos_variance(below, sigma2, gamma, excess_floor=0.0),
                            np.minimum(sigma2, below))
 
+    def test_floor_keeps_a_share_of_the_excess_below_the_transition(self):
+        """The floor is a floor on the excess over the noise level, not on it."""
+        gamma, sigma2, floor = 4.0, 2.0, 0.3
+        edge = (1.0 + np.sqrt(gamma)) ** 2
+        lam = np.array([edge - 0.5, edge - 3.0]) * sigma2
+        out = spiked_oos_variance(lam, sigma2, gamma, excess_floor=floor)
+        assert np.allclose(out, sigma2 + floor * (lam - sigma2))
+        # A direction already at or below its own noise level is left alone,
+        # never raised to meet the floor.
+        quiet = np.array([0.5 * sigma2])
+        assert spiked_oos_variance(quiet, sigma2, gamma, excess_floor=floor) == quiet
+
+    def test_floor_does_not_bind_on_a_clearly_detectable_spike(self):
+        """Well above the transition the oracle already keeps more than the floor."""
+        gamma, sigma2 = 4.0, 1.0
+        lam = np.array([200.0])
+        assert (spiked_oos_variance(lam, sigma2, gamma, excess_floor=0.3)
+                == spiked_oos_variance(lam, sigma2, gamma, excess_floor=0.0))
+
     def test_continuous_at_the_phase_transition(self):
+        """Both branches meet, floor or no floor — nothing jumps at the edge."""
         gamma, sigma2 = 4.0, 1.5
         edge = (1.0 + np.sqrt(gamma)) ** 2 * sigma2
-        just_above = spiked_oos_variance(np.array([edge * (1 + 1e-9)]), sigma2, gamma)
-        assert just_above[0] == pytest.approx(sigma2, rel=1e-4)
+        for floor in (0.0, 0.3):
+            above = spiked_oos_variance(np.array([edge * (1 + 1e-9)]), sigma2,
+                                        gamma, excess_floor=floor)
+            below = spiked_oos_variance(np.array([edge * (1 - 1e-9)]), sigma2,
+                                        gamma, excess_floor=floor)
+            # The overlap rises like sqrt(lam - edge) just above the
+            # transition, so the two sides agree to the square root of the
+            # perturbation rather than to it.
+            assert above[0] == pytest.approx(below[0], rel=1e-3)
+            assert above[0] == pytest.approx(sigma2 + floor * (edge - sigma2), rel=1e-3)
 
     def test_shrinks_harder_the_worse_the_aspect_ratio(self):
         lam = np.array([30.0])
@@ -2206,6 +2241,135 @@ class TestLedoitWolfPlacement:
         out = est.fit_window(tw, td, date, 0)
         expected, _ = ledoit_wolf_from_returns(out.factor_returns, alpha=None)
         assert np.allclose(out.F, expected)
+
+
+# ---------------------------------------------------------------------------
+# (j2) Nonlinear eigenvalue shrinkage of a full block
+# ---------------------------------------------------------------------------
+
+def _spiked_panel(T=104, K=18, spike=25.0, seed=0):
+    """(T, K) returns with one spike and a spread bulk, and the true spectrum.
+
+    The bulk is a *spread* of population eigenvalues rather than a flat noise
+    level, because that is the case the shrinkage has to get right: a flat
+    bulk is what linear shrinkage is already optimal for.
+    """
+    rng = np.random.RandomState(seed)
+    population = np.concatenate([[spike], np.linspace(2.5, 0.4, K - 1)])
+    return rng.randn(T, K) @ np.diag(np.sqrt(population)), population
+
+
+class TestNonlinearEigenvalueShrinkage:
+    """The estimator itself, and its placement inside the block loop."""
+
+    def test_leading_eigenvalue_is_kept_exactly(self):
+        X, _ = _spiked_panel()
+        S = np.cov(X.T)
+        shrunk, ratios = shrink_block_eigenvalues(S, len(X))
+        assert ratios[0] == 1.0
+        assert (np.linalg.eigvalsh(shrunk).max()
+                == pytest.approx(np.linalg.eigvalsh(S).max(), rel=1e-12))
+
+    def test_shrunk_eigenvalues_are_positive_and_the_block_stays_psd(self):
+        X, _ = _spiked_panel(seed=3)
+        shrunk, ratios = shrink_block_eigenvalues(np.cov(X.T), len(X))
+        assert np.all(ratios > 0)
+        assert np.allclose(shrunk, shrunk.T)
+        assert np.linalg.eigvalsh(shrunk).min() > 0
+
+    def test_raises_the_small_eigenvalues_and_trims_the_large_ones(self):
+        """The *shape* of the correction, which is the reason for using it."""
+        X, _ = _spiked_panel(seed=5)
+        _, ratios = shrink_block_eigenvalues(np.cov(X.T), len(X))
+        bulk = ratios[1:]                       # descending, lam_1 excluded
+        assert bulk[0] < 1.0 < bulk[-1]
+
+    def test_closer_to_the_truth_than_the_sample_eigenvalues(self):
+        """On a known spectrum, in log ratio, over several draws.
+
+        The target for direction j is what that *sample* direction carries
+        under the population covariance, ``v_j' Sigma v_j`` — not the j-th
+        population eigenvalue, which is a different direction.
+        """
+        for seed in range(6):
+            X, population = _spiked_panel(seed=seed)
+            S = np.cov(X.T)
+            lam, V = np.linalg.eigh(S)
+            truth = (V ** 2 * population[:, None]).sum(axis=0)
+            shrunk = nonlinear_eigenvalue_shrinkage(lam[:-1], len(X) - 1)
+            sample_error = np.abs(np.log(lam[:-1] / truth[:-1])).mean()
+            shrunk_error = np.abs(np.log(shrunk / truth[:-1])).mean()
+            assert shrunk_error < sample_error, seed
+
+    def test_scale_equivariant(self):
+        lam = np.sort(np.abs(np.random.RandomState(7).gamma(2.0, 1.0, 17)))
+        base = nonlinear_eigenvalue_shrinkage(lam, 103)
+        for c in (1e-6, 1e6):
+            assert np.allclose(nonlinear_eigenvalue_shrinkage(lam * c, 103) / c,
+                               base, rtol=1e-9)
+
+    def test_too_small_a_block_is_left_alone(self):
+        S = np.array([[2.0, 0.5], [0.5, 1.0]])
+        shrunk, ratios = shrink_block_eigenvalues(S, 104)
+        assert np.array_equal(shrunk, S) and np.array_equal(ratios, [1.0, 1.0])
+
+    def test_none_is_bit_identical(self, data):
+        """The default option leaves F exactly what it was, bit for bit."""
+        tw, td, date = _window(data)
+
+        def F_for(**factor_cov):
+            est = build_covariance_estimator(_spec(
+                "hybrid_fwl", factor_model=FactorModelSpec(n_factors=3),
+                factor_cov=FactorCovSpec(method="sample", **factor_cov)))
+            est.prepare_walk_forward(data)
+            return est.fit_window(tw, td, date, 0).F
+
+        assert np.array_equal(F_for(), F_for(eig_shrink="none"))
+
+    def test_shrinks_inside_full_blocks_only(self, data):
+        """Same placement as Ledoit-Wolf: the ETF block moves, nothing else."""
+        tw, td, date = _window(data)
+        n_etf = data["etf_weekly_ret"].shape[1]
+
+        def F_for(eig_shrink):
+            est = build_covariance_estimator(_spec(
+                "hybrid_fwl", factor_model=FactorModelSpec(n_factors=3),
+                factor_cov=FactorCovSpec(method="sample", eig_shrink=eig_shrink)))
+            est.prepare_walk_forward(data)
+            return est.fit_window(tw, td, date, 0).F
+
+        plain, shrunk = F_for("none"), F_for("nonlinear")
+        assert not np.allclose(plain[:n_etf, :n_etf], shrunk[:n_etf, :n_etf])
+        assert np.allclose(plain[n_etf:, n_etf:], shrunk[n_etf:, n_etf:])
+        assert np.all(shrunk[:n_etf, n_etf:] == 0)
+
+    def test_mutually_exclusive_with_ledoit_wolf(self):
+        with pytest.raises(ValueError, match="two different"):
+            build_factor_cov("sample", FactorCovSpec(
+                method="sample", ledoit_wolf=True, eig_shrink="nonlinear"))
+
+    def test_unknown_method_is_refused(self):
+        with pytest.raises(ValueError, match="eig_shrink"):
+            build_factor_cov("sample", FactorCovSpec(method="sample",
+                                                     eig_shrink="linear_bulk"))
+
+    def test_meta_reports_the_ratios(self, data):
+        """The ``eig_*`` keys reach ``CovEstimate.meta``, and only when asked."""
+        tw, td, date = _window(data)
+
+        def meta_for(eig_shrink):
+            est = build_covariance_estimator(_spec(
+                "hybrid_fwl", factor_model=FactorModelSpec(n_factors=3),
+                factor_cov=FactorCovSpec(method="sample", eig_shrink=eig_shrink)))
+            est.prepare_walk_forward(data)
+            return est.fit_window(tw, td, date, 0).meta
+
+        assert not [k for k in meta_for("none") if k.startswith("eig_")]
+        meta = meta_for("nonlinear")
+        n_etf = data["etf_weekly_ret"].shape[1]
+        assert meta["eig_ratio_1"] == 1.0
+        assert meta["eig_shrink_min_ratio"] <= 1.0 <= meta["eig_shrink_max_ratio"]
+        assert f"eig_ratio_{n_etf}" in meta
 
 
 # ---------------------------------------------------------------------------

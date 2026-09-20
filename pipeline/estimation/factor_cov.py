@@ -37,7 +37,7 @@ from sklearn.linear_model import LinearRegression, Ridge
 from .base import empirical_weekly_scale, make_registry
 from .factor_models import FactorFit
 from .garch import fit_garch_single, forecast_next_variance
-from .shrinkage import ledoit_wolf_from_returns
+from .shrinkage import ledoit_wolf_from_returns, nonlinear_eigenvalue_shrinkage
 
 
 class FactorCovEstimator(ABC):
@@ -84,6 +84,66 @@ def _ensure_psd(F: np.ndarray, eps: float = 1e-8) -> np.ndarray:
     return F
 
 
+EIG_SHRINK_METHODS = ("none", "nonlinear")
+
+
+def shrink_block_eigenvalues(S: np.ndarray, T: int) -> tuple:
+    """Nonlinear eigenvalue shrinkage of one full block of F, leading value kept.
+
+    ``S`` is a block's sample covariance and ``T`` the number of weekly
+    observations it was computed from; the returned pair is the shrunk block
+    and the ``(K,)`` vector of ratios ``lam_tilde / lam``, ordered by
+    *descending* eigenvalue so that entry 0 is the leading direction.
+
+    **What it does.** Eigendecompose ``S = V diag(lam) V'``, replace the
+    eigenvalues, and put it back together as ``V diag(lam_tilde) V'``. The
+    eigenvectors are untouched — this is a statement about how much variance
+    each direction of the block carries, not about which directions there are.
+    PSD-ness comes for free: the shrunk eigenvalues of
+    ``nonlinear_eigenvalue_shrinkage`` are positive whenever the sample ones
+    are, being ``lam_i`` over a sum of two squares.
+
+    **The leading eigenvalue is kept exactly.** ``lam_1`` is the market
+    direction of the named block, and it is the one direction of F the
+    diagnostics say is already calibrated (a per-bucket bias of 0.99 in
+    stress, against 1.36 on the bottom-ten directions). It is also the
+    direction that other corrections in the pipeline are aimed at — the
+    k-frame's James-Stein shrinkage of the leading vector, the dispersion-bias
+    literature generally — so leaving it to them keeps the two from competing
+    over the same number. Everything here is about the *bulk*: the 17
+    directions whose sample eigenvalues are spread by estimation noise and
+    which a minimum-variance optimizer deliberately loads on.
+
+    **Why the spike is removed before the bulk is estimated.** The kernel
+    density in ``nonlinear_eigenvalue_shrinkage`` is an estimate of the
+    limiting spectral distribution, and a spike an order of magnitude clear of
+    everything else is not part of it: left in, it contributes a bandwidth
+    ``h lam_1`` so wide that it smears mass across the whole bulk, and it
+    raises the concentration ratio the oracle formula is evaluated at. So the
+    sub-spectrum ``lam_2 ... lam_K`` is shrunk on its own, at
+    ``q = (K - 1) / (T - 1)`` — one fewer variable because one was removed, and
+    ``T - 1`` because ``np.cov`` demeans the window, so that is the degrees of
+    freedom the block was actually estimated with.
+
+    **The trace is not preserved**, deliberately; see
+    ``nonlinear_eigenvalue_shrinkage``. On the real named block it rises by
+    about half a percent, the bottom of the spectrum being raised by more than
+    the top is lowered.
+
+    A block too small to have a bulk (``K < 3``) is returned unchanged with
+    ratios of 1, as is one whose sub-spectrum is not strictly positive.
+    """
+    S = np.atleast_2d(S)
+    K = S.shape[0]
+    lam, V = np.linalg.eigh(S)                     # ascending
+    if K < 3:
+        return S, np.ones(K)
+    shrunk = lam.copy()
+    shrunk[:-1] = nonlinear_eigenvalue_shrinkage(lam[:-1], T - 1)
+    ratios = np.where(lam > 0, shrunk / np.where(lam > 0, lam, 1.0), 1.0)
+    return (V * shrunk) @ V.T, ratios[::-1]
+
+
 @register_factor_cov("sample")
 class SampleFactorCov(FactorCovEstimator):
     """Sample covariance of the window's factor returns.
@@ -94,16 +154,56 @@ class SampleFactorCov(FactorCovEstimator):
     ``factor_cov.industry_cov: diagonal``), and a diagonal-only block's
     variances are estimated over the weeks each of its columns was *live*
     rather than over the whole window (``apply_live_weeks``), which matters
-    only for a model whose dummy columns switch on and off. Optional Ledoit-Wolf
-    shrinkage toward scaled identity, applied *inside* each full block — a
+    only for a model whose dummy columns switch on and off.
+
+    **Two optional shrinkages of a full block, and only of a full block.** A
     diagonal-only block is diagonal by construction and shrinking it would
-    invent correlations the factor model says are not there, and shrinking
-    across blocks would do the same between blocks.
+    invent correlations the factor model says are not there; shrinking across
+    blocks would do the same between blocks. So both act inside each full block
+    — under the default characteristic model that is the 18 x 18 market +
+    sectors + styles block, the sub-industries and the residual PCs being
+    diagonal-only.
+
+    ``ledoit_wolf`` is the linear shrinkage toward a scaled identity: every
+    eigenvalue moved the same fraction of the way toward the grand mean.
+    ``eig_shrink: "nonlinear"`` is the Ledoit-Wolf (2020) nonlinear one:
+    the eigenvectors are kept and each eigenvalue is replaced by its own
+    asymptotically optimal value, which raises the small ones and barely moves
+    the well-separated large ones (``shrink_block_eigenvalues``, which also
+    keeps ``lam_1`` exactly). They answer the same question in incompatible
+    ways and asking for both is an error rather than a composition.
     """
 
-    def __init__(self, ledoit_wolf: bool = False, lw_alpha: Optional[float] = None):
+    def __init__(self, ledoit_wolf: bool = False, lw_alpha: Optional[float] = None,
+                 eig_shrink: str = "none"):
+        if eig_shrink not in EIG_SHRINK_METHODS:
+            raise ValueError(f"factor_cov.eig_shrink must be one of "
+                             f"{list(EIG_SHRINK_METHODS)}, got {eig_shrink!r}")
+        if ledoit_wolf and eig_shrink != "none":
+            raise ValueError(
+                "factor_cov: ledoit_wolf and eig_shrink are two different "
+                "shrinkages of the same full block — linear (every eigenvalue "
+                "moved toward the grand mean by one intensity) against "
+                "nonlinear (each eigenvalue replaced by its own optimal "
+                "value). Composing them would shrink twice with no theory for "
+                "the pair; set exactly one.")
         self.ledoit_wolf = ledoit_wolf
         self.lw_alpha = lw_alpha
+        self.eig_shrink = eig_shrink
+
+    def _full_block(self, fr_block: np.ndarray) -> np.ndarray:
+        """The covariance of one *full* block: sample, LW-shrunk or eig-shrunk.
+
+        ``fr_block`` is the block's (T, k) slice of the window's factor
+        returns. With both options off this is exactly ``np.cov``, which is
+        what makes the default path bit-identical to the pre-option one.
+        """
+        if self.ledoit_wolf:
+            return ledoit_wolf_from_returns(fr_block, alpha=self.lw_alpha)[0]
+        S = np.atleast_2d(np.cov(fr_block.T))
+        if self.eig_shrink == "nonlinear":
+            return shrink_block_eigenvalues(S, len(fr_block))[0]
+        return S
 
     def estimate(self, fit: FactorFit, date, train_daily: pd.DataFrame = None) -> np.ndarray:
         fr = fit.factor_returns.values
@@ -113,15 +213,39 @@ class SampleFactorCov(FactorCovEstimator):
             for sl, diagonal_only in fit.blocks:
                 if diagonal_only:
                     F[sl, sl] = np.diag(np.diag(np.atleast_2d(np.cov(fr[:, sl].T))))
-                elif self.ledoit_wolf:
-                    F[sl, sl], _ = ledoit_wolf_from_returns(fr[:, sl], alpha=self.lw_alpha)
                 else:
-                    F[sl, sl] = np.atleast_2d(np.cov(fr[:, sl].T))
+                    F[sl, sl] = self._full_block(fr[:, sl])
             return _ensure_psd(apply_live_weeks(F, fit))
         if self.ledoit_wolf:
             F, _ = ledoit_wolf_from_returns(fr, alpha=self.lw_alpha)
             return F
+        if self.eig_shrink == "nonlinear":
+            return shrink_block_eigenvalues(np.atleast_2d(np.cov(fr.T)), len(fr))[0]
         return np.atleast_2d(np.cov(fr.T))
+
+    def meta(self, fit: FactorFit, date) -> dict:
+        """What the eigenvalue shrinkage did to the block, per step.
+
+        Empty unless ``eig_shrink`` is on, so every other setting keeps exactly
+        the diagnostics columns it had. The block reported is the *first full
+        block with more than one column* — the named characteristic block under
+        every model the option was built for, and the only full block any of
+        them has. ``eig_ratio_j`` is direction j's ``lam_tilde / lam`` counting
+        from the largest, so ``eig_ratio_1`` is the leading direction and is
+        1.0 by construction.
+        """
+        if self.eig_shrink == "none":
+            return {}
+        fr = fit.factor_returns.values
+        blocks = [sl for sl, diagonal_only in (fit.blocks or [])
+                  if not diagonal_only and len(range(*sl.indices(fr.shape[1]))) > 1]
+        block = blocks[0] if blocks else slice(0, fr.shape[1])
+        ratios = shrink_block_eigenvalues(np.atleast_2d(np.cov(fr[:, block].T)),
+                                          len(fr))[1]
+        meta = {"eig_shrink_min_ratio": float(ratios.min()),
+                "eig_shrink_max_ratio": float(ratios.max())}
+        meta.update({f"eig_ratio_{j + 1}": float(r) for j, r in enumerate(ratios)})
+        return meta
 
 
 # ---------------------------------------------------------------------------
@@ -196,8 +320,9 @@ class MacroConditionedFactorCov(SampleFactorCov):
 
     def __init__(self, window: int = 63, n_factors: Optional[int] = None,
                  ridge_alpha: float = 0.0, ledoit_wolf: bool = False,
-                 lw_alpha: Optional[float] = None):
-        super().__init__(ledoit_wolf=ledoit_wolf, lw_alpha=lw_alpha)
+                 lw_alpha: Optional[float] = None, eig_shrink: str = "none"):
+        super().__init__(ledoit_wolf=ledoit_wolf, lw_alpha=lw_alpha,
+                         eig_shrink=eig_shrink)
         self.window = window
         self.n_factors = n_factors
         self.ridge_alpha = ridge_alpha
@@ -609,13 +734,15 @@ class VixScaledFactorCov(SampleFactorCov):
 
     def __init__(self, gamma: float = 1.0, half_life: Optional[int] = None,
                  ledoit_wolf: bool = False, lw_alpha: Optional[float] = None,
+                 eig_shrink: str = "none",
                  gamma_named: Optional[float] = None,
                  gamma_pca: Optional[float] = None,
                  gamma_tail: Optional[float] = None,
                  gamma_tail_named: Optional[float] = None,
                  gamma_tail_pca: Optional[float] = None,
                  knot: float = 1.4, width: float = 0.1):
-        super().__init__(ledoit_wolf=ledoit_wolf, lw_alpha=lw_alpha)
+        super().__init__(ledoit_wolf=ledoit_wolf, lw_alpha=lw_alpha,
+                         eig_shrink=eig_shrink)
         self.gamma = float(gamma)
         self.gamma_named = None if gamma_named is None else float(gamma_named)
         self.gamma_pca = None if gamma_pca is None else float(gamma_pca)
@@ -777,9 +904,15 @@ class VixScaledFactorCov(SampleFactorCov):
         for the factor model's named block and ``vix_scale_pca`` for its
         residual PCA block, which is all the resolution there is, the exponents
         being constant within a block by construction.
+
+        The base estimator's own keys come along — the ``eig_*`` ratios when
+        ``eig_shrink`` is on, nothing otherwise — because the eigenvalue
+        shrinkage happens inside ``_base`` and is as much a part of what
+        produced this F as the VIX multiplier is.
         """
         phi = self.log_scales(fit, date)
-        meta = {"vix_ratio": float(self.ratio(fit, date))}
+        meta = {**super().meta(fit, date),
+                "vix_ratio": float(self.ratio(fit, date))}
         blocks = fit.labeled_blocks
 
         def _pool(wanted_pca: bool) -> np.ndarray:

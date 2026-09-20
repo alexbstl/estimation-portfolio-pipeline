@@ -1,0 +1,225 @@
+# Nonlinear eigenvalue shrinkage of the named block, against linear shrinkage.
+#
+# The diagnosis this spec is priced against (scratchpad sys_side_regime /
+# sys_side_gap / jse_side_gap, 2026-09-20): "LO minvar tradable" under-forecasts
+# in stress on the *systematic* side, and inside the named 18 x 18 block the
+# per-direction bias falls monotonically with eigenvalue rank -- 1.36 on the
+# bottom ten directions against 1.00 on the top ten, with the market factor /
+# leading eigenvalue calibrated at 0.99 in stress. A minimum-variance optimizer
+# loads on exactly the directions whose sample eigenvalues are smallest, so a
+# correction that raises the bottom of the spectrum and leaves the top alone is
+# the shape the measurement asks for.
+#
+# Four settings on each of four base rows:
+#
+#   default    the deployed model: characteristic (market + 12 sectors + 5
+#              styles + 38 sub-industries, K_char 56, industry block
+#              diagonal-only) + k = 5 residual PCA, F = VIX-scaled sample with
+#              gamma_named 1.25 / gamma_pca 0.75, GJR-GARCH D.
+#   lw         Ledoit-Wolf *linear* shrinkage of F toward a scaled identity at
+#              the analytical alpha (about 0.12). It only touches the full
+#              block, which under industry_cov: diagonal is the 18 x 18 named
+#              one. Measured on sys_remedies it takes minvar's bias 1.136 ->
+#              0.997 and the top decile 1.337 -> 1.167 -- and degrades the
+#              factor-level calibration (Factor Bias Min 0.58 -> 0.23), because
+#              one intensity lifts every small eigenvalue alike.
+#   eig        Ledoit-Wolf (2020) *nonlinear* eigenvalue shrinkage of the same
+#              block: sample eigenvectors kept, each sample eigenvalue replaced
+#              by its own asymptotically optimal value, and the leading one kept
+#              exactly. The question is whether shaping the correction by rank
+#              buys the portfolio-level fix without the factor-level cost.
+#   eig+debias the same, with the residual PCA block's variances replaced by
+#              what a sample eigenvector direction is worth out of sample
+#              (factor_model.pca_variance: debiased, with the sub-threshold
+#              floor). The named block and the residual PCA block are the two
+#              halves of the same under-forecast, so this row asks whether they
+#              compose.
+#
+# Base rows: "LO minvar tradable" and "GE 1.25 RA3" are the champion rows the
+# diagnosis was measured on (same names, same constraints, same defaults as
+# specs/champions.yaml); "LS minvar unconstrained" is minvar with nothing
+# binding, where the covariance is the whole story; "GE 1.5 RA2" is the second
+# alpha row whose tail calibration a fix must not break.
+#
+# Defaults and row definitions are copied verbatim from specs/sys_remedies.yaml
+# so `default` and `lw` reproduce its rows and the experiments can be read side
+# by side. `extra_benchmarks: ["LO minvar tradable"]` gives every row a second
+# relative column group against the default minvar book, as champions.yaml does.
+experiment:
+  name: eig_shrink_compare
+  output_subdir: eig_shrink_compare
+
+  data:
+    source: sp500
+    start_date: "2010-01-01"
+    use_historical_constituents: true
+
+  evaluation:
+    benchmark: spy
+    rank_by: "Info Ratio"
+    extra_benchmarks: ["LO minvar tradable"]
+
+  defaults:
+    covariance:
+      method: characteristic
+      factor_model:
+        n_factors: 5
+      idiosyncratic:
+        refit_freq: 13
+
+    returns:
+      method: macro_kalman
+      frequency: daily
+      basis:
+        method: pca
+        n_factors: 10
+      params:
+        q_scale: 1.0e-6
+        burn_in: 26
+        robust: true
+        df: 3.0
+        fit_a: true
+        lasso_alpha: 0.02
+        phi_window: 26
+        phi_decay: 0.05
+        refit_freq: 4
+
+    backtest:
+      strategy: meanvar
+      window_weeks: 104
+      rebalance_freq: 2
+      risk_aversion: 2.0
+      constraints:
+        long_only: false
+        min_position: -0.01
+        max_position: 0.02
+        gross_exposure: 1.25
+
+  strategies:
+
+    # --- Tradable long-only minvar (the row the diagnosis is about) ----------
+    "LO minvar tradable":
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar lw":
+      covariance: { factor_cov: { ledoit_wolf: true } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar eig":
+      covariance: { factor_cov: { eig_shrink: nonlinear } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar eig debias":
+      covariance:
+        factor_cov: { eig_shrink: nonlinear }
+        factor_model: { pca_variance: debiased }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+
+    # --- Unconstrained long-short minvar ------------------------------------
+    "LS minvar unconstrained":
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "LS minvar unc lw":
+      covariance: { factor_cov: { ledoit_wolf: true } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "LS minvar unc eig":
+      covariance: { factor_cov: { eig_shrink: nonlinear } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "LS minvar unc eig debias":
+      covariance:
+        factor_cov: { eig_shrink: nonlinear }
+        factor_model: { pca_variance: debiased }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+
+    # --- GE 1.25 RA3 (the deployed champion) --------------------------------
+    "GE 1.25 RA3":
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA3 lw":
+      covariance: { factor_cov: { ledoit_wolf: true } }
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA3 eig":
+      covariance: { factor_cov: { eig_shrink: nonlinear } }
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA3 eig debias":
+      covariance:
+        factor_cov: { eig_shrink: nonlinear }
+        factor_model: { pca_variance: debiased }
+      backtest: { risk_aversion: 3.0 }
+
+
+    # --- GE 1.5 RA2 ---------------------------------------------------------
+    "GE 1.5 RA2":
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 RA2 lw":
+      covariance: { factor_cov: { ledoit_wolf: true } }
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 RA2 eig":
+      covariance: { factor_cov: { eig_shrink: nonlinear } }
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 RA2 eig debias":
+      covariance:
+        factor_cov: { eig_shrink: nonlinear }
+        factor_model: { pca_variance: debiased }
+      backtest:
+        constraints: { gross_exposure: 1.5 }

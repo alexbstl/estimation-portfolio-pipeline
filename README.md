@@ -355,7 +355,7 @@ only what differs.
 | `covariance` | `method: "characteristic"`, `params: {}` |
 | `covariance.factor_model` | `method: "pca"`, `n_factors: 5`, `jse_pc1: false`, `shrink_all_pcs: false`, `half_life: null`, `q_scale: 0.0001`, `a_diag: 1.0`, `styles: null`, `beta_shrink: 0.5`, `industries: true`, `industry_min_members: 5`, `pca_variance: "sample"`, `params: {}` — `n_factors` is K (the total factor count) for `pca`-family models and k (the residual PCA count) for `characteristic`; specs that want a 10-factor PCA model set it explicitly. `styles: null` is the default **five** (`beta`, `momentum`, `reversal`, `volatility`, `rate_beta`) and `industries: true` adds the GICS sub-industry dummy block, both **since 2026-09-19** — that is `K_char = 1 + 12 + 5 + 38 = 56` on the real universe, against 17 before. A spec that wants the older, narrower model — every historical comparison under `specs/` does — pins `industries: false` and `styles: [beta, momentum, reversal, volatility]`, which is also what a run with no macro panel needs, since `rate_beta` is the one style that reads one. See [the characteristic model](#the-characteristic-small-barra-model) for why both are defaults and what the standing survivorship caveat is. `pca_variance: debiased` replaces the residual PCA block's in-sample eigenvalues by what each direction is worth out of sample and hands the difference back to `D` — **off by default, decision pending**, see [where the residual variance goes](#where-the-residual-variance-goes-d-or-the-residual-pca-block-measured-2026-09-20) |
 | `covariance.exposure` | `method: "raw"`, `q_scale: 0.0001`, `a_diag: 1.0`, `params: {}` |
-| `covariance.factor_cov` | `method: "vix"`, `ledoit_wolf: false`, `lw_alpha: null`, `window: 63`, `n_factors: null`, `ridge_alpha: 0.0`, `half_life: null`, `p: 1`, `o: 1`, `q: 1`, `refit_freq: 13`, `weekly_scale: null`, `gamma: 1.0`, `gamma_named: 1.25`, `gamma_pca: 0.75`, `gamma_tail: null`, `gamma_tail_named: null`, `gamma_tail_pca: null`, `knot: 1.4`, `width: 0.1`, `industry_cov: "diagonal"`, `params: {}` — `half_life: null` means each estimator's own default: 26 weeks for `ewma`/`ogarch`/`dcc`, and no decay at all (a plain sample `F`) for `vix`. `vix`'s exponents on the VIX ratio are one per *block of F*: `gamma_named` over the named characteristic factors and `gamma_pca` over the residual PCA factors (they were called `gamma_named`/`gamma_resid` until 2026-09-18, which read as the idiosyncratic `D` — the loader still accepts the old names with a warning). Neither touches `D`, which the VIX never scales. `gamma` is what a factor model with no blocks (plain PCA) uses, and what either block exponent falls back to when set to `null`. `gamma_tail` (with `gamma_tail_named`/`gamma_tail_pca`, `knot` and `width`) optionally bends the response convex above a knot and is **off by default**. `industry_cov` is the shape of `F` over the characteristic model's sub-industry block (on by default since 2026-09-19), and nothing at all without it: `diagonal` gives the sub-industries their own diagonal-only block — variances kept, every covariance with the market, the sectors, the styles, the residual PCs and each other set to zero — and `full` folds them into the named block and estimates the whole 56 x 56 from 104 weekly observations, which was priced on 2026-09-19 and rejected (`Factor Bias Max` 21.6 against 2.0). Every factor-cov estimator honours it, because every one of them imposes `fit.blocks`. It is — unset, the estimator is the linear one bit for bit. **`vix` at `gamma_named: 1.25` / `gamma_pca: 0.75` is the default since 2026-09-18** — see "Factor covariance (F_t)" below; `method: "sample"` restores the plain sample covariance |
+| `covariance.factor_cov` | `method: "vix"`, `ledoit_wolf: false`, `lw_alpha: null`, `eig_shrink: "none"`, `window: 63`, `n_factors: null`, `ridge_alpha: 0.0`, `half_life: null`, `p: 1`, `o: 1`, `q: 1`, `refit_freq: 13`, `weekly_scale: null`, `gamma: 1.0`, `gamma_named: 1.25`, `gamma_pca: 0.75`, `gamma_tail: null`, `gamma_tail_named: null`, `gamma_tail_pca: null`, `knot: 1.4`, `width: 0.1`, `industry_cov: "diagonal"`, `params: {}` — `half_life: null` means each estimator's own default: 26 weeks for `ewma`/`ogarch`/`dcc`, and no decay at all (a plain sample `F`) for `vix`. `vix`'s exponents on the VIX ratio are one per *block of F*: `gamma_named` over the named characteristic factors and `gamma_pca` over the residual PCA factors (they were called `gamma_named`/`gamma_resid` until 2026-09-18, which read as the idiosyncratic `D` — the loader still accepts the old names with a warning). Neither touches `D`, which the VIX never scales. `gamma` is what a factor model with no blocks (plain PCA) uses, and what either block exponent falls back to when set to `null`. `gamma_tail` (with `gamma_tail_named`/`gamma_tail_pca`, `knot` and `width`) optionally bends the response convex above a knot and is **off by default**. `industry_cov` is the shape of `F` over the characteristic model's sub-industry block (on by default since 2026-09-19), and nothing at all without it: `diagonal` gives the sub-industries their own diagonal-only block — variances kept, every covariance with the market, the sectors, the styles, the residual PCs and each other set to zero — and `full` folds them into the named block and estimates the whole 56 x 56 from 104 weekly observations, which was priced on 2026-09-19 and rejected (`Factor Bias Max` 21.6 against 2.0). Every factor-cov estimator honours it, because every one of them imposes `fit.blocks`. `ledoit_wolf` and `eig_shrink` are the two shrinkages of a *full* block of F and are mutually exclusive (asking for both raises): linear toward a scaled identity, or Ledoit-Wolf (2020) nonlinear on the eigenvalues with the leading one kept — see "Shrinking a full block of F" below. Both are off by default, and with `eig_shrink: "none"` the estimator is what it was bit for bit. **`vix` at `gamma_named: 1.25` / `gamma_pca: 0.75` is the default since 2026-09-18** — see "Factor covariance (F_t)" below; `method: "sample"` restores the plain sample covariance |
 | `covariance.idiosyncratic` | `method: "garch"`, `p: 1`, `o: 1`, `q: 1`, `refit_freq: 13`, `weekly_scale: null`, `scale_shrink: 0.5`, `n_jobs: -1`, `shrink: "none"`, `shrink_q: 0.1`, `shrink_groups: "sector_vol"`, `params: {}` — `shrink: group` turns on the cross-sectional shrinkage of D described below; `none` (the default) leaves D exactly as the estimator produced it. `scale_shrink` is how much of the measured daily -> weekly variance scale is the stock's own ratio rather than the panel's median (a declared field since 2026-09-20; it was reachable as `params.scale_shrink` before, at the same default) |
 | `covariance.residual` | `method: "none"`, `C: 0.5`, `n_factors: null`, `params: {}` |
 | `covariance.calibration` | `method: "none"`, `window: 26`, `mode: "total"`, `floor: 0.5`, `cap: 2.0`, `params: {}` |
@@ -471,9 +471,12 @@ Each has its own registry and its own block in `CovarianceSpec`.
   what it does. It is the only variant of the nine `specs/timing_compare.yaml` scored that raised the
   forecast's correlation with realized variance and the only one that held its ranking across the
   COVID split. `method: "sample"` restores the plain sample covariance described next.
-- **`sample`** is the sample covariance of the window's factor returns, block-aware, with optional
-  Ledoit-Wolf shrinkage toward scaled identity — applied *inside* each full block, never to a
-  diagonal-only block (which is diagonal by construction) and never across blocks. **`macro`** starts
+- **`sample`** is the sample covariance of the window's factor returns, block-aware, with two
+  optional shrinkages of a full block — `ledoit_wolf` (linear, toward a scaled identity) and
+  `eig_shrink: nonlinear` (Ledoit-Wolf 2020, on the eigenvalues), described together in
+  [*Shrinking a full block of F*](#shrinking-a-full-block-of-f-linear-vs-nonlinear-measured-2026-09-20)
+  below. Either is applied *inside* each full block, never to a diagonal-only block (which is
+  diagonal by construction) and never across blocks, and both are off by default. **`macro`** starts
   there and rescales the leading factor *variances* by a rolling regression of factor variances on
   weekly macro first differences, keeping the correlations fixed.
 - The other three make `F` time-varying, because an equal-weighted `sample` over 104 weeks gets the
@@ -638,6 +641,119 @@ Each has its own registry and its own block in `CovarianceSpec`.
   of its idiosyncratic return and a residual-of-the-portfolio bias would sit on its floor whatever
   D did.
 
+#### Shrinking a full block of F: linear vs nonlinear (measured 2026-09-20)
+
+Two settings shrink a *full* block of `F` — under the default characteristic model that is the
+18 x 18 named block (market + 12 sectors + 5 styles); the 38 sub-industries and the 5 residual PCs
+are diagonal-only and neither touches them. They answer the same question incompatibly, so asking
+for both raises rather than composing:
+
+| | what it does | `factor_cov` |
+| --- | --- | --- |
+| linear | `(1 - a) S + a mu I` — every eigenvalue moved the same fraction of the way toward the grand mean `mu = trace(S)/K`, at the analytical Ledoit-Wolf (2004) intensity (about 0.12 here) or a manual `lw_alpha` | `ledoit_wolf: true` |
+| nonlinear | keep the sample eigenvectors; replace each sample *eigenvalue* by its own asymptotically optimal value (Ledoit-Wolf 2020), with `lam_1` kept exactly | `eig_shrink: nonlinear` |
+
+Both are **off by default and the decision is pending.**
+
+**Why the question is open.** `LO minvar tradable` under-forecasts in stress (portfolio bias 1.34
+in the top VIX decile, 1.48 in the top quintile) and the shortfall is on the systematic side:
+90% of the top-quintile gap is `w' B F B' w`. Inside it the bias falls monotonically with
+eigenvalue *rank* — over all buckets the bottom-10 eigen-directions of `F_char` come in at 1.36
+and the top-10 at 1.00, and the market factor / leading eigenvalue is calibrated (0.99 in the
+stress bucket). A minimum-variance optimizer loads on exactly the directions whose sample
+eigenvalues are smallest, so the shape of the miss is the shape of the estimator's own bias:
+Marchenko-Pastur spreads a sample spectrum outward, and the bottom is spread *down*.
+
+**The estimator.** With `q = p/n` and the sample eigenvalues `lam_i`, the Ledoit-Peche oracle
+value is
+
+```
+d_i = lam_i / [ (pi q lam_i f(lam_i))^2 + (1 - q - pi q lam_i Hf(lam_i))^2 ]
+```
+
+with `f` the density of the limiting sample spectral distribution and `Hf` its Hilbert transform.
+Ledoit-Wolf (2020)'s contribution is that both can be read off the sample eigenvalues with a
+kernel rather than by inverting Marchenko-Pastur numerically: bandwidth `h = n^(-1/3)` scaled per
+eigenvalue (`h_j = h lam_j`, because the spacing of a sample spectrum scales with the eigenvalue),
+an Epanechnikov kernel, and its Hilbert transform in closed form — which is why it is that kernel
+and not a Gaussian. Here it is applied to the sub-spectrum `lam_2 .. lam_K` at
+`q = (K-1)/(T-1)` = 17/103: the leading eigenvalue is **kept exactly** (it is the market direction,
+the one already calibrated, and the one the k-frame's James-Stein step is aimed at), and removing
+it before estimating the bulk keeps a spike an order of magnitude clear of everything else from
+smearing the kernel density across it. It is not trace-preserving — nothing in the per-eigenvalue
+oracle constrains the trace, and rescaling to enforce it would put back the uniform correction the
+method exists to avoid; on the real named block the trace rises about 0.5%. The asymptotics are
+rough at K = 18 and the estimator is used for its *shape*: measured over the champion calendar it
+takes ranks 2-6 to 0.93-0.99 of their sample value and raises ranks 7-18 by 1.05x to 1.54x, with
+`eig_shrink_min_ratio` averaging 0.89 and `eig_shrink_max_ratio` 1.55. Every step records the
+ratios in `risk_diagnostics.parquet` as `eig_ratio_j` (j counting from the largest, so
+`eig_ratio_1` is 1.0) plus those two extremes.
+
+**What it does to the directions it was aimed at.** `specs/eig_shrink_compare.yaml`, four base rows
+x {default, `lw`, `eig`, `eig` + `pca_variance: debiased`}. Per-direction bias of `LO minvar
+tradable` in the eigenbasis of `F_char` (scratchpad `eig_side_gap.py`, `bias = sqrt(mean realized /
+mean predicted)`):
+
+| | bottom-10, all | top-10, all | bottom-10, Q5 | top-10, Q5 | market factor, Q5 | cancellation pred / real, Q5 |
+| --- | --- | --- | --- | --- | --- | --- |
+| default | 1.355 | 0.999 | 1.433 | 1.137 | 0.990 | -0.798 / -0.479 |
+| `lw` | **0.700** | 0.960 | **0.676** | 1.091 | 1.053 | -0.725 / -0.504 |
+| `eig` | 1.156 | 1.019 | 1.219 | 1.159 | **0.994** | -0.794 / -0.487 |
+
+Nonlinear shrinkage does exactly what it was built to do and nothing else: it *flattens* the rank
+gradient (bottom-10 1.36 -> 1.16) while leaving the top of the spectrum, the market factor and the
+market-hedge cancellation where they were. Linear shrinkage **inverts** the gradient instead —
+the bottom-10 directions go from under-forecast at 1.36 to over-forecast at 0.70 — because one
+intensity times `mu`, which is dominated by `lam_1`, is an enormous *additive* lift on an
+eigenvalue two orders of magnitude below it. It also moves the market factor (0.990 -> 1.053),
+which was the one thing already right. Neither touches the cross-direction remainder: the realized
+covariance between directions `F` calls uncorrelated is 3.47 (x1e4) in Q5 under the default, 3.50
+under `lw` and 3.36 under `eig`, roughly 70% of the stress gap in every case. That is a statement
+about `F`'s *eigenvectors*, not its eigenvalues, and no eigenvalue shrinkage can reach it.
+
+**What it does to the portfolios.**
+
+| row | | Vol Bias | Top-decile bias | QLIKE | Factor Bias Min | Sharpe | Avg Turnover |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `LO minvar tradable` | default | 1.136 | 1.337 | 1.607 | 0.584 | 0.697 | 23.7 |
+| | `lw` | **0.997** | **1.167** | 1.638 | **0.227** | 0.771 | 26.3 |
+| | `eig` | 1.113 | 1.314 | 1.588 | 0.532 | 0.708 | 24.0 |
+| | `eig` + debiased | 1.115 | 1.308 | **1.545** | 0.532 | 0.699 | 23.9 |
+| `LS minvar unconstrained` | default | 1.436 | 1.758 | 1.953 | 0.584 | 0.850 | 92.3 |
+| | `lw` | **1.021** | **1.172** | **1.666** | **0.227** | **1.018** | 61.3 |
+| | `eig` | 1.290 | 1.577 | 1.759 | 0.532 | 0.891 | 81.2 |
+| `GE 1.25 RA3` | default | 0.912 | 0.971 | 1.529 | 0.584 | 0.769 | 30.2 |
+| | `lw` | 0.887 | 0.966 | 1.475 | **0.227** | 0.769 | 30.2 |
+| | `eig` | 0.918 | 0.996 | 1.515 | 0.532 | 0.768 | 30.2 |
+| `GE 1.5 RA2` | default | 0.924 | 0.979 | 1.477 | 0.584 | 0.812 | 30.2 |
+| | `lw` | 0.895 | 0.986 | 1.552 | **0.227** | 0.826 | 30.2 |
+| | `eig` | 0.927 | 0.984 | **1.439** | 0.532 | 0.819 | 30.2 |
+
+Read across. **Nonlinear shrinkage is safe and small.** It moves minvar's bias 1.136 -> 1.113 and
+its stress decile 1.337 -> 1.314 — a fifth of what `lw` does — improves `QLIKE` on three of the
+four rows (and is the best setting measured on `GE 1.5 RA2`), costs nothing in Sharpe or turnover
+anywhere, and leaves the market factor's per-bucket bias at 0.994 against 0.990. The factor-level
+cost is a quarter of `lw`'s: `Factor Bias Min` 0.584 -> 0.532 against 0.227, and it is the *same*
+factor in both cases (one style, already the worst-calibrated of the 18 at 0.600 under the
+default) rather than a general degradation — the named block's median factor bias moves 0.973 ->
+0.961 under `eig` and 0.938 under `lw`.
+
+**Linear shrinkage is large and blunt.** It is the only setting that closes minvar's portfolio
+bias, and on `LS minvar unconstrained` it is worth 0.17 of Sharpe and a third of the turnover.
+But the per-direction table says it gets there by over-shooting the bottom of the spectrum rather
+than by fixing it, it degrades the block's factor-level calibration by a factor of 2.6 on the worst
+factor, and it *raises* `QLIKE` on two of the four rows including tradable minvar. A correction
+that lands the portfolio number by breaking the factor numbers is the kind that does not survive a
+regime it was not fitted on.
+
+**Neither is adopted.** `eig_shrink: nonlinear` is the better-behaved of the two and the one worth
+carrying forward, but on the deployed champion (`GE 1.25 RA3`) it is indistinguishable from doing
+nothing, and on tradable minvar it leaves 80% of the stress under-forecast in place. The
+attribution says why: in the stress bucket the bottom-10 directions carry 0.34 of `LO minvar`'s
+4.59 predicted characteristic variance, so even correcting them completely cannot close a gap of
+5.0, and ~70% of that gap is the cross-direction remainder. **The next move is the eigenvectors,
+not the eigenvalues** — see [*The k-frame presentation*](#the-k-frame-presentation) and `TODO.md`.
+
 #### Where the residual variance goes: `D` or the residual PCA block (measured 2026-09-20)
 
 `Sigma = X F_char X' + L F_pca L' + diag(D)` splits a stock's residual variance in two, and
@@ -706,25 +822,51 @@ dominated by a handful of crisis weeks):
 | | | `u^2/D` mean | med | `(Lg)^2/F_pca` mean | med | total mean | med |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | minvar | default | 1.22 | 0.545 | 0.42 | 0.135 | 1.06 | 0.382 |
-| | **debiased** | **1.08** | **0.482** | 1.61 | **0.490** | **1.03** | 0.372 |
+| | debiased, no floor | 1.08 | 0.482 | 1.61 | 0.490 | 1.03 | 0.372 |
+| | **debiased** | **1.10** | **0.484** | **1.03** | 0.332 | **1.04** | 0.374 |
 | | k0 | 1.07 | 0.379 | — | — | 1.07 | 0.379 |
 | | scale_shrink 0.0 / 1.0 | 1.22 | 0.550 / 0.539 | 0.42 | 0.135 | 1.06 | 0.378 / 0.380 |
 | alpha | default | 1.84 | 0.629 | 0.42 | 0.150 | 1.25 | 0.475 |
-| | **debiased** | **1.43** | **0.518** | 1.37 | **0.410** | 1.62 | 0.593 |
+| | debiased, no floor | 1.43 | 0.518 | 1.37 | 0.410 | 1.62 | 0.593 |
+| | **debiased** | **1.48** | **0.530** | **0.99** | 0.324 | 1.55 | 0.584 |
 | | k0 | 2.37 | 0.899 | — | — | 2.37 | 0.899 |
 | | scale_shrink 0.0 / 1.0 | 1.83 / 1.86 | 0.609 / 0.644 | 0.42 | 0.150 | 1.24 / 1.26 | 0.468 / 0.484 |
 
 Read across: **`scale_shrink` moves nothing** — the daily -> weekly scale is not where D's level
 is lost. **`k0` over-corrects** — handing the block's whole variance to D takes minvar's median to
 0.379 (over-forecast) and makes the alpha book worse on every reading. **`debiased` fixes the
-split**: both halves land within a few percent of the 0.455 median on both books, and D's `bias^2`
-falls from 1.22 to 1.08 (minvar) and 1.84 to 1.43 (alpha). On the `bias^2` reading it overshoots
-the PCA block, from over-forecasting by 2.4x to under-forecasting by about 1.5x, and the cause is
-identifiable: directions 3-5 sit at or below the BBP phase transition on most windows (the
-realised shrink is a median 0.52 / 0.35 / 0.21 / 0.16 / 0.14 for k = 1..5) and the single-spike
-asymptotics collapse a sub-threshold direction to `sigma^2`, where out of sample it still carries
-roughly 2.5x that. A Donoho-Gavish-Johnstone loss-optimal shrinker, or a floor on the
-sub-threshold branch, is the refinement.
+split**: D's `bias^2` falls from 1.22 to 1.10 (minvar) and 1.84 to 1.48 (alpha), and the PCA
+block's goes from 0.42 — over-forecasting by 2.4x — to 1.03 and 0.99.
+
+**The sub-threshold floor** (2026-09-20) is what makes that last number land. Without it the
+correction over-shoots the other way, to 1.61 / 1.37, and the cause is identifiable: directions
+3-5 sit at or below the BBP phase transition on most windows (the realised shrink is a median
+0.52 / 0.35 / 0.21 / 0.16 / 0.14 for k = 1..5), and the single-spike asymptotics collapse a
+sub-threshold direction to `sigma^2` where out of sample it still carries roughly 2.5x that. The
+Donoho-Gavish-Johnstone shrinkers are not the fix — for Frobenius loss on Sigma theirs *is*
+`spiked_oos_variance` term for term, and every loss they treat sends `cos^2` to 0 below the
+transition. So the correction is floored on the fraction of its in-sample excess a direction keeps:
+
+```
+rho      = (oos variance - sigma^2) / (lambda - sigma^2)        = (ell - 1) cos^2 / (s - 1)
+lambda'  = sigma^2 + max(rho, excess_floor) (lambda - sigma^2)
+```
+
+`rho` is exactly 0 below the transition and rises above it, so the floor binds only on the
+sub-threshold branch. `excess_floor = 0.30` is the one *measured* number in the estimator, not a
+derived one: over the champion calendar the five directions keep 0.57 / 0.23 / 0.38 / 0.32 / 0.21
+of their excess, a median of 0.31, with none of the cliff the asymptotics put between k = 2 and
+k = 3. It is measured rather than derived precisely because that is where the asymptotics are
+silent — at `gamma` around 4 the transition sits nine noise units up, and a direction carrying
+real but sub-detectable residual structure cannot be told from one carrying none.
+
+The floor is set on the `bias^2` (mean) reading, and the median reading pays for it: 0.33 / 0.32
+against the 0.455 a chi^2_1 ratio would give, where the un-floored version sat at 0.49 / 0.41 with
+its mean 60% and 37% too low. The two readings cannot both be satisfied by a scalar here — the
+`(Lg)^2/F_pca` ratio is more skewed than a chi^2_1 (its median is about 0.32 of its mean on every
+setting, against 0.45 for `u^2/D`), because the block is a five-dimensional projection of a
+fat-tailed residual panel rather than a cross-sectional average. The mean is the Barra bias
+statistic and is the one the floor targets.
 
 Portfolio-side (`specs/d_split_compare.yaml`) the change is small and points the right way on the
 rows a covariance change should be judged on: `QLIKE` 1.607 -> **1.549** on `LO minvar tradable`

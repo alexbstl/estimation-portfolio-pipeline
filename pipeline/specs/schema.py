@@ -213,8 +213,24 @@ class FactorCovSpec:
     corrected fit asks for a straight line. See the README and TODO.
     """
     method: str = "vix"           # sample | macro | ewma | ogarch | dcc | vix
+    # Linear shrinkage of each *full* block of F toward a scaled identity
+    # (Ledoit-Wolf 2004): every eigenvalue moved the same fraction `lw_alpha`
+    # of the way toward the grand mean, `null` for the analytical intensity.
     ledoit_wolf: bool = False
     lw_alpha: Optional[float] = None
+    # Nonlinear shrinkage of the same full block (Ledoit-Wolf 2020), and the
+    # alternative to `ledoit_wolf` rather than a companion to it — asking for
+    # both is an error. "nonlinear" keeps the block's sample eigenvectors and
+    # replaces each sample eigenvalue by its asymptotically optimal value,
+    # estimated with an Epanechnikov kernel on the sample spectrum, which
+    # raises the small eigenvalues hard and barely moves the well-separated
+    # large ones; linear shrinkage lifts all of them by one intensity and so
+    # degrades the factor-level calibration of the block while fixing the
+    # portfolio-level one. The *leading* eigenvalue is kept exactly: it is the
+    # market direction, the one the diagnostics say is already calibrated, and
+    # the one the k-frame's James-Stein step is aimed at. Off by default.
+    # See `factor_cov.shrink_block_eigenvalues`.
+    eig_shrink: str = "none"      # none | nonlinear
     window: int = 63              # macro: rolling-variance window (weeks)
     n_factors: Optional[int] = None   # macro: how many leading PCs to condition (None = all)
     ridge_alpha: float = 0.0      # macro: ridge penalty on the variance regression
