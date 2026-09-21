@@ -1,0 +1,256 @@
+# Do the dynamic factor-covariance estimators capture the *regime* part of
+# minvar's stress under-forecast?
+#
+# The diagnosis (scratchpad sys_side_gap / eig_side_gap / corr_regime, 2026-09-20):
+# "LO minvar tradable" under-forecasts in stress on the systematic side, and
+# inside the named 18 x 18 block the miss is the market-hedge cross term. The
+# model predicts a cancellation
+#
+#     cancel_pred = 2 cov(market, sec+sty) / (var_market + var_secsty) ~= -0.80
+#
+# in EVERY VIX bucket -- it must, because F's correlations are constant over the
+# window and the VIX scaling is a diagonal congruence S F S that preserves them
+# exactly -- while the realized cancellation is -0.56 to -0.67 in the calm
+# buckets and only -0.48 / -0.44 in Q5 / the top decile. So the gap has a level
+# part (present everywhere, sample error in an 18 x 18 from 104 weeks, which
+# eigenvalue shrinkage attacks) and a REGIME part (the hedge is weaker in
+# stress), which no diagonal rescaling of a window-constant correlation matrix
+# can reach.
+#
+# This spec prices the estimators that *can* move a correlation:
+#
+#   default     the deployed model: characteristic (market + 12 sectors + 5
+#               styles + 38 sub-industries diagonal, k = 5 residual PCA),
+#               F = VIX-scaled sample, gamma_named 1.25 / gamma_pca 0.75.
+#   ewma 26     exponentially weighted covariance of the window's *weekly*
+#               factor returns, half-life 26 weeks. Correlations move because
+#               the recent weeks are weighted more.
+#   ewma 13     the same, twice as fast.
+#   ogarch      GJR-GARCH variances on the *daily* factor returns, EWMA-26
+#               correlations of the weekly ones.
+#   dcc         the same variances with DCC(1,1) correlations on the daily
+#               standardized residuals -- the only estimator in the registry
+#               whose correlation matrix is genuinely conditional.
+#   eig         the shrinkage reference: the default VIX F with
+#               `eig_shrink: nonlinear`, which attacks the level error and not
+#               the regime one.
+#   ewma26+vix  ewma 26 *with* the VIX scaling on top. `ewma` / `ogarch` / `dcc`
+#               are NOT VIX-scaled, and the composite has no way to layer the
+#               VIX onto another estimator -- but `vix` itself takes a
+#               `half_life`, and `vix` at `half_life: 26` IS the EWMA-26 base
+#               matrix times the block VIX multiplier (`VixScaledFactorCov._base`
+#               -> `_ewma_base`). So this row separates "EWMA moved the
+#               correlations" from "EWMA lost the VIX level response".
+#
+# Base rows and defaults are copied verbatim from specs/eig_shrink_compare.yaml
+# so `default` and `eig` reproduce its rows and the two experiments can be read
+# side by side.
+experiment:
+  name: corr_dynamic
+  output_subdir: corr_dynamic
+
+  data:
+    source: sp500
+    start_date: "2010-01-01"
+    use_historical_constituents: true
+
+  evaluation:
+    benchmark: spy
+    rank_by: "Info Ratio"
+    extra_benchmarks: ["LO minvar tradable"]
+
+  defaults:
+    covariance:
+      method: characteristic
+      factor_model:
+        n_factors: 5
+      idiosyncratic:
+        refit_freq: 13
+
+    returns:
+      method: macro_kalman
+      frequency: daily
+      basis:
+        method: pca
+        n_factors: 10
+      params:
+        q_scale: 1.0e-6
+        burn_in: 26
+        robust: true
+        df: 3.0
+        fit_a: true
+        lasso_alpha: 0.02
+        phi_window: 26
+        phi_decay: 0.05
+        refit_freq: 4
+
+    backtest:
+      strategy: meanvar
+      window_weeks: 104
+      rebalance_freq: 2
+      risk_aversion: 2.0
+      constraints:
+        long_only: false
+        min_position: -0.01
+        max_position: 0.02
+        gross_exposure: 1.25
+
+  strategies:
+
+    # --- Tradable long-only minvar (the row the diagnosis is about) ----------
+    "LO minvar tradable":
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar ewma26":
+      covariance: { factor_cov: { method: ewma, half_life: 26 } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar ewma13":
+      covariance: { factor_cov: { method: ewma, half_life: 13 } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar dcc":
+      covariance: { factor_cov: { method: dcc } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar ogarch":
+      covariance: { factor_cov: { method: ogarch } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar eig":
+      covariance: { factor_cov: { method: vix, gamma_named: 1.25, gamma_pca: 0.75, eig_shrink: nonlinear } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar ewma26 vix":
+      covariance: { factor_cov: { method: vix, half_life: 26, gamma_named: 1.25, gamma_pca: 0.75 } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+
+    # --- Unconstrained long-short minvar ------------------------------------
+    "LS minvar unconstrained":
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest: &ls_unc
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "LS minvar unc ewma26":
+      covariance: { factor_cov: { method: ewma, half_life: 26 } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest: *ls_unc
+
+    "LS minvar unc ewma13":
+      covariance: { factor_cov: { method: ewma, half_life: 13 } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest: *ls_unc
+
+    "LS minvar unc dcc":
+      covariance: { factor_cov: { method: dcc } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest: *ls_unc
+
+    "LS minvar unc ogarch":
+      covariance: { factor_cov: { method: ogarch } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest: *ls_unc
+
+    "LS minvar unc eig":
+      covariance: { factor_cov: { method: vix, gamma_named: 1.25, gamma_pca: 0.75, eig_shrink: nonlinear } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest: *ls_unc
+
+    "LS minvar unc ewma26 vix":
+      covariance: { factor_cov: { method: vix, half_life: 26, gamma_named: 1.25, gamma_pca: 0.75 } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest: *ls_unc
+
+
+    # --- GE 1.25 RA3 (the deployed champion) --------------------------------
+    "GE 1.25 RA3":
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA3 ewma26":
+      covariance: { factor_cov: { method: ewma, half_life: 26 } }
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA3 ewma13":
+      covariance: { factor_cov: { method: ewma, half_life: 13 } }
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA3 dcc":
+      covariance: { factor_cov: { method: dcc } }
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA3 ogarch":
+      covariance: { factor_cov: { method: ogarch } }
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA3 eig":
+      covariance: { factor_cov: { method: vix, gamma_named: 1.25, gamma_pca: 0.75, eig_shrink: nonlinear } }
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA3 ewma26 vix":
+      covariance: { factor_cov: { method: vix, half_life: 26, gamma_named: 1.25, gamma_pca: 0.75 } }
+      backtest: { risk_aversion: 3.0 }
+
+
+    # --- GE 1.5 RA2 ---------------------------------------------------------
+    "GE 1.5 RA2":
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 RA2 ewma26":
+      covariance: { factor_cov: { method: ewma, half_life: 26 } }
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 RA2 ewma13":
+      covariance: { factor_cov: { method: ewma, half_life: 13 } }
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 RA2 dcc":
+      covariance: { factor_cov: { method: dcc } }
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 RA2 ogarch":
+      covariance: { factor_cov: { method: ogarch } }
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 RA2 eig":
+      covariance: { factor_cov: { method: vix, gamma_named: 1.25, gamma_pca: 0.75, eig_shrink: nonlinear } }
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 RA2 ewma26 vix":
+      covariance: { factor_cov: { method: vix, half_life: 26, gamma_named: 1.25, gamma_pca: 0.75 } }
+      backtest:
+        constraints: { gross_exposure: 1.5 }

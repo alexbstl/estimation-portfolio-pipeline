@@ -488,10 +488,16 @@ Each has its own registry and its own block in `CovarianceSpec`.
   `scale_k = var(weekly f_k) / var(daily f_k)` measured on the window and clipped to `[1, 10]`
   (`weekly_scale: 5.0` pins the i.i.d. multiplier instead), with the EWMA correlations of the
   weekly returns off-diagonal (for PCA factors the in-window sample correlation is exactly zero, the EWMA one is
-  not). **`dcc`** keeps those variances — the same per-factor
+  not). Each factor is fitted on the days its column was *live* (see "Dead weeks, and the variance
+  around them" below), which matters only for a model with dummy exposures that switch on and off.
+  **`dcc`** keeps those variances — the same per-factor
   scale on the `D` of `D R D` — and replaces the correlations with a DCC(1,1) forecast on the
   same fits' standardized residuals: `Q_t = (1 - a - b) Qbar + a e e' + b Q_{t-1}`, with `(a, b)` by
-  Gaussian QMLE and correlation targeting. The `arch` package ships no multivariate models, so DCC is
+  Gaussian QMLE and correlation targeting. The recursion is run **inside each full block** of `F`, on
+  the columns with a usable fit: the blocks are uncorrelated by construction and a diagonal-only
+  block keeps no correlations at all, so those entries are discarded whatever the DCC says, and
+  including their columns in the joint likelihood only distorts the `(a, b)` the kept entries are
+  built from. The `arch` package ships no multivariate models, so DCC is
   implemented in [`factor_cov.py`](pipeline/estimation/factor_cov.py); if its optimiser does not
   converge the estimator falls back to `ogarch`'s correlations with a warning. Both GARCH estimators
   refit every `refit_freq` steps and share their fits — and the fitting and recursion code in
@@ -1050,9 +1056,29 @@ existed in (`FactorFit.factor_live`, a boolean `(T, K)` mask derived from the pe
 (`factor_cov.live_variances`, and `apply_live_weeks` which applies it after the block shape is
 imposed) — on the EWMA path with the window's own weights restricted to those weeks and
 renormalized, so the decay is still measured from the end of the window. `sample`, `ewma` and `vix`
-all do this; `ogarch`/`dcc` read their variances off GARCH fits on the *daily* factor returns, where
-a dead week is a run of zeros inside a conditional-variance recursion rather than a term in a sample
-mean, and that repair is not attempted.
+all do this.
+
+`ogarch`/`dcc` read their variances off GARCH fits on the *daily* factor returns, and get the same
+repair on the daily calendar. A dead week is a run of exact zeros there too — the cross-sectional
+solve drops the column, so `DatePanel.f_daily` is zero for every day of that week — so each column's
+GJR-GARCH is fitted on **the days of its live weeks** (`FactorFit.live_days`, the daily image of
+`factor_live` under the same day→week map `daily_factor_returns` uses), and a column with fewer than
+`factor_cov.MIN_LIVE_DAYS` of them, or one dead at the window end, takes the block median exactly as
+above (`factor_cov.apply_live_days`). Measured on a real window, a sub-industry fitted through the
+padding forecast under half the variance the live days give, and a column dead through the whole
+window came back at the `_ensure_psd` floor of 1e-8 — which is what put `Factor Bias Max` at **327**
+on every `ogarch`/`dcc` row of `specs/corr_dynamic.yaml`, against 2.01 on `sample`/`vix`. The fits
+are cached under `output/cache/factor_garch` keyed by `FACTOR_GARCH_VERSION` and a digest of the
+live mask, so entries written before this are recomputed rather than reused.
+
+`dcc` had a second, quieter failure from the same zeros: an all-zero standardized-residual column
+gives `np.corrcoef` a NaN row of `Qbar`, every log-likelihood in `dcc_correlation_forecast`
+evaluates to `-inf`, and L-BFGS-B stops after three function evaluations **reporting success** — so
+`(a, b)` was the literal `(0.02, 0.95)` it is seeded with and the DCC was never estimated at all.
+Restricting the recursion to the full blocks and to the columns with a usable fit removes the zero
+columns that cause it; on a 2020 window that is `(0.020, 0.950)` at 3 evaluations before against
+`(0.023, 0.886)` at 39 after. It also costs about 2.5x the runtime, the optimiser now having
+something to do.
 
 **A column with too few live weeks is pooled**, because "estimate it on its live weeks" is only an
 answer when there are some. A sub-industry column's live count over a 104-week window is sharply

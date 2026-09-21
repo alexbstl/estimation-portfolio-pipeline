@@ -1,0 +1,149 @@
+# The GARCH factor-covariance rows of specs/corr_dynamic.yaml, re-priced after
+# the dead-column fix.
+#
+# In corr_dynamic every `ogarch` and `dcc` row carried `Factor Bias Max` 327
+# against 2.01 on `sample`/`vix`, which made the comparison unreadable: with the
+# sub-industry block on (38 dummy columns, `industries: true` by default), a
+# column below `industry_min_members` at a date is a structural zero in the
+# factor-return series, and `DatePanel.f_daily` is exactly zero for every day of
+# such a week. The GARCH bases fit one GJR-GARCH per factor on those *daily*
+# returns, so a column that was dead through the window was fitted on 502 exact
+# zeros; its forecast came back at the 1e-8 PSD floor and the diagnostics scored
+# a real squared factor return against it on the weeks it came back alive. The
+# DCC step was worse off still: an all-zero column gives `np.corrcoef` a NaN row
+# of `Qbar`, every log-likelihood evaluates to -inf, and the optimiser stopped
+# at its (0.02, 0.95) start point reporting success -- so `dcc`'s (a, b) were
+# never estimated at all.
+#
+# Fixed (2026-09-20): each column's GARCH is fitted on the days of its *live*
+# weeks (`FactorFit.live_days`), a column with fewer than `MIN_LIVE_DAYS` of
+# them or dead at the window end takes the median of its block's estimable
+# variances (`factor_cov.apply_live_days`, the daily twin of `live_variances`),
+# and the DCC recursion runs inside each *full* block on the columns that have a
+# usable fit.
+#
+# This spec reruns only the rows the fix can move -- `ogarch` and `dcc` on the
+# four bases -- plus the unchanged default, which is here as the reference the
+# GARCH rows are read against. Everything not named below is copied verbatim
+# from specs/corr_dynamic.yaml so the default rows reproduce its numbers.
+experiment:
+  name: corr_garch_fixed
+  output_subdir: corr_garch_fixed
+
+  data:
+    source: sp500
+    start_date: "2010-01-01"
+    use_historical_constituents: true
+
+  evaluation:
+    benchmark: spy
+    rank_by: "Info Ratio"
+    extra_benchmarks: ["LO minvar tradable"]
+
+  defaults:
+    covariance:
+      method: characteristic
+      factor_model:
+        n_factors: 5
+      idiosyncratic:
+        refit_freq: 13
+
+    returns:
+      method: macro_kalman
+      frequency: daily
+      basis:
+        method: pca
+        n_factors: 10
+      params:
+        q_scale: 1.0e-6
+        burn_in: 26
+        robust: true
+        df: 3.0
+        fit_a: true
+        lasso_alpha: 0.02
+        phi_window: 26
+        phi_decay: 0.05
+        refit_freq: 4
+
+    backtest:
+      strategy: meanvar
+      window_weeks: 104
+      rebalance_freq: 2
+      risk_aversion: 2.0
+      constraints:
+        long_only: false
+        min_position: -0.01
+        max_position: 0.02
+        gross_exposure: 1.25
+
+  strategies:
+
+    # --- Tradable long-only minvar ------------------------------------------
+    "LO minvar tradable":
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest: &lo_minvar
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar ogarch":
+      covariance: { factor_cov: { method: ogarch } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest: *lo_minvar
+
+    "LO minvar dcc":
+      covariance: { factor_cov: { method: dcc } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest: *lo_minvar
+
+
+    # --- Unconstrained long-short minvar ------------------------------------
+    "LS minvar unconstrained":
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest: &ls_unc
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "LS minvar unc ogarch":
+      covariance: { factor_cov: { method: ogarch } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest: *ls_unc
+
+    "LS minvar unc dcc":
+      covariance: { factor_cov: { method: dcc } }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest: *ls_unc
+
+
+    # --- GE 1.25 RA3 (the deployed champion) --------------------------------
+    "GE 1.25 RA3":
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA3 ogarch":
+      covariance: { factor_cov: { method: ogarch } }
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA3 dcc":
+      covariance: { factor_cov: { method: dcc } }
+      backtest: { risk_aversion: 3.0 }
+
+
+    # --- GE 1.5 RA2 ---------------------------------------------------------
+    "GE 1.5 RA2":
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 RA2 ogarch":
+      covariance: { factor_cov: { method: ogarch } }
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 RA2 dcc":
+      covariance: { factor_cov: { method: dcc } }
+      backtest:
+        constraints: { gross_exposure: 1.5 }

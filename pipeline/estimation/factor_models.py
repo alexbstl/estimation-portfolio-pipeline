@@ -138,6 +138,37 @@ class FactorFit:
         mask = np.asarray(self.factor_live, dtype=bool)[:, sl]
         return None if mask.all() else mask
 
+    def live_days(self, daily_index) -> Optional[np.ndarray]:
+        """The (T_d, K) *daily* live mask, or None when there is nothing to mask.
+
+        The daily analogue of ``factor_live``: a day is live for column j
+        exactly when the week it falls in is. The week a day belongs to is the
+        first weekly date at or after it, clipped to the window — the same rule
+        ``daily_factor_returns`` maps days to weeks with (the characteristic
+        model's ``daily_factor_fn`` reads each day's factor return off the
+        panel of that week), so the mask lines up day for day with the daily
+        factor returns it describes, and a day the mask calls dead is a day
+        whose factor return is a structural zero.
+
+        The GARCH-family factor covariance estimators read this so that a
+        per-factor GARCH is fitted on the days its factor existed rather than
+        on a series padded with runs of zeros; see
+        ``factor_cov.fit_factor_garch``.
+
+        None for a fit that reports no ``factor_live`` at all, and for one
+        whose every column is live in every week — the same "nothing to
+        correct" contract as ``live_block``, so every model whose columns are
+        fixed keeps the code path it had, bit for bit.
+        """
+        if self.factor_live is None:
+            return None
+        live = np.asarray(self.factor_live, dtype=bool)
+        if live.all():
+            return None
+        weeks = np.clip(self.factor_returns.index.searchsorted(daily_index),
+                        0, len(live) - 1)
+        return live[weeks]
+
     @property
     def live_now(self) -> Optional[np.ndarray]:
         """(K,) bool — which factors the *window-end* cross-section supports.

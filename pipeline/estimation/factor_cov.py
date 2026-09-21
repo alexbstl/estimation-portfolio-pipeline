@@ -12,14 +12,15 @@ factor model's two blocks by its own, and optionally with that response bent
 convex (a softplus) above a knot in the VIX ratio.
 
 Every estimator here imposes the factor model's block structure
-(``_apply_blocks``). ``sample``, ``ewma`` and ``vix`` additionally estimate a
-*diagonal-only* block's variances over the weeks each of its columns existed
-(``apply_live_weeks``), which only a model with dummy exposures that switch on
-and off — the characteristic model's sub-industry block — ever needs.
-``ogarch`` and ``dcc`` read their variances off GARCH fits on the *daily*
-factor returns, where a dead week is a run of structural zeros in the
-conditional-variance recursion rather than a term in a sample mean; that is a
-different repair and is not attempted here.
+(``_apply_blocks``). All of them additionally repair a *diagonal-only* block's
+variances for columns that switch on and off with the cross-section — which
+only a model with dummy exposures, the characteristic model's sub-industry
+block, ever has. ``sample``, ``ewma`` and ``vix`` estimate such a column's
+variance over the weeks it existed (``apply_live_weeks``); ``ogarch`` and
+``dcc`` fit its GARCH on the *days* of those weeks and pool the columns with
+too few of them (``apply_live_days``). Both end in the same place: a column
+with no history of its own in this window takes the median of its block's
+estimable variances rather than a number built out of structural zeros.
 """
 from __future__ import annotations
 
@@ -34,7 +35,7 @@ import pandas as pd
 from scipy.optimize import minimize
 from sklearn.linear_model import LinearRegression, Ridge
 
-from .base import empirical_weekly_scale, make_registry
+from .base import DAILY_TO_WEEKLY, empirical_weekly_scale, make_registry
 from .factor_models import FactorFit
 from .garch import fit_garch_single, forecast_next_variance
 from .shrinkage import ledoit_wolf_from_returns, nonlinear_eigenvalue_shrinkage
@@ -406,6 +407,13 @@ def ewma_cov(returns, half_life: int) -> np.ndarray:
 # weights). See ``live_variances`` for why the exact number matters little.
 MIN_LIVE_WEEKS = 26
 
+# The same threshold in *days*, for the GARCH bases, which fit on the daily
+# factor returns: the days of ``MIN_LIVE_WEEKS`` live weeks. It is also the
+# tighter of the two constraints, ``garch.fit_garch_single`` needing 100
+# observations before it will fit anything at all, so a column that clears this
+# clears that.
+MIN_LIVE_DAYS = int(MIN_LIVE_WEEKS * DAILY_TO_WEEKLY)
+
 
 def _ewma_base(fit: FactorFit, half_life: int) -> np.ndarray:
     """The EWMA covariance of a window's factor returns, with the model's shape imposed.
@@ -531,6 +539,71 @@ def apply_live_weeks(F: np.ndarray, fit: FactorFit,
         unestimable = np.isnan(variances)          # fewer than two live weeks
         F[sl, sl] = np.diag(np.where(unestimable, np.diag(F[sl, sl]), variances))
     return F
+
+
+def apply_live_days(var: np.ndarray, fit: FactorFit,
+                    usable: np.ndarray) -> np.ndarray:
+    """Pool a *diagonal-only* block's unusable columns to the block median.
+
+    The GARCH twin of ``apply_live_weeks``, and the same statistical decision
+    reached by a different route. There the repair is "estimate the variance
+    over the weeks the column existed"; here the GARCH has already been fitted
+    on the days the column existed (``fit_factor_garch`` with the mask
+    ``FactorFit.live_days``), and what is left is the columns for which even
+    that is not an answer:
+
+    * fewer than ``MIN_LIVE_DAYS`` live days, so no fit was attempted;
+    * a fit that was attempted and did not converge;
+    * a column **dead at the window end** (``FactorFit.live_now`` False). Its
+      forecast is meaningless whatever the fit says — F is a prediction about
+      the factors the model holds at T, and this one does not exist there — but
+      it must not be a structural zero either, which is exactly what it was:
+      an all-dead column's daily factor returns are 502 exact zeros, the GARCH
+      variance comes back at the ``_ensure_psd`` floor of 1e-8, and the risk
+      diagnostics scored a real squared factor return against it for the weeks
+      the column happened to come back alive.
+
+    ``usable`` is the (K,) mask of columns that are none of those
+    (``usable_columns``). Each such block's unusable columns take the **median
+    of the block's usable variances** — the same reference class and the same
+    argument as ``live_variances``: a sub-industry factor is a deviation from
+    its sector, so the other sub-industries of this window are what a column
+    with no history of its own here should look like.
+
+    Only diagonal-only blocks, and only blocks that actually have a dead week
+    (``FactorFit.live_block``). A *full* block's dead columns are left exactly
+    as they are, for the reason spelled out in ``apply_live_weeks``: its
+    entries are covariances, and repairing one column of them is a statement
+    about correlations that this artefact does not justify. A block with no
+    usable column at all has nothing to pool toward and is left alone.
+
+    Returns a new array; ``var`` is not modified.
+    """
+    out = np.array(var, dtype=float, copy=True)
+    for sl, diagonal_only in (fit.blocks or []):
+        if not diagonal_only or fit.live_block(sl) is None:
+            continue
+        good = usable[sl]
+        if not good.any():
+            continue
+        out[sl] = np.where(good, out[sl], np.median(out[sl][good]))
+    return out
+
+
+def usable_columns(fit: FactorFit, fits: "FactorGarchFits") -> np.ndarray:
+    """(K,) bool — columns whose GARCH forecast is a forecast, not an artefact.
+
+    False where the fit did not converge, where there were too few live days
+    for one to be attempted, and where the column is dead at the window end.
+    All True for a fit whose columns never switch off, which is every factor
+    model but the characteristic one with its dummy blocks on — so the pooling
+    above and the DCC column selection below are no-ops there.
+    """
+    usable = np.asarray(fits.fitted, dtype=bool).copy()
+    live_now = fit.live_now
+    if live_now is not None:
+        usable &= np.asarray(live_now, dtype=bool)
+    return usable
 
 
 def apply_factor_var_scale(F: np.ndarray, fit: FactorFit) -> np.ndarray:
@@ -966,42 +1039,90 @@ class VixScaledFactorCov(SampleFactorCov):
 # GJR-GARCH on daily factor returns (O-GARCH and DCC share the fits)
 # ---------------------------------------------------------------------------
 
+# Bumped whenever ``fit_factor_garch`` computes something different, so that
+# entries an older version wrote to ``output/cache/factor_garch`` are recomputed
+# rather than read back and quietly reused. The 2 is the live-day mask: columns
+# are now fitted on the days their factor existed.
+FACTOR_GARCH_VERSION = 2
+
+
 @dataclass
 class FactorGarchFits:
     """One window's per-factor GJR-GARCH output, in *daily* units."""
     next_var: np.ndarray        # (K,) one-step-ahead conditional variance
     std_resid: np.ndarray       # (T_d, K) standardized residuals e_t / sqrt(h_t)
-    fitted: np.ndarray          # (K,) bool — False where the fit did not converge
+    fitted: np.ndarray          # (K,) bool — False where there is no usable fit
+    skipped: np.ndarray         # (K,) bool — no fit *attempted*: too few live days
     names: list                 # factor names, in column order
 
+    @property
+    def failed(self) -> np.ndarray:
+        """(K,) bool — fits that were attempted and did not converge.
 
-def fit_factor_garch(daily_factors: pd.DataFrame, p: int, o: int, q: int) -> FactorGarchFits:
+        The complement of ``skipped`` inside ``~fitted``, and the only half
+        worth a warning: a column skipped for want of live days is the expected
+        case on a model with dummy exposures, not a surprise.
+        """
+        return ~np.asarray(self.fitted, dtype=bool) & ~np.asarray(self.skipped, dtype=bool)
+
+
+def fit_factor_garch(daily_factors: pd.DataFrame, p: int, o: int, q: int,
+                     live: Optional[np.ndarray] = None) -> FactorGarchFits:
     """Fit one GJR-GARCH per factor column of a daily factor-return frame.
 
     Uses ``garch.fit_garch_single`` — the same routine the idiosyncratic GARCH
     fits with, which needs at least 100 observations and returns None when the
-    fit fails.
-    Those factors come back with ``fitted=False``; the caller fills their
-    variance in from the EWMA estimate.
+    fit fails. Those factors come back with ``fitted=False``; the caller fills
+    their variance in from the EWMA estimate (and, inside a diagonal-only
+    block, from the block median — ``apply_live_days``).
+
+    **Each column is fitted on the days its factor existed.** ``live`` is the
+    optional (T_d, K) daily mask ``FactorFit.live_days`` reports, and None —
+    every factor model whose columns are fixed — means "every day, every
+    column" and takes exactly the code path this had before the mask existed,
+    bit for bit. With a mask, column k is fitted on ``daily_factors[live[:, k]]``
+    rather than on the whole frame.
+
+    The distinction is not a refinement: a dummy column that is not live at a
+    date contributes a *structural zero* to every day of that week (the
+    cross-sectional solve drops it, so ``DatePanel.f_daily`` is exactly 0
+    there), and a GJR-GARCH fitted through runs of exact zeros does not
+    estimate the factor's volatility, it estimates the volatility of a series
+    that is mostly off. On the real universe that is the difference between a
+    sub-industry variance of 1e-8 — the PSD floor, on a column whose 502 daily
+    returns were all zero — and one of 1e-4.
+
+    A column with fewer than ``MIN_LIVE_DAYS`` live days gets no fit at all and
+    is marked ``skipped``: there is no sample to fit, and the caller pools it
+    to its block's median instead. Its standardized residuals stay zero, and
+    it is excluded from the DCC correlation step for the same reason.
     """
     K = daily_factors.shape[1]
     next_var = np.zeros(K)
     std_resid = pd.DataFrame(0.0, index=daily_factors.index, columns=daily_factors.columns)
     fitted = np.zeros(K, dtype=bool)
+    skipped = np.zeros(K, dtype=bool)
 
     for k, name in enumerate(daily_factors.columns):
-        _, cond_var, params = fit_garch_single(name, daily_factors, p=p, o=o, q=q)
+        column = daily_factors[[name]]
+        if live is not None:
+            column = column.loc[np.asarray(live, dtype=bool)[:, k]]
+            if len(column) < MIN_LIVE_DAYS:
+                skipped[k] = True
+                continue
+        _, cond_var, params = fit_garch_single(name, column, p=p, o=o, q=q)
         if cond_var is None:
             continue
         # fit_garch_single fits on returns x 100 and divides the variance back.
-        r_pct = daily_factors[name].reindex(cond_var.index).values * 100.0
+        r_pct = column[name].reindex(cond_var.index).values * 100.0
         h_pct = cond_var.values * 100.0 ** 2
         next_var[k] = forecast_next_variance(params, r_pct, h_pct, p, o, q) / 100.0 ** 2
         std_resid.loc[cond_var.index, name] = (r_pct - params[0]) / np.sqrt(h_pct)
         fitted[k] = True
 
     return FactorGarchFits(next_var=next_var, std_resid=std_resid.values,
-                           fitted=fitted, names=list(daily_factors.columns))
+                           fitted=fitted, skipped=skipped,
+                           names=list(daily_factors.columns))
 
 
 @register_factor_cov("ogarch")
@@ -1050,23 +1171,47 @@ class OGarchFactorCov(FactorCovEstimator):
         self._step = -1
         self._last_refit = None
 
-    def _cache_key(self, daily_factors: pd.DataFrame):
+    def _cache_key(self, daily_factors: pd.DataFrame,
+                   live: Optional[np.ndarray] = None):
         """Key for one window's fits — every part stable across processes.
 
         ``hash()`` of the factor names is not: Python randomises string hashing
         per interpreter, so a disk cache written by one worker would miss in the
         next.
+
+        ``FACTOR_GARCH_VERSION`` is in the key for the same reason
+        ``PANEL_VERSION`` is in the characteristic panel's: what
+        ``fit_factor_garch`` computes has changed, so entries a previous
+        version wrote must be recomputed rather than read back. The **live
+        mask** is in it too, digested, because the fits now depend on it and
+        two runs can otherwise agree on every other part of the key — the same
+        window, the same factor names — while disagreeing on which weeks a
+        dummy column existed in (a different ``industry_min_members``, a
+        different point-in-time membership table).
         """
         names_digest = hashlib.sha1("|".join(daily_factors.columns).encode("utf-8")).hexdigest()
-        return ("factor_garch", self.p, self.o, self.q,
+        live_digest = ("all" if live is None else
+                       hashlib.sha1(np.ascontiguousarray(live, dtype=np.uint8)).hexdigest())
+        return ("factor_garch", FACTOR_GARCH_VERSION, self.p, self.o, self.q,
                 daily_factors.index[0], daily_factors.index[-1],
-                names_digest, daily_factors.shape[1])
+                names_digest, daily_factors.shape[1], live_digest)
 
-    def _garch_fits(self, daily_factors: pd.DataFrame) -> FactorGarchFits:
+    def _garch_fits(self, daily_factors: pd.DataFrame,
+                    live: Optional[np.ndarray] = None) -> FactorGarchFits:
         """This window's per-factor fits: refit, or the last ones reused.
 
         Called exactly once per ``estimate``, which is what makes the internal
-        step counter a walk-forward step counter.
+        step counter a walk-forward step counter. ``live`` is the daily live
+        mask each column is fitted on (None for "every day"); it is part of the
+        cache key, so a window whose dummy columns switch on and off is not
+        served a fit made under a different mask.
+
+        Between refits the previous window's fits are reused exactly as they
+        always were, mask and all: a column too short to fit 13 steps ago keeps
+        its block's median until the next refit. What is *not* carried over is
+        liveness at the window end — ``usable_columns`` reads that off the
+        current fit at every step, so a column that has just died is pooled
+        immediately rather than at the next refit.
         """
         self._step += 1
         stale = self._fits is None or len(self._fits.next_var) != daily_factors.shape[1]
@@ -1074,11 +1219,11 @@ class OGarchFactorCov(FactorCovEstimator):
         if not (stale or due):
             return self._fits
 
-        key = self._cache_key(daily_factors) if self._cache is not None else None
+        key = self._cache_key(daily_factors, live) if self._cache is not None else None
         if key is not None and key in self._cache:
             self._fits = self._cache[key]
         else:
-            self._fits = fit_factor_garch(daily_factors, self.p, self.o, self.q)
+            self._fits = fit_factor_garch(daily_factors, self.p, self.o, self.q, live)
             if key is not None:
                 self._cache[key] = self._fits
         self._last_refit = self._step
@@ -1089,16 +1234,34 @@ class OGarchFactorCov(FactorCovEstimator):
 
         Empirical by default; a ``weekly_scale`` given in the spec overrides it
         with the same fixed multiplier for every factor.
+
+        Measured on the *padded* series, dead weeks and all, deliberately: a
+        column live in ``T_live`` of ``T`` weeks has both its weekly and its
+        daily variance diluted by the same fraction (a live week contributes
+        all of its days), so the ratio of the two is the ratio the live
+        observations alone would give. The column whose dilution does not
+        cancel is the one too short to be fitted at all, and its scaled
+        forecast is thrown away for the block median.
         """
         if self.weekly_scale is not None:
             return np.full(daily_factors.shape[1], float(self.weekly_scale))
         return empirical_weekly_scale(weekly_factors, daily_factors)
 
-    def _weekly_variances(self, fits: FactorGarchFits, F_ewma: np.ndarray,
-                          scale: np.ndarray) -> np.ndarray:
-        """(K,) weekly factor variances: the scaled GARCH forecast, EWMA where it failed."""
+    def _weekly_variances(self, fit: FactorFit, fits: FactorGarchFits,
+                          F_ewma: np.ndarray, scale: np.ndarray,
+                          usable: np.ndarray) -> np.ndarray:
+        """(K,) weekly factor variances: the scaled GARCH forecast, repaired.
+
+        Two fallbacks, in order. A fit that was *attempted* and did not
+        converge takes the EWMA variance, with a warning — that is the
+        unexpected case and always was. Then a diagonal-only block's columns
+        that switch on and off take the block median wherever the GARCH answer
+        is not usable (``apply_live_days``): too few live days to fit, a failed
+        fit, or dead at the window end. With no such block, or with no column
+        of it ever dead, the second pass touches nothing.
+        """
         var = scale * fits.next_var
-        failed = ~fits.fitted
+        failed = fits.failed
         if failed.any():
             failed_names = [n for n, bad in zip(fits.names, failed) if bad]
             warnings.warn(
@@ -1107,10 +1270,18 @@ class OGarchFactorCov(FactorCovEstimator):
                 UserWarning,
             )
             var[failed] = np.diag(F_ewma)[failed]
-        return np.maximum(var, VAR_FLOOR)
+        return np.maximum(apply_live_days(var, fit, usable), VAR_FLOOR)
 
-    def _correlations(self, fits: FactorGarchFits, F_ewma: np.ndarray) -> np.ndarray:
-        """Correlation matrix to pair with the GARCH variances."""
+    def _correlations(self, fit: FactorFit, fits: FactorGarchFits,
+                      F_ewma: np.ndarray, usable: np.ndarray) -> np.ndarray:
+        """Correlation matrix to pair with the GARCH variances.
+
+        ``usable`` is unused here: the EWMA correlations are computed from the
+        *weekly* factor returns and carry no GARCH fit, and whatever a dead
+        column's entries are, ``_apply_blocks`` discards them — the only block
+        whose columns die is diagonal-only. ``dcc`` overrides this and does
+        need the mask.
+        """
         return correlation_from_cov(F_ewma)
 
     def estimate(self, fit: FactorFit, date, train_daily: pd.DataFrame = None) -> np.ndarray:
@@ -1122,10 +1293,14 @@ class OGarchFactorCov(FactorCovEstimator):
 
         daily_factors = pd.DataFrame(fit.daily_factor_returns(train_daily),
                                      index=train_daily.index, columns=fit.names)
-        fits = self._garch_fits(daily_factors)
-        sd = np.sqrt(self._weekly_variances(
-            fits, F_ewma, self._scales(fit.factor_returns.values, daily_factors.values)))
-        F = np.outer(sd, sd) * self._correlations(fits, F_ewma)
+        # Which days each column's factor existed in — None, and so no change
+        # to anything below, for every model whose columns are fixed.
+        live = fit.live_days(daily_factors.index)
+        fits = self._garch_fits(daily_factors, live)
+        usable = usable_columns(fit, fits)
+        scale = self._scales(fit.factor_returns.values, daily_factors.values)
+        sd = np.sqrt(self._weekly_variances(fit, fits, F_ewma, scale, usable))
+        F = np.outer(sd, sd) * self._correlations(fit, fits, F_ewma, usable)
         return _ensure_psd(_apply_blocks(F, fit.blocks))
 
 
@@ -1205,12 +1380,50 @@ class DCCFactorCov(OGarchFactorCov):
     is the plain implementation in ``dcc_correlation_forecast`` above. If its
     optimiser does not converge, this falls back to ``ogarch``'s EWMA
     correlations with a warning.
+
+    **The recursion is run inside each full block, not across all K factors.**
+    A fit that reports no blocks is one system and is fitted as one, which is
+    what this always did. A fit that reports blocks says its blocks are
+    uncorrelated by construction and that a diagonal-only block keeps no
+    correlations at all — so those entries are discarded by ``_apply_blocks``
+    whatever the DCC says, and including their columns in the joint likelihood
+    only distorts the ``(a, b)`` that the kept entries are built from. Under
+    the default characteristic model that is the difference between estimating
+    two numbers from a 61-dimensional likelihood, 43 of whose dimensions are
+    thrown away, and estimating them from the 18-dimensional one that is kept.
+
+    It is also what makes the estimate well-defined at all once dummy columns
+    are in play. A column that is dead through the window has an all-zero
+    standardized-residual series; ``np.corrcoef`` gives its row of ``Qbar``
+    NaN, every evaluation of the log-likelihood comes back ``-inf``, the
+    optimiser terminates at its start point, and the "estimated" ``(a, b)`` is
+    the literal ``(0.02, 0.95)`` it was seeded with — silently, since the
+    result reports success. Restricting the fit to the full blocks, and inside
+    them to the columns with a usable GARCH fit, removes the zero columns that
+    cause it.
     """
 
-    def _correlations(self, fits: FactorGarchFits, F_ewma: np.ndarray) -> np.ndarray:
-        try:
-            return dcc_correlation_forecast(fits.std_resid)
-        except Exception as exc:
-            warnings.warn(f"DCC correlation fit failed ({exc}) — "
-                          f"using the EWMA correlations instead.", UserWarning)
-            return correlation_from_cov(F_ewma)
+    def _correlations(self, fit: FactorFit, fits: FactorGarchFits,
+                      F_ewma: np.ndarray, usable: np.ndarray) -> np.ndarray:
+        """DCC(1, 1) inside each full block; identity everywhere else.
+
+        Columns left out — a diagonal-only block's, and any column of a full
+        block whose GARCH fit is not usable — keep zero correlation with
+        everything and 1 on the diagonal, which is what the block structure
+        already says about them.
+        """
+        R = np.eye(len(F_ewma))
+        for sl, diagonal_only in (fit.blocks or [(slice(None), False)]):
+            if diagonal_only:
+                continue
+            columns = np.flatnonzero(usable[sl]) + (sl.start or 0)
+            if len(columns) < 2:
+                continue
+            block = np.ix_(columns, columns)
+            try:
+                R[block] = dcc_correlation_forecast(fits.std_resid[:, columns])
+            except Exception as exc:
+                warnings.warn(f"DCC correlation fit failed ({exc}) — "
+                              f"using the EWMA correlations instead.", UserWarning)
+                R[block] = correlation_from_cov(F_ewma[block])
+        return R

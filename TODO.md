@@ -285,7 +285,8 @@ Part A's stationarity/lag/transform findings apply directly here — the return 
       * `factor_cov.apply_live_weeks` re-estimates each **diagonal-only** block's variances over
         each column's live weeks (`live_variances`), on the EWMA path with the window's weights
         restricted to those weeks and renormalized. `sample`, `ewma` and `vix` all do it;
-        `ogarch`/`dcc` read variances off daily GARCH fits, a different repair, not attempted.
+        `ogarch`/`dcc` read variances off daily GARCH fits and got the same repair on the daily
+        calendar a day later (`apply_live_days`, the next entry).
         A **full** block is left alone on purpose (pairwise-complete covariances need not be PSD),
         which is why `industry_cov: full` still shows `Factor Bias Max` 21.6 — one more argument
         for the `diagonal` default.
@@ -300,6 +301,48 @@ Part A's stationarity/lag/transform findings apply directly here — the return 
       (median 1.20, min 0.59) on the sub-industry rows, portfolio bias unmoved (0.913 -> 0.917 on
       `GE 1.25 RA3`), regression gate 0 diff. Tests in `tests/test_characteristics.py`
       (`TestLiveMask`, `TestLiveVariances`, `TestDeadFactorDiagnostics`).
+- [x] **The same artefact on `ogarch`/`dcc`, which the weekly repair did not reach.** Fixed
+      2026-09-20. Every `ogarch`/`dcc` row of `specs/corr_dynamic.yaml` carried `Factor Bias Max`
+      **327** against 2.01 for `sample`/`vix`. Root cause: the dead columns' *daily* factor returns
+      are exact structural zeros — `compute_panel` writes `f_daily[:, kept]` and a column below
+      `industry_min_members` is not in `kept` — so a column dead through a window was 502 exact
+      zeros, its GJR-GARCH forecast came back at the `_ensure_psd` floor of 1e-8, and the
+      diagnostics scored a real squared factor return (1.6e-3) against it on the few weeks the
+      column came back alive. A column live in *part* of the window was diluted the same way
+      the weekly one was: measured, 0.44x the live-days fit on a half-live column.
+      * `FactorFit.live_days(daily_index)` — the weekly mask on the daily calendar, under the same
+        day -> week map `daily_factor_returns` uses (first weekly date at or after the day, clipped).
+        `None` for a model with no mask *and* for one with no dead week, which is what keeps every
+        PCA-family model bit-identical.
+      * `fit_factor_garch(..., live)` fits column k on `daily_factors[live[:, k]]`. Below
+        `factor_cov.MIN_LIVE_DAYS` (130 = `MIN_LIVE_WEEKS` x 5) no fit is attempted and the column
+        is marked `skipped` rather than `failed`, so it does not trip the "GARCH fit failed"
+        warning.
+      * `factor_cov.apply_live_days` pools each **diagonal-only** block's unusable columns —
+        too short, failed, or dead at the window end (`live_now`) — to the block median, exactly as
+        `live_variances` does weekly. Full blocks left alone, same argument as before.
+      * **DCC was worse off than `ogarch` and silently so**: an all-zero column gives `np.corrcoef`
+        a NaN row of `Qbar`, every log-likelihood evaluates to `-inf`, L-BFGS-B stops after 3
+        function evaluations *reporting success*, and `(a, b)` is the literal `(0.02, 0.95)` seed.
+        The recursion now runs **inside each full block** on the usable columns only — the
+        diagonal-only blocks' correlations are discarded by `_apply_blocks` anyway, so they only
+        distorted `(a, b)`. Measured on a 2020 window: `(0.020, 0.950)`, nfev 3, loglike `-inf`
+        before; `(0.023, 0.886)`, nfev 39, loglike -1910 after.
+      * Cache: `FACTOR_GARCH_VERSION` (2) and a digest of the live mask are now in
+        `OGarchFactorCov._cache_key`, so `output/cache/factor_garch` entries written before this
+        are recomputed.
+      Result (`specs/corr_garch_fixed.yaml`, the `ogarch`/`dcc` rows of `corr_dynamic` rerun):
+      `Factor Bias Max` **327.2 -> 3.21** on every GARCH row, median 1.478 -> 1.447 (the 3.21 is
+      `ind_Communications_Equipment` on **n = 3** steps, now the pooled block median rather than
+      1e-8; `Log Var Ratio` 11.37 -> 2.11). Portfolio calibration barely moves — the sub-industry
+      variances carry almost no weight in `w'BFB'w` — `LO minvar dcc` Vol Bias 1.819 -> 1.798,
+      QLIKE 3.523 -> 3.395; `LO minvar ogarch` unchanged at 2.154. Sharpe: `LO minvar dcc`
+      0.777 -> 0.757, `GE 1.25 RA3 dcc` 0.759 -> 0.766, `GE 1.5 RA2 dcc` 0.798 -> 0.805, `ogarch`
+      rows unchanged to 0.001. `dcc` rows cost 2.5x the runtime now that the optimiser actually
+      runs (61s -> 155s). Regression gate 0 diff (no regression row uses `ogarch`/`dcc`). Tests:
+      `TestLiveDays`, `TestLiveDayGarchVariances`, `TestLiveDayDccCorrelations` in
+      `tests/test_characteristics.py`, plus the unmasked-path and per-block-DCC tests in
+      `tests/test_estimation.py::TestFactorGarchCov`.
 - [ ] **Tradable `LO minvar`'s tail under-forecast is a D / cross-term problem, not an F exponent**:
       at the new `factor_cov` default (`gamma_named: 1.25`, `gamma_pca: 0.75`) the top-VIX-decile
       forecast bias lands at ~1.00 on the alpha rows but stays at 1.34 on `LO minvar`. That row is

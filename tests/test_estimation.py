@@ -2091,6 +2091,70 @@ class TestFactorGarchCov:
             F = est.fit_window(tw, td.iloc[-50:], date, 0).F
         assert np.all(np.diag(F) > 0)
 
+    @pytest.mark.parametrize("method", ["ogarch", "dcc"])
+    def test_a_fit_with_no_dead_column_takes_the_unmasked_path(self, method):
+        """The live-day repair is a no-op where there is nothing to repair.
+
+        A fit whose columns never switch off reports no daily mask at all
+        (``FactorFit.live_days`` is None), so ``fit_factor_garch`` is handed
+        None and fits on the whole daily frame, and ``usable_columns`` is all
+        True so nothing is pooled and no column is dropped from the DCC. That
+        is what keeps every PCA-family model's numbers exactly what they were.
+        """
+        from pipeline.estimation import factor_cov as fc
+
+        small = self._small()
+        tw, td, date = _window(small)
+        seen = {}
+        real_fit = fc.fit_factor_garch
+
+        def recording_fit(daily_factors, p, o, q, live=None):
+            seen["live"] = live
+            return real_fit(daily_factors, p, o, q, live)
+
+        est = build_covariance_estimator(self._spec_for(method))
+        est.prepare_walk_forward(small)
+        fc.fit_factor_garch = recording_fit
+        try:
+            F = est.fit_window(tw, td, date, 0).F
+        finally:
+            fc.fit_factor_garch = real_fit
+
+        assert seen["live"] is None
+        # ...and an all-live mask is reported as None too, so a model that
+        # tracks liveness but never loses a column takes the same path.
+        fit = est.factor_model.fit(tw)
+        assert fit.live_days(td.index) is None
+        fit.factor_live = np.ones((len(tw), fit.K), dtype=bool)
+        assert fit.live_days(td.index) is None
+        assert np.all(fc.usable_columns(fit, fc.FactorGarchFits(
+            next_var=np.ones(fit.K), std_resid=np.zeros((1, fit.K)),
+            fitted=np.ones(fit.K, dtype=bool),
+            skipped=np.zeros(fit.K, dtype=bool), names=fit.names)))
+        assert np.all(np.diag(F) > 0)
+
+    def test_dcc_fits_one_recursion_per_full_block(self):
+        """No blocks is one system, fitted as one — what ``dcc`` always did."""
+        from pipeline.estimation import factor_cov as fc
+
+        small = self._small()
+        tw, td, date = _window(small)
+        est = build_covariance_estimator(self._spec_for("dcc"))
+        est.prepare_walk_forward(small)
+        out = est.fit_window(tw, td, date, 0)
+
+        fit = est.factor_model.fit(tw)
+        assert fit.blocks is None
+        daily = pd.DataFrame(fit.daily_factor_returns(td), index=td.index,
+                             columns=fit.names)
+        fits = fc.fit_factor_garch(daily, 1, 1, 1)
+        R = fc.DCCFactorCov()._correlations(
+            fit, fits, fc.ewma_cov(fit.factor_returns.values, fc.DEFAULT_HALF_LIFE),
+            fc.usable_columns(fit, fits))
+        assert np.allclose(R, fc.dcc_correlation_forecast(fits.std_resid))
+        sd = np.sqrt(np.diag(out.F))
+        assert np.allclose(out.F, np.outer(sd, sd) * R)
+
     def test_dcc_falls_back_to_ogarch_when_the_optimiser_fails(self, monkeypatch):
         from pipeline.estimation import factor_cov as fc
 
