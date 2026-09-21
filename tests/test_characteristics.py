@@ -689,8 +689,49 @@ class TestDatePanel:
                 data["weekly_ret"].index[-1], ["A", "B"], BASE_STYLES, 0.5, 0.5, "sec"),
             characteristic_panel.panel_cache_key(
                 data["weekly_ret"].index[-1], ["A", "B"], BASE_STYLES, 0.5, 1.0, "other"),
+            characteristic_panel.panel_cache_key(
+                data["weekly_ret"].index[-1], ["A", "B"], BASE_STYLES, 0.5, 1.0, "sec",
+                returns="a-different-return-panel"),
         ):
             assert changed != key
+
+    def test_the_key_moves_when_the_returns_it_reads_move(self, data):
+        """The same date under the same settings, one return changed.
+
+        This is the price-refresh case: a re-downloaded column leaves the date,
+        the cross-section and the spec exactly as they were, so before the
+        return digest existed the stale panel stayed reachable and was served.
+        """
+        model = CharacteristicFactorModel(styles=BASE_STYLES, industries=False)
+        model.prepare(data)
+        date = data["weekly_ret"].index[-1]
+        key = model.panel_key(date)
+        assert key == model.panel_key(date)
+
+        # One day of the week ``date`` closes — the daily block behind f_daily.
+        week_day = characteristic_panel._week_days(
+            data["daily_ret"].index, data["weekly_ret"].index, date)[-1]
+
+        for field, row in (("weekly_ret", date),                     # the response week
+                           ("weekly_ret", data["weekly_ret"].index[-30]),  # a history week
+                           ("daily_ret", week_day)):
+            refreshed = data[field].copy()
+            refreshed.loc[row, refreshed.columns[0]] += 1e-6
+            moved = CharacteristicFactorModel(styles=BASE_STYLES, industries=False)
+            moved.prepare({**data, field: refreshed})
+            assert moved.panel_key(date) != key, (field, row)
+
+    def test_the_key_moves_when_the_benchmark_does(self, data):
+        """SPY is a return series the panel reads too — the beta style's."""
+        model = CharacteristicFactorModel(styles=BASE_STYLES, industries=False)
+        model.prepare(data)
+        date = data["weekly_ret"].index[-1]
+
+        benchmark = data["benchmark_weekly_ret"].copy()
+        benchmark.iloc[-1, benchmark.columns.get_loc("SPY")] += 1e-6
+        moved = CharacteristicFactorModel(styles=BASE_STYLES, industries=False)
+        moved.prepare({**data, "benchmark_weekly_ret": benchmark})
+        assert moved.panel_key(date) != model.panel_key(date)
 
     def test_returns_are_clipped_like_the_backtest_clips_them(self, data):
         """A penny-stock print in the response would otherwise set the week's factors."""

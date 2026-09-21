@@ -41,6 +41,7 @@ import pandas as pd
 from scipy.optimize import minimize
 from sklearn.linear_model import LinearRegression, Ridge
 
+from ..cache import array_digest
 from .base import DAILY_TO_WEEKLY, empirical_weekly_scale, make_registry
 from .factor_models import FactorFit
 from .garch import fit_garch_single, forecast_next_variance
@@ -1594,7 +1595,8 @@ class OGarchFactorCov(FactorCovEstimator):
     are the correlations used here, deliberately, rather than an identity.
 
     Fits are memoised in the shared fit cache (keyed by the GARCH order, the
-    window's daily dates and the factor names) and refreshed every
+    window's daily dates, the factor names and a digest of the daily factor
+    returns themselves, so a data refresh re-keys them) and refreshed every
     ``refit_freq`` walk-forward steps, the way ``GarchIdioVar`` does it.
     """
 
@@ -1633,13 +1635,29 @@ class OGarchFactorCov(FactorCovEstimator):
         window, the same factor names — while disagreeing on which weeks a
         dummy column existed in (a different ``industry_min_members``, a
         different point-in-time membership table).
+
+        The last part is the **daily factor returns themselves**
+        (``cache.array_digest`` over the (T_d, K) frame that is fitted). The
+        parts before it say which window, which factors and which days were
+        live; only this one says what the numbers were. A price refresh moves
+        the asset returns, which moves the factor returns projected out of
+        them, and without this the fits made from the old ones would be served
+        against the new window unchallenged — which is exactly what a
+        650-column re-download did on 2026-09-21. It is one sha1 over a small
+        frame (K columns, not N), paid once per refit.
+
+        ``FACTOR_GARCH_VERSION`` is deliberately *not* bumped for the data
+        digest: the version marks a change in what ``fit_factor_garch``
+        computes, while the digest re-keys only the entries whose data actually
+        moved and leaves the rest readable. Bumping it would discard both.
         """
         names_digest = hashlib.sha1("|".join(daily_factors.columns).encode("utf-8")).hexdigest()
         live_digest = ("all" if live is None else
                        hashlib.sha1(np.ascontiguousarray(live, dtype=np.uint8)).hexdigest())
         return ("factor_garch", FACTOR_GARCH_VERSION, self.p, self.o, self.q,
                 daily_factors.index[0], daily_factors.index[-1],
-                names_digest, daily_factors.shape[1], live_digest)
+                names_digest, daily_factors.shape[1], live_digest,
+                array_digest(daily_factors))
 
     def _garch_fits(self, daily_factors: pd.DataFrame,
                     live: Optional[np.ndarray] = None) -> FactorGarchFits:

@@ -1414,6 +1414,27 @@ class TestGarchIdio:
         # were fitted on total returns are never read back.
         assert "resid" in key
 
+    def test_cache_key_moves_when_the_returns_do(self):
+        """A price refresh must invalidate the fits made from the old numbers.
+
+        Same window dates, same universe, one daily return changed — which is
+        what a vendor re-adjustment leaves behind, and what the key could not
+        see before 2026-09-21.
+        """
+        from pipeline.estimation.idio import GarchIdioVar
+
+        small = _make_data(n_tickers=6, t_weekly=60, t_daily=400, seed=1)
+        tw, td, _ = _window(small)
+        universe = list(tw.columns)
+
+        refreshed = td.copy()
+        refreshed.iloc[10, 0] += 1e-6
+
+        assert refreshed.index.equals(td.index)
+        assert list(refreshed.columns) == list(td.columns)
+        assert GarchIdioVar()._cache_key(refreshed, universe) \
+            != GarchIdioVar()._cache_key(td, universe)
+
     def test_no_refit_between_intervals(self):
         small = _make_data(n_tickers=6, t_weekly=60, t_daily=400, seed=1)
         tw, td, date = _window(small)
@@ -2136,6 +2157,21 @@ class TestFactorGarchCov:
         assert key == OGarchFactorCov()._cache_key(daily.copy())
         assert all(isinstance(part, (str, int, pd.Timestamp)) for part in key)
         assert key != OGarchFactorCov()._cache_key(daily.rename(columns={"PC2": "PC9"}))
+
+    def test_cache_key_moves_when_the_factor_returns_do(self):
+        """Same window, same factor names, one different number — a new key.
+
+        The asset returns feed the factor returns, so a price refresh lands
+        here too; before 2026-09-21 the fits made from the old ones would have
+        been served against the new window.
+        """
+        from pipeline.estimation.factor_cov import OGarchFactorCov
+
+        index = pd.date_range("2020-01-01", periods=120, freq="B")
+        daily = pd.DataFrame(np.zeros((120, 2)), index=index, columns=["PC1", "PC2"])
+        refreshed = daily.copy()
+        refreshed.iloc[5, 1] = 1e-6
+        assert OGarchFactorCov()._cache_key(refreshed) != OGarchFactorCov()._cache_key(daily)
 
     def test_short_daily_history_falls_back_to_ewma_variance(self):
         """fit_garch_single needs >= 100 observations; below that, EWMA fills in."""

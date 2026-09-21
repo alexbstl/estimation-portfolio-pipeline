@@ -42,7 +42,10 @@ results younger than 1 day are reused unless `--force-backtest` is given.
 
 Everything lands under `output/` (gitignored): market data in `output/data/`, results in
 `output/backtest_compare/<output_subdir>/`, cached fits in `output/cache/` (GARCH parameters under
-`garch/`, characteristic panels under `characteristic/`).
+`garch/`, characteristic panels under `characteristic/`). Cached fits carry a digest of the returns
+they were fitted to, so a data refresh invalidates the ones it touched rather than serving them
+stale; `python scripts/cache_health.py` reports what the cache holds and how much of it today's
+keys can still reach, and `--prune` deletes the rest.
 
 ### Tests and the regression gate
 
@@ -1692,8 +1695,9 @@ above (`factor_cov.apply_live_days`). Measured on a real window, a sub-industry 
 padding forecast under half the variance the live days give, and a column dead through the whole
 window came back at the `_ensure_psd` floor of 1e-8 — which is what put `Factor Bias Max` at **327**
 on every `ogarch`/`dcc` row of `specs/corr_dynamic.yaml`, against 2.01 on `sample`/`vix`. The fits
-are cached under `output/cache/factor_garch` keyed by `FACTOR_GARCH_VERSION` and a digest of the
-live mask, so entries written before this are recomputed rather than reused.
+are cached under `output/cache/factor_garch` keyed by `FACTOR_GARCH_VERSION`, a digest of the
+live mask and a digest of the daily factor returns themselves, so entries written before this —
+or before a data refresh moved the returns — are recomputed rather than reused.
 
 `dcc` had a second, quieter failure from the same zeros: an all-zero standardized-residual column
 gives `np.corrcoef` a NaN row of `Qbar`, every log-likelihood in `dcc_correlation_forecast`
@@ -1986,7 +1990,11 @@ roughly the PCA one's. Two consequences worth knowing:
   `output/cache/garch/`. They are deterministic, so parallel workers racing on the same date is
   harmless. `--no-cache` turns the disk cache off; the model then keeps its panels in memory for
   the run instead, so each date is still computed once rather than once per rebalance. Deleting
-  `output/cache/characteristic/` forces a recompute without touching the GARCH fits.
+  `output/cache/characteristic/` forces a recompute without touching the GARCH fits. The key is
+  `panel_cache_key` — the date, the cross-section, the style settings, the classification digest
+  and, since 2026-09-21, a digest of the return slices the date actually reads
+  (`panel_data_digest`), so a price refresh re-keys the dates it changed and leaves the rest
+  readable. `python scripts/cache_health.py` says how many entries are still reachable.
 
 **`factor_exp_limit` has to be off**, and is, by default. The optimizer constrains `||B' w||_inf <=
 factor_exp_limit` alongside `sum(w) = 1`. The market column is 1 for every stock, so `B' w` contains
@@ -2451,6 +2459,27 @@ model, then scales the filtered state back up by 5. More responsive, noisier.
   parameters per window), `factor_garch/` (the O-GARCH/DCC factor fits) and `characteristic/` (one
   panel per weekly date) — and one kind can be dropped without touching the others. That makes fits
   shared across `--jobs` workers and reused on later runs. `--no-cache` turns it off.
+
+  **A data refresh invalidates the fits it touched, automatically** (since 2026-09-21). Every key
+  carries `cache.array_digest` of the *numbers* the fit consumed, not only of the dates and names
+  labelling them: the weekly history, the week's daily block and the SPY weeks for a characteristic
+  panel (`characteristic_panel.panel_data_digest`), the window's `(T_d, N)` daily slice for an
+  idiosyncratic GARCH refit, the `(T_d, K)` daily factor returns for a factor-GARCH one. Before
+  that, a window was identified by its rows and columns alone, so the 650-column price
+  re-download of 2026-09-21 left every cached panel and fit stale but still reachable, and it had
+  to be cleared by hand — a cache's worst failure mode: no error, a wrong answer. The cost is one
+  sha1 per fit (a couple of ms against fits measured in seconds; the cold regression suite ran
+  74.5s → 74.6s across the change), and it re-keys only the entries whose slice actually moved.
+  Neither `PANEL_VERSION` nor `FACTOR_GARCH_VERSION` was bumped for it: those mark a change in
+  what is *computed*, and bumping one would discard the entries the digest says are still good.
+
+  The entries a refresh orphans are never read again and never deleted either, so
+  [`scripts/cache_health.py`](scripts/cache_health.py) reports entry counts and sizes per kind,
+  and — by rebuilding today's keys for a spec's characteristic configuration — how many panels are
+  still reachable against how many are orphaned. `--prune` deletes the orphans (194 MB on the first
+  run after the digest landed). Only the panels are checked: the GARCH keys need a window's active
+  sub-universe and its fitted factor returns, so establishing reachability there would mean running
+  the walk-forward, and those kinds are reported as counts and sizes only.
 
 Known data-layer issues that are documented rather than fixed are listed in [`TODO.md`](TODO.md).
 

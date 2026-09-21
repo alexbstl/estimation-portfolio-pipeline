@@ -20,6 +20,7 @@ from typing import Optional
 import numpy as np
 import pandas as pd
 
+from ..cache import array_digest
 from .base import empirical_weekly_scale, make_registry
 from .characteristics import UNKNOWN_SECTOR
 from .factor_models import FactorFit
@@ -156,10 +157,12 @@ class GarchIdioVar(IdioVarEstimator):
     observations, or a fit that did not converge) fall back to the sample
     variance of their weekly residuals, with a warning counting them.
 
-    Full refits are memoised in a cache keyed by the GARCH order and the exact
-    training window (dates + universe) so strategies that share a window share
-    them. The cache is any dict-like object — a plain dict, or
-    ``pipeline.cache.DiskCache`` to share fits across processes and across runs.
+    Full refits are memoised in a cache keyed by the GARCH order, the exact
+    training window (dates + universe) and a digest of that window's daily
+    returns, so strategies that share a window share the fits and a data
+    refresh invalidates them (``_cache_key``). The cache is any dict-like
+    object — a plain dict, or ``pipeline.cache.DiskCache`` to share fits across
+    processes and across runs.
     """
 
     def __init__(self, p: int = 1, o: int = 1, q: int = 1, refit_freq: int = 13,
@@ -187,10 +190,24 @@ class GarchIdioVar(IdioVarEstimator):
         The ``"resid"`` marker records *what* was fitted; entries written when
         the models were fitted on total returns are a different key and are
         simply never read again.
+
+        The last part is a digest of the window's **daily returns themselves**
+        (``cache.array_digest`` over the (T_d, N) slice the residuals are built
+        from), not only of the dates and names that label them. Everything the
+        fit sees comes out of that slice: ``daily_residuals`` subtracts the
+        factor model's fitted part from it, and the factor model in turn was
+        fitted on the weekly returns the same prices produced. So when the data
+        layer re-downloads a price column — a vendor re-adjustment, a corrected
+        bar — this window's key moves and the parameters are re-optimised,
+        where before they would have been served from a key that could not tell
+        the old numbers from the new ones. It costs one sha1 over ~2 MB, a
+        couple of milliseconds against a refit measured in seconds, and it is
+        paid only on a refit.
         """
         universe_digest = hashlib.sha1("|".join(universe).encode("utf-8")).hexdigest()
         return ("garch", "resid", self.p, self.o, self.q,
-                train_daily.index[0], train_daily.index[-1], universe_digest)
+                train_daily.index[0], train_daily.index[-1], universe_digest,
+                array_digest(train_daily[universe]))
 
     def _refit(self, resid_daily, universe, train_daily):
         """Re-optimise the per-asset parameters on this window's residuals."""

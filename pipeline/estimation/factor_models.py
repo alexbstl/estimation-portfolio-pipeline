@@ -22,7 +22,7 @@ from .base import make_registry, project_daily
 from .characteristic_panel import (
     MAX_RETURN, classification_digest, compute_panel,
     cross_section_factor_returns, fundamentals_digest, panel_cache_key,
-    valid_cross_section,
+    panel_data_digest, valid_cross_section,
 )
 from .characteristics import (
     DEFAULT_INDUSTRY_MIN_MEMBERS, DEFAULT_STYLES, FUNDAMENTAL_STYLES,
@@ -1082,16 +1082,34 @@ class CharacteristicFactorModel(FactorModel):
 
     # -- per-date panels ----------------------------------------------------
 
+    def panel_key(self, date, tickers=None) -> tuple:
+        """The shared-cache key for this date's panel, this model's settings.
+
+        Public because it is the only way to ask, from outside a run, *which*
+        cache entries a configuration can still reach —
+        ``scripts/cache_health.py`` rebuilds the champion calendar's keys with
+        it to tell live entries from orphans. Everything it needs was resolved
+        in ``prepare``.
+        """
+        if tickers is None:
+            tickers = valid_cross_section(self._weekly_ret, date,
+                                          self._hist_constituents)
+        return panel_cache_key(
+            date, tickers, self.styles, self.beta_shrink, self._max_return,
+            self._classification_digest, self.industries,
+            self.industry_min_members, self._rate_digest,
+            self._fundamentals_digest,
+            panel_data_digest(date, self._weekly_ret, self._daily_ret,
+                              self._benchmark_weekly, tickers),
+        )
+
     def _panel(self, date):
         """This date's panel: the model's own dict, then the shared cache, then computed."""
         if date in self._panels:
             return self._panels[date]
 
         tickers = valid_cross_section(self._weekly_ret, date, self._hist_constituents)
-        key = panel_cache_key(date, tickers, self.styles, self.beta_shrink,
-                              self._max_return, self._classification_digest,
-                              self.industries, self.industry_min_members,
-                              self._rate_digest, self._fundamentals_digest)
+        key = self.panel_key(date, tickers)
         panel = self._cache.get(key) if self._cache is not None else None
         if panel is None:
             panel = compute_panel(

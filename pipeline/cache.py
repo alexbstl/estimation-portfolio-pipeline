@@ -18,6 +18,10 @@ Three details make that safe:
   for the characteristic panels. One kind can then be dropped (``rm -rf``) without
   touching the others, and a directory listing says how much of what is cached.
   That first part must therefore be a plain name, not a path.
+
+A fourth detail is ``array_digest``, below: every fit's key carries a digest of
+the *numbers* it was computed from, not only of the window dates and the names.
+Without it a data refresh is invisible to the cache.
 """
 from __future__ import annotations
 
@@ -27,6 +31,7 @@ import tempfile
 from pathlib import Path
 
 import joblib
+import numpy as np
 
 
 def key_string(key) -> str:
@@ -34,6 +39,48 @@ def key_string(key) -> str:
     if isinstance(key, (tuple, list)):
         return "|".join(str(part) for part in key)
     return str(key)
+
+
+def array_digest(*arrays) -> str:
+    """Short, process-stable digest of the float content of one or more arrays.
+
+    **Why every fit key needs one.** A window is identified in a cache key by
+    its dates and its universe — but those name the *rows and columns* of the
+    return panel, not its values. When the data layer re-downloads a price
+    series (a vendor re-adjustment, a corrected bar), the returns inside an
+    otherwise identical window change, and every cached fit made from the old
+    numbers is stale while its key is unchanged. It would be served silently,
+    which is the worst failure a cache has: no error, a wrong answer. Folding
+    this digest into the key makes a data refresh invalidate exactly the
+    entries the refresh touched, and nothing else — the panels and fits whose
+    slice did not move keep their keys and are reused.
+
+    **The cost** is one sha1 over the bytes of the slice the fit actually
+    consumes: a few hundred kilobytes for a characteristic panel's window,
+    about 2 MB for a GARCH refit's daily block, both under a couple of
+    milliseconds against fits measured in seconds. Which is why the digest
+    covers the *slice* rather than the whole parquet — hashing the file would
+    invalidate every entry whenever any column moved.
+
+    ``arrays`` may be numpy arrays, DataFrames or Series, in any mix; each is
+    read as float64 and its shape hashed alongside its bytes, so a reshape is a
+    different digest. Nothing here may use ``hash()``, which Python randomises
+    per interpreter — the whole point is that a worker process and the next
+    run agree.
+
+    Two caveats, both harmless. NaN has more than one bit pattern, and ``-0.0``
+    and ``0.0`` have different bytes; either would re-key data that compares
+    equal. That is a needless recompute, never a stale hit, and in practice
+    pandas produces the one canonical NaN.
+    """
+    digest = hashlib.sha1()
+    for array in arrays:
+        values = (array.to_numpy(dtype=np.float64) if hasattr(array, "to_numpy")
+                  else np.asarray(array, dtype=np.float64))
+        values = np.ascontiguousarray(values)
+        digest.update(str(values.shape).encode("utf-8"))
+        digest.update(values.tobytes())
+    return digest.hexdigest()[:16]
 
 
 class DiskCache:

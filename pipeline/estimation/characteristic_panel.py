@@ -61,6 +61,7 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
+from ..cache import array_digest
 from ..data import get_constituent_mask
 from .characteristics import (
     BETA_WEEKS, DEFAULT_INDUSTRY_MIN_MEMBERS, DEFAULT_STYLES,
@@ -178,10 +179,36 @@ def fundamentals_digest(fundamentals: pd.DataFrame) -> str:
                    len(fundamentals), *fundamentals.columns)
 
 
+def panel_data_digest(date, weekly_ret: pd.DataFrame, daily_ret: pd.DataFrame,
+                      benchmark_weekly: pd.Series, tickers: list) -> str:
+    """Digest of the exact return numbers one date's panel is computed from.
+
+    The three slices below are, line for line, the ones ``compute_panel`` takes
+    at this date: the ``LOOKBACK_WEEKS`` of weekly history the styles are built
+    on (whose last row is also the regression's response), the trading days of
+    the week that ``date`` closes (the response of the daily regressions behind
+    ``f_daily``), and the benchmark weeks the beta style regresses against. If
+    any number in them changes the panel changes, and the cached one must not
+    be served.
+
+    They are hashed rather than compared because the key has to be a short
+    string: see ``cache.array_digest`` for what it costs and what it buys.
+    Slicing is the expensive half, not the hash, which is why this is called
+    once per date and the result reused for the key of every strategy sharing
+    that date.
+    """
+    history = weekly_ret.loc[:date, tickers].iloc[-LOOKBACK_WEEKS:]
+    days = _week_days(daily_ret.index, weekly_ret.index, date)
+    return array_digest(history,
+                        daily_ret.reindex(index=days, columns=tickers),
+                        benchmark_weekly.reindex(history.index))
+
+
 def panel_cache_key(date, tickers, styles, beta_shrink, max_return,
                     classification: str, industries: bool = False,
                     industry_min_members: int = DEFAULT_INDUSTRY_MIN_MEMBERS,
-                    rates: str = "", fundamentals: str = "") -> tuple:
+                    rates: str = "", fundamentals: str = "",
+                    returns: str = "") -> tuple:
     """Cache key for one date's panel — every part stable across processes.
 
     ``"characteristic"`` also names the subdirectory the entry is filed under
@@ -202,11 +229,28 @@ def panel_cache_key(date, tickers, styles, beta_shrink, max_return,
     (``fundamentals_digest``), so that a run using neither ``size`` nor
     ``value`` -- every run before 2026-09-20 and every default run after it --
     reads back the panels it already has instead of recomputing the history.
+
+    ``returns`` is the last part and the one that makes the key honest about
+    its inputs: a digest of the return slices the panel is actually computed
+    from (``panel_data_digest``). Everything above it describes *which* rows,
+    columns and settings went in; this one describes the numbers. A price
+    refresh that rewrites this date's returns therefore invalidates this date's
+    panel on its own -- which, before 2026-09-21, it did not, and a re-download
+    of 650 price columns left every cached panel stale but still reachable.
+
+    **This is why ``PANEL_VERSION`` is not bumped for it.** The version part
+    exists for changes to what ``compute_panel`` *computes* — a new field on
+    ``DatePanel`` that an old entry simply does not have. This change is to
+    what a key *covers*: the digest already re-keys every entry whose data
+    moved and leaves the rest readable, so bumping the version on top of it
+    would throw away panels that are still perfectly good.
     """
     key = ("characteristic", f"panel{PANEL_VERSION}", str(date), _digest(*tickers),
            _digest(*styles, beta_shrink, max_return), classification,
            _digest(industries, industry_min_members, rates))
-    return (key + (fundamentals,)) if fundamentals else key
+    if fundamentals:
+        key += (fundamentals,)
+    return key + (returns,)
 
 
 # ---------------------------------------------------------------------------

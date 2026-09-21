@@ -1,9 +1,11 @@
 """Tests for pipeline.cache.DiskCache — the shared on-disk fit cache."""
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import pytest
 
-from pipeline.cache import DiskCache, key_string
+from pipeline.cache import DiskCache, array_digest, key_string
 
 
 KEY = ("garch", 1, 1, 1, pd.Timestamp("2020-01-03"), pd.Timestamp("2021-01-01"), "abc123")
@@ -114,3 +116,59 @@ class TestDurability:
         assert nested.is_dir()
         cache[KEY] = 1
         assert cache.path_for(KEY).exists()
+
+
+class TestArrayDigest:
+    """The digest that makes a fit key depend on the data it was fitted to.
+
+    Before it existed, a price re-download left every cached panel and GARCH
+    fit for the same window dates and universe reachable under its old key, so
+    a stale fit was served silently — see ``pipeline.cache.array_digest``.
+    """
+
+    def test_same_data_same_digest(self):
+        frame = pd.DataFrame(np.arange(12, dtype=float).reshape(4, 3),
+                             index=pd.date_range("2020-01-03", periods=4, freq="W-FRI"),
+                             columns=["A", "B", "C"])
+        assert array_digest(frame) == array_digest(frame.copy())
+        # A DataFrame and its values are the same numbers, so the same digest:
+        # the labels are in the key's other parts, not in this one.
+        assert array_digest(frame) == array_digest(frame.to_numpy())
+
+    def test_one_changed_return_changes_the_digest(self):
+        frame = pd.DataFrame(np.arange(12, dtype=float).reshape(4, 3))
+        refreshed = frame.copy()
+        refreshed.iloc[2, 1] += 1e-9        # one bar re-adjusted by the vendor
+        assert array_digest(refreshed) != array_digest(frame)
+
+    def test_shape_is_part_of_it(self):
+        flat = np.arange(6, dtype=float)
+        assert array_digest(flat) != array_digest(flat.reshape(2, 3))
+
+    def test_several_arrays_are_hashed_in_order(self):
+        a, b = np.arange(3, dtype=float), np.arange(3, 6, dtype=float)
+        assert array_digest(a, b) != array_digest(b, a)
+        assert array_digest(a, b) == array_digest(a, b)
+
+    def test_stable_across_processes(self):
+        """No ``hash()`` anywhere in it: a worker and the next run must agree.
+
+        Run in a fresh interpreter with hash randomisation forced on, which is
+        what breaks ``hash()`` of a str or a tuple between processes.
+        """
+        import os
+        import subprocess
+        import sys
+
+        script = (
+            "import numpy as np;"
+            "from pipeline.cache import array_digest;"
+            "print(array_digest(np.arange(12, dtype=float).reshape(4, 3)))"
+        )
+        env = {**os.environ, "PYTHONHASHSEED": "random"}
+        root = Path(__file__).resolve().parents[1]
+        out = [subprocess.run([sys.executable, "-c", script], cwd=root, env=env,
+                              capture_output=True, text=True, check=True).stdout.strip()
+               for _ in range(2)]
+        assert out[0] == out[1]
+        assert out[0] == array_digest(np.arange(12, dtype=float).reshape(4, 3))
