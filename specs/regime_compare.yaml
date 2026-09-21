@@ -29,9 +29,13 @@
 # from the ~64 stress weeks in the whole sample is not estimable). In state
 # calm each named factor's variance is its window variance times c_k; in stress
 # times rho_k c_k, with rho_k the factor's own stress/calm variance ratio
-# (expanding history of weekly factor returns, James-Stein shrunk toward its
+# (expanding history of weekly factor returns NET of the VIX exponent --
+# f_tk / exp(phi_k(x_t)/2) at each week's own ratio, so the layer and the
+# exponent cannot both carry the same response -- James-Stein shrunk toward its
 # block's pooled ratio, clipped to [1, 25]) and c_k chosen so the pair averages
-# to the window's own variance over the window's own states. See
+# to the window's own variance over the window's own states. The netting is the
+# 2026-09-21 correction and it is the behaviour, not an option; row `C` below is
+# unaffected, its exponent being zero on exactly these blocks. See
 # `pipeline/estimation/regime.py`.
 #
 # Six settings on each of four base rows:

@@ -46,6 +46,8 @@ from pipeline.estimation.factor_cov import (
 from pipeline.estimation.regime import (
     RHO_FLOOR,
     hysteresis_states,
+    net_of_exponent,
+    vix_ratio_series,
     state_multipliers,
     state_variance_ratios,
     stress_weights,
@@ -2850,6 +2852,66 @@ class TestStateVarianceRatios:
         assert np.all(rho >= RHO_FLOOR)
 
 
+class TestNetOfExponent:
+    """``regime.net_of_exponent``: rho_k measures what the exponent has not taken.
+
+    The panel is the composition the estimator actually builds — one VIX
+    response applied by the exponent and a second, state-conditional one the
+    layer is there to find:
+
+        f_tk = exp(phi_k(x_t) / 2) * s_t * z,    s_t = 1 (calm) or sqrt(rho) (stress)
+
+    with ``phi`` the full three-slope curve (body 1.25, tail 2.0 above r = 1.4,
+    calm 2.5 below r = 1). Netted, ``state_variance_ratios`` must see ``rho``
+    alone; raw, it must see ``rho`` times what the exponent contributes between
+    the two states, which is the double-count.
+    """
+
+    G, G_TAIL, G_CALM = 1.25, 2.0, 2.5
+    X0, X0_CALM, WIDTH = float(np.log(1.4)), 0.0, 0.1
+    RHO_TRUE = 3.0
+
+    @classmethod
+    def _phi(cls, ratio):
+        return vix_log_scale(np.log(ratio), cls.G, cls.G_TAIL, cls.X0, cls.WIDTH,
+                             cls.G_CALM, cls.X0_CALM, cls.WIDTH)
+
+    @classmethod
+    def _panel(cls, n=6000, k=6, seed=11):
+        rng = np.random.RandomState(seed)
+        ratio = np.exp(rng.randn(n) * 0.28)            # a VIX ratio around 1
+        phi = cls._phi(ratio)
+        stress = hysteresis_states(ratio, threshold=1.4, hysteresis=0.0)
+        s = np.where(stress, np.sqrt(cls.RHO_TRUE), 1.0)
+        f = np.exp(phi / 2.0)[:, None] * s[:, None] * rng.randn(n, k)
+        return f, phi, stress, np.ones((n, k), dtype=bool)
+
+    def test_netted_recovers_the_state_ratio_and_raw_recovers_the_product(self):
+        f, phi, stress, live = self._panel()
+        # What the exponent itself contributes between the two states: the
+        # ratio of the mean multiplier it applies in stress to the calm one.
+        exponent_share = (np.exp(phi[stress]).mean() / np.exp(phi[~stress]).mean())
+        assert exponent_share > 2.0            # the double-count is large
+
+        netted, _ = state_variance_ratios(net_of_exponent(f, phi), live, stress)
+        raw, _ = state_variance_ratios(f, live, stress)
+
+        assert np.allclose(netted, self.RHO_TRUE, rtol=0.1)
+        assert np.allclose(raw, self.RHO_TRUE * exponent_share, rtol=0.1)
+        # i.e. the raw ratio is the netted one times the exponent's own share.
+        assert np.allclose(raw / netted, exponent_share, rtol=0.1)
+
+    def test_a_zero_exponent_nets_nothing(self):
+        """``replace_exponent`` zeroes phi on these blocks: raw is then right."""
+        f, _, _, _ = self._panel(n=50, k=3)
+        assert np.array_equal(net_of_exponent(f, np.zeros(len(f))), f)
+
+    def test_a_per_column_curve_is_accepted(self):
+        f, phi, _, _ = self._panel(n=50, k=3)
+        per_column = np.repeat(phi[:, None], 3, axis=1)
+        assert np.allclose(net_of_exponent(f, per_column), net_of_exponent(f, phi))
+
+
 class TestStateMultipliers:
     """``regime.state_multipliers``: the c_k that preserves the window's variance."""
 
@@ -2909,12 +2971,20 @@ class TestRegimeLayerInTheEstimator:
         return [(slice(0, 4), False), (slice(4, 6), True)]
 
     @classmethod
-    def _fits(cls, seed=0):
-        """A walk-forward sequence of 104-week windows over one weekly panel."""
+    def _fits(cls, seed=0, stress_scale=1.0):
+        """A walk-forward sequence of 104-week windows over one weekly panel.
+
+        ``stress_scale`` makes the weeks ``_data``'s VIX episode covers
+        genuinely more volatile, which is what gives the layer a real state
+        response to measure; at 1.0 (the default) the panel is i.i.d. and every
+        ``rho_k`` floors at 1.
+        """
         rng = np.random.RandomState(seed)
         index = pd.date_range("2016-01-01", periods=cls.T, freq="W-FRI")
         names = ["market", "sec_a", "sec_b", "style", "pc1", "pc2"]
         panel = pd.DataFrame(rng.randn(cls.T, 6) * 0.01, index=index, columns=names)
+        if stress_scale != 1.0:
+            panel.iloc[150:201] *= stress_scale
         fits = []
         for end in range(103, cls.T, 2):
             window = panel.iloc[end - 103:end + 1]
@@ -3013,6 +3083,49 @@ class TestRegimeLayerInTheEstimator:
         off = self._build(regime_replace_exponent=True)
         off.prepare(self._data(index))
         assert np.array_equal(off.exponents(fit), self._build().exponents(fit))
+
+    def _measured(self, est, fits):
+        """``(raw, netted)`` first-block ratios, recomputed from the layer's own state."""
+        layer, fit = est.regime, fits[-1]
+        history = layer._history.returns.index
+        ratio = vix_ratio_series(layer._vix, history, len(fit.factor_returns),
+                                 layer._ratio_cache)
+        stress = hysteresis_states(ratio, layer.threshold, layer.hysteresis)
+        sl, names = layer.blocks(fit)[0]
+        raw = state_variance_ratios(*layer._history.block(names), stress)[0]
+        netted = state_variance_ratios(
+            *layer.block_returns(fit, sl, names, ratio), stress)[0]
+        return raw, netted, (fit, sl, ratio)
+
+    def test_rho_is_measured_net_of_the_exponent(self):
+        """The layer's ``rho_k`` is the response the exponent has NOT taken.
+
+        The panel's stress weeks really are four times as volatile, and the
+        exponent already supplies ``r ** 1.25`` of that at a stress ratio near
+        2.9, so the netted ratio has to be well under the raw one — measuring
+        the raw one is what made the composed forecast over-shoot.
+        """
+        index, fits = self._fits(stress_scale=4.0)
+        est = self._build(regime_method="vix_state")
+        est.prepare(self._data(index))
+        _, meta = self._walk(est, index, fits)
+
+        raw, netted, _ = self._measured(est, fits)
+        assert meta["regime_rho_market"] == pytest.approx(netted[0])
+        assert 1.0 < netted[0] < raw[0] / 2.0
+
+    def test_replace_exponent_measures_the_raw_ratio(self):
+        """With the exponent zeroed on these blocks there is nothing to net."""
+        index, fits = self._fits(stress_scale=4.0)
+        est = self._build(regime_method="vix_state", regime_replace_exponent=True)
+        est.prepare(self._data(index))
+        _, meta = self._walk(est, index, fits)
+
+        raw, netted, (fit, sl, ratio) = self._measured(est, fits)
+        assert np.array_equal(est.block_log_scale(fit, sl, np.log(ratio)),
+                              np.zeros(len(ratio)))
+        assert np.array_equal(raw, netted)
+        assert meta["regime_rho_market"] == pytest.approx(raw[0])
 
     def test_a_fit_with_no_blocks_is_untouched(self):
         """Plain PCA has no named block, so there is nothing to condition."""

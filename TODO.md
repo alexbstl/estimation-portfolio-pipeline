@@ -225,20 +225,47 @@ Part A's stationarity/lag/transform findings apply directly here — the return 
       the alpha rows' stress bucket — the one number the simple model got right, 0.98/1.00 — falls
       to 0.77-0.84. Removing the exponent outright (`regime_replace_exponent`) fixes the stress
       level (market factor bias 0.947 / 1.041) and loses the calm hinge with it (Q1 0.564);
-      `gamma_named: 0` with the calm hinge kept drops the whole level instead.
-- [ ] **The regime layer's next run: estimate `rho_k` net of the exponent.** One change, not a new
-      model: feed `state_variance_ratios` the factor returns divided by the VIX multiplier the
-      exponent applied to that week (`f_tk / exp(phi_k(x_t) / 2)`) rather than the raw ones, so the
-      layer measures only the state response the exponent has not already taken. The market-leg
-      table predicts a `rho_market` near 5.5 / 2.4 ~ 2.3 instead of 5.5. Score it the same way
-      (`specs/regime_compare.yaml` + `vix_regime_regime.py` + `regime_side_gap.py`), and keep the
-      two numbers that must not move: the alpha rows' stress bucket (0.98 / 1.00) and
-      `Factor Bias Median` (1.226). Worth noting what the scored rows already buy even while the
-      level is wrong — the unconstrained long-short book's max drawdown goes -23.7% -> -18.5% under
-      every state variant, and `vix_soft` gives the best QLIKE measured on either minvar row
-      (1.487 -> 1.378, 1.549 -> 1.443) at a pooled bias of 1.00. Overlaps with the
-      Markov-switching Phi entry for the macro Kalman and with DCC-MGARCH on the K factor returns;
-      those are about the *alpha* state and this is about F.
+      `gamma_named: 0` with the calm hinge kept drops the whole level instead. **Corrected
+      2026-09-21** — `rho_k` is now measured net of the exponent; see the entry below for what
+      that changed and what it revealed.
+- [x] **The regime layer's `rho_k` is measured net of the exponent** (2026-09-21,
+      `pipeline/estimation/regime.py::net_of_exponent`; the layer is still **off by default**).
+      One change, not a new model: `state_variance_ratios` is fed the factor returns divided by
+      the VIX multiplier the exponent applied to that week (`f_tk / exp(phi_k(x_t) / 2)`, the same
+      per-block curve — body exponent and both hinges — at each past week's own ratio) rather than
+      the raw ones, so the layer measures only the state response the exponent has not already
+      taken. It is the behaviour, not an option; `regime_replace_exponent: true` is unchanged,
+      because with the exponent zeroed on those blocks `phi_k` is identically zero and nothing is
+      netted. `regime_method: "none"` is bit-identical (`scripts/regression.py compare`: PASS,
+      0 diff).
+      **What it fixed.** The composition error is gone: predicted stress market variance
+      37.1 -> 22.1 against a realized 15.5 (x 1e4), market factor bias in the stress quintile
+      0.646 -> 0.838, minvar's stress bucket 1.225 -> 1.114 (top decile 1.101 -> 0.996) with no
+      overshoot, and `Factor Bias` min / median / max back to the default's exact
+      0.566 / 1.226 / 2.014 on every netted variant.
+      **What it revealed, and why the layer is still off.** Crediting the exponent with its own
+      response removes almost all of the per-factor *dispersion* the raw ratios showed: the named
+      block's pooled ratio goes 1.91 -> 1.00 (floored), and 15 of its 18 columns floor at
+      `rho_k = 1` because `r ** 1.25` with the calm hinge already supplies more than their whole
+      raw ratio. What survives is the market (5.48 -> 1.53) and two sectors, so the layer is a
+      market correction rather than an 18-factor model. It buys, at best (`vix_soft`), pooled vol
+      bias 1.011 -> 1.001 and QLIKE 1.487 -> 1.455 on tradable minvar for 0.006 of Sharpe, half a
+      point of turnover, an MZ slope of 1.256 -> 0.774, and an alpha stress bucket of 0.946 against
+      the simple model's 0.982; only `threshold: 1.6` keeps both alpha rows inside 0.95-1.05 and it
+      improves almost nothing. `specs/regime_compare.yaml`, `vix_regime_regime.py`,
+      `regime_side_gap.py`, `regime_state_summary.py`, README.
+- [ ] **Is the VIX exponent the state layer?** The netted ratios say the two are very nearly one
+      response: once `r ** 1.25` (with the calm hinge) is credited, 15 of 18 named columns have no
+      state response left to measure. Two readings are worth testing and neither is another
+      threshold. (a) **Fit the exponent and the state together** rather than one after the other —
+      `gamma_named` was fitted on raw factor returns, so it too may be carrying some of the state;
+      the joint fit is a two-piece response in `r` whose breakpoint is the state, and
+      `scripts/vix_gamma_fit.py` already has the machinery. (b) **Put the state somewhere nothing
+      has been credited yet**: on the *correlations* (the 2026-09-20 evidence says the correlation
+      error is a level error in every bucket, so this is a real test rather than a re-fit) or on
+      `D`, where the VIX never acts at all. The MZ slope is the number to watch: every variant of
+      the variance layer, raw or netted, cuts it roughly in half, which says the week-to-week
+      variation it adds is not variation the realized variance rewards.
 
 #### Idiosyncratic variance (D_t)
 

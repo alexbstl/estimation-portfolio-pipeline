@@ -30,8 +30,9 @@ weeks in the whole sample would be far worse than the pooled one.
    ``r_t = VIX_t / median(VIX over the trailing window)`` the exponent already
    uses, with hysteresis so that it does not flicker (``hysteresis_states``).
 2. A **per-factor stress/calm variance ratio** ``rho_k``, estimated from the
-   expanding history of weekly factor returns and shrunk toward its block's
-   pooled value James-Stein style (``state_variance_ratios``).
+   expanding history of weekly factor returns *net of the VIX exponent's own
+   response* (``net_of_exponent``, then ``state_variance_ratios``) and shrunk
+   toward its block's pooled value James-Stein style.
 3. A **normalization** ``c_k`` that makes the layer redistribute the window's
    variance between the states rather than add level to it
    (``state_multipliers``).
@@ -75,15 +76,20 @@ REGIME_METHODS = ("none", "vix_state", "vix_soft")
 # the pooling.
 MIN_STATE_WEEKS = 8
 
-# ``rho_k`` is clipped to this range. The **floor of 1** says stress variance is
-# never *below* calm variance: that is an assumption and not a measurement, but
-# a factor whose estimated ratio comes out below 1 has told us nothing except
-# that its stress weeks were quiet, and letting the model cut a factor's
-# variance in stress on that evidence is the one direction of error a risk model
-# cannot afford. The **cap of 25** is five in volatility terms, well above
-# anything the real named block produces (the market's fitted ratio is ~5) and
-# there only to keep a column with eight fluke stress weeks from dominating its
-# block's normalization.
+# ``rho_k`` is clipped to this range. The **floor of 1** says the layer never
+# cuts a factor's variance in stress *below* its calm level. Read on the netted
+# ratios (``net_of_exponent``) that is a statement about this layer only, and a
+# deliberate one: a netted ratio below 1 means the VIX exponent has already
+# supplied more than the whole state response for that factor, and the honest
+# reading of it is "the exponent has this column covered", not "cut its stress
+# variance further". Letting the layer cut it would be the one direction of
+# error a risk model cannot afford, on evidence that is mostly the exponent's
+# own curve. It is why the layer is, on the real data, a market-and-a-few-
+# sectors correction rather than an 18-column one. The **cap of 25** is five in
+# volatility terms, far above anything the netted named block produces (the
+# market's is ~1.5; it was ~5 on the raw returns) and there only to keep a
+# column with eight fluke stress weeks from dominating its block's
+# normalization.
 RHO_FLOOR = 1.0
 RHO_CAP = 25.0
 
@@ -209,17 +215,55 @@ def stress_weights(ratio: np.ndarray, threshold: float, width: float) -> np.ndar
 # The per-factor stress / calm variance ratio
 # ---------------------------------------------------------------------------
 
+def net_of_exponent(returns: np.ndarray, log_scale: np.ndarray) -> np.ndarray:
+    """``f_tk / exp(phi_k(x_t) / 2)`` — the block's returns with the exponent undone.
+
+    ``phi_k`` is the VIX exponent's log multiplier on factor k's *variance*
+    (``factor_cov.vix_log_scale``: body exponent plus the tail and calm hinges),
+    so a return carries ``exp(phi_k / 2)`` of it and this divides that out.
+    ``log_scale`` is (T,) — the exponents are constant within a labelled block
+    by construction — or (T, k); ``phi = 0`` returns the returns themselves,
+    which is what the ``replace_exponent`` reading gets, the exponent having
+    been zeroed on exactly these blocks.
+
+    This is the whole of the 2026-09-21 correction. See
+    ``state_variance_ratios`` for why ``rho_k`` has to be measured on these and
+    not on the raw returns.
+    """
+    phi = np.asarray(log_scale, dtype=float)
+    if phi.ndim == 1:
+        phi = phi[:, None]
+    return np.asarray(returns, dtype=float) * np.exp(-phi / 2.0)
+
+
 def state_variance_ratios(returns: np.ndarray, live: np.ndarray,
                           stress: np.ndarray) -> tuple:
     """``(rho, info)`` for one block: per-factor stress/calm variance ratios.
 
     ``returns`` is the (T, k) expanding history of the block's weekly factor
-    returns, ``live`` the (T, k) mask of the weeks each column existed in (all
-    True for a block whose columns are fixed), and ``stress`` the (T,) state
-    series. Returns the (k,) vector of shrunk ratios and a dict of what went
-    into it.
+    returns **net of the VIX exponent** (``net_of_exponent``), ``live`` the
+    (T, k) mask of the weeks each column existed in (all True for a block whose
+    columns are fixed), and ``stress`` the (T,) state series. Returns the (k,)
+    vector of shrunk ratios and a dict of what went into it.
 
-    **The raw ratio.** For each column,
+    **Why net of the exponent.** The layer is a *second* multiplier on the same
+    variances the VIX exponent already scales: the composed multiplier on
+    factor k is ``exp(phi_k(x_t)) m_k``, so ``rho_k`` has to be the state
+    response the exponent has **not** already taken. Measured on the raw
+    returns it is the whole of it, and the two multiply: the exponent
+    ``r ** 1.25`` supplies about 2.4x of market variance between a calm week
+    and a stressed one, the raw ratio comes out at ``rho_market = 5.5``, and
+    the product over-forecasts the stress market variance by exactly that 2.4
+    (37.1 against a realized 15.5, x 1e4; README, *The regime layer*). Dividing
+    each past week's return by ``exp(phi_k(x_t) / 2)`` — the same per-block
+    curve the estimator applies at the rebalance date, evaluated at that week's
+    own VIX ratio — leaves the ratio of what the exponent cannot explain, which
+    the same table says is near ``5.5 / 2.4 ~ 2.3``. It is the exponent's *shape
+    in r* that is divided out, not its level: a week's multiplier is the same
+    number the estimator would have used that week, so the two measurements are
+    of the same curve and cannot double-count it.
+
+    **The ratio itself.** For each column,
 
         rho_hat_k = mean{ f_tk^2 : t stress, k live } / mean{ f_tk^2 : t calm, k live }
 
@@ -435,9 +479,11 @@ class StateConditionalVariances:
     1. extend the expanding factor-return history with the window's new weeks;
     2. price every week in it at its own VIX ratio, and run the state machine
        over the result;
-    3. per block of named factors, estimate the per-factor stress/calm variance
-       ratio ``rho_k`` from that history and shrink it toward the block's pooled
-       value (``state_variance_ratios``);
+    3. per block of named factors, divide each week's returns by the VIX
+       multiplier the exponent gives that block at that week's own ratio
+       (``net_of_exponent``), estimate the per-factor stress/calm variance
+       ratio ``rho_k`` from what is left, and shrink it toward the block's
+       pooled value (``state_variance_ratios``);
     4. turn ``rho_k`` and today's state into a multiplier on each factor's
        variance, normalized so the window's own variance is preserved
        (``state_multipliers``).
@@ -448,7 +494,11 @@ class StateConditionalVariances:
     its multipliers average to 1 over the window by construction. Both are
     diagonal congruences, so they commute and each preserves the other's
     correlations; the composed multiplier on factor k's variance is
-    ``exp(phi_k) * m_k``. ``replace_exponent`` is the other reading of the same
+    ``exp(phi_k) * m_k``. Which is exactly why step 3 nets the exponent out of
+    the returns first: ``rho_k`` measured on the raw ones would contain the
+    response ``exp(phi_k)`` is about to supply a second time, and the product
+    over-forecasts stress by that factor (``state_variance_ratios``).
+    ``replace_exponent`` is the other reading of the same
     question: it sets ``g_k`` (body, tail and calm alike) to **zero** on exactly
     the blocks this layer covers, so the two-state variances carry the whole of
     those blocks' VIX response and the exponent is left with only the residual
@@ -487,6 +537,13 @@ class StateConditionalVariances:
         self._history = FactorReturnHistory()
         self._ratio_cache = {}
         self._last = None            # (date, multipliers, meta) for the step just priced
+        # ``(fit, slice, x) -> phi(x)``, the owning estimator's own VIX curve for
+        # one block, which ``multipliers`` divides out of the factor returns
+        # before measuring ``rho_k``. Set by ``prepare``; None means "no
+        # exponent to net", which is the raw ratio — the right answer for a
+        # layer exercised on its own algebra, and what ``replace_exponent``
+        # arrives at anyway by zeroing the exponent itself.
+        self._log_scale = None
 
     # -- wiring ------------------------------------------------------------
 
@@ -503,9 +560,17 @@ class StateConditionalVariances:
         """
         return self.enabled and self.replace_exponent
 
-    def prepare(self, vix: pd.Series) -> None:
-        """Take the daily VIX series and forget any previous walk-forward run."""
+    def prepare(self, vix: pd.Series, log_scale=None) -> None:
+        """Take the daily VIX series and forget any previous walk-forward run.
+
+        ``log_scale(fit, block_slice, x)`` is the owning estimator's per-block
+        VIX curve ``phi(x)`` at arbitrary log ratios — ``VixScaledFactorCov.
+        block_log_scale`` — which ``multipliers`` evaluates at every past week's
+        own ratio to net the exponent out of the returns ``rho_k`` is measured
+        on. Passing none leaves the raw returns.
+        """
         self._vix = vix
+        self._log_scale = log_scale
         self._history = FactorReturnHistory()
         self._ratio_cache = {}
         self._last = None
@@ -522,6 +587,21 @@ class StateConditionalVariances:
                 for sl, _diagonal_only, label in fit.labeled_blocks if label != "pca"]
 
     # -- the estimate ------------------------------------------------------
+
+    def block_returns(self, fit, sl, names, ratio: np.ndarray) -> tuple:
+        """``(returns, live)`` for one block, net of the exponent's own response.
+
+        The history's weeks for the columns ``names``, each divided by
+        ``exp(phi(x_t) / 2)`` with ``phi`` the VIX exponent this block would
+        have been given at that week's ratio ``r_t`` (``net_of_exponent``, and
+        ``state_variance_ratios`` for why). The exponents are constant within a
+        labelled block, so one curve serves all of its columns.
+        """
+        returns, live = self._history.block(names)
+        if self._log_scale is None:
+            return returns, live
+        phi = self._log_scale(fit, sl, np.log(np.asarray(ratio, dtype=float)))
+        return net_of_exponent(returns, phi), live
 
     def multipliers(self, fit, date) -> tuple:
         """``(m, meta)`` — the (K,) variance multipliers at ``date``, and diagnostics.
@@ -556,7 +636,7 @@ class StateConditionalVariances:
                 "regime_stress_weight": weight_now,
                 "regime_n_stress": float(stress.sum())}
         for i, (sl, names) in enumerate(self.blocks(fit)):
-            returns, live = self._history.block(names)
+            returns, live = self.block_returns(fit, sl, names, ratio)
             rho, info = state_variance_ratios(returns, live, stress)
             m[sl] = state_multipliers(rho, window_weights, live[in_window], weight_now)
             if i == 0:

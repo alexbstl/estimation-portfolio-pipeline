@@ -1146,8 +1146,12 @@ class VixScaledFactorCov(SampleFactorCov):
                              "observations in the macro data")
         self._vix = vix
         # The regime layer reads the same series, one week at a time, and
-        # forgets any previous walk-forward run's history here.
-        self.regime.prepare(vix)
+        # forgets any previous walk-forward run's history here. It also takes
+        # this estimator's own VIX curve, so that it can divide the response
+        # the exponent already gives a week out of that week's factor returns
+        # before measuring the state ratio from them (``regime.
+        # state_variance_ratios``).
+        self.regime.prepare(vix, self.block_log_scale)
 
     def _base(self, fit: FactorFit, date) -> np.ndarray:
         """``F_base`` before the VIX multiplier: the sample F, or the EWMA one.
@@ -1360,6 +1364,32 @@ class VixScaledFactorCov(SampleFactorCov):
         return vix_log_scale(np.log(self.ratio(fit, date)), self.exponents(fit),
                              self.tail_exponents(fit), self.x0, self.width,
                              self.calm_exponents(fit), self.x0_calm,
+                             self.width_calm)
+
+    def block_log_scale(self, fit: FactorFit, sl, x) -> np.ndarray:
+        """``phi(x)`` for one labelled block's columns, at arbitrary log ratios.
+
+        ``log_scales`` is this curve at the one ``x`` of today's rebalance, for
+        every column at once. The regime layer needs the same curve at every
+        *past* week's own ratio instead, one block at a time, so that it can
+        take the exponent's response back out of the factor returns it
+        estimates ``rho_k`` from — otherwise the two multipliers would both
+        carry it and the product would over-forecast stress by their overlap
+        (``regime.state_variance_ratios``). The body, tail and calm exponents
+        are constant within a labelled block by construction (``_by_block``),
+        so the block's first column gives all three, and ``x`` may be a scalar
+        or a (T,) array, the result having its shape.
+
+        Under ``regime_replace_exponent`` the three are zero on exactly the
+        blocks the layer prices, so this is identically zero there and the
+        layer measures the raw ratio — which is right: with no exponent left on
+        the block there is nothing to net out, and the states carry the whole
+        response by construction.
+        """
+        g, g_tail = self.exponents(fit)[sl], self.tail_exponents(fit)[sl]
+        g_calm = self.calm_exponents(fit)[sl]
+        return vix_log_scale(np.asarray(x, dtype=float), g[0], g_tail[0],
+                             self.x0, self.width, g_calm[0], self.x0_calm,
                              self.width_calm)
 
     def meta(self, fit: FactorFit, date) -> dict:
