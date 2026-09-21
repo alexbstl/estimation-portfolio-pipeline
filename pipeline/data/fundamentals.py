@@ -42,6 +42,13 @@ this module is also the source of the point-in-time sector *fallback*
 (``sic_to_sector``, ``SIC_SECTOR_RANGES``). See that table's docstring for how
 rough it is.
 
+**A ticker is not an identity.** SEC's ticker files say who holds a symbol
+*today*; the index membership this pipeline joins against is historical, and
+symbols get recycled. Every row therefore carries the ``cik`` it came from, the
+filer's ``name_at_time`` on the filing date, and the window that identity owns
+the ticker for -- see "Point-in-time identity" below, which is also where the
+resolution rules and the recycled-symbol override table live.
+
 **Downloads are hardened the way ``macro.py``'s are**: every request is
 retried, HTTP status is checked, the raw JSON is cached gzipped under
 ``output/cache/edgar/`` so a rerun costs nothing, and a failed fetch falls back
@@ -55,6 +62,7 @@ from __future__ import annotations
 import gzip
 import json
 import os
+import re
 import time
 import warnings
 from pathlib import Path
@@ -104,8 +112,11 @@ EQUITY_CONCEPTS = (
      "USD"),
 )
 
-# The columns of fundamentals.parquet, in order.
-COLUMNS = ["ticker", "filed", "shares", "book_equity", "sic"]
+# The columns of fundamentals.parquet, in order. ``cik``, ``name_at_time``,
+# ``valid_from`` and ``valid_to`` are the point-in-time identity of the row —
+# see "Point-in-time identity" below for why a ticker alone is not one.
+COLUMNS = ["ticker", "cik", "name_at_time", "filed", "shares", "book_equity",
+           "sic", "valid_from", "valid_to"]
 
 _last_request = [0.0]
 
@@ -191,6 +202,14 @@ def fetch_json(url: str, cache_path: Path, max_age_days: float, timeout: float =
     rather than a failure. Anything else that survives every attempt falls back
     to a stale cache entry if there is one, and warns; only with no cache at all
     does it return None.
+
+    An unset ``SEC_USER_AGENT`` is one of those failures rather than a crash
+    (``_headers`` raises ``RuntimeError``; it is caught here). The reason is
+    that a populated cache is still a perfectly good answer: without a contact
+    address this module cannot *fetch*, but it can still *read*, and a rerun
+    that reads seven hundred cached documents is exactly what an offline
+    analysis of the existing slice needs. With nothing cached the
+    ``RuntimeError``'s message still reaches the caller, via the warning.
     """
     cached, fresh = _cached_if_fresh(cache_path, max_age_days)
     if fresh is not None:
@@ -207,7 +226,7 @@ def fetch_json(url: str, cache_path: Path, max_age_days: float, timeout: float =
             payload = resp.json()
             _write_cache(cache_path, payload)
             return payload
-        except (requests.RequestException, ValueError) as e:
+        except (requests.RequestException, ValueError, RuntimeError) as e:
             last_error = e
             if attempt < MAX_ATTEMPTS:
                 time.sleep(RETRY_BACKOFF * attempt)
@@ -237,7 +256,7 @@ def fetch_text(url: str, cache_path: Path, max_age_days: float,
                 raise ValueError("empty response")
             _write_cache(cache_path, {"text": resp.text})
             return resp.text
-        except (requests.RequestException, ValueError) as e:
+        except (requests.RequestException, ValueError, RuntimeError) as e:
             last_error = e
             if attempt < MAX_ATTEMPTS:
                 time.sleep(RETRY_BACKOFF * attempt)
@@ -300,6 +319,342 @@ def ticker_to_cik(cache_dir: Path, timeout: float = 30) -> dict:
     if not out:
         warnings.warn("Both SEC ticker files are unavailable; no CIKs resolved.")
     return out
+
+
+# ---------------------------------------------------------------------------
+# Point-in-time identity: which company held this ticker *then*?
+# ---------------------------------------------------------------------------
+
+# **The bug this section exists to close.** ``ticker_to_cik`` reads SEC's two
+# *current* registries, so it answers "who holds this symbol today". For a
+# ticker that has only ever belonged to one company that is also the answer to
+# "who held this symbol in 2011". For a recycled symbol it is not, and the
+# pipeline had no way to tell the two apart: STI was SunTrust from 2006 to 2019
+# and is Solidion Technology now, so the index member's shares, book equity,
+# name and SIC all came back as a 2021 battery startup's. Measured on the
+# 2026-09-20 cache: 41 of the 716 superset tickers with a cached filer, about
+# 6%, and 16 of the 145 names the SIC sector fallback resolves.
+#
+# **The test.** A CIK's filing history is a hard date range: a company that
+# first filed with EDGAR in 2021 cannot be the company that was in the S&P 500
+# in 2011. So each ticker is resolved against its *membership window* (the
+# first and last index snapshot it appears in), and the current holder is kept
+# only when its EDGAR filing span overlaps that window. Where the two are
+# disjoint the ticker is **unresolved** — it contributes no filings and no SIC
+# code, so the name falls back to the mean exposure and the ``Unknown`` sector
+# rather than to a different company's numbers. Guessing is the one option that
+# is never taken: a wrong identity is worse than a missing one, because it is
+# invisible.
+#
+# Where the old company's CIK is known it can be named in ``TICKER_CIK_OVERRIDES``
+# and is then used *inside that window only*, which is what ``valid_from`` and
+# ``valid_to`` on the output rows mean.
+
+# Corporate suffixes stripped before two company names are compared. EDGAR,
+# Wikipedia and the index vendors each punctuate and abbreviate differently
+# ("PEPSICO INC", "PepsiCo, Inc.", "Pepsico Inc."), and none of that carries
+# information about *which* company is meant.
+NAME_SUFFIXES = frozenset({
+    "INC", "INCORPORATED", "CORP", "CORPORATION", "CO", "COMPANY", "COMPANIES",
+    "LTD", "LIMITED", "PLC", "LP", "LLC", "NV", "SA", "AG", "AB", "HOLDING",
+    "HOLDINGS", "GROUP", "THE", "CLASS", "NEW",
+})
+
+# EDGAR's state-of-incorporation tail: "SUNTRUST BANKS INC /GA/", "PVH CORP /DE/".
+# Stripped whole, before punctuation goes, because after punctuation goes it is
+# just a two-letter word and there is no telling it from a real one.
+_STATE_TAIL = re.compile(r"/[A-Z]{2}/")
+
+
+def normalize_company_name(name) -> str:
+    """A company name reduced to the part that identifies the company.
+
+    Upper-cased, punctuation dropped, and the corporate suffixes in
+    ``NAME_SUFFIXES`` removed from anywhere in the string -- so "SunTrust Banks,
+    Inc." and "SUNTRUST BANKS INC /GA/" both come out "SUNTRUST BANKS", and can
+    be compared. EDGAR's state-of-incorporation tails (``/GA/``, ``/DE/``) fall
+    out of the same pass because the slashes go with the punctuation and the
+    two-letter remnant is in the suffix set.
+
+    The comparison this feeds is deliberately exact-after-normalisation rather
+    than fuzzy: a near-match between two real company names is far more often
+    two different companies (Beam Inc and Beam Therapeutics) than one company
+    spelled two ways, and this function's whole job is to keep those apart.
+    """
+    if name is None or (isinstance(name, float) and pd.isna(name)):
+        return ""
+    text = _STATE_TAIL.sub(" ", str(name).upper())
+    text = "".join(ch if ch.isalnum() else " " for ch in text)
+    words = [w for w in text.split() if w and w not in NAME_SUFFIXES]
+    return " ".join(words)
+
+
+def name_history(submissions: dict):
+    """A filer's names with the dates each was in force -> ``[(name, from, to)]``.
+
+    The current ``name`` plus every entry of ``formerNames``, normalised. A
+    former name carries EDGAR's own ``from``/``to`` stamps; the current one runs
+    from the latest ``to`` (or the beginning of time) to the end of it. Dates
+    that EDGAR leaves blank come back ``NaT``, which ``_overlaps`` reads as
+    "open at that end" -- the right reading, since a missing ``from`` means
+    EDGAR does not know when the name started, not that it started never.
+    """
+    if not submissions:
+        return []
+    former = []
+    for entry in submissions.get("formerNames") or []:
+        former.append((normalize_company_name(entry.get("name")),
+                       pd.to_datetime(entry.get("from"), errors="coerce", utc=True),
+                       pd.to_datetime(entry.get("to"), errors="coerce", utc=True)))
+    former = [(n, _naive(a), _naive(b)) for n, a, b in former if n]
+
+    # The current name runs from the last former name's end -- or, with no
+    # former names at all, from the filer's first filing. Leaving that start
+    # open would make every filer's present name match every window in history,
+    # which is exactly the mistake this module exists to stop: Sea Ltd has
+    # always been Sea Ltd, and was still not the company in the index in 2010.
+    ends = [b for _, _, b in former if pd.notna(b)]
+    current_from = max(ends) if ends else filing_span(submissions)[0]
+    current = normalize_company_name(submissions.get("name"))
+    out = list(former)
+    if current:
+        out.append((current, current_from, pd.NaT))
+    return out
+
+
+def _naive(ts):
+    """Drop a timezone if there is one, so every date here compares with every other."""
+    if ts is None or pd.isna(ts):
+        return pd.NaT
+    ts = pd.Timestamp(ts)
+    return ts.tz_localize(None) if ts.tzinfo is not None else ts
+
+
+def filing_span(submissions: dict):
+    """``(first, last)`` filing date a CIK has on EDGAR, as Timestamps.
+
+    The submissions document holds the most recent thousand filings inline
+    (``filings.recent``) and older ones in dated pages (``filings.files``, each
+    with a ``filingFrom``/``filingTo``), so the span needs both: reading only
+    the inline block would date Abbott's first filing to 2018 rather than 1994.
+
+    ``(NaT, NaT)`` when the document carries no filing dates at all, which
+    ``resolve_identity`` treats as "no evidence" rather than as "no overlap".
+    """
+    if not submissions:
+        return pd.NaT, pd.NaT
+    filings = submissions.get("filings") or {}
+    dates = list((filings.get("recent") or {}).get("filingDate") or [])
+    pages = filings.get("files") or []
+    starts = dates + [p.get("filingFrom") for p in pages]
+    ends = dates + [p.get("filingTo") for p in pages]
+    starts = pd.to_datetime([d for d in starts if d], errors="coerce")
+    ends = pd.to_datetime([d for d in ends if d], errors="coerce")
+    first = starts.min() if len(starts) else pd.NaT
+    last = ends.max() if len(ends) else pd.NaT
+    return first, last
+
+
+def name_at(submissions: dict, when) -> str:
+    """The filer's EDGAR name in force on ``when`` -- the ``name_at_time`` column.
+
+    Not used to decide anything; it is there so that a person reading
+    ``fundamentals.parquet`` can see *whose* balance sheet a row is, which is
+    the check that would have caught this bug years earlier. Falls back to the
+    current name when no dated entry covers the date.
+    """
+    if not submissions:
+        return ""
+    when = pd.Timestamp(when)
+    for name, start, end in name_history(submissions):
+        if (pd.isna(start) or start <= when) and (pd.isna(end) or when <= end):
+            return name
+    return normalize_company_name(submissions.get("name"))
+
+
+def _overlaps(a_start, a_end, b_start, b_end) -> bool:
+    """Do two date ranges intersect? ``NaT`` at either end means unbounded there."""
+    if pd.notna(a_end) and pd.notna(b_start) and a_end < b_start:
+        return False
+    if pd.notna(b_end) and pd.notna(a_start) and b_end < a_start:
+        return False
+    return True
+
+
+# Tickers whose identity the filing-date test gets wrong, and the CIK that is
+# right. Keyed by the ticker and the membership window the entry speaks for.
+# Two kinds, because there are two ways the test goes wrong:
+#
+# ``"former"``     A recycled symbol: the company that held it during the window
+#                  is gone from SEC's current ticker files (which is exactly why
+#                  the symbol was free to be reused), so ``ticker_to_cik`` cannot
+#                  reach it. The CIK is used **inside the window only** — outside
+#                  it the symbol belongs to somebody else.
+# ``"successor"``  A reincorporation, holding-company reorganisation or
+#                  post-bankruptcy re-listing: same business, new CIK, and the
+#                  new CIK's filings start years after the membership window the
+#                  snapshot source recorded, so the filing-date test reads it as
+#                  a recycle. Ashland Global Holdings really is Ashland. The CIK
+#                  is used for the whole sample, like any ordinary ticker.
+#
+# ``verified`` is not decoration. An entry is applied only once its CIK has been
+# confirmed against the submissions document — the filer's name history has to
+# contain the company this table names (over a range overlapping the window, for
+# a ``"former"`` entry; at any time for a ``"successor"``, since taking the name
+# later is what makes it a successor). An unconfirmed entry is a *claim*, and
+# applying an unchecked CIK would swap one wrong company for another, so
+# ``resolve_identity`` skips it and leaves the ticker unresolved. Confirming the
+# rest needs one submissions fetch per CIK, which needs ``SEC_USER_AGENT``; they
+# are listed here so that it is a loop over a table rather than the same
+# research problem done twice.
+TICKER_CIK_OVERRIDES = {
+    # (ticker, window start, window end): (cik, company, kind, verified)
+    ("EQ",   "2006-10-31", "2009-06-30"): (33213,  "Equitable Resources", "former", True),
+    ("IAC",  "2006-12-29", "2008-07-31"): (891103, "IAC/InterActiveCorp", "former", True),
+    ("NCRA", "2006-10-31", "2013-06-28"): (70866,  "NCR Corp", "former", True),
+
+    # Successors: the business the index held is continuous through these, and
+    # each CIK's own name history is the confirmation.
+    ("ASH",  "2006-10-31", "2008-10-31"): (1674862, "Ashland", "successor", True),
+    ("ADT",  "2012-10-31", "2016-04-29"): (1703056, "ADT", "successor", True),
+    ("NE",   "2006-10-31", "2015-06-30"): (1895262, "Noble", "successor", True),
+    ("IGT",  "2006-10-31", "2014-05-30"): (1619762, "International Game Technology",
+                                           "successor", True),
+    ("DNB",  "2008-12-31", "2016-12-30"): (1799208, "Dun & Bradstreet", "successor", True),
+
+    # Unconfirmed: no cached submissions document for the CIK, so the claim
+    # cannot be checked offline. Each needs one fetch of
+    # https://data.sec.gov/submissions/CIK##########.json before it is used.
+    ("STI",  "2006-10-31", "2019-11-29"): (750556,  "SunTrust Banks", "former", False),
+    ("PX",   "2006-10-31", "2018-09-28"): (884905,  "Praxair", "former", False),
+    ("SE",   "2007-01-31", "2016-12-30"): (1373835, "Spectra Energy", "former", False),
+    ("TE",   "2006-10-31", "2016-06-30"): (350563,  "TECO Energy", "former", False),
+    ("LU",   "2006-10-31", "2006-11-30"): (1006240, "Lucent Technologies", "former", False),
+    ("WB",   "2006-10-31", "2008-12-31"): (36995,   "Wachovia", "former", False),
+    ("ACT",  "2013-01-31", "2015-05-29"): (1578845, "Actavis", "former", False),
+    ("KG",   "2006-10-31", "2010-11-30"): (1047699, "King Pharmaceuticals", "former", False),
+    ("ADCT", "2006-10-31", "2007-06-29"): (61478,   "ADC Telecommunications", "former", False),
+    ("BEAM", "2011-10-31", "2014-04-30"): (1042565, "Beam Inc", "former", False),
+    ("DV",   "2009-06-30", "2012-09-28"): (730464,  "DeVry Education Group", "former", False),
+    ("SLE",  "2006-10-31", "2012-05-31"): (23666,   "Sara Lee", "former", False),
+    ("MI",   "2006-10-31", "2011-06-30"): (62741,   "Marshall & Ilsley", "former", False),
+}
+
+
+def membership_windows(hist_constituents) -> pd.DataFrame:
+    """``[ticker, first_in, last_in]`` -- when each ticker was in the index.
+
+    The first and last snapshot date the ticker appears in, from
+    ``sp500_historical_constituents.parquet``. Deliberately the *outer* bounds
+    rather than a list of spells: a symbol that left and came back is still the
+    same company across the gap far more often than not, and the resolver only
+    ever asks whether a filer's life overlaps the window at all.
+
+    Note what this table does **not** carry: the company's name. The membership
+    source is ``(date, ticker)`` pairs and nothing else, which is why the
+    resolver leans on filing dates rather than on matching names -- there is no
+    historical name to match against for the names that matter (the ones that
+    have left).
+    """
+    if hist_constituents is None or getattr(hist_constituents, "empty", True):
+        return pd.DataFrame(columns=["ticker", "first_in", "last_in"])
+    grouped = hist_constituents.groupby("ticker")["date"].agg(["min", "max"])
+    grouped.columns = ["first_in", "last_in"]
+    return grouped.reset_index()
+
+
+def resolve_identity(ticker: str, window, cik_map: dict, load_submissions,
+                     constituent_name=None):
+    """Which CIK is ``ticker`` during ``window``? -> ``dict`` or None.
+
+    ``window`` is ``(first_in, last_in)``, either end allowed to be ``NaT`` for
+    a ticker with no membership history (a current constituent that predates the
+    snapshot file, say). ``load_submissions`` is ``cik -> submissions document
+    or None``; it is a callback so that the resolver can be tested against
+    fixtures and run against the on-disk cache without knowing about either.
+
+    Three ways to an answer, in order:
+
+    1. **An override.** ``TICKER_CIK_OVERRIDES`` names the right CIK for this
+       window — the former holder of a recycled symbol, or the successor entity
+       of a reincorporated one. It is used only if ``verified`` and only if the
+       CIK's own name history still backs the claim. A former holder's identity
+       is stamped with the window, because outside it the symbol belongs to
+       someone else; a successor's is not, because the business is continuous.
+    2. **The current holder, corroborated.** The name EDGAR has for the current
+       CIK -- now or formerly -- matches ``constituent_name`` over an overlapping
+       range. This is the strong case and the common one.
+    3. **The current holder, by filing dates.** No name to match against (the
+       membership table carries none), so the weaker test: does the filer's
+       EDGAR life overlap the membership window? A reincorporation or a holding
+       company takes over the symbol mid-window and passes, which is right --
+       DowDuPont's numbers are the right numbers for DD. A company that first
+       filed after the ticker had already left the index fails, which is also
+       right: it cannot be the index member.
+
+    Returns None when none of the three holds. The caller drops the ticker
+    entirely, which is the point: no filings, no SIC, mean exposure, ``Unknown``
+    sector -- never a different company's balance sheet.
+    """
+    first_in, last_in = (window if window is not None else (pd.NaT, pd.NaT))
+    first_in, last_in = _naive(first_in), _naive(last_in)
+
+    override = _matching_override(ticker, first_in, last_in)
+    if override is not None:
+        cik, company, kind, verified = override
+        subs = load_submissions(cik) if verified else None
+        # A successor took the business's name later, so its name history is
+        # checked without the window; a former holder must have carried the name
+        # while the ticker was actually in the index.
+        window = (pd.NaT, pd.NaT) if kind == "successor" else (first_in, last_in)
+        if verified and _name_matches(subs, company, *window):
+            return {"cik": int(cik), "submissions": subs,
+                    "valid_from": pd.NaT if kind == "successor" else first_in,
+                    "valid_to": pd.NaT if kind == "successor" else last_in,
+                    "how": kind}
+        warnings.warn(
+            f"{ticker}: the TICKER_CIK_OVERRIDES entry for "
+            f"{company} (CIK {cik}) is not confirmed against EDGAR, so it is "
+            f"not applied and {ticker} stays unresolved for "
+            f"{first_in.date() if pd.notna(first_in) else '?'}"
+            f"..{last_in.date() if pd.notna(last_in) else '?'}.")
+        return None
+
+    cik = cik_map.get(ticker)
+    if cik is None:
+        return None
+    subs = load_submissions(cik)
+
+    if constituent_name and _name_matches(subs, constituent_name, first_in, last_in):
+        return {"cik": int(cik), "submissions": subs,
+                "valid_from": pd.NaT, "valid_to": pd.NaT, "how": "name"}
+
+    first_filed, last_filed = filing_span(subs)
+    if pd.isna(first_filed) or _overlaps(first_filed, last_filed, first_in, last_in):
+        return {"cik": int(cik), "submissions": subs,
+                "valid_from": pd.NaT, "valid_to": pd.NaT, "how": "current holder"}
+    return None
+
+
+def _matching_override(ticker, first_in, last_in):
+    """The ``TICKER_CIK_OVERRIDES`` entry whose window overlaps this one, if any."""
+    for (key, start, end), value in TICKER_CIK_OVERRIDES.items():
+        if key != ticker:
+            continue
+        if _overlaps(pd.Timestamp(start), pd.Timestamp(end), first_in, last_in):
+            return value
+    return None
+
+
+def _name_matches(submissions, name, first_in, last_in) -> bool:
+    """Did this filer carry ``name`` at a time overlapping the membership window?"""
+    target = normalize_company_name(name)
+    if not target:
+        return False
+    for known, start, end in name_history(submissions):
+        if known == target and _overlaps(start, end, first_in, last_in):
+            return True
+    return False
 
 
 # ---------------------------------------------------------------------------
@@ -505,6 +860,13 @@ SIC_SECTOR_RANGES = (
     (3500, 3569, "Industrials"),               # industrial machinery
     (3580, 3599, "Industrials"),
     (3630, 3639, "Consumer Discretionary"),    # household appliances
+    # Communications *equipment* (3663 broadcast and communications equipment,
+    # 3661 telephone apparatus, 3674 semiconductors) is Information Technology
+    # in GICS, not Communication Services: GICS splits on what the revenue is,
+    # and a company that sells microwave backhaul radios (Aviat, AVNW) sells
+    # hardware. Communication Services is the *carriers and the media* --
+    # telecom operators, broadcasters, publishers -- which is 4800-4899 and
+    # 7800-7999 below. Left as it is, deliberately.
     (3661, 3699, "Information Technology"),    # communications and electronics
     (3600, 3629, "Industrials"),               # electrical equipment
     (3640, 3660, "Industrials"),               # lighting, wiring
@@ -524,11 +886,21 @@ SIC_SECTOR_RANGES = (
     (4900, 4999, "Utilities"),
     # Wholesale and retail
     (5000, 5099, "Industrials"),               # durable-goods distributors
+    # 5160 is wholesale *chemicals*, which is where Ashland files. The 5100s are
+    # otherwise groceries, drugs, apparel and paper -- Consumer Staples is right
+    # for those and wrong for a specialty chemicals maker, which GICS puts in
+    # Materials. Narrow range first, as everywhere in this table.
+    (5160, 5169, "Materials"),                 # wholesale chemicals
     (5100, 5199, "Consumer Staples"),          # non-durable distributors
     (5400, 5499, "Consumer Staples"),          # food stores
     (5912, 5912, "Consumer Staples"),          # drug stores
     (5200, 5999, "Consumer Discretionary"),    # the rest of retail
     # Finance, insurance, real estate
+    # 6324 is "hospital and medical service plans" -- the managed-care insurers
+    # (Molina, Centene, Elevance). SIC files them with the insurers because they
+    # underwrite; GICS files them in Health Care because their revenue and their
+    # risk are medical, and the Health Care sector is where their co-movement is.
+    (6324, 6324, "Health Care"),               # managed care
     (6000, 6499, "Financials"),                # banks, brokers, insurers
     (6500, 6599, "Real Estate"),
     (6798, 6798, "Real Estate"),               # REITs
@@ -579,41 +951,71 @@ def sic_to_sector(sic):
 def download_fundamentals(tickers, cache_dir, verbose: bool = True,
                           facts_max_age_days: float = FACTS_MAX_AGE_DAYS,
                           submissions_max_age_days: float = SUBMISSIONS_MAX_AGE_DAYS,
-                          timeout: float = 30) -> pd.DataFrame:
+                          timeout: float = 30,
+                          windows=None, names=None) -> pd.DataFrame:
     """Shares, book equity and SIC for ``tickers`` -> the long fundamentals frame.
 
-    Columns ``[ticker, filed, shares, book_equity, sic]``, one row per company
-    filing that reported either fact, sorted by ticker then filing date.
-    ``shares`` is split-adjusted onto the latest filing's basis
-    (``split_adjust_shares``) so that it multiplies the split-adjusted price
-    panel correctly; ``sic`` is constant per ticker and repeated on every row,
-    which costs a few hundred kilobytes and saves every reader a second join.
+    Columns ``COLUMNS``, one row per company filing that reported either fact,
+    sorted by ticker then filing date. ``shares`` is split-adjusted onto the
+    latest filing's basis (``split_adjust_shares``) so that it multiplies the
+    split-adjusted price panel correctly; ``sic`` is constant per identity and
+    repeated on every row, which costs a few hundred kilobytes and saves every
+    reader a second join.
+
+    **Every row carries the identity it came from**, not just the ticker:
+
+    ``cik``          the filer the numbers are the filer's own.
+    ``name_at_time`` that filer's EDGAR name on the *filing* date, so the frame
+                     can be read and checked by eye.
+    ``valid_from`` / ``valid_to``
+                     the dates between which this identity owns the ticker,
+                     ``NaT`` for "always" -- set only where an override resolved
+                     a recycled symbol, because outside its window the symbol
+                     belongs to a different company and the row must not be
+                     carried forward onto it. ``_asof_panel`` enforces it.
+
+    ``windows`` is ``{ticker: (first_in, last_in)}`` -- the index membership
+    window each ticker is being asked about, from ``membership_windows``. It is
+    what makes the identity point-in-time; without it every ticker resolves to
+    whoever holds the symbol today and a recycled symbol silently returns the
+    wrong company (see "Point-in-time identity"). ``names`` is
+    ``{ticker: company name}`` where one is known (today's constituent table),
+    which lets the resolver corroborate rather than infer.
 
     A ticker neither SEC ticker file knows (renamed, delisted, or a share class
-    SEC files under a different symbol) contributes no rows and is counted in
-    the summary line. Never raises for one company: the whole point of the retry-and-cache
-    layer above is that one bad response costs one name, not the download.
+    SEC files under a different symbol), and a ticker whose only candidate filer
+    cannot have been the index member, both contribute no rows and are counted
+    in the summary line. Never raises for one company: the whole point of the
+    retry-and-cache layer above is that one bad response costs one name, not the
+    download.
     """
     cache_dir = Path(cache_dir)
     tickers = sorted(set(tickers))
     cik_map = ticker_to_cik(cache_dir, timeout=timeout)
+    windows = dict(windows or {})
+    names = dict(names or {})
 
-    rows, unresolved, no_facts = [], [], []
+    def load_submissions(cik):
+        return fetch_json(
+            SUBMISSIONS_URL.format(cik=int(cik)),
+            cache_dir / "submissions" / f"CIK{int(cik):010d}.json.gz",
+            submissions_max_age_days, timeout=timeout, missing_ok=True)
+
+    rows, unknown, recycled, no_facts = [], [], [], []
     iterator = tqdm(tickers, desc="Fetching EDGAR fundamentals", disable=not verbose)
     for ticker in iterator:
-        cik = cik_map.get(ticker)
-        if cik is None:
-            unresolved.append(ticker)
+        identity = resolve_identity(ticker, windows.get(ticker), cik_map,
+                                    load_submissions, names.get(ticker))
+        if identity is None:
+            (unknown if ticker not in cik_map else recycled).append(ticker)
             continue
 
+        cik = identity["cik"]
+        submissions = identity["submissions"]
         facts = fetch_json(
             COMPANY_FACTS_URL.format(cik=cik),
             cache_dir / "companyfacts" / f"CIK{cik:010d}.json.gz",
             facts_max_age_days, timeout=timeout, missing_ok=True)
-        submissions = fetch_json(
-            SUBMISSIONS_URL.format(cik=cik),
-            cache_dir / "submissions" / f"CIK{cik:010d}.json.gz",
-            submissions_max_age_days, timeout=timeout, missing_ok=True)
         sic = extract_sic(submissions)
 
         if not facts:
@@ -633,8 +1035,13 @@ def download_fundamentals(tickers, cache_dir, verbose: bool = True,
 
         frame = frame.sort_index()
         frame.insert(0, "ticker", ticker)
-        frame.insert(1, "filed", frame.index)
+        frame.insert(1, "cik", cik)
+        frame.insert(2, "name_at_time",
+                     [name_at(submissions, d) for d in frame.index])
+        frame.insert(3, "filed", frame.index)
         frame["sic"] = sic
+        frame["valid_from"] = identity["valid_from"]
+        frame["valid_to"] = identity["valid_to"]
         rows.append(frame.reset_index(drop=True))
 
     if not rows:
@@ -643,16 +1050,23 @@ def download_fundamentals(tickers, cache_dir, verbose: bool = True,
 
     out = pd.concat(rows, ignore_index=True)
     out["filed"] = pd.to_datetime(out["filed"])
+    out["valid_from"] = pd.to_datetime(out["valid_from"])
+    out["valid_to"] = pd.to_datetime(out["valid_to"])
     out["sic"] = out["sic"].astype("Int64")
+    out["cik"] = out["cik"].astype("Int64")
     out = out[COLUMNS].sort_values(["ticker", "filed"]).reset_index(drop=True)
 
     if verbose:
         print(f"  EDGAR: {out['ticker'].nunique()}/{len(tickers)} tickers, "
               f"{len(out)} filings, "
               f"{out['filed'].min().date()} -> {out['filed'].max().date()}")
-        if unresolved:
-            print(f"    {len(unresolved)} ticker(s) in neither SEC ticker file "
-                  f"(renamed or delisted), e.g. {unresolved[:8]}")
+        if unknown:
+            print(f"    {len(unknown)} ticker(s) in neither SEC ticker file "
+                  f"(renamed or delisted), e.g. {unknown[:8]}")
+        if recycled:
+            print(f"    {len(recycled)} recycled ticker(s): today's holder of the "
+                  f"symbol cannot be the index member, and the former holder's "
+                  f"CIK is unknown, e.g. {recycled[:8]}")
         if no_facts:
             print(f"    {len(no_facts)} ticker(s) with a CIK but no usable facts, "
                   f"e.g. {no_facts[:8]}")

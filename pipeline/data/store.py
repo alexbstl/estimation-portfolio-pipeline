@@ -25,7 +25,11 @@ from .constituents import (
 )
 from .etf import download_etf_prices
 from .fundamentals import COLUMNS as FUNDAMENTAL_COLUMNS
-from .fundamentals import download_fundamentals, fundamentals_health
+from .fundamentals import (
+    download_fundamentals,
+    fundamentals_health,
+    membership_windows,
+)
 from .macro import download_macro
 from .prices import (
     download_configured_prices,
@@ -72,7 +76,8 @@ def _download_group(tickers, start, data_dir: Path, files, verbose=True, what="E
     return prices, daily_ret, weekly_ret
 
 
-def _refresh_fundamentals(cfg: DataConfig, tickers, output_dir: Path, verbose=True):
+def _refresh_fundamentals(cfg: DataConfig, tickers, output_dir: Path, verbose=True,
+                          hist_constituents=None, constituents=None):
     """Pull the EDGAR slice for ``tickers`` and write ``fundamentals.parquet``.
 
     ``tickers`` is the *superset* — current plus historical constituents — so a
@@ -81,6 +86,14 @@ def _refresh_fundamentals(cfg: DataConfig, tickers, output_dir: Path, verbose=Tr
     off (``DataConfig.fundamentals``), when ``SEC_USER_AGENT`` is unset, or when
     the download comes back empty: the same "never let a failed fetch discard
     a good cache" rule ``_apply_macro_fallback`` applies to FRED.
+
+    ``hist_constituents`` and ``constituents`` are what make the pull
+    point-in-time: the first gives each ticker the window it was in the index,
+    the second gives today's members a name to corroborate against. Without them
+    every ticker resolves to whoever holds the symbol *today*, which is the
+    recycled-symbol bug — see ``fundamentals``' "Point-in-time identity". They
+    are optional only so that a caller with neither still gets the old
+    behaviour rather than an exception.
     """
     data_dir = output_dir / "data"
     path = data_dir / FUNDAMENTALS_FILE
@@ -90,11 +103,18 @@ def _refresh_fundamentals(cfg: DataConfig, tickers, output_dir: Path, verbose=Tr
         return cached if cached is not None \
             else pd.DataFrame(columns=FUNDAMENTAL_COLUMNS)
 
+    windows = {row.ticker: (row.first_in, row.last_in)
+               for row in membership_windows(hist_constituents).itertuples()}
+    names = {}
+    if constituents is not None and "name" in getattr(constituents, "columns", []):
+        names = dict(zip(constituents["ticker"], constituents["name"]))
+
     if verbose:
         print(f"Fetching SEC EDGAR fundamentals for {len(tickers)} tickers...")
     try:
         frame = download_fundamentals(
-            tickers, output_dir / EDGAR_CACHE_SUBDIR, verbose=verbose)
+            tickers, output_dir / EDGAR_CACHE_SUBDIR, verbose=verbose,
+            windows=windows, names=names)
     except RuntimeError as e:
         # The one hard failure EDGAR has: no contact User-Agent. Warn with the
         # message that says how to fix it and keep whatever is on disk, rather
@@ -282,7 +302,9 @@ def collect_data(cfg: DataConfig, output_dir: Path, verbose=True):
         print(f"  Macro data shape: {macro.shape}")
 
     # 4b. Fundamentals (SEC EDGAR) — the superset, so historical members keep theirs
-    fundamentals = _refresh_fundamentals(cfg, tickers, output_dir, verbose=verbose)
+    fundamentals = _refresh_fundamentals(cfg, tickers, output_dir, verbose=verbose,
+                                         hist_constituents=hist_constituents,
+                                         constituents=constituents)
 
     # 5. ETF prices (for FWL hybrid covariance estimator)
     etf_prices, etf_daily_ret, etf_weekly_ret = _download_group(
@@ -470,7 +492,9 @@ def update_data(cfg: DataConfig, output_dir: Path, verbose=True):
         px, added = _add_new_tickers(cfg, prices, superset, prices_path, verbose=verbose)
         if added:
             _write_returns(px, data_dir, verbose=verbose)
-        _refresh_fundamentals(cfg, superset or tickers, output_dir, verbose=verbose)
+        _refresh_fundamentals(cfg, superset or tickers, output_dir, verbose=verbose,
+                              hist_constituents=hist_constituents,
+                              constituents=constituents)
         return load_data(output_dir, cfg)
 
     from_date = (last_date + pd.Timedelta(days=1)).strftime("%Y-%m-%d")
@@ -529,7 +553,9 @@ def update_data(cfg: DataConfig, output_dir: Path, verbose=True):
     # gate, so a rerun inside that gate is a few hundred gzip reads and no
     # requests at all.
     fundamentals = _refresh_fundamentals(cfg, superset or tickers, output_dir,
-                                         verbose=verbose)
+                                         verbose=verbose,
+                                         hist_constituents=hist_constituents,
+                                         constituents=constituents)
 
     # Update ETF and benchmark prices (full re-download — they are a handful
     # of tickers, so an incremental append is not worth the complexity)

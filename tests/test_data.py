@@ -21,6 +21,7 @@ from pipeline.data import (
     update_data,
 )
 from pipeline.data import constituents as constituents_mod
+from pipeline.data import fundamentals as fundamentals_module
 from pipeline.data import macro as macro_mod
 from pipeline.data import store as store_mod
 from pipeline.data.constituents import _build_superset_tickers
@@ -667,8 +668,7 @@ class TestUpdateDataFundamentals:
         out = load_data(output_dir, cfg)
 
         assert out["fundamentals"].empty
-        assert list(out["fundamentals"].columns) == ["ticker", "filed", "shares",
-                                                     "book_equity", "sic"]
+        assert list(out["fundamentals"].columns) == fundamentals_module.COLUMNS
 
 
 class TestUpdateDataMacroFallback:

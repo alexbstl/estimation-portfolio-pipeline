@@ -321,6 +321,14 @@ def _asof_panel(fundamentals: pd.DataFrame, column: str,
     run for ever, so a second forward fill of the filing dates themselves gives
     each cell the age of the filing behind it and anything older than
     ``MAX_FILING_AGE_DAYS`` is dropped.
+
+    **The join is on (ticker, date), not on ticker.** A recycled symbol belongs
+    to one company inside its index-membership window and to an unrelated one
+    outside it, so the EDGAR frame carries a ``valid_from``/``valid_to`` pair per
+    row (see ``pipeline.data.fundamentals``, "Point-in-time identity"). Cells
+    outside that pair are blanked *after* the forward fill rather than before
+    it, because the fill is what would otherwise carry SunTrust's 2019 balance
+    sheet into Solidion's 2022 column.
     """
     wide = fundamentals.pivot_table(index="filed", columns="ticker",
                                     values=column, aggfunc="last")
@@ -342,7 +350,35 @@ def _asof_panel(fundamentals: pd.DataFrame, column: str,
 
     asked = weekly_index.to_numpy(dtype="datetime64[ns]")[:, None]
     age_days = (asked - filed.to_numpy()) / np.timedelta64(1, "D")
-    return values.where(age_days <= MAX_FILING_AGE_DAYS)
+    return _mask_to_validity(values.where(age_days <= MAX_FILING_AGE_DAYS),
+                             fundamentals)
+
+
+def _mask_to_validity(panel: pd.DataFrame, fundamentals: pd.DataFrame) -> pd.DataFrame:
+    """Blank the cells of ``panel`` outside each ticker's identity window.
+
+    Only tickers with a ``valid_from`` or a ``valid_to`` are touched -- that is
+    the handful of recycled symbols an override resolved to their former holder.
+    Everything else has ``NaT`` at both ends, meaning "this identity owns the
+    symbol for the whole sample", and is left exactly as it was. A frame written
+    before the identity columns existed has neither and is also left alone, so
+    an old ``fundamentals.parquet`` still reads.
+    """
+    if "valid_from" not in fundamentals.columns or panel.empty:
+        return panel
+    bounds = (fundamentals.dropna(subset=["valid_from", "valid_to"], how="all")
+                          .groupby("ticker")[["valid_from", "valid_to"]].first())
+    dates = panel.index.to_numpy(dtype="datetime64[ns]")
+    for ticker, row in bounds.iterrows():
+        if ticker not in panel.columns:
+            continue
+        inside = np.ones(len(panel), dtype=bool)
+        if pd.notna(row["valid_from"]):
+            inside &= dates >= np.datetime64(row["valid_from"], "ns")
+        if pd.notna(row["valid_to"]):
+            inside &= dates <= np.datetime64(row["valid_to"], "ns")
+        panel.loc[~inside, ticker] = np.nan
+    return panel
 
 
 def weekly_fundamental_values(fundamentals: pd.DataFrame, prices: pd.DataFrame,
@@ -456,7 +492,15 @@ def apply_sector_fallback(constituents: pd.DataFrame, fundamentals: pd.DataFrame
     from ..data.fundamentals import sic_to_sector      # local: data layer, not estimation
 
     classified = set(constituents.loc[constituents["sector"].notna(), "ticker"])
+    # Sorted by filing date and taking the *first*, so a ticker that carries two
+    # identities gets the SIC of the one that held it earliest — which, for the
+    # only names this function touches (those absent from today's constituents,
+    # i.e. names that have left the index), is the identity that was the index
+    # member. The recycled symbols that used to arrive here with a present-day
+    # company's SIC no longer arrive at all: ``download_fundamentals`` leaves
+    # them unresolved, so they have no row and keep the ``Unknown`` dummy.
     codes = (fundamentals.dropna(subset=["sic"])
+                         .sort_values("filed")
                          .drop_duplicates("ticker")
                          .set_index("ticker")["sic"])
 

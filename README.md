@@ -1772,7 +1772,9 @@ because a company that has stopped filing has stopped being a going concern in t
   winsorization is what keeps the tail in hand.
 
 **What the comparison said (2026-09-20).** `specs/fundamentals_compare.yaml`, four champion rows
-at six settings. Sharpe:
+at six settings. These numbers predate the point-in-time identity fix in the data layer; see
+[*what the identity fix did to them*](#what-the-identity-fix-did-to-these-numbers-2026-09-20)
+immediately below — the short version is "almost nothing", and that is itself the finding. Sharpe:
 
 | | default | `size` | `value` | `size+value` | `sic` | all three |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -1790,6 +1792,50 @@ property of `F`, not of the portfolio):
 | QLIKE, LO minvar tradable | 1.487 | 1.476 | 1.510 | **1.454** | 1.472 | 1.553 |
 | Vol Bias, LO minvar tradable | 1.011 | 1.012 | 1.014 | 1.015 | **1.000** | 1.006 |
 | `% Out [0.8,1.25]`, LS minvar unconstrained | 26.4 | 23.8 | 23.8 | **20.8** | 39.4 | 33.1 |
+
+##### What the identity fix did to these numbers (2026-09-20)
+
+The table above was computed against a `fundamentals.parquet` keyed by ticker alone, so every
+recycled symbol carried a present-day company's shares, book equity and SIC code (see the data
+section). `specs/fundamentals_pit.yaml` re-runs the two settings that fix can move — `sic` and
+`size+value`, plus `all` — on three champion shapes, against the repaired slice:
+
+| Sharpe | default | `size+value` | `sic` | all three |
+| --- | --- | --- | --- | --- |
+| LO minvar tradable | 0.738 | 0.755 | 0.703 → **0.700** | 0.726 → **0.722** |
+| LS minvar unconstrained | **0.953** | 0.934 | 0.703 → **0.701** | 0.678 → **0.676** |
+| GE 1.25 RA3 | 0.759 | 0.765 | 0.783 → **0.782** | 0.780 → **0.777** |
+
+| risk | default | `size+value` | `sic` | all three |
+| --- | --- | --- | --- | --- |
+| QLIKE, LO minvar tradable | 1.487 | 1.454 | 1.472 → **1.439** | 1.553 → **1.536** |
+| `% Out [0.8,1.25]`, LS minvar unconstrained | 26.4 | 20.8 | 39.4 → **39.8** | 33.1 (unchanged) |
+
+`size+value` is **bit-identical**: not one of the names whose identity was wrong ever carried a
+market capitalisation that reached a portfolio. The `sic` rows move by 0.001–0.004 Sharpe, and
+`QLIKE` on the tradable minvar book improves from 1.472 to 1.439 — better than the default's 1.487,
+which is the one place the repaired classification shows up as a cleaner risk model. Coverage over
+the backtest's own constituent-weeks is unchanged to three decimals (93.1% with a share count,
+97.3% with a book equity), because a recycled symbol is never an index member at the dates it has
+data for.
+
+That is the useful negative result. The `sic` setting's damage to the minimum-variance rows —
+**0.953 → 0.701** on `LS minvar unconstrained`, `% Out [0.8,1.25]` 26.4 → 39.8 — was the obvious
+suspect for "sixteen names are filed under the wrong company's SIC code". It is not: with those
+sixteen gone the damage is the same size. What remains is the coarseness of SIC itself, and the
+fact that an unconstrained minimum-variance book optimises directly against the sector structure,
+so a name confidently placed in the wrong sector costs more than a name honestly placed in
+`Unknown`. **`sector_fallback` stays off by default.**
+
+Two SIC ranges were corrected in the same pass, from the GICS definitions rather than from the
+backtest: **5160** (wholesale chemicals, where Ashland files) → Materials rather than Consumer
+Staples with the rest of the 5100s, and **6324** (hospital and medical service plans — the
+managed-care insurers, Molina) → Health Care rather than Financials. A third candidate was
+checked and **left alone**: 3663 is broadcast and communications *equipment*, and GICS puts
+equipment makers in Information Technology (Technology Hardware & Equipment → Communications
+Equipment); Communication Services is the carriers and the media. Aviat Networks (AVNW) sells
+microwave backhaul radios, so Information Technology is already right, and its weak correlation to
+the IT sector in the diagnostics is small-cap idiosyncrasy rather than a mapping error.
 
 Read together with the residual diagnostics, which are the more honest test of whether a style is
 structure or decoration: `scripts/residual_structure.py --styles …,size,value` moves the residual's
@@ -1820,7 +1866,8 @@ Two smaller findings from the same work, both now fixed or recorded:
   denominator can be wrong by six orders of magnitude defeats it.
 * **`sic` splits the rows.** It is the best setting on both mean-variance rows (`GE 1.25 RA3` 0.759
   → 0.783) and the worst on both minimum-variance ones (`LS minvar unconstrained` 0.953 → 0.703,
-  and `% Out [0.8,1.25]` 26.4 → 39.4). That is what one would expect from a *coarse* classification:
+  and `% Out [0.8,1.25]` 26.4 → 39.4) — and, per the identity re-run above, it still is once the
+  misidentified names are removed. That is what one would expect from a *coarse* classification:
   an alpha book is helped by the `Unknown` dummy no longer absorbing a fifth of the cross-section,
   and an unconstrained minimum-variance book is hurt by a name being confidently put in the wrong
   sector, because it optimises directly against the sector structure. Off by default until the
@@ -2252,7 +2299,8 @@ model, then scales the filtered state back up by 5. More responsive, noisier.
   risk side cannot silently widen Phi and move every backtest. Older specs pin `macro_cols` to a
   shorter list for reproducibility.
 - **Fundamentals** — SEC EDGAR, free and keyless, into `fundamentals.parquet` (long: `ticker`,
-  `filed`, `shares`, `book_equity`, `sic`). Four endpoints: `files/company_tickers.json`
+  `cik`, `name_at_time`, `filed`, `shares`, `book_equity`, `sic`, `valid_from`, `valid_to`).
+  Four endpoints: `files/company_tickers.json`
   **and** `include/ticker.txt` for ticker -> CIK (both are current-listings-only and incomplete
   about different companies — over the 1005-name superset the JSON resolved 646 and the older
   tab-separated file 692, their union 721, so the module merges them), `companyfacts/CIK##########.json` for the XBRL facts, and
@@ -2268,14 +2316,37 @@ model, then scales the filtered state back up by 5. More responsive, noisier.
   back to the cache rather than dropping the company — the same hardening `macro.py` has.
   `data.fundamentals: false` skips the slice. It feeds the optional `size` / `value` styles and
   the optional `factor_model.sector_fallback: sic`; **nothing in the default risk model reads it**.
+
+  **A ticker is not an identity (fixed 2026-09-20).** SEC's two ticker files say who holds a
+  symbol *today*, and symbols get recycled, so before this fix every ticker resolved to its
+  present-day holder no matter which decade the join was about: `STI` was SunTrust from 2006 to
+  2019 and returned Solidion Technology's shares, book equity, name and SIC code; `SE` returned
+  Sea Ltd's rather than Spectra Energy's; `PX` Ridgepost Capital's rather than Praxair's. Each
+  row now carries the `cik` it came from, that filer's `name_at_time` on the filing date, and the
+  window the identity owns the ticker for (`valid_from` / `valid_to`, `NaT` for "always"), and the
+  downstream join in `characteristics._asof_panel` is on `(ticker, date)`. Identity is resolved
+  against the ticker's **index-membership window** (`sp500_historical_constituents.parquet`): a
+  filer whose EDGAR filing history is disjoint from that window cannot be the index member, so the
+  ticker is **unresolved** and contributes no filings and no SIC code — mean exposure and the
+  `Unknown` sector, never a different company's numbers. `fundamentals.TICKER_CIK_OVERRIDES` names
+  the right CIK where it is known, as a former holder (used inside the window only) or a successor
+  entity (Ashland Global really is Ashland; used throughout), and an entry is applied only once
+  its CIK has been confirmed against that filer's own EDGAR name history. **41 of the 716**
+  superset tickers with a cached filer fail the window test; 8 are resolved by a confirmed
+  override and 33 are unresolved, 13 of them pending one submissions fetch each for a CIK the
+  table already names. The membership snapshots are monthly and have gaps, so the window is
+  sometimes short — that is why the successor kind exists, and why the test is deliberately
+  conservative: a missing identity is recoverable, a wrong one is invisible. The known remaining
+  hole is on the other side: a *current* member whose symbol moved to a reincorporated holding
+  company (XOM → a CIK first filing 2026-07, DIS → 2018-06, DD → 2016-03, GOOGL → 2015-10, and
+  22 more) keeps the successor's CIK and so has fundamentals only back to the reorganisation.
+
   Measured on the 2026-09-20 pull (1005-name superset, about ten minutes at the rate limit,
-  171 MB of gzipped JSON cache): **714 of 1005** tickers resolved, 42,361 filings,
+  171 MB of gzipped JSON cache): **684 of 1005** tickers resolved, 41,979 filings,
   2009-04-15 → 2026-09-18, every one carrying a SIC code, 90% a share count and 99% a book equity.
-  Over the backtest's own cross-sections that is **90.5%** of constituent-weeks from 2012 on with a
-  `size`, **90.4%** with a `value`; coverage rises from 80% in 2010 to 92% by 2022 and first passes
-  90% (permanently) on **2018-08-10**. The 291 names that resolve to nothing are almost all
-  renamed or acquired — SEC's ticker files are current listings only — and 30 of them are in the
-  clean universe.
+  (Before the identity fix: 714 tickers and 42,361 filings, 30 of them another company's.) The
+  ~290 names that resolve to nothing are almost all renamed or acquired — SEC's ticker files are
+  current listings only — and 33 more are the unresolved recycled symbols above.
 - **ETFs** — 13 tickers (SPY, the 11 sector SPDRs, GLD) downloaded via yfinance as the observable
   factor block for `fwl`. GLD stands in for gold since the FRED London-fix series was withdrawn.
 - **Benchmarks** — `DataConfig.benchmark_tickers` (SPY, QQQ) is downloaded the same way into its

@@ -1,0 +1,211 @@
+# Does the EDGAR slice still earn its place once the identities are right?
+#
+# `specs/fundamentals_compare.yaml` priced `size`, `value` and the SIC sector
+# fallback against a `fundamentals.parquet` keyed by ticker alone, which means
+# every recycled symbol carried a present-day company's numbers: STI's shares
+# were Solidion Technology's rather than SunTrust's, and sixteen of the ~145
+# names the SIC fallback resolved were classified from the wrong filer's SIC
+# code. That is fixed in the data layer (`pipeline.data.fundamentals`,
+# "Point-in-time identity"): each row now carries the CIK it came from, and a
+# ticker whose identity cannot be established contributes nothing at all
+# instead of somebody else's balance sheet.
+#
+# This file re-prices the two rows that fix can move, on the three champion
+# shapes, and nothing else:
+#
+#   sic        `factor_model.sector_fallback: sic`. Directly affected: the
+#              wrongly-classified names are gone from the map, and two coarse
+#              ranges were corrected alongside (5160 wholesale chemicals ->
+#              Materials, 6324 managed care -> Health Care).
+#   size+value the two fundamental styles together. Affected less directly but
+#              more widely: a name whose identity is unresolved now has no
+#              market cap rather than a wrong one, and the successor-CIK
+#              current members (XOM, DIS, DD, ...) are unchanged by this fix
+#              and are the remaining known hole -- see the README.
+#   all        both, which is the row that would become the default.
+#
+# `size`-only and `value`-only are left out deliberately: the earlier run
+# already separated them, and nothing in the identity fix distinguishes the two.
+#
+# Everything else is `specs/champions.yaml`'s and is left at the current schema
+# default, so a difference between two rows here is the fundamentals and
+# nothing else. "LO minvar tradable" is also the extra benchmark: the same risk
+# model with no return signal, the floor a style has to beat.
+
+experiment:
+  name: fundamentals_pit
+  output_subdir: fundamentals_pit
+
+  data:
+    source: sp500
+    start_date: "2010-01-01"
+    use_historical_constituents: true
+
+  evaluation:
+    extra_benchmarks: ["LO minvar tradable"]
+
+  defaults:
+    covariance:
+      method: characteristic
+      factor_model:
+        n_factors: 5
+      idiosyncratic:
+        refit_freq: 13
+
+    returns:
+      method: macro_kalman
+      frequency: daily
+      basis:
+        method: pca
+        n_factors: 10
+      params:
+        q_scale: 1.0e-6
+        burn_in: 26
+        robust: true
+        df: 3.0
+        fit_a: true
+        lasso_alpha: 0.02
+        phi_window: 26
+        phi_decay: 0.05
+        refit_freq: 4
+
+    backtest:
+      strategy: meanvar
+      window_weeks: 104
+      rebalance_freq: 2
+      risk_aversion: 2.0
+      constraints:
+        long_only: false
+        min_position: -0.01
+        max_position: 0.02
+        gross_exposure: 1.25
+
+  strategies:
+    # ---- the current default: five styles, sub-industries, no fundamentals --
+    "LO minvar tradable":
+      returns: { method: risk_only }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: true
+          max_position: 0.02
+          gross_exposure: null
+
+    "LS minvar unconstrained":
+      returns: { method: risk_only }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "GE 1.25 RA3":
+      backtest: { risk_aversion: 3.0 }
+
+    # ---- the SIC sector fallback, no new styles ----------------------------
+    "LO minvar tradable sic":
+      covariance:
+        factor_model: { sector_fallback: sic }
+      returns: { method: risk_only }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: true
+          max_position: 0.02
+          gross_exposure: null
+
+    "LS minvar unconstrained sic":
+      covariance:
+        factor_model: { sector_fallback: sic }
+      returns: { method: risk_only }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "GE 1.25 RA3 sic":
+      covariance:
+        factor_model: { sector_fallback: sic }
+      backtest: { risk_aversion: 3.0 }
+
+    # ---- + size and value (K_char 56 -> 58) --------------------------------
+    # `value` is orthogonalized against `size` (the module's fixed style order),
+    # so these rows are "size, and what value adds on top of it".
+    "LO minvar tradable size+value":
+      covariance:
+        factor_model:
+          styles: [beta, momentum, reversal, volatility, rate_beta, size, value]
+      returns: { method: risk_only }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: true
+          max_position: 0.02
+          gross_exposure: null
+
+    "LS minvar unconstrained size+value":
+      covariance:
+        factor_model:
+          styles: [beta, momentum, reversal, volatility, rate_beta, size, value]
+      returns: { method: risk_only }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "GE 1.25 RA3 size+value":
+      covariance:
+        factor_model:
+          styles: [beta, momentum, reversal, volatility, rate_beta, size, value]
+      backtest: { risk_aversion: 3.0 }
+
+    # ---- all three ---------------------------------------------------------
+    "LO minvar tradable all":
+      covariance:
+        factor_model:
+          styles: [beta, momentum, reversal, volatility, rate_beta, size, value]
+          sector_fallback: sic
+      returns: { method: risk_only }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: true
+          max_position: 0.02
+          gross_exposure: null
+
+    "LS minvar unconstrained all":
+      covariance:
+        factor_model:
+          styles: [beta, momentum, reversal, volatility, rate_beta, size, value]
+          sector_fallback: sic
+      returns: { method: risk_only }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "GE 1.25 RA3 all":
+      covariance:
+        factor_model:
+          styles: [beta, momentum, reversal, volatility, rate_beta, size, value]
+          sector_fallback: sic
+      backtest: { risk_aversion: 3.0 }
