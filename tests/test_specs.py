@@ -168,6 +168,10 @@ class TestLegacyPriceSource:
         # fields are None, which is "inherit the named block".
         assert (c.factor_cov.gamma_market, c.factor_cov.gamma_calm_market,
                 c.factor_cov.gamma_tail_market) == (None, None, None)
+        # Nor is giving the sub-industry block its own body exponent: null
+        # means "inherit ``gamma_named``", which is what those 38 columns took
+        # before the field existed.
+        assert c.factor_cov.gamma_industry is None
         assert c.factor_cov.gamma_tail is None       # the convex option is off
         assert (c.factor_cov.gamma_tail_named, c.factor_cov.gamma_tail_industry,
                 c.factor_cov.gamma_tail_pca) == (None, None, None)
@@ -638,6 +642,23 @@ class TestComponentParams:
                 est.gamma_tail_market) == (1.5, 3.0, 2.0)
         assert est.splits_market is True
         assert build_factor_cov("vix", _cov_from({}).factor_cov).splits_market is False
+
+    def test_gamma_industry_is_a_declared_field_and_reaches_the_estimator(self):
+        """The sub-industry block's own body exponent: off by default, round-trips."""
+        from pipeline.estimation.factor_cov import build_factor_cov
+
+        assert _cov_from({}).factor_cov.gamma_industry is None
+        fc = _cov_from({"factor_cov": {"method": "vix", "gamma_market": 1.25,
+                                       "gamma_named": 0.70,
+                                       "gamma_industry": 3.0}}).factor_cov
+        assert (fc.gamma_market, fc.gamma_named, fc.gamma_industry) == (1.25, 0.70, 3.0)
+        assert fc.params == {}       # a declared field, not passed through params
+
+        # And the constructor takes it: a dropped keyword would be a setting
+        # that silently did not apply.
+        est = build_factor_cov("vix", fc)
+        assert est.gamma_industry == 3.0
+        assert build_factor_cov("vix", _cov_from({}).factor_cov).gamma_industry is None
 
     def test_regime_fields_are_declared_and_off_by_default(self):
         """The regime layer: flat ``regime_*`` fields, like every other dial."""

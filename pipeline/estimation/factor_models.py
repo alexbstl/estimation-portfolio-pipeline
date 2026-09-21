@@ -851,7 +851,8 @@ class CharacteristicFactorModel(FactorModel):
     method keeps ``F = blockdiag(F_char, diag(F_pca))``, or
     ``blockdiag(F_named, diag(F_ind), diag(F_pca))`` with the sub-industry
     block on. ``block_labels`` names them, which is how the VIX estimator knows
-    that the sub-industries take ``gamma_named``. It also reports
+    which exponent the sub-industries take (``gamma_industry``, and
+    ``gamma_named`` while that is unset). It also reports
     ``factor_live``, the (T, K) mask of which weeks each column existed in: a
     dummy column with nobody in it at a date has a factor return of exactly 0
     there, and a diagonal-only block's variances are estimated on the live

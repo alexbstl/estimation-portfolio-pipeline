@@ -258,7 +258,61 @@ Follow-ups this opens:
       (`scripts/vix_gamma_fit.py`), so a single 2.5 over 18 columns is a compromise between two
       quite different numbers. A market-only exponent is the obvious next unit; the question is
       whether per-factor exponents are a model or a curve fit, and the regime layer below may
-      subsume it.
+      subsume it. **`gamma_calm_market` now exists** (2026-09-21, built alongside `gamma_market`,
+      default `null` = the market takes `gamma_calm_named`) — so the unit is reachable and
+      nothing has been measured on it. What *has* been measured, on the body exponent rather
+      than the calm one, is the entry below.
+- [ ] **The named block's BODY exponent in three: `gamma_market` / `gamma_named` /
+      `gamma_industry`** (all three built, scored 2026-09-21, all three **off by default** —
+      the decision is open). The named block is the market column, the 17 sector and style
+      *tilts* and the 38 sub-industry dummies, and `scripts/vix_gamma_fit.py` gives them three
+      different bias-calibrated body elasticities: **1.24 / 0.70 / 3.3**. `gamma_market`
+      (2026-09-21) split the first off; `specs/split_gamma_compare.yaml` found the mechanism real
+      but could not adopt it, because with no `gamma_industry` the tilts' exponent also covered
+      the sub-industries and dragged the one *under*-forecast group down with it
+      (`Factor Bias Median` 1.227 -> 1.238 / 1.248). `gamma_industry` (2026-09-21) removes that
+      coupling — resolved by block *label*, hinges falling back to it rather than to
+      `gamma_named`, `null` bit-identical — and `specs/three_gamma_compare.yaml` (four base rows
+      x six settings) prices the triple.
+      **What it settled.** The sub-industries were essentially the whole factor-level cost and
+      none of the portfolio-level gain: holding them at 1.25 takes `Factor Bias Median` back to
+      **1.230** (from 1.238 / 1.248) and `Max` to the default's 2.151, while every portfolio
+      number moves by less than noise (tradable minvar Sharpe 0.721 both ways, Q5 bucket 1.294
+      against 1.293). So `gamma_industry` is the right companion to `gamma_market` and should be
+      set with it whenever it is set. **The fitted 3.0 on that block is rejected**: it is a
+      *level* error, not a regime one (industry group bias 1.46 / 1.33 / 1.37 / 1.24 / 1.16
+      across the VIX quintiles — under-forecast everywhere and *worst where it is calmest*), so
+      an exponent overcorrects the stress end into over-forecast (top decile 1.148 -> 0.649) and
+      makes the calm end worse (1.457 -> 1.960); `Factor Bias Median` 1.230 -> 1.262.
+      **What it did not settle.** The blocking criterion is unchanged, because the
+      sub-industries never entered it: the alpha rows' stress bucket is 1.066 / 1.105 under B
+      against the gate's 1.05, and only `E` (`gamma_market: 1.5`) brings it back (1.012 / 1.050)
+      at the old price in `% Out` (21.4 -> 23.2) and an MZ slope that overshoots below 1 on
+      minvar (1.272 -> 0.882). See the README's "The named exponent in three".
+      **And what the split leaves behind is one level further in.** The surviving stress excess on
+      tradable minvar sits in the named block's own leading eigen-directions — sorted properly,
+      because `F_char` is block-diagonal and "the top 10 of `F_char`" is five named directions plus
+      a tail of single sub-industry columns the book has no exposure to (0.004 of 5.87 predicted in
+      Q5). **Two of the five carry 73% of the stress excess and 86% of the top decile's**, and both
+      are nearly pure *sector* directions: one `sector_Energy` (squared share 0.50), one
+      `sector_Materials` + `sector_Information Technology`. The market-heavy directions are
+      calibrated under `B` (1.01 and 1.11 in Q5) and no style is anywhere near it. It is mostly a
+      **regime** error, not a level one — the Materials/IT direction runs
+      0.80 / 0.77 / 0.79 / 1.03 / 1.38 / 1.69 across the VIX buckets, a monotone ramp — and under
+      `A` the same excess sat on a *different* direction, so the split moved it rather than leaving
+      it: 0.85 over seventeen tilt columns is the same "one number for things that are not one
+      thing" complaint one level in. The next unit would be **per sector**, and the question to
+      answer before building it is whether `Energy` / `Utilities` / `Real Estate` / `Materials`
+      heading four of the five directions is a fact about the market or about a 104-week sample
+      covariance of eighteen columns. `three_side_gap.py` table E.
+- [ ] **The sub-industry block is under-forecast by a constant, and nothing addresses it.**
+      Pooled factor bias 1.315 over the run and 1.46 -> 1.16 from the calmest VIX quintile to the
+      most stressed — flat enough to be a *level* error and sloped the wrong way for an exponent
+      (which is what `specs/three_gamma_compare.yaml` row D showed by trying one). It is the
+      largest single factor-level miscalibration left and it is what holds `Factor Bias Median`
+      at ~1.23. What it asks for is a **scale** on that block's variances, or a base F that
+      estimates them better — 38 diagonal-only columns from 104 weekly observations, many live
+      for only part of the calendar (`factor_cov.apply_live_weeks`) — not another curve in r.
 - [ ] **`half_life` is a hand-set constant and has never been fitted.** Wherever it appears —
       `factor_cov.half_life` on `ewma`/`ogarch`/`dcc`/`vix` (26 weeks by convention),
       `factor_model.half_life` for recency-weighted PCA — the number was chosen, not estimated.

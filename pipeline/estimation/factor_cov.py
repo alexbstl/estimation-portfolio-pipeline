@@ -1119,9 +1119,29 @@ class VixScaledFactorCov(SampleFactorCov):
     ``FactorCovSpec`` defaults the two to ``gamma_named: 1.25`` and
     ``gamma_pca: 0.75`` (since 2026-09-18) and leaves ``gamma`` at 1.0 for the
     blockless models that fall back to it; see the spec's docstring and the
-    README for what those numbers were fitted on. There is no
-    ``gamma_industry``: the sub-industry block takes ``gamma_named`` on the
-    body of the curve, and only the calm side below tells the two apart.
+    README for what those numbers were fitted on.
+
+    **The three groups of the named block (2026-09-21, both splits off by
+    default).** "The named block" is really three things — the market column,
+    the sector and style *tilts*, and the sub-industry dummies — and the
+    factor-level fit gives them three different body elasticities (about 1.24,
+    0.70 and 3.3). Each therefore has a body exponent of its own, and each
+    defaults to ``None``, meaning "inherit ``gamma_named``":
+
+    * ``gamma_market`` — the one column, found by name, described below;
+    * ``gamma_industry`` — the sub-industry block, found by *label*. Until it
+      existed those 38 columns took ``gamma_named`` on the body of the curve
+      and were told apart only by the calm and tail hinges, so lowering the
+      tilts' exponent lowered theirs with it — the coupling that kept the
+      market/tilt split from being adopted, the sub-industries being the one
+      group that is *under*-forecast (pooled bias 1.49). Its hinges follow it:
+      unset, ``gamma_tail_industry`` and ``gamma_calm_industry`` fall back to
+      ``gamma_industry`` and not to ``gamma_named``, so moving the block's body
+      cannot bend a curve nobody asked to bend (``_industry_body``);
+    * ``gamma_named`` — what is left, which with both set is the tilts alone.
+
+    With all of them unset the exponent vector is one number over all 56 named
+    columns, exactly as before.
 
     **The market column apart from the tilts, as an option (2026-09-21, off by
     default).** ``gamma_named`` is one number for eighteen columns that are not
@@ -1290,6 +1310,7 @@ class VixScaledFactorCov(SampleFactorCov):
                  corr_eig_exempt_leading: bool = True,
                  gamma_named: Optional[float] = None,
                  gamma_market: Optional[float] = None,
+                 gamma_industry: Optional[float] = None,
                  gamma_pca: Optional[float] = None,
                  gamma_tail: Optional[float] = None,
                  gamma_tail_named: Optional[float] = None,
@@ -1323,6 +1344,8 @@ class VixScaledFactorCov(SampleFactorCov):
         self.gamma = float(gamma)
         self.gamma_named = None if gamma_named is None else float(gamma_named)
         self.gamma_market = None if gamma_market is None else float(gamma_market)
+        self.gamma_industry = (None if gamma_industry is None
+                               else float(gamma_industry))
         self.gamma_pca = None if gamma_pca is None else float(gamma_pca)
         self.gamma_tail = None if gamma_tail is None else float(gamma_tail)
         self.gamma_tail_named = (None if gamma_tail_named is None
@@ -1458,15 +1481,25 @@ class VixScaledFactorCov(SampleFactorCov):
 
         Labels matter because the characteristic model can report *three*
         blocks, the third being its sub-industry columns. Those are named
-        factors with observable exposures, so on the *body* exponent they take
-        ``gamma_named`` along with the market, the sectors and the styles —
-        ``exponents`` passes the same number for both — and only their
-        covariance is restricted, which is a separate statement carried by the
-        block's ``diagonal_only`` flag. They get their own argument here
-        because the *calm-side* exponent has to tell them apart: the
-        sub-industries are under-forecast in calm weeks (pooled bias 1.10)
-        where the market is over-forecast (0.62), so the steepening that fixes
-        the one makes the other worse. See ``calm_exponents``.
+        factors with observable exposures — only their *covariance* is
+        restricted, which is a separate statement carried by the block's
+        ``diagonal_only`` flag — but they are not the same factors as the
+        market and the tilts, and every one of the three curves now has a
+        reason to tell them apart:
+
+        * the *calm* side, since 2026-09-20: the sub-industries are
+          under-forecast in calm weeks (pooled bias 1.10) where the market is
+          over-forecast (0.62), so the steepening that fixes the one makes the
+          other worse (``gamma_calm_industry``, null by default);
+        * the *body*, since 2026-09-21: their fitted elasticity is about 3.3
+          against the tilts' 0.70, so one exponent over both means a
+          correction to either is a miscalibration of the other
+          (``gamma_industry``, null by default and then ``gamma_named``);
+        * the *tail*, for symmetry with the calm side.
+
+        So ``industry`` is an argument of its own here, and each caller decides
+        what to pass: with both new fields unset every caller passes the named
+        block's number twice and this is the vector it always produced.
 
         A fit that reports no labels is labelled by position — first block
         named, the rest PCA — so every two-block fit keeps exactly the
@@ -1531,6 +1564,22 @@ class VixScaledFactorCov(SampleFactorCov):
         """The market column's body exponent: ``gamma_market``, else the block's."""
         return g_named if self.gamma_market is None else self.gamma_market
 
+    def _industry_body(self, g_named: float) -> float:
+        """The sub-industry block's body exponent: ``gamma_industry``, else ``gamma_named``.
+
+        The third of the named block's three groups, and the last to get a body
+        exponent of its own (2026-09-21). Unset it is ``gamma_named``, which is
+        what the sub-industries took from the beginning, so the default is the
+        pre-2026-09-21 estimator entry for entry.
+
+        Every *hinge* on the industry block resolves against this rather than
+        against ``gamma_named``, for the reason ``_market_hinge`` gives: an
+        unset hinge has to mean "no hinge", and a hinge that fell back to the
+        block's old exponent would bend the curve of a block whose body has
+        been moved.
+        """
+        return g_named if self.gamma_industry is None else self.gamma_industry
+
     def _market_hinge(self, g_named: float, market: Optional[float],
                       block: Optional[float], scalar: Optional[float]) -> float:
         """The market column's tail or calm exponent.
@@ -1573,18 +1622,23 @@ class VixScaledFactorCov(SampleFactorCov):
     def exponents(self, fit: FactorFit) -> np.ndarray:
         """(K,) per-factor exponent ``g_k`` on the VIX ratio.
 
-        ``gamma_named`` over every block of named factors — the market /
-        sector / style block *and* the sub-industry block, which is why the
-        same number is passed twice — and ``gamma_pca`` over the residual PCA
-        one, each falling back to ``gamma`` when unset, as does every column of
-        a fit that reports no blocks. There is no ``gamma_industry``: the body
-        exponent was fitted on the named block as a whole and the diagnosis
-        that split the calm side (``calm_exponents``) is about the calm side
-        only.
+        ``gamma_named`` over the market / sector / style block,
+        ``gamma_industry`` over the sub-industry one and ``gamma_pca`` over the
+        residual PCA one, each falling back to ``gamma`` when unset, as does
+        every column of a fit that reports no blocks.
+
+        ``gamma_industry`` is itself ``None`` by default and then inherits
+        ``gamma_named`` (``_industry_body``), which is the one number the
+        sub-industries took on the body of the curve until 2026-09-21 — so the
+        default passes the same value twice and is the pre-split vector entry
+        for entry. Set, the named block's three groups each have their own body
+        exponent: the market column's is ``gamma_market`` (applied below),
+        the tilts' is ``gamma_named``, the sub-industries' is this.
         """
         g_named = self.gamma if self.gamma_named is None else self.gamma_named
         g_pca = self.gamma if self.gamma_pca is None else self.gamma_pca
-        g = self._by_block(fit, g_named, g_named, g_pca, self.gamma)
+        g = self._by_block(fit, g_named, self._industry_body(g_named), g_pca,
+                           self.gamma)
         if self.splits_market:
             g = self._at_market(g, fit, self._market_body(g_named))
         return self._without_replaced_blocks(g, fit)
@@ -1596,7 +1650,9 @@ class VixScaledFactorCov(SampleFactorCov):
         block, each falling back to ``gamma_tail`` and then to that block's own
         ``g_k`` — the last of which is what makes the convex term vanish, so an
         unset tail returns exactly ``exponents(fit)`` and asks for no convexity
-        at all. ``gamma_tail_industry`` exists for symmetry with
+        at all. The sub-industry block's ``g_k`` is ``_industry_body``, so with
+        ``gamma_industry`` set the unset tail is still no tail *there*.
+        ``gamma_tail_industry`` exists for symmetry with
         ``gamma_calm_industry`` rather than because anything has been measured
         on it: the two hinges are the same construction mirrored, and one of
         them resolving over three blocks while the other resolved over two
@@ -1612,7 +1668,8 @@ class VixScaledFactorCov(SampleFactorCov):
         g_named = self.gamma if self.gamma_named is None else self.gamma_named
         g_pca = self.gamma if self.gamma_pca is None else self.gamma_pca
         g = self._by_block(fit, tail(g_named, self.gamma_tail_named),
-                           tail(g_named, self.gamma_tail_industry),
+                           tail(self._industry_body(g_named),
+                                self.gamma_tail_industry),
                            tail(g_pca, self.gamma_tail_pca),
                            tail(self.gamma, None))
         if self.splits_market:
@@ -1630,7 +1687,9 @@ class VixScaledFactorCov(SampleFactorCov):
         calm side returns exactly ``exponents(fit)`` and asks for no extra
         response below the knot. The same three-step fallback
         ``tail_exponents`` uses, for the same reason: "unset" has to mean "no
-        correction", not "zero exponent".
+        correction", not "zero exponent". The sub-industry block's ``g_k`` here
+        is ``_industry_body`` — ``gamma_industry`` when it is set, and
+        ``gamma_named`` when it is not, which is what it always was.
 
         **Why the sub-industries have their own dial, and why its default is
         "off".** ``gamma_calm_named`` steepens the response below the calm knot
@@ -1655,7 +1714,8 @@ class VixScaledFactorCov(SampleFactorCov):
         g_named = self.gamma if self.gamma_named is None else self.gamma_named
         g_pca = self.gamma if self.gamma_pca is None else self.gamma_pca
         g = self._by_block(fit, calm(g_named, self.gamma_calm_named),
-                           calm(g_named, self.gamma_calm_industry),
+                           calm(self._industry_body(g_named),
+                                self.gamma_calm_industry),
                            calm(g_pca, self.gamma_calm_pca),
                            calm(self.gamma, None))
         if self.splits_market:
@@ -1729,9 +1789,9 @@ class VixScaledFactorCov(SampleFactorCov):
         report gets no column, so a two-block fit has exactly the two columns
         it always had and ``vix_scale_industry`` appears only for the
         characteristic model with its sub-industry block on *and* an exponent
-        that tells it apart from the named one (the default
-        ``gamma_calm_industry: null`` against ``gamma_calm_named: 2.5`` does,
-        below the calm knot).
+        that tells it apart from the named one — which the default
+        ``gamma_calm_industry: null`` against ``gamma_calm_named: 2.5`` already
+        does below the calm knot, and ``gamma_industry`` does everywhere.
 
         With ``gamma_market`` (or one of its hinge variants) set, the market
         column is a block of its own for this purpose: ``vix_scale_market``

@@ -301,6 +301,15 @@ class FactorCovSpec:
     relative size in every VIX state, and the measurement says that is the
     error left in stress. See the field comment below.
 
+    **``gamma_industry`` completes that split, and is off by default**
+    (2026-09-21). With it the named block's three groups — the market column,
+    the sector and style tilts, and the 38 sub-industry dummies — each have
+    their own body exponent, as they already each have their own calm and tail
+    ones. It exists because the sub-industries were the reason the
+    market/tilt split could not be adopted: they rode `gamma_named` down with
+    the tilts, and they are the one group the factor-level fit says is
+    *under*-forecast (pooled bias 1.49, g* 3.3). See the field comment below.
+
     See the field comments below, the README, and ``TODO.md`` for what is
     still open (the granularity of the calm exponent across blocks).
     """
@@ -405,6 +414,33 @@ class FactorCovSpec:
     # either falls back to ``gamma``, which is the old single-gamma estimator.
     gamma_named: Optional[float] = 1.25
     gamma_pca: Optional[float] = 0.75
+    # vix: the sub-industry block's own BODY exponent. Until 2026-09-21 the 38
+    # sub-industry dummies took `gamma_named` on the body of the curve and were
+    # told apart only below the calm knot (`gamma_calm_industry`) and above the
+    # tail one (`gamma_tail_industry`), which made the body exponent one number
+    # for three groups that the factor-level fit says are three:
+    #
+    #     market       g* 1.24     the intercept column, already calibrated
+    #     tilts        g* 0.70     the 17 sectors and styles, over-forecast
+    #     industries   g* 3.3      the 38 dummies, badly UNDER-forecast
+    #                              (pooled bias 1.49 on the body-and-tail side)
+    #
+    # so lowering `gamma_named` to fix the tilts lowered the sub-industries too
+    # and pushed `Factor Bias Median` 1.227 -> 1.238 / 1.248. That coupling is
+    # what this field removes: with `gamma_industry` set, `gamma_named` is the
+    # tilts' number alone (the market's being `gamma_market`) and the three
+    # groups of the named block each have their own body exponent, exactly as
+    # they already each have their own calm and tail ones.
+    #
+    # `null` (the default) means "inherit `gamma_named`", which is the
+    # estimator above bit for bit. Resolution is by block LABEL — the fit's own
+    # `industry` block, not a column-name prefix — so a factor model with no
+    # sub-industry block simply has nowhere to put it and is unaffected. The
+    # two hinges follow it: unset, `gamma_tail_industry` / `gamma_calm_industry`
+    # fall back to the block's own body exponent, which is now `gamma_industry`
+    # rather than `gamma_named`, so moving the body cannot bend a curve nobody
+    # asked to bend (the same rule `gamma_market`'s hinges follow).
+    gamma_industry: Optional[float] = None
     # vix: the market column of the named block, told apart from the sector and
     # style *tilts*. `gamma_named` is one number for eighteen columns that are
     # not one thing — the market factor and the tilts a minimum-variance book

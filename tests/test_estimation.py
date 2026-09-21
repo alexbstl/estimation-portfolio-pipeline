@@ -2060,6 +2060,91 @@ class TestVixScaledFactorCov:
         plain, _ = self._named_prepared(fit, 1.9)
         assert plain.block_log_scale(fit, slice(0, 3), x).shape == (3,)
 
+    # -- the sub-industry block's own body exponent (gamma_industry) ---------
+
+    def test_gamma_industry_is_off_by_default(self):
+        """Null, which is "inherit ``gamma_named``" -- what those columns took."""
+        est = self._build()
+        assert est.gamma_industry is None
+        fit = self._named_fit()
+        # All four named columns on one number, as before the field existed.
+        assert np.array_equal(est.exponents(fit),
+                              np.array([1.25, 1.25, 1.25, 1.25, 0.75, 0.75]))
+
+    def test_an_unset_gamma_industry_is_the_estimator_bit_for_bit(self):
+        """Setting it to the value it would have inherited changes nothing."""
+        fit = self._named_fit()
+        plain, date = self._named_prepared(fit, 1.9)
+        same, _ = self._named_prepared(fit, 1.9, gamma_industry=1.25)
+        for exps in ("exponents", "tail_exponents", "calm_exponents"):
+            assert np.array_equal(getattr(plain, exps)(fit),
+                                  getattr(same, exps)(fit))
+        assert np.array_equal(plain.estimate(fit, date), same.estimate(fit, date))
+
+    def test_only_the_industry_columns_move_when_gamma_industry_is_set(self):
+        """The market, the tilts and the residual PCs keep their own exponents."""
+        fit = self._named_fit()
+        plain, date = self._named_prepared(fit, 1.9)
+        split, _ = self._named_prepared(fit, 1.9, gamma_industry=3.0)
+        assert np.array_equal(split.exponents(fit),
+                              np.array([1.25, 1.25, 1.25, 3.0, 0.75, 0.75]))
+
+        # ...and in F itself, where the industry block is diagonal-only, that
+        # is exactly one entry.
+        F0, F1 = plain.estimate(fit, date), split.estimate(fit, date)
+        moved = ~np.isclose(F0, F1)
+        assert moved[3, 3] and moved.sum() == 1
+
+    def test_gamma_industry_is_resolved_by_block_label_not_by_column_name(self):
+        """A fit with no sub-industry block has nowhere to put it, and is unmoved."""
+        fit = self._blocked_fit()          # named + pca, no industry block
+        plain, date = self._prepared(fit, 1.9)
+        split, _ = self._prepared(fit, 1.9, gamma_industry=3.0)
+        assert np.array_equal(plain.exponents(fit), split.exponents(fit))
+        assert np.array_equal(plain.estimate(fit, date), split.estimate(fit, date))
+
+    def test_the_three_named_groups_can_each_take_their_own_body_exponent(self):
+        """market / tilts / industries, the split the factor-level fit asks for."""
+        fit = self._named_fit()
+        est, _ = self._named_prepared(fit, 1.9, gamma_market=1.25,
+                                      gamma_named=0.70, gamma_industry=3.0)
+        assert np.array_equal(est.exponents(fit),
+                              np.array([1.25, 0.70, 0.70, 3.0, 0.75, 0.75]))
+
+    def test_an_unset_industry_hinge_is_no_hinge_on_the_industry_block(self):
+        """The hinges fall back to ``gamma_industry``, not to ``gamma_named``:
+        moving the block's body must not bend its curve."""
+        fit = self._named_fit()
+        est, _ = self._named_prepared(fit, 1.9, gamma_industry=3.0,
+                                      gamma_calm_named=None)
+        assert np.array_equal(est.calm_exponents(fit), est.exponents(fit))
+        assert np.array_equal(est.tail_exponents(fit), est.exponents(fit))
+
+        # ...and with the named block's calm exponent on, as it is by default,
+        # the industry block still has no calm term of its own.
+        calm, _ = self._named_prepared(fit, 1.9, gamma_industry=3.0,
+                                       gamma_calm_named=2.5)
+        assert calm.calm_exponents(fit)[0] == 2.5           # gamma_calm_named
+        assert calm.calm_exponents(fit)[3] == 3.0           # its own body
+
+    def test_an_explicit_industry_hinge_still_wins(self):
+        fit = self._named_fit()
+        est, _ = self._named_prepared(fit, 1.9, gamma_industry=3.0,
+                                      gamma_calm_industry=4.0,
+                                      gamma_tail_industry=5.0)
+        assert est.calm_exponents(fit)[3] == 4.0
+        assert est.tail_exponents(fit)[3] == 5.0
+
+    def test_meta_reports_the_industry_scale_apart_from_the_named_one(self):
+        fit = self._named_fit()
+        est, date = self._named_prepared(fit, 2.0, gamma_named=0.70,
+                                         gamma_industry=3.0,
+                                         gamma_calm_named=None)
+        meta = est.meta(fit, date)
+        assert meta["vix_scale_named"] == pytest.approx(0.70 * np.log(2.0))
+        assert meta["vix_scale_industry"] == pytest.approx(3.0 * np.log(2.0))
+        assert meta["vix_scale_pca"] == pytest.approx(0.75 * np.log(2.0))
+
     # -- the convex tail -----------------------------------------------------
 
     def test_softplus_survives_a_large_argument(self):
