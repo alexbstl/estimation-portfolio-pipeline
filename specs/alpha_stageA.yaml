@@ -1,0 +1,265 @@
+# Structural alpha rework, Stage A — factor premia in the risk model's own basis.
+#
+# WHY THIS EXISTS
+#
+# The alpha-signal diagnostics (commit e6b515e, `scripts/alpha_signal.py` over
+# `specs/reselection.yaml`) found no measurable forecast power anywhere in the
+# existing alpha family — macro_kalman, l1_adaptive, factor_kalman,
+# adaptive_filter, bl. Pooled factor-forecast correlation within one standard
+# error of zero for every model; asset-level IC between 0.003 and 0.013 with t
+# below 1.1; no cell with t > 2 in both calendar halves; transfer coefficient
+# 0.35 to 0.57, which says the implementation is fine and there is simply
+# nothing arriving at it. The champion's record is a well-calibrated risk model
+# carrying an empty forecast, and the re-selection's zero holdout rank
+# correlation was the signals, not the ranking procedure.
+#
+# The faults look structural rather than parametric:
+#
+#   * the forecast target was ten PCA factors re-derived every window, in a
+#     basis the risk model does not use — so the alpha bet on directions the
+#     risk model priced as idiosyncratic and the optimizer charged them full
+#     specific risk;
+#   * the information route was macro -> Kalman transition -> PCA factors,
+#     three estimated links for one weekly forecast;
+#   * the horizon was weekly factor timing, which is the hardest thing on the
+#     menu and the first to be arbitraged;
+#   * and until `alpha_diagnostics` existed there was no source-level score at
+#     all, so none of this was visible.
+#
+# Stage A takes the opposite bet on every count. Expected returns come from
+# shrunk long-run factor premia in the risk model's own characteristic basis:
+#
+#     mu = horizon_weeks * X_T @ pi_hat
+#
+# with `pi_hat` the posterior mean of each named factor's weekly premium given
+# an expanding history of realized factor returns and a prior per group
+# (`pipeline/returns/factor_premia.py`). It is not a timing signal at all: the
+# basis mismatch is fixed by construction, the route is one link, and the
+# question it answers is the prior one — **is any expected return detectable in
+# this universe at all?**
+#
+# THE BAR, PRE-REGISTERED BEFORE THE RUN
+#
+# Read in this order, and stop at the first one that fails:
+#
+#   1. `mu_diagnostics`: `mu_std` against `ra_term_scale`. Weekly style premia
+#      are around 0.0005 per standard deviation of exposure, so mu may simply
+#      be too small to move the book against the risk term at RA 2-5. If it is,
+#      the knob is `horizon_weeks`, not the risk aversion — raising RA shrinks
+#      the whole book, raising the horizon scales mu against a fixed Sigma.
+#   2. Source level, on the SELECTION WINDOW only: IC / ICIR / Newey-West t at
+#      the holding horizon (h = 2), the decay over h = 1..8, and
+#      `premium_accuracy` — per-factor forecast against realized level, the
+#      pooled cross-factor correlation with its bootstrap standard error, and
+#      the Timing IR with its t. Then the transfer coefficient.
+#      **Pass requires: IC t > 2 in BOTH selection-window halves, AND Timing IR
+#      t > 2 on the selection window.** The halves are the `Window halves`
+#      dimension, which splits the selection window at its own midpoint — the
+#      2020 calendar split cannot serve here because the `2020+` half straddles
+#      the holdout.
+#   3. Portfolio level, still on the selection window: information ratio
+#      against `LO minvar tradable` must clear equal weight's 0.364. Below
+#      that, the machinery is not earning its keep whatever its Sharpe against
+#      SPY says.
+#   4. The holdout is read ONCE, after all of the above, and nothing is re-run
+#      because of what it says.
+#
+# PRIMARY CELL, also pre-registered: **FPz GE1.25 RA3** — zero priors, horizon
+# one week, gross exposure 1.25, risk aversion 3. Every other row is context
+# for that one. `FPz` rather than `FPl` because a zero prior is the honest
+# null: it lets the data carry whatever it carries, where the literature priors
+# hand the model an answer it did not earn here.
+#
+# WHAT IS PINNED AND WHAT IS NOT
+#
+# No `covariance:` block: the schema default, exactly as `reselection.yaml`
+# does, so the two are comparable row for row. That default is the
+# characteristic model with `frame.enabled: false`, which is what makes the
+# named factor premia possible — a frame-on estimate rotates into an
+# eigenframe whose directions are mixtures of the named columns, and
+# `factor_premia` refuses to run on it rather than guess.
+#
+# `returns.basis: null` is load-bearing and the reverse of `reselection.yaml`'s
+# PCA(10) pin. The whole point of Stage A is that the alpha lives in the risk
+# model's own columns; a PCA basis would reintroduce the mismatch this stage
+# exists to remove, and `factor_premia` would raise on `PC1` having no premium
+# group.
+#
+# THE GRID (26 rows)
+#
+#   * `FPz` — zero priors — over the full 3 x 3 of {LO, GE 1.25, GE 1.5} x RA
+#     {2, 3, 5}, and `FPl` — literature priors — over the same nine, so the
+#     prior's contribution is a clean contrast and not a confound.
+#   * At the primary cell only: `h13` rows for both priors, which scale mu by
+#     thirteen against an unchanged Sigma, and a `styles only` row
+#     (`tau: {sector: 0, industry: 0}`) that pins the sector and sub-industry
+#     premia to their priors — the identification restrictions make those
+#     contrasts relative and they should mostly shrink to nothing anyway, so
+#     this row says how much of the result is styles.
+#   * Floors and references: the three minimum-variance books, equal weight so
+#     the 0.364 bar is in the table rather than in this comment, and the
+#     incumbent `GE 1.25 RA3 (deployed)` verbatim from `reselection.yaml`.
+#
+# ONE KNOWN OVERSTATEMENT IN THE h13 ROWS. Scaling a weekly premium by the
+# horizon is exact only for an exposure that does not move. `reversal` is a
+# four-week signal — a name's reversal exposure has turned over completely by
+# week thirteen — so `13 * pi_reversal` claims a premium the position will not
+# be held long enough to earn. The h13 rows therefore give reversal `tau: 0`,
+# which pins it to its prior, rather than quietly overstating it.
+
+experiment:
+  name: alpha_stageA
+  output_subdir: alpha_stageA
+
+  data:
+    source: sp500
+    start_date: "2010-01-01"
+    use_historical_constituents: true
+
+  evaluation:
+    benchmark: spy
+    rank_by: "Info Ratio"
+    # The same cut as reselection.yaml: selection 2014-01 -> 2023-03, holdout
+    # 2023-04 -> 2026-04, read once.
+    holdout_start: "2023-04-01"
+    extra_benchmarks: ["LO minvar tradable"]
+
+  defaults:
+    # No `covariance:` block — the schema default, as in reselection.yaml.
+
+    returns:
+      method: factor_premia
+      # The risk model's own factor space. See the header: this is the
+      # difference Stage A is testing.
+      basis: null
+      params:
+        prior: zero
+        horizon_weeks: 1
+        include_market: false
+        min_history_weeks: 104
+
+    backtest:
+      strategy: meanvar
+      window_weeks: 104
+      rebalance_freq: 2
+      risk_aversion: 3.0
+      constraints:
+        long_only: false
+        min_position: -0.01
+        max_position: 0.02
+        gross_exposure: 1.25
+        turnover_limit: 0.30
+        # The characteristic model's market column is 1 for every stock, so
+        # every entry of B'w contains sum(w) and any finite limit below 1 is
+        # infeasible. Off, as it is for every characteristic-model row.
+        factor_exp_limit: null
+
+  strategies:
+    # --- FPz: zero priors, the honest null. The primary cell is GE1.25 RA3. ---
+    "FPz LO RA2":
+      backtest: { risk_aversion: 2.0, constraints: { long_only: true, max_position: 0.02, gross_exposure: null } }
+    "FPz LO RA3":
+      backtest: { risk_aversion: 3.0, constraints: { long_only: true, max_position: 0.02, gross_exposure: null } }
+    "FPz LO RA5":
+      backtest: { risk_aversion: 5.0, constraints: { long_only: true, max_position: 0.02, gross_exposure: null } }
+
+    "FPz GE1.25 RA2":
+      backtest: { risk_aversion: 2.0 }
+    "FPz GE1.25 RA3":
+      backtest: { risk_aversion: 3.0 }
+    "FPz GE1.25 RA5":
+      backtest: { risk_aversion: 5.0 }
+
+    "FPz GE1.5 RA2":
+      backtest: { risk_aversion: 2.0, constraints: { gross_exposure: 1.5 } }
+    "FPz GE1.5 RA3":
+      backtest: { risk_aversion: 3.0, constraints: { gross_exposure: 1.5 } }
+    "FPz GE1.5 RA5":
+      backtest: { risk_aversion: 5.0, constraints: { gross_exposure: 1.5 } }
+
+    # --- FPl: the same grid with literature priors on the styles -------------
+    # Momentum +3%/yr, reversal -2%, volatility -2%, size -1%, value +2%, beta
+    # and rate_beta 0, all per one standard deviation of exposure and all
+    # annualised (`factor_premia.DEFAULT_LITERATURE_PRIORS`; the papers are in
+    # docs/sources.md). Sectors and sub-industries stay at zero either way —
+    # they are relative contrasts with no published level.
+    "FPl LO RA2":
+      returns: { params: { prior: literature } }
+      backtest: { risk_aversion: 2.0, constraints: { long_only: true, max_position: 0.02, gross_exposure: null } }
+    "FPl LO RA3":
+      returns: { params: { prior: literature } }
+      backtest: { risk_aversion: 3.0, constraints: { long_only: true, max_position: 0.02, gross_exposure: null } }
+    "FPl LO RA5":
+      returns: { params: { prior: literature } }
+      backtest: { risk_aversion: 5.0, constraints: { long_only: true, max_position: 0.02, gross_exposure: null } }
+
+    "FPl GE1.25 RA2":
+      returns: { params: { prior: literature } }
+      backtest: { risk_aversion: 2.0 }
+    "FPl GE1.25 RA3":
+      returns: { params: { prior: literature } }
+      backtest: { risk_aversion: 3.0 }
+    "FPl GE1.25 RA5":
+      returns: { params: { prior: literature } }
+      backtest: { risk_aversion: 5.0 }
+
+    "FPl GE1.5 RA2":
+      returns: { params: { prior: literature } }
+      backtest: { risk_aversion: 2.0, constraints: { gross_exposure: 1.5 } }
+    "FPl GE1.5 RA3":
+      returns: { params: { prior: literature } }
+      backtest: { risk_aversion: 3.0, constraints: { gross_exposure: 1.5 } }
+    "FPl GE1.5 RA5":
+      returns: { params: { prior: literature } }
+      backtest: { risk_aversion: 5.0, constraints: { gross_exposure: 1.5 } }
+
+    # --- the three variations, at the primary cell only ----------------------
+    # A quarter of premium instead of a week: mu x 13 against an unchanged
+    # Sigma. This is the scale knob the header names — if mu is drowned by the
+    # risk term at horizon 1, this is what shows it. `tau: {reversal: 0}` for
+    # the reason in the header: a four-week exposure cannot earn thirteen
+    # weeks of its premium.
+    "FPz h13 GE1.25 RA3":
+      returns: { params: { horizon_weeks: 13, tau: { reversal: 0 } } }
+      backtest: { risk_aversion: 3.0 }
+    "FPl h13 GE1.25 RA3":
+      returns: { params: { prior: literature, horizon_weeks: 13, tau: { reversal: 0 } } }
+      backtest: { risk_aversion: 3.0 }
+
+    # Styles only: the sector and sub-industry premia pinned to their (zero)
+    # priors. How much of the primary cell is the style block.
+    "FP styles GE1.25 RA3":
+      returns: { params: { tau: { sector: 0, industry: 0 } } }
+      backtest: { risk_aversion: 3.0 }
+
+    # --- the floors and the references ---------------------------------------
+    # "LO minvar tradable" is the name `evaluation.extra_benchmarks` resolves;
+    # it is the column every row above is judged on.
+    "LO minvar tradable":
+      returns: { method: risk_only }
+      backtest: { strategy: minvar, constraints: { long_only: true, max_position: 0.02, gross_exposure: null } }
+    "LS minvar GE1.25":
+      returns: { method: risk_only }
+      backtest: { strategy: minvar }
+    "LS minvar GE1.5":
+      returns: { method: risk_only }
+      backtest: { strategy: minvar, constraints: { gross_exposure: 1.5 } }
+
+    # Equal weight, so the 0.364 bar sits in the table next to the rows it
+    # judges. `bl` with `strategy: equal` is the reverse-optimized equal-weight
+    # prior; with `meanvar` it would collapse to minimum variance under
+    # sum(w) = 1 (see reselection.yaml's header).
+    "EW":
+      returns: { method: bl, params: { lambda_ra: 3.0, tau: 0.05, strategy: equal } }
+      backtest: { strategy: equal, constraints: { long_only: true, max_position: 0.02, gross_exposure: null } }
+
+    # The incumbent, verbatim from reselection.yaml — same alpha, same PCA(10)
+    # basis, same constraints — so the new rows are read against the thing they
+    # would replace rather than against a reconstruction of it.
+    "GE 1.25 RA3 (deployed)":
+      returns:
+        method: macro_kalman
+        frequency: daily
+        basis: { method: pca, n_factors: 10 }
+        params: { q_scale: 1.0e-6, burn_in: 26, robust: true, df: 3.0, fit_a: true, lasso_alpha: 0.02, phi_window: 26, phi_decay: 0.05, refit_freq: 4 }
+      backtest: { risk_aversion: 3.0 }

@@ -52,10 +52,10 @@ def _make_train_data(N=50, T_w=100, T_d=500):
 class TestRegistry:
     def test_all_registered(self):
         names = list_return_estimators()
-        assert len(names) == 10
+        assert len(names) == 11
         expected = {"adaptive_filter", "bl", "dual_kalman", "factor_kalman",
-                    "l1_adaptive", "luenberger", "macro_kalman", "risk_only",
-                    "robust_dual_kalman", "robust_kalman"}
+                    "factor_premia", "l1_adaptive", "luenberger", "macro_kalman",
+                    "risk_only", "robust_dual_kalman", "robust_kalman"}
         assert set(names) == expected
 
     def test_build_with_params(self):
@@ -676,3 +676,277 @@ class TestDefaultMacroCols:
         _, cols = self._mu(cov_est, weekly, daily, macro,
                            macro_cols=["treasury_10y", "vxn"])
         assert cols == ["treasury_10y", "vxn"]
+
+
+# ---------------------------------------------------------------------------
+# factor_premia — the Stage A estimator and its expanding history store
+# ---------------------------------------------------------------------------
+
+class TestFactorReturnHistory:
+    """The store keeps the union of every window's weeks, and checks the overlap."""
+
+    @staticmethod
+    def _block(start, periods, names, value=0.01):
+        dates = pd.date_range(start, periods=periods, freq="W-FRI")
+        values = np.full((periods, len(names)), value)
+        return dates, values, list(names)
+
+    def test_overlapping_windows_grow_by_the_new_weeks_only(self):
+        from pipeline.returns.factor_history import FactorReturnHistory
+
+        store = FactorReturnHistory()
+        store.append(*self._block("2020-01-03", 10, ["momentum"]))
+        assert store.n("momentum") == 10
+
+        # The next window shares eight weeks and brings two new ones.
+        dates, values, names = self._block("2020-01-17", 10, ["momentum"])
+        store.append(dates, values, names)
+        assert store.n("momentum") == 12
+        assert store.last_date == dates[-1]
+        assert store.frame.index.is_monotonic_increasing
+        assert not store.frame.index.duplicated().any()
+
+    def test_every_stored_date_is_inside_a_training_window(self):
+        """Walk-forward cleanliness: nothing later than the window end enters."""
+        from pipeline.returns.factor_history import FactorReturnHistory
+
+        store = FactorReturnHistory()
+        dates, values, names = self._block("2020-01-03", 10, ["momentum"])
+        store.append(dates, values, names)
+        assert (store.frame.index <= dates[-1]).all()
+
+    def test_a_changed_overlap_raises(self):
+        """A window-dependent basis is caught rather than silently averaged."""
+        from pipeline.returns.factor_history import FactorReturnHistory
+
+        store = FactorReturnHistory()
+        store.append(*self._block("2020-01-03", 10, ["momentum"], value=0.01))
+        with pytest.raises(ValueError, match="differ between windows"):
+            store.append(*self._block("2020-01-17", 10, ["momentum"], value=-0.01))
+
+    def test_dead_dummy_weeks_are_dropped_for_sectors_and_industries(self):
+        """An exact 0.0 is the structural zero of a week the dummy had no members."""
+        from pipeline.returns.factor_history import FactorReturnHistory
+
+        names = ["sector_Energy", "ind_Banks", "momentum", "market"]
+        dates = pd.date_range("2020-01-03", periods=6, freq="W-FRI")
+        values = np.full((6, 4), 0.01)
+        values[:2, 0] = 0.0            # two dead weeks for the sector
+        values[:3, 1] = 0.0            # three for the sub-industry
+        values[0, 2] = 0.0             # a style: a real (if unlikely) zero
+
+        store = FactorReturnHistory()
+        store.append(dates, values, names)
+        assert store.n("sector_Energy") == 4
+        assert store.n("ind_Banks") == 3
+        assert store.n("momentum") == 6      # kept — styles are always live
+        assert store.n("market") == 6
+
+    def test_residual_pcs_are_never_stored(self):
+        from pipeline.returns.factor_history import FactorReturnHistory
+
+        store = FactorReturnHistory()
+        store.append(*self._block("2020-01-03", 6, ["momentum", "ResidPC1", "ResidPC2"]))
+        assert store.names == ["momentum"]
+        assert store.n("ResidPC1") == 0
+
+    def test_a_new_name_widens_the_store(self):
+        """A sub-industry that only later reaches its member threshold."""
+        from pipeline.returns.factor_history import FactorReturnHistory
+
+        store = FactorReturnHistory()
+        store.append(*self._block("2020-01-03", 6, ["momentum"]))
+        store.append(*self._block("2020-01-17", 6, ["momentum", "ind_Banks"]))
+        assert set(store.names) == {"momentum", "ind_Banks"}
+        assert store.n("momentum") == 8
+        # Rows are the unit of appending, so the new column starts at the two
+        # dates this window actually added; the four it shares with the store
+        # are behind ``last_date`` and stay NaN for it.
+        assert store.n("ind_Banks") == 2
+        assert store.frame["ind_Banks"].isna().sum() == 6
+
+    def test_an_unnamed_column_raises_with_the_fix(self):
+        from pipeline.returns.factor_history import FactorReturnHistory, factor_group
+
+        for name in ("PC1", "f0", "frame_1"):
+            with pytest.raises(ValueError, match="returns.basis"):
+                factor_group(name)
+        with pytest.raises(ValueError, match="not a characteristic-model factor"):
+            FactorReturnHistory().append(*self._block("2020-01-03", 4, ["f0"]))
+
+
+class TestShrinkPremium:
+    """The normal-normal posterior: the two corners and the worked example."""
+
+    @staticmethod
+    def _history(mean, sd, n, seed=0):
+        rng = np.random.RandomState(seed)
+        draw = rng.randn(n)
+        return mean + sd * (draw - draw.mean()) / draw.std(ddof=1)
+
+    def test_tau_zero_pins_the_factor_to_its_prior(self):
+        from pipeline.returns.factor_premia import shrink_premium
+
+        out = shrink_premium(self._history(0.01, 0.005, 200), prior_mean=0.002,
+                             tau=0.0, min_history=10)
+        assert out["w"] == 0.0
+        assert out["pi"] == 0.002
+
+    def test_a_huge_tau_recovers_the_sample_mean(self):
+        from pipeline.returns.factor_premia import shrink_premium
+
+        history = self._history(0.01, 0.005, 200)
+        out = shrink_premium(history, prior_mean=0.002, tau=1e6, min_history=10)
+        assert out["w"] == pytest.approx(1.0)
+        assert out["pi"] == pytest.approx(np.mean(history))
+
+    def test_too_little_history_gets_the_prior(self):
+        from pipeline.returns.factor_premia import shrink_premium
+
+        out = shrink_premium(self._history(0.01, 0.005, 50), prior_mean=0.002,
+                             tau=0.01, min_history=104)
+        assert out["n"] == 50
+        assert out["w"] == 0.0
+        assert out["pi"] == 0.002
+        assert out["m"] == pytest.approx(0.01)      # measured, just not used
+
+    def test_the_docstrings_worked_example(self):
+        """Weekly SD 0.5%, tau 2%/yr: w = 0.38 at n = 104, 0.64 at n = 300."""
+        from pipeline.returns.factor_premia import WEEKS_PER_YEAR, shrink_premium
+
+        tau = 0.02 / WEEKS_PER_YEAR
+        at_104 = shrink_premium(self._history(0.001, 0.005, 104), 0.0, tau, 104)
+        at_300 = shrink_premium(self._history(0.001, 0.005, 300), 0.0, tau, 104)
+        assert at_104["w"] == pytest.approx(0.38, abs=0.01)
+        assert at_300["w"] == pytest.approx(0.64, abs=0.01)
+
+    def test_no_history_is_the_prior(self):
+        from pipeline.returns.factor_premia import shrink_premium
+
+        out = shrink_premium([], prior_mean=0.003, tau=0.01, min_history=1)
+        assert (out["n"], out["w"], out["pi"]) == (0, 0.0, 0.003)
+
+
+class TestFactorPremia:
+    """mu = horizon * X_T @ pi on the risk model's own named basis."""
+
+    PARAMS = {"min_history_weeks": 10, "prior": "literature", "frequency": "weekly"}
+
+    def test_mu_is_the_exposures_times_the_premia(self):
+        cov_est, weekly, daily = _characteristic_cov_estimate()
+        est = build_return_estimator("factor_premia", self.PARAMS)
+        result = est.estimate(cov_est, weekly, daily, weekly.index[-1], 0)
+
+        K_primary = cov_est.K_primary
+        pi = result.factor_forecast
+        assert pi.shape == (K_primary,)
+        assert result.mu.shape == (len(weekly.columns),)
+        assert np.isfinite(result.mu).all()
+        assert np.any(result.mu != 0.0)
+
+        # mu is exactly B[:, :K_primary] @ pi at horizon 1 — the whole point:
+        # the forecast lives in the columns the risk model prices.
+        np.testing.assert_allclose(result.mu, cov_est.B[:, :K_primary] @ pi,
+                                   atol=1e-15)
+        np.testing.assert_allclose(result.meta["mu_factor"][:K_primary], pi,
+                                   atol=1e-15)
+
+    def test_the_market_and_the_residual_block_are_exactly_zero(self):
+        cov_est, weekly, daily = _characteristic_cov_estimate(n_resid_pcs=3)
+        est = build_return_estimator("factor_premia", self.PARAMS)
+        result = est.estimate(cov_est, weekly, daily, weekly.index[-1], 0)
+
+        names = AlphaBasis.from_cov_estimate(cov_est).primary_factor_names()
+        pi = result.factor_forecast
+        assert pi[names.index("market")] == 0.0          # sum(w) = 1 eats it
+        for j, name in enumerate(names):
+            if name.startswith("ResidPC"):
+                assert pi[j] == 0.0                       # no premium on noise
+        # ...but the market premium was still measured and reported.
+        assert result.meta["premia"]["market"]["n"] == len(weekly)
+        assert result.meta["premia"]["market"]["pi"] == 0.0
+        assert "ResidPC1" not in result.meta["premia"]
+
+    def test_include_market_puts_the_constant_back(self):
+        cov_est, weekly, daily = _characteristic_cov_estimate()
+        est = build_return_estimator("factor_premia",
+                                     {**self.PARAMS, "include_market": True})
+        result = est.estimate(cov_est, weekly, daily, weekly.index[-1], 0)
+        names = AlphaBasis.from_cov_estimate(cov_est).primary_factor_names()
+        assert result.factor_forecast[names.index("market")] != 0.0
+
+    def test_horizon_scales_mu_but_not_the_factor_forecast(self):
+        cov_est, weekly, daily = _characteristic_cov_estimate()
+        one = build_return_estimator("factor_premia", self.PARAMS).estimate(
+            cov_est, weekly, daily, weekly.index[-1], 0)
+        thirteen = build_return_estimator(
+            "factor_premia", {**self.PARAMS, "horizon_weeks": 13}).estimate(
+            cov_est, weekly, daily, weekly.index[-1], 0)
+
+        np.testing.assert_allclose(thirteen.mu, 13 * one.mu, rtol=1e-12)
+        np.testing.assert_allclose(thirteen.factor_forecast, one.factor_forecast)
+
+    def test_tau_zero_on_a_group_excludes_it(self):
+        """The 'styles only' variant, written as a parameter rather than a class."""
+        cov_est, weekly, daily = _characteristic_cov_estimate()
+        est = build_return_estimator("factor_premia", {
+            **self.PARAMS, "prior": "zero", "tau": {"sector": 0, "industry": 0}})
+        result = est.estimate(cov_est, weekly, daily, weekly.index[-1], 0)
+
+        names = AlphaBasis.from_cov_estimate(cov_est).primary_factor_names()
+        pi = result.factor_forecast
+        for j, name in enumerate(names):
+            if name.startswith("sector_") or name.startswith("ind_"):
+                assert pi[j] == 0.0
+        assert np.any(pi != 0.0)      # the styles survive
+
+    def test_a_tau_keyed_by_factor_name_beats_its_group(self):
+        """``tau: {reversal: 0}`` pins one style without moving the block."""
+        cov_est, weekly, daily = _characteristic_cov_estimate()
+        est = build_return_estimator("factor_premia",
+                                     {**self.PARAMS, "tau": {"reversal": 0}})
+        result = est.estimate(cov_est, weekly, daily, weekly.index[-1], 0)
+
+        names = AlphaBasis.from_cov_estimate(cov_est).primary_factor_names()
+        premia = result.meta["premia"]
+        assert premia["reversal"]["w"] == 0.0
+        assert premia["momentum"]["w"] > 0.0
+        # Pinned to its prior, which under ``prior: literature`` is not zero.
+        assert result.factor_forecast[names.index("reversal")] == pytest.approx(
+            est.prior_mean("reversal", "style"))
+
+    def test_the_store_grows_across_steps(self):
+        """Each window appends its new weeks; the premium is a long-run mean."""
+        cov_est, weekly, daily = _characteristic_cov_estimate(t_window=40)
+        est = build_return_estimator("factor_premia", self.PARAMS)
+        est.estimate(cov_est, weekly, daily, weekly.index[-1], 0)
+        n_first = est.history.n("momentum")
+
+        later = weekly.index[-1] + pd.Timedelta(weeks=2)
+        extended = pd.concat([
+            weekly,
+            pd.DataFrame(np.zeros((2, weekly.shape[1])), columns=weekly.columns,
+                         index=pd.date_range(weekly.index[-1], periods=3,
+                                             freq="W-FRI")[1:]),
+        ])
+        # Only the two new dates may be added, and the old ones are re-checked.
+        est.history.append(extended.index,
+                           np.vstack([est.history.frame.to_numpy(dtype=float),
+                                      np.zeros((2, len(est.history.names)))]),
+                           est.history.names)
+        assert est.history.n("momentum") == n_first + 2
+        assert est.history.last_date == later
+
+    def test_a_nameless_basis_raises_with_the_fix_named(self):
+        """A PCA or eigenframe basis has no window-independent factors to average."""
+        cov_est = _make_cov_estimate(N=20, K=4, T_w=60)
+        weekly, daily = _make_train_data(N=20, T_w=60)
+        est = build_return_estimator("factor_premia", self.PARAMS)
+        with pytest.raises(ValueError, match="covariance.frame.enabled"):
+            est.estimate(cov_est, weekly, daily, weekly.index[-1], 0)
+
+    def test_a_framed_estimate_raises_too(self):
+        cov_est, weekly, daily = _characteristic_cov_estimate(frame=True)
+        est = build_return_estimator("factor_premia", self.PARAMS)
+        with pytest.raises(ValueError, match="not a characteristic-model factor"):
+            est.estimate(cov_est, weekly, daily, weekly.index[-1], 0)

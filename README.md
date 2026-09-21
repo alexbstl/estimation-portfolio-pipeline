@@ -2910,6 +2910,7 @@ Every estimator subclasses `ReturnEstimator` and registers with
 | `robust_dual_kalman` | Yes | `dual_kalman` with the Student-t gain |
 | `luenberger` | Yes | Fixed-gain observer on asset returns; needs `cov_est.exposures` |
 | `macro_kalman` | Yes | Kalman on factor returns with a macro driving term |
+| `factor_premia` | Yes | `mu = X_T @ pi_hat` from shrunk long-run premia on the risk model's *named* factors |
 | `adaptive_filter` | inherited | Controller wrapping any inner estimator, driven by its own forecast error |
 | `l1_adaptive` | inherited | Controller wrapping any inner estimator, driven by macro surprises |
 
@@ -3044,10 +3045,75 @@ refit. Full description in [`docs/macro_kalman_math.md`](docs/macro_kalman_math.
 the equal-weight benchmark; the same estimator with a full-window `Phi` reported 0.529. Numbers from
 [`docs/macro_kalman_math.md`](docs/macro_kalman_math.md).
 
+### Factor premia in the risk model's own basis
+
+Everything above forecasts *timing*: what will this factor do next week. `factor_premia`
+([`factor_premia.py`](pipeline/returns/factor_premia.py)) forecasts a **level** instead, and does it
+in the columns the risk model actually prices:
+
+```
+mu = horizon_weeks * X_T @ pi_hat
+```
+
+`X_T` is the characteristic exposure matrix at the window end, and `pi_hat` is one shrunk long-run
+premium per named factor. With `frame` off a composed characteristic estimate has `B = [X_T | L]` —
+window-end exposures, then the residual-PCA loadings — so `basis.loadings @ mu_factor` with the
+residual entries zeroed *is* `X_T pi`, exactly. That is the point: the pre-rework family forecast
+ten PCA factors refitted every window in a space the risk model does not use, so most of what it bet
+on the risk model was charging full specific risk for.
+
+The premium per factor `k` is the textbook normal-normal posterior (Jorion 1986) over the factor's
+own live history, which an expanding store
+([`factor_history.py`](pipeline/returns/factor_history.py)) accumulates across walk-forward steps:
+
+```
+m_k    = mean(H_k)                      se_k^2 = var(H_k, ddof=1) / n_k
+w_k    = tau_g^2 / (tau_g^2 + se_k^2)   pi_k   = w_k m_k + (1 - w_k) pi0_k
+```
+
+`pi0` and `tau` are set per group — `market`, `sector`, `style`, `industry` — by `prior`
+(`zero` or `literature`) and `tau`, and a `tau` entry under a single factor's own *name* beats its
+group's, which is how `tau: {reversal: 0}` pins one style. Units: a premium is a location parameter,
+so an annualised parameter is divided by **52**, not by `sqrt(52)`. A style with weekly SD 0.5% and
+`tau_style = 2%/yr` gets `w = 0.38` at `n = 104` and `w = 0.64` at `n = 300`; nine years of weekly
+data is not much evidence about a mean, and the arithmetic says so.
+
+Four things that are easy to get wrong here:
+
+* **The market column is excluded by default.** It is 1 for every stock, so its premium is a
+  constant added to every `mu`, and every champion constraint set carries `sum(w) = 1` — which makes
+  that constant move exactly nothing. The cross-sectional market bet survives through the
+  orthogonalised `beta` style. `include_market: true` restores it for a constraint set that does not
+  sum to one; either way the premium is estimated and reported in `meta["premia"]`.
+* **The residual PCs carry no premium.** They sit *inside* `K_primary` for the characteristic model,
+  so the boundary is a fact about names, not positions — which is why `CovEstimate` carries
+  `factor_names` at all. A residual PC is refitted on each window's residuals and is not the same
+  object from one window to the next, so there is nothing to average.
+* **Sector and sub-industry premia are relative.** The panel's identification restrictions make the
+  sectors sum to zero inside the market and the sub-industries inside their sector, so those premia
+  are contrasts, not returns. With `prior: zero` and `tau 1%/yr` most shrink to nearly nothing, and
+  the per-factor `w` in `meta["premia"]` says so rather than leaving it assumed.
+* **The usual factor-accuracy table is the wrong yardstick.** It correlates `f_hat_t` against
+  `f_real_t` through time; a shrunk premium barely moves through time, so that correlation is ~0/0
+  by construction. The measurements that apply are the asset-level IC and `premium_accuracy` (see
+  *Alpha-signal diagnostics*), which compare levels.
+
+The basis must be a named, window-independent one — `returns.basis: null`, a characteristic
+covariance, `frame.enabled: false`. On a PCA or eigenframe basis the estimator raises at the first
+factor name, and names the three settings, rather than averaging quantities that mean a different
+thing every window. The premium store checks every overlapping week between consecutive windows for
+exactly that reason. `specs/alpha_stageA.yaml` is the pre-registered protocol.
+
+One limitation on the record: the warmup weeks before the first training window are never shown to
+the store, so a premium's first estimate rests on 104 weeks rather than on everything the panel
+holds. A pre-seed hook can come later.
+
 ### Daily vs weekly
 
 `returns.frequency: daily` estimates mu on daily factor returns projected through the weekly factor
-model, then scales the filtered state back up by 5. More responsive, noisier.
+model, then scales the filtered state back up by 5. More responsive, noisier. `factor_premia`
+accepts `frequency` and ignores it: a premium is a weekly mean of weekly factor returns and has no
+daily form.
 
 ---
 
@@ -3531,6 +3597,21 @@ ordinary standard error flatters it. Because every factor-space estimator builds
 through L; the two would separate only for an estimator that added an asset-space term, and there
 is none.
 
+**Premium accuracy** (`premium_accuracy.parquet`). The table above is the wrong yardstick for a
+forecast that is a *premium* rather than a timing call: `factor_premia`'s `f_hat` barely moves
+between rebalances, so correlating it with `f_real` through time is ~0/0 by construction. This one
+asks the question a premium makes — about **levels**. Per factor: `Forecast` (the mean `f_hat`),
+`Realized` (the mean realization, divided by the horizon so both are weekly), the `NW t` of that
+realized mean against zero, `Sign` agreement between the two, and the annualised `Sharpe` of the
+factor itself, which is the size of the prize. On the `Pooled` row: `Cross-factor Corr`, the
+correlation between the K forecast levels and the K realized levels with a block-bootstrap
+`Corr SE` — did the model rank the *factors* right, which is the whole claim — and `Timing IR` /
+`Timing t`, the annualised information ratio of holding the forecast as a portfolio in factor space
+(`r_t = sum_k f_hat_k f_real_k`). A factor whose forecast is identically zero (the market under
+`include_market: false`, the residual PCs) is reported but left out of the pooled numbers: it is an
+exclusion, not a prediction of zero. For a timing signal the two tables agree; for a premium only
+this one is meaningful.
+
 **Transfer coefficient** (`TC`). What survives the optimizer. The unconstrained mean-variance book
 on a diagonal risk model is `w_i ∝ mu_i / sigma_i^2`, i.e. `w_i sigma_i ∝ mu_i / sigma_i`, so
 `TC = corr_i(mu_i / sigma_i, w_i sigma_i)` (Clarke, de Silva & Thorley 2002) is 1 for that book by
@@ -3556,9 +3637,15 @@ predicted, never the levels.
 Every measurement is also reported by **VIX bucket** (the ratio of the VIX to its trailing 104-week
 median, cut at its own quintiles with the top decile as an overlapping sixth bucket — the
 convention [`scripts/vix_gamma_fit.py`](scripts/vix_gamma_fit.py) established), by **calendar half**
-(pre-2020 / 2020+), and by **selection and holdout window** when the spec set
-`evaluation.holdout_start`, on exactly the cut `pipeline/evaluation.py` makes. `by_horizon` asks the
-decay question: the same forecast scored against a longer and longer realization, `h = 1..8` weeks.
+(pre-2020 / 2020+), by **selection and holdout window** when the spec set
+`evaluation.holdout_start`, on exactly the cut `pipeline/evaluation.py` makes, and — with the same
+`holdout_start` — by **selection-window half** (`Window halves`: `selection H1` / `selection H2`).
+The halves exist because a pre-registered bar wants a t-statistic above 2 in two disjoint samples
+that are *both inside* the selection window, and the 2020 calendar split cannot serve: with a 2023
+holdout the `2020+` half straddles the cut, so "both calendar halves" would be partly a statement
+about the one sample a bar may not be tuned on. The cut is at the midpoint by count, so the two
+halves rest on the same number of rebalances. `by_horizon` asks the decay question: the same
+forecast scored against a longer and longer realization, `h = 1..8` weeks.
 
 `run_experiment.py` writes `alpha_metrics.parquet` in the evaluation step — on the cached path as
 well as after a live run — and prints one compact line per strategy under the risk block; a
@@ -3571,10 +3658,10 @@ python scripts/alpha_signal.py output/backtest_compare/champions
 python scripts/alpha_signal.py output/backtest_compare/reselection --strategy "MK GE1.25 RA2"
 ```
 
-which prints the five tables per strategy and writes them into that strategy's own `backtest/`
-directory (`alpha_signal.parquet`, `factor_accuracy.parquet`, `alpha_by_horizon.parquet`,
-`alpha_by_group.parquet`, `grinold_kahn.parquet`). It re-runs nothing: it is a pure reader of what
-the backtest already wrote.
+which prints the six tables per strategy and writes them into that strategy's own `backtest/`
+directory (`alpha_signal.parquet`, `factor_accuracy.parquet`, `premium_accuracy.parquet`,
+`alpha_by_horizon.parquet`, `alpha_by_group.parquet`, `grinold_kahn.parquet`). It re-runs nothing:
+it is a pure reader of what the backtest already wrote.
 
 ---
 

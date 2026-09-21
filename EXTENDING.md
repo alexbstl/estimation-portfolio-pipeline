@@ -313,6 +313,15 @@ Things that bite:
   model stacked extra factors with no return dynamics. Daily factor returns come from
   `basis.daily_factor_returns(train_daily)`.
 - `kwargs` carries `basis=AlphaBasis` and `macro=DataFrame` (or None).
+- `basis.primary_factor_names()` gives the `K_primary` columns their **names** — `market`,
+  `sector_Financials`, `momentum`, `ind_<slug>`, `ResidPC1` for the characteristic model. Since
+  2026-09-21 the *default* basis has them too: a composed `CovEstimate` carries `factor_names`
+  through from its `FactorFit`, so an estimator no longer has to be handed an explicit
+  `returns.basis` to know what its columns are. Two bases still answer positionally (`f0..fk`): an
+  eigenframe estimate, whose directions are mixtures of the named columns, and one assembled by
+  hand. An estimator that needs real names — `factor_premia` has to tell a style from a residual PC,
+  and the residual block sits *inside* `K_primary` — should raise on `f0` and name the settings that
+  fix it rather than guess.
 
 ### The `FactorStateEstimator` route
 

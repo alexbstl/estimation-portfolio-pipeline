@@ -14,7 +14,10 @@ writes (``mu.parquet``, ``sigma.parquet``, ``factor_forecast.parquet``,
 
   1. **Factor-forecast accuracy** — is ``f_hat`` a forecast of what the factor
      went on to do, per factor and pooled, with block-bootstrap standard
-     errors so the correlations can be read against zero.
+     errors so the correlations can be read against zero. Next to it,
+     **premium accuracy**: the same forecast read as a *level* rather than as
+     timing, which is the only one of the two that means anything for a model
+     whose forecast is a shrunk long-run premium.
   2. **Information coefficient** — does mu rank the cross-section, with a
      Newey-West t-statistic, by horizon (the decay) and by regime.
   3. **Transfer coefficient** — does the book the optimizer returned look like
@@ -27,8 +30,8 @@ the printing.
 
 Each strategy's tables are written into its own ``backtest/`` directory
 (``alpha_signal.parquet``, ``factor_accuracy.parquet``,
-``alpha_by_horizon.parquet``, ``alpha_by_group.parquet``,
-``grinold_kahn.parquet``) and the compact per-strategy summary into
+``premium_accuracy.parquet``, ``alpha_by_horizon.parquet``,
+``alpha_by_group.parquet``, ``grinold_kahn.parquet``) and the compact per-strategy summary into
 ``alpha_metrics.parquet`` at the top of the experiment directory — the same
 file ``run_experiment.py`` writes and prints, so running this refreshes it.
 
@@ -156,7 +159,7 @@ def _rule(title: str) -> None:
 
 
 def print_strategy(label: str, tables: dict, irs: dict) -> None:
-    """One strategy's five tables, with the headline read out first."""
+    """One strategy's six tables, with the headline read out first."""
     headline = tables["headline"]
     _rule(f"ALPHA SIGNAL — {label}")
     bits = [f"IC {headline.get('IC', float('nan')):+.4f}",
@@ -175,6 +178,9 @@ def print_strategy(label: str, tables: dict, irs: dict) -> None:
     if not tables["factor_accuracy"].empty:
         print("\n-- Factor-forecast accuracy (h=1 week, block-bootstrap SEs) --")
         print(tables["factor_accuracy"].round(4).to_string())
+    if not tables["premium_accuracy"].empty:
+        print("\n-- Premium accuracy (levels, h=1 week): expected vs realized --")
+        print(tables["premium_accuracy"].round(5).to_string())
     print("\n-- Decay: the same forecast against a longer realization --")
     print(tables["by_horizon"].round(4).to_string())
     print("\n-- By regime, evaluation window and calendar half --")
@@ -201,16 +207,20 @@ def score_strategy(bt_dir: Path, weekly_returns, macro, holdout_start) -> dict:
         "headline": ad.headline(signals, weekly_returns, freq),
         "factor_accuracy": (ad.factor_accuracy(forecast, horizon=1)
                             if forecast is not None else pd.DataFrame()),
+        "premium_accuracy": (ad.premium_accuracy(forecast, horizon=1)
+                             if forecast is not None else pd.DataFrame()),
         "by_horizon": ad.by_horizon(signals, weekly_returns),
         "by_group": ad.by_group(signals, weekly_returns, groups, horizon=freq),
     }
 
 
 def save_strategy(bt_dir: Path, tables: dict) -> None:
-    """Write the five tables into the strategy's own ``backtest/`` directory."""
+    """Write the six tables into the strategy's own ``backtest/`` directory."""
     tables["headline"].to_frame("value").to_parquet(bt_dir / ad.SIGNAL_FILE)
     if not tables["factor_accuracy"].empty:
         tables["factor_accuracy"].to_parquet(bt_dir / ad.FACTOR_ACCURACY_FILE)
+    if not tables["premium_accuracy"].empty:
+        tables["premium_accuracy"].to_parquet(bt_dir / ad.PREMIUM_ACCURACY_FILE)
     tables["by_horizon"].to_parquet(bt_dir / ad.BY_HORIZON_FILE)
     tables["by_group"].astype({"Dimension": str}).to_parquet(bt_dir / ad.BY_GROUP_FILE)
     tables["grinold_kahn"].to_parquet(bt_dir / ad.GRINOLD_KAHN_FILE)

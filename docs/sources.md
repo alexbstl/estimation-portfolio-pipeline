@@ -87,7 +87,13 @@ here. Add to this file rather than to the README or the math notes.
   Data." In *Exploring the Limits of the Bootstrap*, Wiley. The circular block bootstrap behind
   the factor-accuracy standard errors: whole rebalance rows resampled in blocks that wrap around
   the end of the sample, so the factors keep their contemporaneous correlation and the serial
-  dependence inside a block survives.
+  dependence inside a block survives. It also carries the standard error of
+  `premium_accuracy`'s pooled cross-factor correlation.
+- No citation, but worth stating: `alpha_diagnostics.premium_accuracy` exists because the
+  Grinold-Kahn and Mincer-Zarnowitz machinery above all scores a *timing* forecast, and a forecast
+  built from a shrunk long-run premium does not move through time. Its per-factor comparison of
+  forecast and realized *levels*, and its pooled correlation across factors, are the same questions
+  asked of a quantity that is constant by design.
 
 ## Practitioner risk-model testing (bias statistic, regime adjustment, specific risk)
 
@@ -241,6 +247,46 @@ here. Add to this file rather than to the README or the math notes.
   and Measurement Noise." *ICASSP*. The robust Kalman update.
 - Agamennoni, G., Nieto, J. I. and Nebot, E. M. (2012). "Approximate Inference in State-Space
   Models with Heavy-Tailed Noise." *IEEE Transactions on Signal Processing* 60(10).
+
+### Shrinking a mean (`returns: factor_premia`)
+
+- James, W. and Stein, C. (1961). "Estimation with Quadratic Loss." *Proceedings of the Fourth
+  Berkeley Symposium* 1. The result the whole construction rests on: for three or more means,
+  the vector of sample means is inadmissible, and shrinking them toward a common point strictly
+  dominates it. A factor premium is exactly this problem — dozens of means, each measured with a
+  standard error the size of the mean itself.
+- Jorion, P. (1986). "Bayes-Stein Estimation for Portfolio Analysis." *Journal of Financial and
+  Quantitative Analysis* 21(3). The same idea applied to expected returns for a portfolio, with
+  the normal-normal posterior weight `w = tau^2 / (tau^2 + se^2)` that
+  `factor_premia.shrink_premium` computes. Jorion shrinks toward the minimum-variance portfolio's
+  mean and estimates `tau` from the data; Stage A shrinks toward a per-group prior and sets `tau`
+  from the spec, which keeps the prior an explicit, auditable statement rather than one the sample
+  chose. The empirical-Bayes variant (`tau^2` estimated per group as
+  `max(0, mean_k (m_k - pi0_k)^2 - mean_k se_k^2)`) is the natural next switch.
+
+### The style priors (`prior: literature`)
+
+Signs and rough magnitudes for `factor_premia.DEFAULT_LITERATURE_PRIORS`, annualised per one
+standard deviation of exposure. They are priors, not estimates: the point of `prior: zero` being
+the default is that the data here is allowed to disagree with all of them.
+
+- Jegadeesh, N. and Titman, S. (1993). "Returns to Buying Winners and Selling Losers." *Journal of
+  Finance* 48(1). Twelve-month momentum skipping the last month — the definition
+  `characteristics.py` uses — positive. `momentum: +0.03`.
+- Jegadeesh, N. (1990). "Evidence of Predictable Behavior of Security Returns." *Journal of
+  Finance* 45(3). Short-horizon reversal, negative. `reversal: -0.02`; the exposure is a four-week
+  cumulative return, which is also why a thirteen-week horizon cannot claim thirteen weeks of it.
+- Ang, A., Hodrick, R. J., Xing, Y. and Zhang, X. (2006). "The Cross-Section of Volatility and
+  Expected Returns." *Journal of Finance* 61(1). The low-volatility anomaly: high idiosyncratic
+  and total volatility earn *less*. `volatility: -0.02`.
+- Fama, E. F. and French, K. R. (1992). "The Cross-Section of Expected Stock Returns." *Journal of
+  Finance* 47(2). Size negative in log market cap, value positive in book-to-market — the two
+  optional styles' definitions here. `size: -0.01`, `value: +0.02`.
+- Frazzini, A. and Pedersen, L. H. (2014). "Betting Against Beta." *Journal of Financial
+  Economics* 111(1). The security market line is flat to downward-sloping once leverage is
+  constrained. The prior is left at `beta: 0.0` rather than signed negative: the market column
+  already carries the equity premium, and what the orthogonalised `beta` style prices on top of it
+  is not the same object the paper measures.
 
 ## Risk measurement (VaR and ES columns in the metrics table)
 

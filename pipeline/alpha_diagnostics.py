@@ -36,6 +36,19 @@ writes (``backtest/factor_forecast.parquet``, ``mu.parquet``, ``sigma.parquet``,
    and a transfer coefficient of 0.1 has a signal and an implementation
    problem; one with an IC of zero has neither to argue about.
 
+**A premium is not a timing signal, and measurement (1) does not score one.**
+``factor_accuracy`` correlates ``f_hat_t`` with ``f_real_t`` *through time*. A
+forecast built from a shrunk long-run premium (``pipeline/returns/factor_premia.py``)
+barely moves from one rebalance to the next, so that correlation is ~0/0 by
+construction and says nothing about whether the premium is real. The question
+for a premium is about *levels*: did the factors this model expected to pay
+actually pay, and by how much. ``premium_accuracy`` is that measurement — per
+factor a forecast level against a realized level with a Newey-West t, and
+pooled the cross-factor correlation of the two level vectors plus the
+information ratio of holding the forecast as a factor-space portfolio. For a
+timing signal the two tables agree; for a premium only the second is
+meaningful.
+
 Those three combine in the Grinold-Kahn (2000) fundamental law,
 ``IR ≈ IC × sqrt(BR) × TC``, which ``grinold_kahn`` reports against the
 realized information ratio. Read the *gap*, not the level: see that function's
@@ -115,6 +128,7 @@ FACTOR_ACCURACY_FILE = "factor_accuracy.parquet"
 BY_HORIZON_FILE = "alpha_by_horizon.parquet"
 BY_GROUP_FILE = "alpha_by_group.parquet"
 GRINOLD_KAHN_FILE = "grinold_kahn.parquet"
+PREMIUM_ACCURACY_FILE = "premium_accuracy.parquet"
 
 
 # ---------------------------------------------------------------------------
@@ -434,6 +448,151 @@ def factor_accuracy(forecast_frame: pd.DataFrame, horizon: int = 1,
     return table
 
 
+def rebalances_per_year(index: pd.DatetimeIndex) -> float:
+    """How many rebalances a year this frame's spacing implies.
+
+    The annualisation factor for anything measured once per rebalance row: a
+    biweekly strategy compounds 26 of them a year, not 52. Read off the median
+    gap between rows for the same reason ``rows_per_block`` is, so the number
+    cannot disagree with the file it describes.
+    """
+    if len(index) < 2:
+        return float(WEEKLY_FREQ)
+    spacing_days = float(np.median(np.diff(index.values).astype("timedelta64[D]")
+                                   .astype(float)))
+    return float(WEEKLY_FREQ) / max(spacing_days / 7.0, 1.0)
+
+
+def premium_accuracy(forecast_frame: pd.DataFrame, horizon: int = 1,
+                     n_boot: int = N_BOOTSTRAP, rows: pd.Index = None) -> pd.DataFrame:
+    """Did the factors the model expected to pay actually pay? Levels, not timing.
+
+    The yardstick for a forecast that is a *premium*: a number per factor that
+    hardly changes between rebalances. ``factor_accuracy`` asks whether ``f_hat``
+    moved with the factor and gets ~0/0 here, because there is almost no
+    movement to correlate. This asks the question a premium makes: compare the
+    average forecast against the average realization, factor by factor, and then
+    across factors.
+
+    One row per factor, plus a ``Pooled`` row:
+
+    ``Forecast``   mean ``f_hat`` over the rows — a weekly expected return.
+    ``Realized``   mean realized return over the same rows, divided by
+                   ``horizon`` so it too is weekly and the two are comparable.
+    ``NW t``       t-statistic of that realized mean against zero, on a
+                   Newey-West standard error. The rows overlap whenever
+                   ``horizon`` exceeds the rebalance spacing, which is exactly
+                   the serial dependence Newey-West is there for.
+    ``Sign``       1 when forecast and realization agree in sign, 0 when they
+                   do not, NaN when either is zero or missing. A factor with no
+                   forecast — the market under ``include_market: false``, the
+                   residual PCs — is NaN here by construction.
+    ``Sharpe``     annualised Sharpe of the realized factor itself, which is
+                   the size of the prize: a premium can be real and still be
+                   too small to be worth the turnover.
+    ``n``          rows behind the number.
+
+    And on the ``Pooled`` row, over the factors that carry a non-zero forecast:
+
+    ``Cross-factor Corr``  correlation between the K forecast levels and the K
+                           realized levels. This is the headline: it asks
+                           whether the model ranked the *factors* correctly,
+                           which is what a premium model claims to do. Factors
+                           whose forecast is identically zero are left out —
+                           they are not being forecast, and including them
+                           would let the model's exclusions decide the number.
+    ``Corr SE``            its block-bootstrap standard error, resampling whole
+                           blocks of rebalance rows.
+    ``Timing IR``          annualised information ratio of ``r_t = sum_k
+                           f_hat_{k,t} f_real_{k,t}``: the forecast held as a
+                           portfolio in factor space, one unit of each factor
+                           per unit of its forecast. The number a premium model
+                           would earn if factors were costlessly tradable.
+    ``Timing t``           its Newey-West t-statistic — the pre-registered bar
+                           is on this, not on the IR.
+
+    ``rows`` restricts the sample first, as in ``factor_accuracy``.
+    """
+    f_hat_frame, realized_frame = forecast_and_realized(forecast_frame, horizon)
+    if rows is not None:
+        f_hat_frame, realized_frame = f_hat_frame.loc[rows], realized_frame.loc[rows]
+    if len(f_hat_frame) == 0:
+        return pd.DataFrame()
+
+    names = list(f_hat_frame.columns)
+    f_hat = f_hat_frame.to_numpy(dtype=float)
+    # Per week, so the forecast (a weekly premium) and the realization are in
+    # the same units whatever the horizon.
+    realized = realized_frame.to_numpy(dtype=float) / float(horizon)
+    per_year = rebalances_per_year(f_hat_frame.index)
+
+    table = {}
+    for j, name in enumerate(names):
+        f, r = f_hat[:, j], realized[:, j]
+        scored = np.isfinite(r)
+        forecast_mean = float(np.nanmean(f)) if np.isfinite(f).any() else np.nan
+        realized_mean = float(np.nanmean(r)) if scored.any() else np.nan
+        se = newey_west_se(r)
+        std = float(np.std(r[scored], ddof=1)) if int(scored.sum()) > 1 else np.nan
+        agree = np.nan
+        if forecast_mean and np.isfinite(forecast_mean) and np.isfinite(realized_mean):
+            agree = float(np.sign(forecast_mean) == np.sign(realized_mean))
+        table[name] = {
+            "Forecast": forecast_mean,
+            "Realized": realized_mean,
+            "NW t": (realized_mean / se
+                     if se and np.isfinite(se) and se > 0 else np.nan),
+            "Sign": agree,
+            "Sharpe": (realized_mean / std * np.sqrt(per_year)
+                       if std and np.isfinite(std) and std > 0 else np.nan),
+            "n": int(scored.sum()),
+        }
+
+    # The factors that are actually being forecast. An identically zero column
+    # is an exclusion, not a prediction of zero.
+    active = [j for j in range(len(names))
+              if np.isfinite(f_hat[:, j]).any()
+              and not np.allclose(np.nan_to_num(f_hat[:, j]), 0.0)]
+
+    def cross_factor_corr(draw) -> pd.Series:
+        block_f = f_hat[draw][:, active]
+        block_r = realized[draw][:, active]
+        return pd.Series({"Cross-factor Corr": correlation(
+            np.nanmean(block_f, axis=0), np.nanmean(block_r, axis=0))})
+
+    pooled = {"n": int(np.isfinite(realized).any(axis=1).sum())}
+    if len(active) >= 3:
+        pooled["Cross-factor Corr"] = float(
+            cross_factor_corr(np.arange(len(f_hat)))["Cross-factor Corr"])
+        if n_boot:
+            errors = block_bootstrap_se(cross_factor_corr, len(f_hat),
+                                        rows_per_block(f_hat_frame.index),
+                                        n_boot=n_boot)
+            pooled["Corr SE"] = float(errors["Cross-factor Corr"])
+
+    # The forecast held as a factor-space portfolio. A row with no realization
+    # at all (the last few rebalances) is dropped rather than counted as zero.
+    payoff = np.nansum(np.nan_to_num(f_hat) * np.nan_to_num(realized), axis=1)
+    payoff = pd.Series(payoff, index=f_hat_frame.index)[
+        np.isfinite(realized).any(axis=1)].dropna()
+    if len(payoff) >= 3:
+        mean, std = float(payoff.mean()), float(payoff.std(ddof=1))
+        se = newey_west_se(payoff.to_numpy())
+        pooled["Timing IR"] = mean / std * np.sqrt(per_year) if std > 0 else np.nan
+        pooled["Timing t"] = (mean / se if se and np.isfinite(se) and se > 0
+                              else np.nan)
+    table["Pooled"] = pooled
+
+    out = pd.DataFrame(table).T
+    columns = ["Forecast", "Realized", "NW t", "Sign", "Sharpe",
+               "Cross-factor Corr", "Corr SE", "Timing IR", "Timing t", "n"]
+    out = out.reindex(index=names + ["Pooled"],
+                      columns=[c for c in columns if c in out.columns])
+    out["n"] = out["n"].fillna(0).astype(int)
+    out.index.name = "Factor"
+    return out
+
+
 # ---------------------------------------------------------------------------
 # 2. Information coefficient
 # ---------------------------------------------------------------------------
@@ -749,12 +908,39 @@ def window_masks(dates, holdout_start) -> dict:
     return {"selection": before, "holdout": ~before}
 
 
+def window_halves(dates, holdout_start) -> dict:
+    """``{"selection H1": ..., "selection H2": ...}`` — the selection window, halved.
+
+    The pre-registered bar for a new signal is a t-statistic above 2 in **two
+    disjoint halves of the selection window**, so that a result resting on one
+    episode is visible as one. ``Calendar``'s 2020 split cannot serve: with a
+    2023 holdout the ``2020+`` half straddles the cut, so "both calendar
+    halves" would be partly a statement about the holdout — which is the one
+    sample a pre-registered bar may not be tuned on.
+
+    The cut is at the *midpoint by count* of the selection rows rather than at
+    a calendar midpoint, so the two halves carry the same number of rebalances
+    and their t-statistics are comparable. ``{}`` without a holdout date, or
+    with fewer than six selection rows to split.
+    """
+    if not holdout_start:
+        return {}
+    index = pd.DatetimeIndex(dates)
+    selection = index[index < pd.Timestamp(holdout_start)]
+    if len(selection) < 6:
+        return {}
+    cut = selection[len(selection) // 2]
+    return {"selection H1": pd.Series((index < cut), index=index),
+            "selection H2": pd.Series((index >= cut) & (index < pd.Timestamp(holdout_start)),
+                                      index=index)}
+
+
 def group_masks(dates, macro=None, weekly_index=None, holdout_start=None) -> dict:
     """``{dimension: {label: mask}}`` — every conditioning cut, in one place.
 
     ``VIX`` is present only when a ``vix`` column and a weekly index were
-    passed; ``Window`` only when the spec set ``evaluation.holdout_start``.
-    ``Calendar`` is always there.
+    passed; ``Window`` and ``Window halves`` only when the spec set
+    ``evaluation.holdout_start``. ``Calendar`` is always there.
     """
     groups = {}
     if macro is not None and weekly_index is not None and "vix" in macro.columns:
@@ -766,6 +952,9 @@ def group_masks(dates, macro=None, weekly_index=None, holdout_start=None) -> dic
     windows = window_masks(dates, holdout_start)
     if windows:
         groups["Window"] = windows
+    halves = window_halves(dates, holdout_start)
+    if halves:
+        groups["Window halves"] = halves
     return groups
 
 

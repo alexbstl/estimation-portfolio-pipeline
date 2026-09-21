@@ -258,6 +258,7 @@ from .risk_only import RiskOnlyEstimator
 from .adaptive_filter import AdaptiveFilterEstimator
 from .l1_adaptive import L1AdaptiveEstimator
 from .macro_kalman import MacroKalmanEstimator
+from .factor_premia import FactorPremiaEstimator
 
 __all__ = [
     "AlphaBasis",
@@ -280,4 +281,5 @@ __all__ = [
     "AdaptiveFilterEstimator",
     "L1AdaptiveEstimator",
     "MacroKalmanEstimator",
+    "FactorPremiaEstimator",
 ]

@@ -61,6 +61,33 @@ sample its hyperparameters were tuned on. The transfer coefficients are healthy 
 (0.35-0.57), so the implementation is *not* the binding constraint: there is very little to
 transfer. That is the answer to why the re-selection's selection/holdout rank correlation was zero.
 
+**The structural rework this opened (decision, 2026-09-22: "we need a complete structural alpha
+rework").** The faults above are not parameters. The forecast target was ten PCA factors re-derived
+every window in a basis the risk model does not use, so the alpha bet on directions the risk model
+priced as idiosyncratic; the information route was macro -> Kalman transition -> PCA factors, three
+estimated links for one weekly number; the horizon was weekly factor timing; and nothing scored the
+signal at its source until this module existed. The answer is a **staged ladder**, each stage scored
+at the source — IC and forecast accuracy with standard errors, in *both* halves of the selection
+window, holdout pre-registered — before it is allowed a portfolio at all. Nothing default changes at
+any stage; the Kalman family stays registered as the comparison.
+
+- [x] **Stage A — expected returns in the risk model's own basis** (built 2026-09-21):
+      `mu = X_T @ pi_hat` from shrunk long-run factor premia on the named characteristic factors
+      (`pipeline/returns/factor_premia.py`, `factor_history.py`; README *Factor premia in the risk
+      model's own basis*). Fixes the basis mismatch by construction and asks the prior question —
+      is any expected return detectable in this universe at all. Pre-registered protocol and bar in
+      `specs/alpha_stageA.yaml`; primary cell `FPz GE1.25 RA3`. Two supporting pieces landed with
+      it: `CovEstimate.factor_names`, so the *default* basis carries the factor model's own names,
+      and `alpha_diagnostics.premium_accuracy` + the `Window halves` cut, because the existing
+      factor-accuracy table is ~0/0 on a forecast that does not move.
+- [ ] **Stage B — macro / VIX state as conditioning on those premia**, built only if A clears the
+      bar. `conditional_premia.py`, a subclass of the Stage A estimator: per named factor
+      `f_{k,s+1} - pi_k = beta_k' z_s + e` on a small standardised state (the `vix_ratio`
+      convention plus 13-week changes in the term spread, HY OAS and the 10-year), ridge, refit
+      every 13 steps. `lam -> inf` recovers Stage A exactly, which is what makes it a clean test of
+      what conditioning is worth.
+- [ ] **Stage C — stock-level signals on top**, later, and only on top of a stage that cleared.
+
 Follow-ups this opens:
 
 - [ ] **PC3 on its own**: the one factor with a real-looking forecast. Ask what it is (sector

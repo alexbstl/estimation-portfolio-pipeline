@@ -259,6 +259,57 @@ class TestAlphaBasis:
         assert n_factor_cols == cov.factor_model.n_factors \
             == 1 + 12 + len(DEFAULT_STYLES) + n_ind + 3
 
+    def test_factor_premia_on_the_characteristic_risk_model(self, tmp_path):
+        """Stage A end to end: mu = X_T @ pi in the risk model's own columns.
+
+        No ``returns.basis``: the point of ``factor_premia`` is that the
+        default basis *is* the risk model's, so the forecast lives in the
+        columns the covariance prices. What the run has to show is that the
+        named factors reached the estimator — the forecast file is keyed by
+        ``f_hat_momentum``, not ``f_hat_f3`` — and that the residual PCs
+        carried no premium.
+        """
+        from tests.test_characteristics import _make_data
+
+        data = _make_data(n_tickers=36, t_history=180)
+        data["universe"] = pd.Index(data["weekly_ret"].columns)
+        data["hist_constituents"] = None
+        data["macro"] = pd.DataFrame(
+            {"vix": 15.0, "treasury_10y": 2.0}, index=data["daily_ret"].index)
+
+        cov = build_covariance_estimator(CovarianceSpec(
+            method="characteristic",
+            factor_model=FactorModelSpec(method="characteristic", n_factors=3),
+            idiosyncratic=IdiosyncraticSpec(method="sample"),
+            frame=FrameSpec(enabled=False)))
+
+        bt = _backtest_spec(
+            # As above: the market column of ones makes any finite limit infeasible.
+            constraints=ConstraintsSpec(max_position=MAX_POSITION,
+                                        factor_exp_limit=None))
+        result = run_walk_forward(
+            bt, data, tmp_path, cov,
+            build_return_estimator("factor_premia",
+                                   {"min_history_weeks": 10, "frequency": "weekly"}),
+            warmup_weeks=0, suppress_dpp_warning=True, label="FP", verbose=False)
+
+        weights = result["oos_weights"]
+        assert np.allclose(weights.sum(axis=1).values, 1.0, atol=1e-6)
+        assert result["n_solver_fallbacks"] == 0
+
+        forecast = pd.read_parquet(tmp_path / "backtest" / "factor_forecast.parquet")
+        assert "f_hat_momentum" in forecast.columns
+        assert "f_hat_sector_Financials" in forecast.columns
+        assert forecast["f_hat_momentum"].notna().all()
+        assert (forecast["f_hat_market"] == 0.0).all()       # excluded by default
+        resid = [c for c in forecast.columns if c.startswith("f_hat_ResidPC")]
+        assert len(resid) == 3
+        assert (forecast[resid] == 0.0).all().all()
+
+        # The premium moves the book: a non-degenerate mu at every step.
+        mu_diag = pd.read_parquet(tmp_path / "backtest" / "mu_diagnostics.parquet")
+        assert (mu_diag["mu_std"] > 0).all()
+
     def test_default_basis_is_recorded_as_nothing(self, data, cov_estimator, tmp_path):
         """With no alpha basis the mu diagnostics keep exactly their old columns."""
         _run(_backtest_spec(), data, cov_estimator, tmp_path, "bl")

@@ -37,12 +37,14 @@ from pipeline.alpha_diagnostics import (
     load_signals,
     mincer_zarnowitz,
     newey_west_se,
+    premium_accuracy,
     raw_weight_correlation,
     rows_per_block,
     sign_hit_rate,
     tc_series,
     vix_bucket_masks,
     vix_ratio,
+    window_halves,
     window_masks,
 )
 from pipeline.backtest import ALPHA_HORIZON_WEEKS, run_walk_forward
@@ -230,6 +232,113 @@ class TestFactorAccuracy:
 
 
 # ---------------------------------------------------------------------------
+# Premium accuracy: the same forecast read as a level rather than as timing
+# ---------------------------------------------------------------------------
+
+PREMIA = [0.004, 0.002, -0.003, 0.001]
+
+
+def premium_forecast_frame(premia=PREMIA, forecast=None, sd: float = 0.02,
+                           seed: int = 11) -> pd.DataFrame:
+    """A ``factor_forecast.parquet`` for factors that are a constant premium plus noise.
+
+    Factor k really does earn ``premia[k]`` a week, and the stored forecast is a
+    *constant* — which is what a shrunk long-run premium looks like in this
+    file. So ``Realized`` must come back at ``premia`` up to the standard error
+    of a mean, and the cross-factor correlation between the forecast levels and
+    the realized levels must be near 1 when ``forecast`` is the truth.
+
+    ``forecast`` overrides what is stored (the truth by default), which is how
+    a wrong ranking and an excluded factor are set up below.
+    """
+    rng = np.random.RandomState(seed)
+    K = len(premia)
+    names = [f"style{k}" for k in range(K)]
+    path = (np.asarray(premia, dtype=float)[None, :]
+            + rng.randn(N_STEPS + ALPHA_HORIZON_WEEKS + 1, K) * sd)
+    stored = np.asarray(premia if forecast is None else forecast, dtype=float)
+
+    columns = {}
+    for k, name in enumerate(names):
+        columns[f"f_hat_{name}"] = np.full(N_STEPS, stored[k])
+        for h in range(1, ALPHA_HORIZON_WEEKS + 1):
+            columns[f"f_real_w{h}_{name}"] = path[h:N_STEPS + h, k]
+    frame = pd.DataFrame(columns, index=DATES)
+    frame.index.name = "date"
+    return frame
+
+
+class TestPremiumAccuracy:
+    def test_recovers_the_planted_premia(self):
+        table = premium_accuracy(premium_forecast_frame(), horizon=1, n_boot=200)
+
+        assert list(table.index) == ["style0", "style1", "style2", "style3", "Pooled"]
+        for k, name in enumerate(["style0", "style1", "style2", "style3"]):
+            assert table.loc[name, "Forecast"] == pytest.approx(PREMIA[k])
+            # Up to four standard errors of a mean of 260 weekly draws.
+            assert table.loc[name, "Realized"] == pytest.approx(
+                PREMIA[k], abs=4 * 0.02 / np.sqrt(N_STEPS))
+            assert table.loc[name, "Sign"] == 1.0
+            assert table.loc[name, "n"] == N_STEPS
+        # The biggest premium is the one that clears a t of 2 on its own.
+        assert table.loc["style0", "NW t"] > 2
+        assert table.loc["style2", "NW t"] < -2
+
+        assert table.loc["Pooled", "Cross-factor Corr"] > 0.9
+        assert table.loc["Pooled", "Corr SE"] > 0
+        assert table.loc["Pooled", "Timing IR"] > 1.0
+        assert table.loc["Pooled", "Timing t"] > 2
+
+    def test_a_reversed_ranking_is_seen_as_one(self):
+        table = premium_accuracy(
+            premium_forecast_frame(forecast=[-p for p in PREMIA]),
+            horizon=1, n_boot=0)
+        assert table.loc["Pooled", "Cross-factor Corr"] < -0.9
+        assert table.loc["Pooled", "Timing IR"] < 0
+        assert (table.loc[["style0", "style1", "style2", "style3"], "Sign"] == 0).all()
+
+    def test_an_excluded_factor_is_not_scored_and_not_pooled(self):
+        """A forecast of exactly zero is an exclusion, not a prediction."""
+        truth = premium_accuracy(premium_forecast_frame(), horizon=1, n_boot=0)
+        excluded = premium_accuracy(
+            premium_forecast_frame(forecast=[0.004, 0.002, -0.003, 0.0]),
+            horizon=1, n_boot=0)
+
+        assert excluded.loc["style3", "Forecast"] == 0.0
+        assert np.isnan(excluded.loc["style3", "Sign"])
+        assert excluded.loc["style3", "Realized"] == truth.loc["style3", "Realized"]
+        # Its (correct) exclusion neither helps nor hurts the pooled ranking.
+        assert excluded.loc["Pooled", "Cross-factor Corr"] != \
+            truth.loc["Pooled", "Cross-factor Corr"]
+
+    def test_realized_is_a_weekly_rate_whatever_the_horizon(self):
+        one = premium_accuracy(premium_forecast_frame(), horizon=1, n_boot=0)
+        four = premium_accuracy(premium_forecast_frame(), horizon=4, n_boot=0)
+        for name in ("style0", "style2"):
+            assert four.loc[name, "Realized"] == pytest.approx(
+                one.loc[name, "Realized"], abs=1e-3)
+            assert four.loc[name, "Forecast"] == one.loc[name, "Forecast"]
+
+    @pytest.mark.filterwarnings("ignore:Polyfit may be poorly conditioned")
+    def test_the_timing_table_says_nothing_about_a_constant_forecast(self):
+        """Why this table exists: ``factor_accuracy`` is 0/0 on a premium."""
+        table = factor_accuracy(premium_forecast_frame(), horizon=1, n_boot=0)
+        # A constant forecast has no variance to correlate with anything: the
+        # answer is NaN, or floating-point dust where it is not.
+        corr = table.loc[["style0", "style1", "style2", "style3"], "Corr"]
+        assert (corr.isna() | (corr.abs() < 1e-12)).all()
+
+    def test_rows_subset_restricts_the_sample(self):
+        frame = premium_forecast_frame()
+        half = frame.index[:100]
+        assert premium_accuracy(frame, n_boot=0, rows=half).loc["style0", "n"] == 100
+
+    def test_an_empty_sample_is_an_empty_table(self):
+        frame = premium_forecast_frame()
+        assert premium_accuracy(frame, n_boot=0, rows=frame.index[:0]).empty
+
+
+# ---------------------------------------------------------------------------
 # Transfer coefficient
 # ---------------------------------------------------------------------------
 
@@ -359,6 +468,27 @@ class TestGrouping:
         groups = group_masks(DATES, macro=None, weekly_index=None, holdout_start=None)
         assert list(groups) == ["Calendar"]
 
+    def test_window_halves_split_the_selection_window_in_two(self):
+        halves = window_halves(DATES, "2018-01-01")
+        selection = window_masks(DATES, "2018-01-01")["selection"]
+
+        assert set(halves) == {"selection H1", "selection H2"}
+        # Disjoint, and together exactly the selection window — the holdout is
+        # in neither, which is the whole point of not reusing the calendar cut.
+        assert not (halves["selection H1"] & halves["selection H2"]).any()
+        assert (halves["selection H1"] | halves["selection H2"]).equals(selection)
+        # Split by count, so the two t-statistics rest on the same many rows.
+        assert abs(int(halves["selection H1"].sum())
+                   - int(halves["selection H2"].sum())) <= 1
+
+    def test_window_halves_are_present_exactly_when_a_holdout_is(self):
+        assert window_halves(DATES, None) == {}
+        assert window_halves(DATES[:4], "2018-01-01") == {}   # too few to split
+
+        with_holdout = group_masks(DATES, holdout_start="2018-01-01")
+        assert "Window halves" in with_holdout
+        assert "Window halves" not in group_masks(DATES, holdout_start=None)
+
 
 class TestBlockBootstrap:
     def test_block_length_follows_the_index_spacing(self):
@@ -483,7 +613,8 @@ class TestEndToEnd:
         groups = group_masks(signals["mu"].index, macro=data["macro"],
                              weekly_index=weekly.index, holdout_start="2018-01-01")
         table = by_group(signals, weekly, groups, horizon=4)
-        assert set(table["Dimension"]) == {"VIX", "Calendar", "Window"}
+        assert set(table["Dimension"]) == {"VIX", "Calendar", "Window",
+                                           "Window halves"}
         assert {"selection", "holdout"} <= set(table.index)
 
     def test_forward_returns_compound_and_run_out(self, backtest_output):
