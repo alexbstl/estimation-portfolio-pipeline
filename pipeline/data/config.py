@@ -92,6 +92,14 @@ class DataConfig:
     min_price: float = 1.0        # exclude tickers with median price below this (penny stock filter)
     max_weekly_return: float = 1.0  # clip weekly returns to [-x, +x] (1.0 = ±100%)
     use_historical_constituents: bool = False  # point-in-time S&P 500 membership
+    # Pull the SEC EDGAR fundamentals slice (shares outstanding, book equity and
+    # the filer's SIC code) into ``fundamentals.parquet``. On by default, but it
+    # needs the ``SEC_USER_AGENT`` contact string in the environment — see
+    # ``pipeline/data/fundamentals.py`` — so a machine without one sets this
+    # false rather than failing the download. Nothing in the *default* risk
+    # model reads the file: it feeds the optional ``size`` / ``value`` styles
+    # and the optional ``factor_model.sector_fallback: sic``.
+    fundamentals: bool = True
     # "yfinance" (default): free, no auth, rate-limited.
     # "alpaca": REST API, needs ALPACA_API_KEY + ALPACA_SECRET_KEY; IEX daily bars
     #           back to ~2016, merged on top of yfinance for the earlier history.

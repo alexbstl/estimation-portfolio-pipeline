@@ -160,10 +160,28 @@ def classification_digest(constituents: pd.DataFrame, industries: bool = False) 
     return _digest(*pairs)
 
 
+def fundamentals_digest(fundamentals: pd.DataFrame) -> str:
+    """Content hash of the EDGAR frame, so a re-pull re-keys the panels.
+
+    The two fundamental styles are the one part of a panel that depends on a
+    file rather than on the return panel, and that file is rewritten every time
+    the data layer refreshes. Hashing its *contents* (rather than its mtime)
+    means a refresh that changed nothing -- the common case, since filings
+    arrive quarterly -- leaves every cached panel valid.
+
+    Empty frame -> ``""``, which is what a run using neither fundamental style
+    passes, and which ``panel_cache_key`` leaves out of the key entirely.
+    """
+    if fundamentals is None or getattr(fundamentals, "empty", True):
+        return ""
+    return _digest(int(pd.util.hash_pandas_object(fundamentals, index=False).sum()),
+                   len(fundamentals), *fundamentals.columns)
+
+
 def panel_cache_key(date, tickers, styles, beta_shrink, max_return,
                     classification: str, industries: bool = False,
                     industry_min_members: int = DEFAULT_INDUSTRY_MIN_MEMBERS,
-                    rates: str = "") -> tuple:
+                    rates: str = "", fundamentals: str = "") -> tuple:
     """Cache key for one date's panel — every part stable across processes.
 
     ``"characteristic"`` also names the subdirectory the entry is filed under
@@ -179,11 +197,16 @@ def panel_cache_key(date, tickers, styles, beta_shrink, max_return,
 
     The industry settings and the rate digest are appended rather than folded
     into the existing parts, so that with the block off and ``rate_beta``
-    unused the key is what it was, bar the version.
+    unused the key is what it was, bar the version. The fundamentals digest
+    goes one step further and is appended as a *part* only when it is non-empty
+    (``fundamentals_digest``), so that a run using neither ``size`` nor
+    ``value`` -- every run before 2026-09-20 and every default run after it --
+    reads back the panels it already has instead of recomputing the history.
     """
-    return ("characteristic", f"panel{PANEL_VERSION}", str(date), _digest(*tickers),
-            _digest(*styles, beta_shrink, max_return), classification,
-            _digest(industries, industry_min_members, rates))
+    key = ("characteristic", f"panel{PANEL_VERSION}", str(date), _digest(*tickers),
+           _digest(*styles, beta_shrink, max_return), classification,
+           _digest(industries, industry_min_members, rates))
+    return (key + (fundamentals,)) if fundamentals else key
 
 
 # ---------------------------------------------------------------------------
@@ -197,7 +220,8 @@ def compute_panel(date, weekly_ret: pd.DataFrame, daily_ret: pd.DataFrame,
                   max_return: float = MAX_RETURN,
                   industries: bool = False,
                   industry_min_members: int = DEFAULT_INDUSTRY_MIN_MEMBERS,
-                  rate_changes: pd.Series = None) -> DatePanel:
+                  rate_changes: pd.Series = None,
+                  fundamental_values: dict = None) -> DatePanel:
     """Exposures, factor returns and residuals at one weekly date.
 
     ``weekly_ret`` and ``daily_ret`` are the *full* panels (the clean universe's
@@ -207,12 +231,20 @@ def compute_panel(date, weekly_ret: pd.DataFrame, daily_ret: pd.DataFrame,
     weekly date and up to and including ``date`` — the W-FRI week ``date``
     closes.
 
-    ``industries`` adds the sub-industry dummy block and ``rate_changes`` is
-    the weekly change in the 10-year yield the ``rate_beta`` style regresses on
-    (``characteristics.weekly_rate_changes``). This function's own arguments
-    default to "off / unused", but the *risk model* asks for both since
-    2026-09-19: ``CharacteristicFactorModel.prepare`` resolves them from the
-    spec and passes them down.
+    ``industries`` adds the sub-industry dummy block, ``rate_changes`` is the
+    weekly change in the 10-year yield the ``rate_beta`` style regresses on
+    (``characteristics.weekly_rate_changes``), and ``fundamental_values`` the
+    ``size`` / ``value`` panels the two optional fundamental styles read
+    (``characteristics.weekly_fundamental_values``). This function's own
+    arguments default to "off / unused"; the *risk model* asks for the first two
+    by default since 2026-09-19 and for the third only when a spec names those
+    styles -- ``CharacteristicFactorModel.prepare`` resolves all of them from
+    the spec and passes them down.
+
+    ``constituents`` is whatever classification the caller wants used, which is
+    where ``factor_model.sector_fallback`` lands: the model applies
+    ``characteristics.apply_sector_fallback`` once in ``prepare`` and hands the
+    result in, so nothing below this line knows the fallback exists.
     """
     styles = DEFAULT_STYLES if styles is None else styles
     tickers = valid_cross_section(weekly_ret, date, hist_constituents)
@@ -221,6 +253,7 @@ def compute_panel(date, weekly_ret: pd.DataFrame, daily_ret: pd.DataFrame,
         history, benchmark_weekly, constituents, tickers, pd.Index([date]),
         styles=styles, beta_shrink=beta_shrink, industries=industries,
         industry_min_members=industry_min_members, rate_changes=rate_changes,
+        fundamental_values=fundamental_values,
     )
     names = list(layout.names)
     X, weights = X3[0], 1.0 / vol[0]                    # (N_t, K_char), (N_t,)

@@ -1,0 +1,45 @@
+{
+  "cik": 9999999,
+  "entityName": "FIXTURE CORP",
+  "facts": {
+    "dei": {
+      "EntityCommonStockSharesOutstanding": {
+        "label": "Entity Common Stock, Shares Outstanding",
+        "units": {
+          "shares": [
+            {"end": "2019-12-31", "val": 1000000, "accn": "a1", "fy": 2019, "fp": "FY", "form": "10-K", "filed": "2020-02-14"},
+            {"end": "2020-03-31", "val": 1000000, "accn": "a2", "fy": 2020, "fp": "Q1", "form": "10-Q", "filed": "2020-05-08"},
+            {"end": "2020-06-30", "val": 4000000, "accn": "a3", "fy": 2020, "fp": "Q2", "form": "10-Q", "filed": "2020-08-07"}
+          ],
+          "pure": [
+            {"end": "2020-06-30", "val": 123456789, "accn": "junk", "fy": 2020, "fp": "Q2", "form": "10-Q", "filed": "2020-08-07"}
+          ]
+        }
+      }
+    },
+    "us-gaap": {
+      "StockholdersEquity": {
+        "label": "Stockholders' Equity Attributable to Parent",
+        "units": {
+          "USD": [
+            {"end": "2018-12-31", "val": 40000000, "accn": "a1", "fy": 2019, "fp": "FY", "form": "10-K", "filed": "2020-02-14"},
+            {"end": "2019-12-31", "val": 50000000, "accn": "a1", "fy": 2019, "fp": "FY", "form": "10-K", "filed": "2020-02-14"},
+            {"end": "2020-03-31", "val": 52000000, "accn": "a2", "fy": 2020, "fp": "Q1", "form": "10-Q", "filed": "2020-05-08"}
+          ],
+          "EUR": [
+            {"end": "2019-12-31", "val": 999999999, "accn": "junk", "fy": 2019, "fp": "FY", "form": "10-K", "filed": "2020-02-14"}
+          ]
+        }
+      },
+      "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest": {
+        "label": "Stockholders' Equity Including Portion Attributable to Noncontrolling Interest",
+        "units": {
+          "USD": [
+            {"end": "2019-12-31", "val": 51000000, "accn": "a1", "fy": 2019, "fp": "FY", "form": "10-K", "filed": "2020-02-14"},
+            {"end": "2020-06-30", "val": 60000000, "accn": "a3", "fy": 2020, "fp": "Q2", "form": "10-Q", "filed": "2020-08-07"}
+          ]
+        }
+      }
+    }
+  }
+}

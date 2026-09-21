@@ -21,6 +21,7 @@ from pipeline.estimation.characteristics import (
     DEFAULT_STYLES,
     GICS_SECTORS,
     MACRO_STYLES,
+    OPTIONAL_STYLES,
     SECTOR_COLUMNS,
     STYLE_ORDER,
     UNKNOWN_SECTOR,
@@ -719,7 +720,11 @@ class TestResolveStyles:
         assert resolve_styles(None) == DEFAULT_STYLES
         # Since 2026-09-19 that set is all five, rate_beta included.
         assert DEFAULT_STYLES == BASE_STYLES + ["rate_beta"]
-        assert resolve_styles(None) == STYLE_ORDER
+        # ...and since 2026-09-20 the default set is a *prefix* of STYLE_ORDER
+        # rather than the whole of it: `size` and `value` are optional styles
+        # that come after it.
+        assert STYLE_ORDER[:len(DEFAULT_STYLES)] == DEFAULT_STYLES
+        assert STYLE_ORDER[len(DEFAULT_STYLES):] == OPTIONAL_STYLES
 
     def test_the_four_that_need_no_macro_panel_can_still_be_asked_for(self):
         """The pre-2026-09-19 set, which is what a run without macro pins."""

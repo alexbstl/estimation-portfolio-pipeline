@@ -8,6 +8,7 @@ Modules:
   constituents.py  current (Wikipedia) + point-in-time S&P 500 membership
   prices.py        yfinance / Alpaca daily closes and the merge between them
   macro.py         FRED series
+  fundamentals.py  SEC EDGAR shares outstanding, book equity, SIC code
   etf.py           sector/market ETF closes (observable factors)
   universe.py      returns computation + clean-universe filter
   store.py         collect_data / update_data / load_data and the parquet layout
@@ -24,6 +25,12 @@ from .constituents import (
     get_sp500_tickers,
 )
 from .etf import download_etf_prices
+from .fundamentals import (
+    download_fundamentals,
+    fundamentals_coverage,
+    fundamentals_health,
+    sic_to_sector,
+)
 from .macro import download_macro, macro_health
 from .prices import (
     download_prices,
@@ -48,5 +55,9 @@ __all__ = [
     "merge_price_sources",
     "download_macro",
     "macro_health",
+    "download_fundamentals",
+    "fundamentals_health",
+    "fundamentals_coverage",
+    "sic_to_sector",
     "download_etf_prices",
 ]

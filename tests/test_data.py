@@ -485,11 +485,23 @@ def _patch_downloads(monkeypatch, tmp_path, new_rows=None, calls=None):
         calls["etf"] = calls.get("etf", 0) + 1
         return pd.DataFrame()
 
+    def fake_fundamentals(tickers, cache_dir, verbose=True, **kwargs):
+        calls["fundamentals"] = calls.get("fundamentals", 0) + 1
+        calls["fundamental_tickers"] = sorted(tickers)
+        return pd.DataFrame({
+            "ticker": EXISTING[:1],
+            "filed": [pd.Timestamp("2020-02-01")],
+            "shares": [1.0e9],
+            "book_equity": [5.0e9],
+            "sic": pd.array([3674], dtype="Int64"),
+        })
+
     monkeypatch.setattr(store_mod, "get_sp500_tickers", fake_sp500)
     monkeypatch.setattr(store_mod, "download_historical_constituents", fake_hist)
     monkeypatch.setattr(store_mod, "download_configured_prices", fake_download)
     monkeypatch.setattr(store_mod, "download_macro", fake_macro)
     monkeypatch.setattr(store_mod, "download_etf_prices", fake_etf)
+    monkeypatch.setattr(store_mod, "download_fundamentals", fake_fundamentals)
     return calls
 
 
@@ -605,6 +617,59 @@ class TestUpdateDataNewTickers:
 # ---------------------------------------------------------------------------
 # load_data — benchmark files
 # ---------------------------------------------------------------------------
+
+class TestUpdateDataFundamentals:
+    """The EDGAR slice is written and loaded like every other parquet."""
+
+    def test_update_writes_the_parquet_and_returns_it(self, tmp_path, monkeypatch):
+        output_dir, _ = _seed_output_dir(tmp_path, pd.Timestamp.now().normalize())
+        calls = _patch_downloads(monkeypatch, tmp_path)
+        cfg = DataConfig(use_historical_constituents=True, min_weeks=1, min_price=0.0)
+
+        out = update_data(cfg, output_dir, verbose=False)
+
+        on_disk = pd.read_parquet(output_dir / "data" / "fundamentals.parquet")
+        assert list(on_disk.columns) == ["ticker", "filed", "shares",
+                                         "book_equity", "sic"]
+        assert calls["fundamentals"] == 1
+        pd.testing.assert_frame_equal(out["fundamentals"], on_disk)
+
+    def test_it_is_asked_for_the_superset_not_just_the_priced_tickers(
+            self, tmp_path, monkeypatch):
+        """A name that has left the index keeps the fundamentals it had."""
+        output_dir, _ = _seed_output_dir(tmp_path, pd.Timestamp.now().normalize())
+        calls = _patch_downloads(monkeypatch, tmp_path)
+        cfg = DataConfig(use_historical_constituents=True, min_weeks=1, min_price=0.0)
+
+        update_data(cfg, output_dir, verbose=False)
+
+        assert calls["fundamental_tickers"] == sorted(EXISTING + [NEW_TICKER])
+
+    def test_the_flag_turns_it_off_without_touching_the_cache(
+            self, tmp_path, monkeypatch):
+        output_dir, _ = _seed_output_dir(tmp_path, pd.Timestamp.now().normalize())
+        calls = _patch_downloads(monkeypatch, tmp_path)
+        cfg = DataConfig(use_historical_constituents=True, min_weeks=1,
+                         min_price=0.0, fundamentals=False)
+
+        out = update_data(cfg, output_dir, verbose=False)
+
+        assert "fundamentals" not in calls
+        assert not (output_dir / "data" / "fundamentals.parquet").exists()
+        assert out["fundamentals"].empty
+
+    def test_load_data_without_the_file_gives_an_empty_frame(self, tmp_path,
+                                                             monkeypatch):
+        """Every installation from before 2026-09-20 looks like this."""
+        output_dir, _ = _seed_output_dir(tmp_path, pd.Timestamp.now().normalize())
+        cfg = DataConfig(min_weeks=1, min_price=0.0)
+
+        out = load_data(output_dir, cfg)
+
+        assert out["fundamentals"].empty
+        assert list(out["fundamentals"].columns) == ["ticker", "filed", "shares",
+                                                     "book_equity", "sic"]
+
 
 class TestUpdateDataMacroFallback:
     def test_keeps_cached_column_when_fresh_download_is_null(self, tmp_path, monkeypatch):

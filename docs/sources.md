@@ -3,6 +3,31 @@
 All citations for the pipeline, organized by topic. Each entry says in one line why it is
 here. Add to this file rather than to the README or the math notes.
 
+## Data sources (the free APIs the data layer reads)
+
+- U.S. Securities and Exchange Commission. *EDGAR Application Programming Interfaces* —
+  `https://www.sec.gov/search-filings/edgar-application-programming-interfaces`. The four
+  keyless endpoints `pipeline/data/fundamentals.py` reads: `files/company_tickers.json` and
+  `include/ticker.txt` (both current ticker -> CIK, and both incomplete about *different*
+  companies — measured on 2026-09-20 over the S&P 500 superset, the JSON resolved 646 of 1005 and
+  the tab-separated file 692, their union 721; the JSON alone was missing seven current index
+  members, so the module merges them. A renamed or delisted symbol is in neither, which is why a
+  historical constituent can resolve to nothing),
+  `data.sec.gov/api/xbrl/companyfacts/CIK##########.json` (every XBRL fact a filer has ever
+  reported, each carrying both the period `end` and the `filed` date — the pipeline keys on
+  `filed`), and `data.sec.gov/submissions/CIK##########.json` (filer metadata, including the SIC
+  code). The access policy asks for a contact `User-Agent` and publishes a 10 requests/second
+  limit; both are honoured (`SEC_USER_AGENT`, `fundamentals.MIN_INTERVAL`).
+- U.S. Securities and Exchange Commission. *Standard Industrial Classification (SIC) Code List* —
+  `https://www.sec.gov/search-filings/standard-industrial-classification-sic-code-list`. The
+  taxonomy behind `fundamentals.SIC_SECTOR_RANGES`, which maps the four-digit code to one of the
+  eleven GICS sectors as a coarse fallback for names in the `Unknown` sector bucket. SIC is a 1987
+  classification of what a company makes and GICS is a classification of where its revenue comes
+  from; the two disagree structurally (SIC has neither Communication Services nor Real Estate),
+  which is why the mapping is a fallback and not a substitute.
+- Federal Reserve Bank of St. Louis. *FRED API* — `https://fred.stlouisfed.org/docs/api/fred/`.
+  The macro panel (`pipeline/data/macro.py`). Needs a free key (`FRED_API_KEY`).
+
 ## Risk-forecast evaluation (what `pipeline/risk_diagnostics.py` computes)
 
 - Mincer, J. and Zarnowitz, V. (1969). "The Evaluation of Economic Forecasts." In *Economic

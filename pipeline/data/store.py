@@ -7,6 +7,7 @@ Everything lives under ``<output_dir>/data`` as parquet:
     prices.parquet                          daily close prices
     returns_daily.parquet / returns_weekly.parquet
     macro.parquet                           FRED series
+    fundamentals.parquet                    SEC EDGAR shares / book equity / SIC
     etf_prices.parquet / etf_returns_daily.parquet / etf_returns_weekly.parquet
     benchmark_prices.parquet / benchmark_returns_daily.parquet /
         benchmark_returns_weekly.parquet
@@ -23,6 +24,8 @@ from .constituents import (
     get_sp500_tickers,
 )
 from .etf import download_etf_prices
+from .fundamentals import COLUMNS as FUNDAMENTAL_COLUMNS
+from .fundamentals import download_fundamentals, fundamentals_health
 from .macro import download_macro
 from .prices import (
     download_configured_prices,
@@ -41,6 +44,10 @@ ETF_FILES = ("etf_prices.parquet", "etf_returns_daily.parquet",
              "etf_returns_weekly.parquet")
 BENCHMARK_FILES = ("benchmark_prices.parquet", "benchmark_returns_daily.parquet",
                    "benchmark_returns_weekly.parquet")
+
+# The EDGAR slice: one long frame, and the raw JSON it was built from.
+FUNDAMENTALS_FILE = "fundamentals.parquet"
+EDGAR_CACHE_SUBDIR = Path("cache") / "edgar"      # relative to the output dir
 
 
 def _empty_triple():
@@ -65,6 +72,56 @@ def _download_group(tickers, start, data_dir: Path, files, verbose=True, what="E
     return prices, daily_ret, weekly_ret
 
 
+def _refresh_fundamentals(cfg: DataConfig, tickers, output_dir: Path, verbose=True):
+    """Pull the EDGAR slice for ``tickers`` and write ``fundamentals.parquet``.
+
+    ``tickers`` is the *superset* — current plus historical constituents — so a
+    name that has left the index keeps the fundamentals it had while it was in
+    it. Returns the long frame, or the cached one when the slice is switched
+    off (``DataConfig.fundamentals``), when ``SEC_USER_AGENT`` is unset, or when
+    the download comes back empty: the same "never let a failed fetch discard
+    a good cache" rule ``_apply_macro_fallback`` applies to FRED.
+    """
+    data_dir = output_dir / "data"
+    path = data_dir / FUNDAMENTALS_FILE
+    cached = pd.read_parquet(path) if path.exists() else None
+
+    if not cfg.fundamentals:
+        return cached if cached is not None \
+            else pd.DataFrame(columns=FUNDAMENTAL_COLUMNS)
+
+    if verbose:
+        print(f"Fetching SEC EDGAR fundamentals for {len(tickers)} tickers...")
+    try:
+        frame = download_fundamentals(
+            tickers, output_dir / EDGAR_CACHE_SUBDIR, verbose=verbose)
+    except RuntimeError as e:
+        # The one hard failure EDGAR has: no contact User-Agent. Warn with the
+        # message that says how to fix it and keep whatever is on disk, rather
+        # than taking down a download that is otherwise complete.
+        warnings.warn(f"{e}")
+        return cached if cached is not None \
+            else pd.DataFrame(columns=FUNDAMENTAL_COLUMNS)
+
+    if frame.empty and cached is not None:
+        warnings.warn("EDGAR returned no fundamentals; keeping the cached "
+                      "fundamentals.parquet.")
+        return cached
+
+    frame.to_parquet(path, index=False)
+    if verbose:
+        health = fundamentals_health(frame, tickers)
+        missing = health.index[health["missing"]].tolist()
+        print(f"  Fundamentals: {len(frame)} filings, "
+              f"{int((~health['missing']).sum())}/{len(health)} tickers covered "
+              f"({int(health['has_shares'].sum())} with shares, "
+              f"{int(health['has_equity'].sum())} with book equity, "
+              f"{int(health['has_sic'].sum())} with a SIC code)")
+        if missing:
+            print(f"    {len(missing)} with no EDGAR data, e.g. {missing[:8]}")
+    return frame
+
+
 def _load_group(data_dir: Path, files):
     """Read back what ``_download_group`` wrote; empty frames when absent."""
     prices, daily_ret, weekly_ret = _empty_triple()
@@ -81,19 +138,25 @@ def _load_group(data_dir: Path, files):
 
 def _data_bundle(constituents, prices, daily_ret, weekly_ret, macro, universe,
                  hist_constituents, etf_prices, etf_daily_ret, etf_weekly_ret,
-                 benchmarks=None):
+                 benchmarks=None, fundamentals=None):
     """The dict every public entry point returns.
 
     ``benchmarks`` is the ``(prices, daily_ret, weekly_ret)`` triple for the
     benchmark ETFs; empty frames when they have not been downloaded.
+    ``fundamentals`` is the long EDGAR frame, empty when the slice is off or
+    has never been pulled — every reader of it checks ``.empty`` rather than
+    the key's presence.
     """
     bench_prices, bench_daily_ret, bench_weekly_ret = benchmarks or _empty_triple()
+    if fundamentals is None:
+        fundamentals = pd.DataFrame(columns=FUNDAMENTAL_COLUMNS)
     return {
         "constituents": constituents,
         "prices": prices,
         "daily_ret": daily_ret,
         "weekly_ret": weekly_ret,
         "macro": macro,
+        "fundamentals": fundamentals,
         "universe": universe,
         "hist_constituents": hist_constituents,
         "etf_prices": etf_prices,
@@ -218,6 +281,9 @@ def collect_data(cfg: DataConfig, output_dir: Path, verbose=True):
     if verbose:
         print(f"  Macro data shape: {macro.shape}")
 
+    # 4b. Fundamentals (SEC EDGAR) — the superset, so historical members keep theirs
+    fundamentals = _refresh_fundamentals(cfg, tickers, output_dir, verbose=verbose)
+
     # 5. ETF prices (for FWL hybrid covariance estimator)
     etf_prices, etf_daily_ret, etf_weekly_ret = _download_group(
         cfg.etf_tickers, cfg.start_date, data_dir, ETF_FILES, verbose=verbose, what="ETF")
@@ -234,7 +300,8 @@ def collect_data(cfg: DataConfig, output_dir: Path, verbose=True):
 
     return _data_bundle(constituents, prices, daily_ret, weekly_ret, macro,
                         universe, hist_constituents, etf_prices,
-                        etf_daily_ret, etf_weekly_ret, benchmarks)
+                        etf_daily_ret, etf_weekly_ret, benchmarks,
+                        fundamentals=fundamentals)
 
 
 # ---------------------------------------------------------------------------
@@ -394,10 +461,16 @@ def update_data(cfg: DataConfig, output_dir: Path, verbose=True):
                                            verbose=verbose)
 
     def _finish_early():
-        """Return the cached bundle, backfilling new tickers first if any."""
+        """Return the cached bundle, backfilling new tickers first if any.
+
+        The fundamentals still refresh here: prices being up to date says
+        nothing about whether a quarter has been filed since, and this is the
+        branch a Monday-morning update takes.
+        """
         px, added = _add_new_tickers(cfg, prices, superset, prices_path, verbose=verbose)
         if added:
             _write_returns(px, data_dir, verbose=verbose)
+        _refresh_fundamentals(cfg, superset or tickers, output_dir, verbose=verbose)
         return load_data(output_dir, cfg)
 
     from_date = (last_date + pd.Timedelta(days=1)).strftime("%Y-%m-%d")
@@ -451,6 +524,13 @@ def update_data(cfg: DataConfig, output_dir: Path, verbose=True):
     macro = _apply_macro_fallback(macro, data_dir / "macro.parquet")
     macro.to_parquet(data_dir / "macro.parquet")
 
+    # Update fundamentals. Re-pulled in full rather than appended: the EDGAR
+    # JSON is cached per company under ``output/cache/edgar`` on its own age
+    # gate, so a rerun inside that gate is a few hundred gzip reads and no
+    # requests at all.
+    fundamentals = _refresh_fundamentals(cfg, superset or tickers, output_dir,
+                                         verbose=verbose)
+
     # Update ETF and benchmark prices (full re-download — they are a handful
     # of tickers, so an incremental append is not worth the complexity)
     etf_prices, etf_daily_ret, etf_weekly_ret = _download_group(
@@ -465,7 +545,8 @@ def update_data(cfg: DataConfig, output_dir: Path, verbose=True):
 
     return _data_bundle(constituents, prices, daily_ret, weekly_ret, macro,
                         universe, hist_constituents, etf_prices,
-                        etf_daily_ret, etf_weekly_ret, benchmarks)
+                        etf_daily_ret, etf_weekly_ret, benchmarks,
+                        fundamentals=fundamentals)
 
 
 # ---------------------------------------------------------------------------
@@ -490,6 +571,15 @@ def load_data(output_dir: Path, cfg: DataConfig):
     etf_prices, etf_daily_ret, etf_weekly_ret = _load_group(data_dir, ETF_FILES)
     benchmarks = _load_group(data_dir, BENCHMARK_FILES)
 
+    # The EDGAR slice. Absent on an installation that has never pulled it (and
+    # on every installation before 2026-09-20), which is why it loads as an
+    # empty frame rather than a KeyError: nothing in the default risk model
+    # reads it, and the two styles that do raise their own sentence.
+    fundamentals_path = data_dir / FUNDAMENTALS_FILE
+    fundamentals = pd.read_parquet(fundamentals_path) \
+        if fundamentals_path.exists() else pd.DataFrame(columns=FUNDAMENTAL_COLUMNS)
+
     return _data_bundle(constituents, prices, daily_ret, weekly_ret, macro,
                         universe, hist_constituents, etf_prices,
-                        etf_daily_ret, etf_weekly_ret, benchmarks)
+                        etf_daily_ret, etf_weekly_ret, benchmarks,
+                        fundamentals=fundamentals)

@@ -1,0 +1,8 @@
+{
+  "cik": "9999999",
+  "name": "FIXTURE CORP",
+  "sic": "3674",
+  "sicDescription": "Semiconductors & Related Devices",
+  "tickers": ["FIX"],
+  "exchanges": ["Nasdaq"]
+}

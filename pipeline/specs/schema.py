@@ -115,10 +115,30 @@ class FactorModelSpec:
     # `styles: [beta, momentum, reversal, volatility]`. Styles are always built
     # in the module's own order, whatever order the list gives, since each is
     # orthogonalized against the ones before it.
+    # `size` (log market cap) and `value` (book-to-market) also exist and are
+    # OFF by default. Both read the SEC EDGAR fundamentals slice
+    # (`output/data/fundamentals.parquet`, written by
+    # `pipeline/data/fundamentals.py`) joined to each weekly date by *filing*
+    # date, so naming either means the slice must have been pulled;
+    # `CharacteristicFactorModel.prepare` says so in one sentence if it has
+    # not. They are priced in `specs/fundamentals_compare.yaml`.
     styles: Optional[list] = None
     # characteristic only: how far the raw 52-week beta is shrunk toward 1
     # (0.5 = halfway, 0 = the raw regression slope).
     beta_shrink: float = 0.5
+    # characteristic only: what to do with the ~150 names in the `Unknown`
+    # sector dummy — historical index members that are not in today's
+    # `constituents` and so have no GICS sector at all.
+    #   "none" (the default) leaves them pooled in the `Unknown` column.
+    #   "sic"  gives each of them the sector its SEC filer SIC code maps to
+    #          (`characteristics.apply_sector_fallback`), leaving it without a
+    #          sub-industry. Needs the EDGAR slice. A partial answer to the
+    #          point-in-time classification caveat in this class's docstring:
+    #          SIC is a 1987 taxonomy of what a filer makes, it is coarse, and
+    #          it is not GICS — but it is fixed at registration, so unlike
+    #          today's GICS label it cannot encode anything that happened after
+    #          the date it is used at.
+    sector_fallback: Literal["none", "sic"] = "none"
     # characteristic only: add a GICS sub-industry dummy block, nested inside
     # the sectors (the sub-industry factor returns of a sector sum to zero,
     # weighted by member count, as the sectors do inside the market). ON by

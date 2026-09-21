@@ -399,8 +399,32 @@ Part A's stationarity/lag/transform findings apply directly here — the return 
       and is sharper with 38 sub-industry ones, which are smaller and more reclassifiable — so the
       block's measured gains should be read as a better-calibrated `Sigma` rather than as a
       statement about history. `rate_beta` carries none of this: it reads no classification.
-      The fix is a dated ticker -> (sector, sub-industry) map, which is the same vendor slice the
-      fundamentals work needs, so it is queued behind that. Until then: recorded, not repaired.
+      The fix is a dated ticker -> (sector, sub-industry) map, which is a vendor product this
+      project does not have.
+
+      **Partially addressed 2026-09-20 by the SIC fallback.** The half of the problem that is
+      cheap to fix is the `Unknown` bucket — not "a name is filed under the wrong box" but "a name
+      has no box at all". On the clean universe **175 of 672 names** are in it (the TODO said 154
+      before the universe last grew), and they carry a mean **12.2%** of each weekly
+      cross-section from 2012 on — 20% at the start of the sample, 1% at the end, which is the
+      shape survivorship always has. `factor_model.sector_fallback: sic` gives each of them the
+      sector its SEC filer SIC code maps to
+      (`characteristics.apply_sector_fallback`, `fundamentals.SIC_SECTOR_RANGES`), leaving it
+      without a sub-industry. Unlike today's GICS label, a SIC code is fixed at registration and
+      so cannot encode anything that happened after the date it is used at — it is genuinely
+      point-in-time, just coarse. What it does **not** fix: a name still *in* the index that has
+      been reclassified since, which is the other half and still needs the dated map.
+      Off by default; priced in `specs/fundamentals_compare.yaml`, where it **splits the rows**:
+      it is the best of the six settings on both mean-variance rows (`GE 1.25 RA3` Sharpe
+      0.759 -> 0.783, `GE 1.5 RA2` 0.815 -> 0.819) and the worst on both minimum-variance ones
+      (`LS minvar unconstrained` 0.953 -> 0.703 with `% Out [0.8,1.25]` 26.4 -> 39.4,
+      `LO minvar tradable` 0.738 -> 0.703). Which is the expected shape for a coarse
+      classification: the alpha book gains from the `Unknown` dummy no longer absorbing a fifth of
+      the cross-section, and an unconstrained minvar book — which optimises directly against the
+      sector structure — loses from a name being confidently put in the wrong sector. **The minvar
+      damage is the open question**: whether it is a handful of specific mis-mappings (the SIC
+      table is 60-odd auditable ranges) or the honest cost of any coarse sector for a delisted
+      name. Until that is answered the default stays `none`.
 - [x] **Sub-industry factors that switch on and off have a mis-scaled variance.** Fixed
       2026-09-19. A sub-industry below `industry_min_members` at a date had an all-zero column and
       a factor return of exactly 0 there, and the window's sample variance was taken over that
@@ -536,10 +560,61 @@ semantics to emit an F/D correction at all.
 The v1 factors are the ones price history alone can produce. The rest need data the pipeline does
 not keep yet.
 
-- [ ] **Fundamental styles from EDGAR**: size (log market cap), book-to-price, earnings yield,
-      leverage, growth. All are quarterly filing data joined to the weekly panel with a reporting
-      lag; EDGAR's company-facts API is the free source. Size is the one Barra factor whose absence
-      is most likely to be showing up as unexplained residual correlation.
+- [~] **Fundamental styles from EDGAR**: the data slice and the first two styles landed
+      2026-09-20; earnings yield, leverage and growth have not.
+
+      **Done.** `pipeline/data/fundamentals.py` pulls SEC EDGAR's three keyless endpoints into
+      `output/data/fundamentals.parquet` (long: `ticker`, `filed`, `shares`, `book_equity`, `sic`)
+      for the *superset* of current and historical constituents, keyed by **filing** date rather
+      than period end, cached gzipped under `output/cache/edgar/`, hardened like `macro.py`
+      (retries, status checks, health report, cache fallback), and behind `data.fundamentals`
+      (default true) and the `SEC_USER_AGENT` contact string SEC requires. On top of it:
+      `size` = log market cap and `value` = book-to-market, both `OPTIONAL_STYLES` /
+      `FUNDAMENTAL_STYLES` in `characteristics.py`, winsorized, standardized and orthogonalized
+      like every other style, with a name that has no filing on or before the date taking the
+      cross-sectional median exposure (0). Priced in `specs/fundamentals_compare.yaml`.
+
+      **Not done.** Earnings yield, leverage and growth. All three are the same join on different
+      concepts (`us-gaap:NetIncomeLoss`, `Liabilities`, a year-on-year revenue change), so the
+      work is one `_concept_series` call each plus the style definition — the reason they are not
+      here is that each needs its own measurement, not that it needs new machinery.
+
+      **What the comparison said** (`specs/fundamentals_compare.yaml`, 2026-09-20, four champion
+      rows at six settings): neither style earns default-on. Sharpe moves by at most +/-0.02 and
+      not in one direction (`value` is the best setting on `LO minvar tradable`, 0.738 -> 0.761,
+      and a small negative on `LS minvar unconstrained`, 0.953 -> 0.944; `size` is +0.005 on
+      `GE 1.5 RA2` and -0.012 on `LS minvar unconstrained`). The risk model does not move either:
+      `Factor Bias Max` 2.014 -> 2.006 / 2.073 / 2.034, `QLIKE` on the tradable minvar book
+      1.487 -> 1.454 at best. And the residual diagnostics — the measurement that *made* the
+      sub-industry block a default — say the structure is not there: `residual_structure.py` puts
+      the residual's mean |corr| at 0.0947 with and without (noise floor 0.0786), the minvar
+      book's `resid_full/pred_diag_e` at 0.955 -> 0.934, and `residual_clusters.py --stage1-only`
+      flags 12 of 100 baskets before and 11 of 110 after, with none of the ten new `size_q*` /
+      `value_q*` baskets flagged. Reading: with 38 sub-industry dummies already in X, a size or
+      value tilt is largely spanned. Both stay off; the next thing that would change the answer is
+      the *other* three fundamental styles, or running this comparison with `industries: false`.
+
+      **Two known defects in what *is* here**, both documented in
+      `fundamentals.split_adjust_shares` and the README: the price panel is dividend-adjusted and
+      the share counts are not, so historical market caps are too small by each name's cumulative
+      dividend factor (a slow error that decays to nothing at the end of the sample and leaves
+      `size` with a mild dividend-yield tilt in the early years); and the split history is
+      *re-derived* from jumps in the filed share counts rather than looked up, because the data
+      layer keeps no split table. Both are fixed by the same one-line change to `prices.py` — keep
+      an unadjusted close, or the adjustment factor — which is the next thing to do here.
+
+      **And one that was found and fixed.** EDGAR cover pages carry placeholder share counts —
+      Fox Corporation's *only* `EntityCommonStockSharesOutstanding` fact is the number `1`, and
+      Coca-Cola, Berkshire, Merck and fifty others each have a row of 0, 100, 1000 or 12345, 76
+      rows out of 38,000. Left in, they gave those names a market capitalisation of about twenty
+      dollars, a book-to-market of 5e8, and a `value` column carrying 99.8% of its squared length
+      in one stock — which took `Factor Bias Max` from 2.01 to **10.36**. `MIN_PLAUSIBLE_SHARES`
+      (100,000, two orders of magnitude below NVR's ~3 million, the smallest genuine S&P 500 share
+      count) drops them and the blow-up disappears. Worth remembering as the general shape of the
+      risk: `winsorize_and_standardize` is one pass at +/-3 standard deviations and says so, and a
+      ratio whose denominator can be wrong by six orders of magnitude defeats it. A robust
+      (median/MAD) winsorization for the fundamental styles is the obvious hardening and has not
+      been done.
 - [ ] **Liquidity and dividend yield**: both need fields the download drops today — daily *volume*
       for turnover/Amihud liquidity, and dividends for the yield. Adding them is a data-layer change
       (`pipeline/data/prices.py`) before it is an estimation one.

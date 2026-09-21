@@ -1,0 +1,328 @@
+# Do the EDGAR fundamentals earn their place in the default risk model?
+#
+# Three separate questions, priced one at a time on the same four champion rows:
+#
+#   size    log market capitalisation, `log(price * shares outstanding)`, with
+#           the share count from the latest SEC filing on or before the date.
+#           The one Barra style the model has never had, and the first suspect
+#           whenever a characteristic residual still co-moves: size is the
+#           largest source of common variation in the cross-section after the
+#           market itself.
+#   value   book-to-market, `book equity / (price * shares)`, from the same
+#           filing. The second classical style, and the one that says whether
+#           the residual carries a value/growth direction the sectors and
+#           sub-industries do not already span.
+#   sic     `factor_model.sector_fallback: sic` — the ~150 names in the
+#           `Unknown` sector dummy get the sector their SEC filer SIC code maps
+#           to, instead of sharing one dummy with every other name that has
+#           left the index. Not a style at all: it changes which *sector*
+#           column a historical constituent loads on, and so it is a partial
+#           answer to the point-in-time classification caveat in TODO.md.
+#
+# All three are OFF by default (`characteristics.OPTIONAL_STYLES`,
+# `FactorModelSpec.sector_fallback`), and this file is the comparison that
+# decides whether any of them should stop being. Everything else — the alpha
+# model, the constraints, the rebalance calendar, the factor covariance — is
+# `specs/champions.yaml`'s and is left at the *current* schema default, so a
+# difference between two rows here is the fundamentals and nothing else.
+#
+# Unlike `specs/industry_compare.yaml`, nothing is pinned to an older model:
+# this comparison is being made against the model as it stands on 2026-09-20
+# (the "simple model" — `factor_cov: vix` with `corr_shrink: 0.15`,
+# `gamma_calm_named: 2.5`, `eig_shrink: nonlinear`, and
+# `factor_model.pca_variance: debiased`), and the unsuffixed rows are that
+# model exactly, so they should reproduce `champions.yaml` line for line.
+#
+# Requires the EDGAR slice: `output/data/fundamentals.parquet`, written by
+# `--update-data` with `SEC_USER_AGENT` set. Without it the suffixed rows fail
+# at setup with a sentence saying so; the unsuffixed ones run regardless.
+#
+# "LO minvar tradable" is the extra benchmark: the same risk model with no
+# return signal, which is the floor a new style has to improve on.
+
+experiment:
+  name: fundamentals_compare
+  output_subdir: fundamentals_compare
+
+  data:
+    source: sp500
+    start_date: "2010-01-01"
+    use_historical_constituents: true
+
+  evaluation:
+    extra_benchmarks: ["LO minvar tradable"]
+
+  defaults:
+    covariance:
+      method: characteristic
+      factor_model:
+        n_factors: 5
+      idiosyncratic:
+        refit_freq: 13
+
+    returns:
+      method: macro_kalman
+      frequency: daily
+      basis:
+        method: pca
+        n_factors: 10
+      params:
+        q_scale: 1.0e-6
+        burn_in: 26
+        robust: true
+        df: 3.0
+        fit_a: true
+        lasso_alpha: 0.02
+        phi_window: 26
+        phi_decay: 0.05
+        refit_freq: 4
+
+    backtest:
+      strategy: meanvar
+      window_weeks: 104
+      rebalance_freq: 2
+      risk_aversion: 2.0
+      constraints:
+        long_only: false
+        min_position: -0.01
+        max_position: 0.02
+        gross_exposure: 1.25
+
+  strategies:
+    # ---- the current default: five styles, sub-industries, no fundamentals --
+    "LO minvar tradable":
+      returns: { method: risk_only }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: true
+          max_position: 0.02
+          gross_exposure: null
+
+    "LS minvar unconstrained":
+      returns: { method: risk_only }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "GE 1.25 RA3":
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.5 RA2":
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    # ---- + size (K_char 56 -> 57) ------------------------------------------
+    "LO minvar tradable size":
+      covariance:
+        factor_model:
+          styles: [beta, momentum, reversal, volatility, rate_beta, size]
+      returns: { method: risk_only }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: true
+          max_position: 0.02
+          gross_exposure: null
+
+    "LS minvar unconstrained size":
+      covariance:
+        factor_model:
+          styles: [beta, momentum, reversal, volatility, rate_beta, size]
+      returns: { method: risk_only }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "GE 1.25 RA3 size":
+      covariance:
+        factor_model:
+          styles: [beta, momentum, reversal, volatility, rate_beta, size]
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.5 RA2 size":
+      covariance:
+        factor_model:
+          styles: [beta, momentum, reversal, volatility, rate_beta, size]
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    # ---- + value (K_char 56 -> 57) -----------------------------------------
+    "LO minvar tradable value":
+      covariance:
+        factor_model:
+          styles: [beta, momentum, reversal, volatility, rate_beta, value]
+      returns: { method: risk_only }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: true
+          max_position: 0.02
+          gross_exposure: null
+
+    "LS minvar unconstrained value":
+      covariance:
+        factor_model:
+          styles: [beta, momentum, reversal, volatility, rate_beta, value]
+      returns: { method: risk_only }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "GE 1.25 RA3 value":
+      covariance:
+        factor_model:
+          styles: [beta, momentum, reversal, volatility, rate_beta, value]
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.5 RA2 value":
+      covariance:
+        factor_model:
+          styles: [beta, momentum, reversal, volatility, rate_beta, value]
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    # ---- + both (K_char 56 -> 58) ------------------------------------------
+    # `value` is orthogonalized against `size` (the module's fixed style order),
+    # so this row is "size, and what value adds on top of it".
+    "LO minvar tradable size+value":
+      covariance:
+        factor_model:
+          styles: [beta, momentum, reversal, volatility, rate_beta, size, value]
+      returns: { method: risk_only }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: true
+          max_position: 0.02
+          gross_exposure: null
+
+    "LS minvar unconstrained size+value":
+      covariance:
+        factor_model:
+          styles: [beta, momentum, reversal, volatility, rate_beta, size, value]
+      returns: { method: risk_only }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "GE 1.25 RA3 size+value":
+      covariance:
+        factor_model:
+          styles: [beta, momentum, reversal, volatility, rate_beta, size, value]
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.5 RA2 size+value":
+      covariance:
+        factor_model:
+          styles: [beta, momentum, reversal, volatility, rate_beta, size, value]
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    # ---- the SIC sector fallback, no new styles ----------------------------
+    # Same K_char as the default rows: this moves names between existing sector
+    # columns, it does not add one.
+    "LO minvar tradable sic":
+      covariance:
+        factor_model: { sector_fallback: sic }
+      returns: { method: risk_only }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: true
+          max_position: 0.02
+          gross_exposure: null
+
+    "LS minvar unconstrained sic":
+      covariance:
+        factor_model: { sector_fallback: sic }
+      returns: { method: risk_only }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "GE 1.25 RA3 sic":
+      covariance:
+        factor_model: { sector_fallback: sic }
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.5 RA2 sic":
+      covariance:
+        factor_model: { sector_fallback: sic }
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    # ---- all three ---------------------------------------------------------
+    "LO minvar tradable all":
+      covariance:
+        factor_model:
+          styles: [beta, momentum, reversal, volatility, rate_beta, size, value]
+          sector_fallback: sic
+      returns: { method: risk_only }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: true
+          max_position: 0.02
+          gross_exposure: null
+
+    "LS minvar unconstrained all":
+      covariance:
+        factor_model:
+          styles: [beta, momentum, reversal, volatility, rate_beta, size, value]
+          sector_fallback: sic
+      returns: { method: risk_only }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "GE 1.25 RA3 all":
+      covariance:
+        factor_model:
+          styles: [beta, momentum, reversal, volatility, rate_beta, size, value]
+          sector_fallback: sic
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.5 RA2 all":
+      covariance:
+        factor_model:
+          styles: [beta, momentum, reversal, volatility, rate_beta, size, value]
+          sector_fallback: sic
+      backtest:
+        constraints: { gross_exposure: 1.5 }

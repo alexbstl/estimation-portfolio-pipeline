@@ -17,7 +17,9 @@ window's universe, with the columns in this fixed order:
                     (see ``characteristic_panel.py``).
     styles          beta, momentum, reversal, volatility, rate_beta -- in that
                     order, all five by default since 2026-09-19, and a spec may
-                    drop any of them (``factor_model.styles``).
+                    drop any of them (``factor_model.styles``). ``size`` and
+                    ``value`` exist too and are **off** by default; they come
+                    after the five and are described below.
     industries      GICS sub-industry dummies, **on by default** since
                     2026-09-19 (``factor_model.industries``): one column per
                     sub-industry, nested inside the sectors. See
@@ -49,6 +51,27 @@ The styles, all measured on the *full* weekly return history available up to t
                 (0.04) and removing it lowers the residual co-movement of the
                 rate-sensitive sub-industries (Regional Banks 3.57 -> 3.19,
                 Payments 2.57 -> 2.05) and of the deployed books.
+
+And the two optional ones, both from the SEC EDGAR fundamentals slice
+(``data["fundamentals"]``, ``pipeline/data/fundamentals.py``) joined to the
+weekly date by *filing* date -- the latest filing on or before t, never the
+period it covers:
+
+    size        log market capitalisation, ``log(price_t * shares)``, with
+                ``shares`` the cover-page count from that filing and ``price_t``
+                the last daily close on or before t.
+    value       book-to-market, ``book equity / (price_t * shares)``, with book
+                equity from the same filing.
+
+Both are ``OPTIONAL_STYLES`` and ``FUNDAMENTAL_STYLES``: a spec that wants them
+names them (``styles: [beta, momentum, reversal, volatility, rate_beta, size,
+value]``), and ``CharacteristicFactorModel.prepare`` then demands the
+fundamentals panel and raises a sentence about the spec if it has never been
+pulled. A name with no filing on or before t -- or none inside
+``MAX_FILING_AGE_DAYS`` -- has no value for them and so takes the
+cross-sectional median exposure, which after standardization is exactly 0; see
+``weekly_fundamental_values`` for why that is the right default and what the
+price panel's dividend adjustment costs.
 
 **History requirements.** At each t a stock needs at least 26 of the last 26
 weekly returns for ``reversal`` and ``volatility``, and at least 52 of the last
@@ -103,6 +126,15 @@ A stock whose sector is ``Unknown`` never gets an industry dummy: the Unknown
 bucket is "not in today's ``constituents``", and a name that is not there has
 no sub-industry either.
 
+**The Unknown bucket, and the SIC fallback** (``factor_model.sector_fallback``,
+``"none"`` by default). About 150 names of the historical superset are in the
+``Unknown`` sector dummy, which pools unrelated businesses whose only shared
+feature is having left the index. ``sector_fallback: "sic"`` gives each of them
+the sector its SEC filer SIC code maps to (``apply_sector_fallback``), leaving
+it without a sub-industry. It is a partial answer to the point-in-time
+classification problem below -- partial because SIC is coarse and is about the
+*filer*, not about GICS revenue lines.
+
 **Survivorship caveat, the same one the sectors carry.** ``constituents`` is
 *today's* index membership and *today's* classification: a name that has left
 the index is filed under ``Unknown`` and gets no sub-industry, and a name that
@@ -138,17 +170,25 @@ import pandas as pd
 # column -- see ``resolve_styles`` and the README's characteristic section.
 DEFAULT_STYLES = ["beta", "momentum", "reversal", "volatility", "rate_beta"]
 
-# Styles that exist but are *not* in the default set. Empty since 2026-09-19,
-# when ``rate_beta`` -- the only member it ever had -- became a default. Kept
-# because it is where a future style lands while it is being priced, and
-# because ``STYLE_ORDER`` below is built out of the two halves.
-OPTIONAL_STYLES = []
+# Styles that exist but are *not* in the default set. ``size`` and ``value``
+# joined on 2026-09-20 with the EDGAR fundamentals slice; they are off by
+# default until the comparison in ``specs/fundamentals_compare.yaml`` says
+# otherwise. This is also where a future style lands while it is being priced,
+# and ``STYLE_ORDER`` below is built out of the two halves.
+OPTIONAL_STYLES = ["size", "value"]
 
 # Styles that need something other than the weekly return panel and SPY.
 # ``rate_beta`` needs the 10-year yield out of the macro panel, which is why
 # ``CharacteristicFactorModel.prepare`` resolves it once, up front, and fails
 # with a sentence about the spec rather than mid-walk-forward.
 MACRO_STYLES = ["rate_beta"]
+
+# ...and the ones that need the SEC EDGAR fundamentals slice
+# (``data['fundamentals']``, written by ``pipeline/data/fundamentals.py``) and
+# the daily price panel. Same treatment as ``MACRO_STYLES``: ``prepare``
+# resolves them once and raises a sentence about the spec if the parquet has
+# never been pulled.
+FUNDAMENTAL_STYLES = ["size", "value"]
 
 # Every style, in the fixed order they are orthogonalized in. A spec's
 # ``styles`` list is filtered and reordered to this (``resolve_styles``), since
@@ -159,6 +199,14 @@ STYLE_ORDER = DEFAULT_STYLES + OPTIONAL_STYLES
 # The macro column ``rate_beta`` regresses on -- the 10-year Treasury yield, as
 # ``DataConfig.fred_series`` names it (FRED DGS10).
 RATE_COLUMN = "treasury_10y"
+
+# How old the newest filing behind a stock's fundamentals may be before the
+# value is treated as missing. A company that has not filed in more than a year
+# has either gone private, been acquired or stopped reporting, and carrying its
+# last balance sheet forward for ever would put a stale size and a stale
+# book-to-market into every later cross-section. 400 days rather than 365
+# because a late 10-K is normal and a missed quarter is not a delisting.
+MAX_FILING_AGE_DAYS = 400
 
 # Lookbacks, in weeks.
 BETA_WEEKS = 52
@@ -258,9 +306,178 @@ def weekly_rate_changes(macro: pd.DataFrame, weekly_index: pd.DatetimeIndex,
                 .reindex(weekly_index).diff()
 
 
+def _asof_panel(fundamentals: pd.DataFrame, column: str,
+                weekly_index: pd.DatetimeIndex) -> pd.DataFrame:
+    """(T, N) panel of the latest filed ``column`` at each weekly date.
+
+    The long EDGAR frame is pivoted to ``filed x ticker`` and carried forward
+    onto the weekly index, which is exactly "the most recent filing on or before
+    this Friday" -- the point-in-time join the whole slice exists for. A ticker's
+    entries before its first filing stay NaN.
+
+    A filing that reported one fact and not the other leaves a hole that the
+    forward fill closes with the previous filing's value, which is right: the
+    last *reported* book equity is what was known. What the fill must not do is
+    run for ever, so a second forward fill of the filing dates themselves gives
+    each cell the age of the filing behind it and anything older than
+    ``MAX_FILING_AGE_DAYS`` is dropped.
+    """
+    wide = fundamentals.pivot_table(index="filed", columns="ticker",
+                                    values=column, aggfunc="last")
+    if wide.empty:
+        return pd.DataFrame(index=weekly_index, dtype=float)
+
+    # *When* each cell was reported, carried forward beside the value itself, so
+    # that the fill can be aged. Both sides are pinned to nanosecond datetimes
+    # rather than to whatever resolution pandas inferred for the index, because
+    # the subtraction below is in real days and an inferred microsecond index
+    # would make it come out a thousand times too small.
+    reported = wide.index.to_numpy(dtype="datetime64[ns]")[:, None]
+    stamp = pd.DataFrame(np.where(wide.notna(), reported, np.datetime64("NaT", "ns")),
+                         index=wide.index, columns=wide.columns)
+
+    union = wide.index.union(weekly_index)
+    values = wide.reindex(union).ffill().reindex(weekly_index)
+    filed = stamp.reindex(union).ffill().reindex(weekly_index)
+
+    asked = weekly_index.to_numpy(dtype="datetime64[ns]")[:, None]
+    age_days = (asked - filed.to_numpy()) / np.timedelta64(1, "D")
+    return values.where(age_days <= MAX_FILING_AGE_DAYS)
+
+
+def weekly_fundamental_values(fundamentals: pd.DataFrame, prices: pd.DataFrame,
+                              weekly_index: pd.DatetimeIndex) -> dict:
+    """Raw ``size`` and ``value`` over the weekly index -> ``{style: (T, N) frame}``.
+
+    Both are a market capitalisation away from the EDGAR frame:
+
+        market cap  = price(t) * shares as of the latest filing on or before t
+        size        = log(market cap)
+        value       = book equity / market cap          (book-to-market)
+
+    ``prices`` is the *daily* close panel; the price used at a weekly date is
+    the last close on or before it, so a Friday that is a market holiday takes
+    Thursday's rather than dropping the week. Only the strictly positive part is
+    kept: a non-positive market cap has no logarithm, and a zero one would make
+    ``value`` infinite. Negative *book* equity is kept as it is -- a share
+    buyback programme can take a perfectly healthy company's book equity below
+    zero, so a negative book-to-market is information rather than an error, and
+    the cross-sectional winsorization is what keeps the tail in hand.
+
+    Names with no filing yet (or none inside ``MAX_FILING_AGE_DAYS``) come back
+    NaN, which ``winsorize_and_standardize`` turns into 0 -- the cross-sectional
+    mean exposure. That is the documented treatment of a missing style value
+    everywhere in this module, and it is the right one here: a name whose size
+    is unknown is assumed average-sized rather than tiny.
+
+    **The split caveat.** ``prices`` is split- and dividend-adjusted and the
+    share counts are as filed, so the two are on different bases. The split half
+    is corrected upstream (``pipeline.data.fundamentals.split_adjust_shares``
+    puts the share counts on the latest filing's basis, which is the price
+    panel's); the dividend half is not, so market caps before about 2020 are too
+    small by each name's cumulative dividend factor. See that function.
+    """
+    if fundamentals is None or getattr(fundamentals, "empty", True):
+        raise ValueError(
+            "The 'size' and 'value' styles need data['fundamentals'] (the SEC "
+            "EDGAR slice, output/data/fundamentals.parquet). Run "
+            "`python run_experiment.py <spec> --update-data` with SEC_USER_AGENT "
+            "set, or drop them from covariance.factor_model.styles."
+        )
+    if prices is None or getattr(prices, "empty", True):
+        raise ValueError(
+            "The 'size' and 'value' styles need data['prices'] (the daily close "
+            "panel) to turn shares outstanding into a market capitalisation."
+        )
+
+    shares = _asof_panel(fundamentals, "shares", weekly_index)
+    equity = _asof_panel(fundamentals, "book_equity", weekly_index)
+
+    close = prices.reindex(prices.index.union(weekly_index)).ffill() \
+                  .reindex(weekly_index)
+    close = close.reindex(columns=shares.columns)
+
+    market_cap = (close * shares).where(lambda x: x > 0)
+    return {"size": np.log(market_cap),
+            "value": equity.reindex(columns=shares.columns) / market_cap}
+
+
 # ---------------------------------------------------------------------------
 # Sector dummies
 # ---------------------------------------------------------------------------
+
+SECTOR_FALLBACKS = ("none", "sic")
+
+
+def apply_sector_fallback(constituents: pd.DataFrame, fundamentals: pd.DataFrame,
+                          method: str = "none"):
+    """``constituents`` with the ``Unknown`` bucket thinned out -> ``(frame, n)``.
+
+    The ``Unknown`` sector dummy is "not in today's ``constituents``": a name
+    that was in the index at some past date and has since been acquired,
+    delisted or renamed. On the real universe that is about 150 names sharing
+    one dummy, which is not a sector -- it is a box of unrelated businesses
+    whose only common feature is having left.
+
+    ``method="sic"`` gives each of them the sector its SEC filer classification
+    maps to (``pipeline.data.fundamentals.sic_to_sector``). The SIC code is a
+    property of the *filer*, is set once and essentially never revised, and is
+    therefore point-in-time in the only sense that matters here: it does not
+    encode anything that happened after the date it is used at. It is also
+    coarse and sometimes plainly wrong about what a company does today -- the
+    mapping's docstring says how coarse -- which is why it is a fallback for
+    names that have no classification at all rather than a replacement for the
+    GICS sectors of the names that do.
+
+    Returns the new frame and how many names it resolved. A resolved name gets
+    a sector and **no sub-industry**: SIC has nothing at GICS sub-industry
+    granularity, and inventing one would put a delisted name into a live
+    sub-industry factor. It therefore keeps the treatment the ``Unknown`` names
+    already had from the industry block -- pooled into their sector -- while
+    the sector it is pooled into stops being ``Unknown``.
+
+    ``method="none"`` returns the frame unchanged and 0, so the caller can
+    always call this and the default path is exactly what it was.
+    """
+    if method not in SECTOR_FALLBACKS:
+        raise ValueError(f"factor_model.sector_fallback must be one of "
+                         f"{list(SECTOR_FALLBACKS)}, got {method!r}.")
+    if method == "none":
+        return constituents, 0
+    if fundamentals is None or getattr(fundamentals, "empty", True) \
+            or "sic" not in fundamentals.columns:
+        raise ValueError(
+            "factor_model.sector_fallback: sic needs the 'sic' column of "
+            "data['fundamentals'] (the SEC EDGAR slice, "
+            "output/data/fundamentals.parquet). Run "
+            "`python run_experiment.py <spec> --update-data` with SEC_USER_AGENT "
+            "set, or leave sector_fallback at 'none'."
+        )
+    from ..data.fundamentals import sic_to_sector      # local: data layer, not estimation
+
+    classified = set(constituents.loc[constituents["sector"].notna(), "ticker"])
+    codes = (fundamentals.dropna(subset=["sic"])
+                         .drop_duplicates("ticker")
+                         .set_index("ticker")["sic"])
+
+    rows = []
+    for ticker, sic in codes.items():
+        if ticker in classified:
+            continue
+        sector = sic_to_sector(sic)
+        if sector is not None:
+            rows.append({"ticker": ticker, "sector": sector})
+    if not rows:
+        return constituents, 0
+
+    # Reindexed onto the table's own columns, so the resolved names arrive with
+    # a ticker, a sector and nothing else -- ``name`` and ``industry`` are NaN,
+    # which is what "a sector and no sub-industry" looks like downstream.
+    added = pd.DataFrame(rows).reindex(columns=constituents.columns)
+    out = pd.concat([constituents[~constituents["ticker"].isin(added["ticker"])],
+                     added], ignore_index=True)
+    return out, len(added)
+
 
 def sector_dummies(constituents: pd.DataFrame, universe: list):
     """Sector dummy block for a universe -> ``(names, D)`` with D (N, 12) of 0/1.
@@ -489,7 +706,8 @@ def rolling_slope(r: pd.DataFrame, driver: pd.Series, window: int) -> pd.DataFra
 
 def raw_styles(weekly_history: pd.DataFrame, benchmark_weekly: pd.Series,
                dates: pd.Index, styles: list, beta_shrink: float = 0.5,
-               rate_changes: pd.Series = None):
+               rate_changes: pd.Series = None,
+               fundamental_values: dict = None):
     """Raw (pre-standardization) style values -> ``{style: (T, N) DataFrame}``.
 
     ``weekly_history`` is the full weekly return history for the window's
@@ -497,9 +715,14 @@ def raw_styles(weekly_history: pd.DataFrame, benchmark_weekly: pd.Series,
     before ``dates[0]`` is the lookback the styles need. ``benchmark_weekly``
     is SPY's weekly return over the same index, and ``rate_changes`` the weekly
     change in the 10-year yield over it (``weekly_rate_changes``), required
-    only when ``rate_beta`` is asked for. Each returned frame is indexed by
-    ``dates``; entries a stock does not have enough history for are NaN, and
-    the caller turns them into the cross-sectional mean.
+    only when ``rate_beta`` is asked for. ``fundamental_values`` is
+    ``weekly_fundamental_values``' ``{"size": ..., "value": ...}`` over the
+    *whole* panel, required only when one of ``FUNDAMENTAL_STYLES`` is asked
+    for; unlike every other style it is not computed from ``weekly_history``,
+    so it arrives ready-made and is only sliced to this window's names and
+    dates. Each returned frame is indexed by ``dates``; entries a stock does
+    not have enough history for are NaN, and the caller turns them into the
+    cross-sectional mean.
 
     The formulas are in the module docstring. Returns and the drivers are
     NaN-filled with 0 for the rolling arithmetic, and the *count* of genuinely
@@ -546,6 +769,22 @@ def raw_styles(weekly_history: pd.DataFrame, benchmark_weekly: pd.Series,
 
     if "volatility" in styles:
         out["volatility"] = r.rolling(VOL_WEEKS).std(ddof=1).where(has_26)
+
+    # The fundamental styles carry no return-history requirement: a name has a
+    # size as soon as it has filed, however few weeks it has traded. The gates
+    # above are about estimating a moment from weekly returns, and these two
+    # estimate nothing -- they are a filed number divided by a price.
+    for name in FUNDAMENTAL_STYLES:
+        if name not in styles:
+            continue
+        if not fundamental_values or name not in fundamental_values:
+            raise ValueError(
+                f"The {name!r} style needs the fundamentals panel; pass "
+                f"fundamental_values=weekly_fundamental_values(fundamentals, "
+                f"prices, index)."
+            )
+        out[name] = fundamental_values[name].reindex(
+            index=weekly_history.index, columns=weekly_history.columns)
 
     return {name: frame.reindex(dates) for name, frame in out.items()}
 
@@ -641,7 +880,8 @@ def exposure_panel(weekly_history: pd.DataFrame, benchmark_weekly: pd.Series,
                    styles: list, beta_shrink: float = 0.5,
                    industries: bool = False,
                    industry_min_members: int = DEFAULT_INDUSTRY_MIN_MEMBERS,
-                   rate_changes: pd.Series = None):
+                   rate_changes: pd.Series = None,
+                   fundamental_values: dict = None):
     """Exposures for every weekly date in a window.
 
     Returns ``(X, layout, vol)``:
@@ -674,7 +914,8 @@ def exposure_panel(weekly_history: pd.DataFrame, benchmark_weekly: pd.Series,
         industry_sector = np.zeros(0, dtype=int)
 
     raw = raw_styles(weekly_history, benchmark_weekly, dates, styles,
-                     beta_shrink=beta_shrink, rate_changes=rate_changes)
+                     beta_shrink=beta_shrink, rate_changes=rate_changes,
+                     fundamental_values=fundamental_values)
     # Keep the module's order, not the caller's and not the dict's.
     style_names = [s for s in STYLE_ORDER if s in raw]
 
