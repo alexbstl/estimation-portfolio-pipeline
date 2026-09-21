@@ -163,6 +163,12 @@ class TestLegacyPriceSource:
         assert (c.factor_cov.gamma_named, c.factor_cov.gamma_pca) == (1.25, 0.75)
         assert c.factor_cov.gamma_tail is None       # the convex option is off
         assert (c.factor_cov.gamma_tail_named, c.factor_cov.gamma_tail_pca) == (None, None)
+        # The calm-side exponent and the correlation shrinkage are both off,
+        # and off means "no correction" rather than "zero exponent".
+        assert c.factor_cov.gamma_calm is None
+        assert (c.factor_cov.gamma_calm_named, c.factor_cov.gamma_calm_pca) == (None, None)
+        assert (c.factor_cov.knot_calm, c.factor_cov.width_calm) == (1.0, None)
+        assert c.factor_cov.corr_shrink == 0.0
         assert (c.factor_cov.p, c.factor_cov.o, c.factor_cov.q) == (1, 1, 1)
         assert c.factor_cov.refit_freq == 13
         assert c.idiosyncratic.method == "garch"
@@ -544,6 +550,21 @@ class TestComponentParams:
         cov = _cov_from({"factor_cov": {"method": "vix", "eig_shrink": "nonlinear"}})
         assert cov.factor_cov.eig_shrink == "nonlinear"
         assert cov.factor_cov.params == {}
+
+    def test_corr_shrink_is_a_declared_field_defaulting_off(self):
+        assert _cov_from({}).factor_cov.corr_shrink == 0.0
+        cov = _cov_from({"factor_cov": {"method": "vix", "corr_shrink": 0.25}})
+        assert cov.factor_cov.corr_shrink == 0.25
+        assert cov.factor_cov.params == {}
+
+    def test_calm_exponents_are_declared_fields_defaulting_off(self):
+        cov = _cov_from({"factor_cov": {"method": "vix", "gamma_calm_named": 2.5,
+                                        "gamma_calm_pca": 1.0, "knot_calm": 0.9,
+                                        "width_calm": 0.05}})
+        fc = cov.factor_cov
+        assert (fc.gamma_calm_named, fc.gamma_calm_pca) == (2.5, 1.0)
+        assert (fc.knot_calm, fc.width_calm) == (0.9, 0.05)
+        assert fc.params == {}
 
     def test_every_component_block_passes_params_through(self):
         cov = _cov_from({

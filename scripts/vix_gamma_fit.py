@@ -426,8 +426,169 @@ def run_convex(real: pd.DataFrame, pred: pd.DataFrame, log_r: pd.Series,
 
 
 # ---------------------------------------------------------------------------
+# Calm mode: a second slope below r = 1
+# ---------------------------------------------------------------------------
+
+def side_slopes(panel: pd.DataFrame, log_r: pd.Series, cols: list,
+                x0_calm: float = 0.0) -> dict:
+    """Pooled slopes fitted separately to the weeks below and above a knot.
+
+    The estimator's ``gamma_calm`` option gives the response its own slope
+    below ``knot_calm`` (``x0_calm = log knot_calm``, 0 by default — the VIX at
+    its own window median) and keeps ``gamma`` above it, joined by a softplus
+    hinge. Far from the knot each side is a straight line, so each side's slope
+    is what a pooled regression *restricted to that side's weeks* estimates —
+    the same regression the linear mode runs on all of them, split in two. The
+    hinge's smoothing makes this slightly approximate near the knot and exact
+    away from it, which is where the weeks that matter are.
+
+    Returns ``{"g_calm": ..., "se_calm": ..., "n_calm": ..., "g": ..., ...}``
+    with ``g_calm`` the calm-side slope and ``g`` the body one.
+    """
+    x = log_r.values
+    below, above = x < x0_calm, x >= x0_calm
+    out = {}
+    for tag, mask in (("calm", below), ("", above)):
+        key = f"g_{tag}" if tag else "g"
+        slope, se, _T, _K = pooled_slope(panel[cols].values[mask], x[mask])
+        out[key] = slope
+        out[f"se_{tag}" if tag else "se"] = se
+        out[f"n_{tag}" if tag else "n"] = int(mask.sum())
+    return out
+
+
+def gamma_for_unit_bias(real: np.ndarray, pred: np.ndarray, x: np.ndarray,
+                        lo: float = -2.0, hi: float = 12.0) -> float:
+    """The exponent that makes ``sqrt(mean(real / (pred e^{g x})))`` equal 1.
+
+    The log-space slope above is a statement about a geometric mean; the
+    calibration the portfolios are judged on — the bias statistic — is an
+    arithmetic one, and on a panel this noisy the two need not agree. This
+    answers the arithmetic question directly on one side of the knot: what
+    single exponent would have made that side's pooled bias exactly 1.
+
+    On the calm side every ``x`` is negative, so raising ``g`` lowers the
+    forecast and raises the bias: the map is monotone and a bisection finds it.
+    Returns NaN if the answer is outside ``[lo, hi]``, which is a statement
+    that no exponent in a sane range calibrates that side.
+    """
+    ok = np.isfinite(real) & np.isfinite(pred) & (pred > 0)
+    if ok.sum() < 20:
+        return np.nan
+
+    def bias(g: float) -> float:
+        u = real[ok] / (pred[ok] * np.exp(g * np.broadcast_to(x[:, None], real.shape)[ok]))
+        return float(np.sqrt(u.mean()))
+
+    if not (bias(lo) - 1.0) * (bias(hi) - 1.0) < 0:
+        return np.nan
+    for _ in range(80):
+        mid = 0.5 * (lo + hi)
+        if (bias(lo) - 1.0) * (bias(mid) - 1.0) <= 0:
+            hi = mid
+        else:
+            lo = mid
+    return 0.5 * (lo + hi)
+
+
+def run_calm(panel: pd.DataFrame, log_r: pd.Series, k_char: int,
+             keep_market: bool, cut: int, knot_calm: float,
+             real: pd.DataFrame = None, pred: pd.DataFrame = None) -> None:
+    """Report the calm-side slope per block, pooled and by calendar half.
+
+    The number to read off is ``g_calm``: the elasticity of realized factor
+    variance to the VIX ratio over the weeks the VIX sat *below* its window
+    median. If it is materially larger than the body slope ``g``, one constant
+    exponent is under-reacting on the calm side and ``gamma_calm`` is what the
+    data is asking for; if the two agree, the straight line is enough.
+    """
+    named = [c for c in panel.columns[:k_char] if keep_market or c != "market"]
+    pca = list(panel.columns[k_char:])
+    x0_calm = float(np.log(knot_calm))
+
+    print(f"\n=== Calm-side fit: the slope below and above knot_calm = {knot_calm} "
+          f"(x0 = {x0_calm:.3f}) ===")
+    print("g_calm is fitted on the weeks with log r < x0 only, g on the rest; "
+          "each is\nthe same pooled regression (factor fixed effect, se "
+          "clustered by date) as the\nlinear mode runs on all the weeks at once.\n")
+
+    rows = {}
+    halves = {"H1 (fit)": slice(0, cut), "H2 (check)": slice(cut, None),
+              "All": slice(None)}
+    # The sub-industry dummies are named factors, but 38 of the 56 named
+    # columns and by far the noisiest — many are live for only part of the
+    # calendar. They are reported apart from the market / sector / style core
+    # the diagnosis is about, rather than allowed to decide a pooled slope on
+    # their own weight of numbers.
+    core = [c for c in named if not c.startswith("ind_")]
+    blocks = {"named (all)": named, "named core (mkt/sec/sty)": core,
+              "residual PCA": pca}
+    if "market" in panel.columns and not keep_market:
+        blocks["market only"] = ["market"]
+    for tag, sl in halves.items():
+        sub, xs = panel.iloc[sl], log_r.iloc[sl]
+        for block, cols in blocks.items():
+            if not cols:
+                continue
+            rows[(block, tag)] = pd.Series(side_slopes(sub, xs, cols, x0_calm))
+    table = pd.DataFrame(rows).T
+    table.index.names = ["block", "sample"]
+    print(table.to_string(float_format=lambda v: f"{v:0.3f}"))
+
+    if real is None:
+        return
+    print("\n--- the same two sides, calibrated on the BIAS instead of the log slope ---")
+    print("`bias` is sqrt(mean(realized / predicted)) on that side's weeks as the run\n"
+          "forecast them; `g* ` the exponent that would have made it exactly 1.\n")
+    x = log_r.values
+    below, above = x < x0_calm, x >= x0_calm
+    rows = {}
+    for block, cols in blocks.items():
+        if not cols:
+            continue
+        R, P = real[cols].values, pred[cols].values
+        entry = {}
+        for tag, mask in (("calm", below), ("body+tail", above)):
+            u = R[mask] / P[mask]
+            u = u[np.isfinite(u) & (u >= 0)]
+            entry[f"bias {tag}"] = float(np.sqrt(u.mean())) if len(u) else np.nan
+            entry[f"g* {tag}"] = gamma_for_unit_bias(R[mask], P[mask], x[mask])
+        rows[block] = pd.Series(entry)
+    print(pd.DataFrame(rows).T.to_string(float_format=lambda v: f"{v:0.3f}"))
+
+
+# ---------------------------------------------------------------------------
 # Assembly
 # ---------------------------------------------------------------------------
+
+
+def unscale_vix(risk_diag: pd.DataFrame, k_char: int) -> pd.DataFrame:
+    """Undo the VIX multiplier a ``vix`` run already applied to ``pred_var_factor_k``.
+
+    Everything in this script regresses ``log(realized_k / pred_k)`` on
+    ``log r``, which estimates the *total* elasticity only when ``pred_k`` is
+    the unscaled base F — a run whose ``factor_cov`` was ``sample``. A ``vix``
+    run's diagnostics record what it did, as the log multiplier on the factor
+    variances (``vix_scale``, or ``vix_scale_named`` / ``vix_scale_pca`` when
+    the two blocks differ), so dividing ``pred_k`` by ``exp`` of that recovers
+    ``diag(F_base)`` exactly and the fit means the same thing it means on a
+    ``sample`` run. Returns the frame unchanged when there is nothing to undo.
+    """
+    if "vix_scale" in risk_diag.columns:
+        blocks = {slice(None): risk_diag["vix_scale"]}
+    elif "vix_scale_named" in risk_diag.columns:
+        blocks = {slice(0, k_char): risk_diag["vix_scale_named"],
+                  slice(k_char, None): risk_diag["vix_scale_pca"]}
+    else:
+        return risk_diag
+
+    out = risk_diag.copy()
+    n_factors = sum(c.startswith("pred_var_factor_") for c in risk_diag.columns)
+    for block, phi in blocks.items():
+        for k in range(1, n_factors + 1)[block]:
+            out[f"pred_var_factor_{k}"] = risk_diag[f"pred_var_factor_{k}"] / np.exp(phi)
+    return out
+
 
 def var_panels(risk_diag: pd.DataFrame, names: list) -> tuple:
     """``(realized_var, pred_var)`` panels, one column per factor.
@@ -501,6 +662,13 @@ def main() -> int:
     parser.add_argument("--convex", action="store_true",
                         help="fit the convex (softplus) response instead of the "
                              "single slope: a grid over knot and width, picked by QLIKE")
+    parser.add_argument("--knot-calm", type=float, default=1.0,
+                        help="VIX ratio below which the calm-side slope is "
+                             "fitted separately (factor_cov.knot_calm)")
+    parser.add_argument("--keep-vix-scale", action="store_true",
+                        help="do NOT divide out the VIX multiplier a `vix` run "
+                             "already applied, so the slopes reported are the "
+                             "*residual* elasticity on top of its exponents")
     parser.add_argument("--save", type=Path, default=None)
     args = parser.parse_args()
 
@@ -514,6 +682,10 @@ def main() -> int:
     named = default_named_columns(args.constituents)
     k_char = args.k_char if args.k_char is not None else len(named)
     names = factor_names(n_factors, k_char, named)
+    scaled = not args.keep_vix_scale and any(c.startswith("vix_scale")
+                                             for c in risk_diag.columns)
+    if scaled:
+        risk_diag = unscale_vix(risk_diag, k_char)
 
     vix = pd.to_numeric(pd.read_parquet(args.macro)["vix"], errors="coerce").dropna()
     vix = vix[vix > 0]
@@ -536,6 +708,10 @@ def main() -> int:
     print(f"Rebalances: {len(panel)}  ({panel.index[0].date()} -> {panel.index[-1].date()}), "
           f"split at {panel.index[cut].date()}")
     print(f"log r:      sd {log_r.std():.3f}, min {log_r.min():.3f}, max {log_r.max():.3f}")
+    if scaled:
+        print("Predicted variances: the run's own VIX multiplier divided out "
+              "(vix_scale*), so\n            the slopes below are TOTAL "
+              "elasticities, as on a `sample` run")
     print("Pooled named estimate " + ("includes" if args.keep_market else "EXCLUDES")
           + " the market column"
           + ("" if args.keep_market else " (its factor return is a sum of ~500 stock "
@@ -574,6 +750,10 @@ def main() -> int:
         for tag in halves
     })
     print(pooled_table.to_string())
+
+    real_panel, pred_panel = var_panels(risk_diag, names)
+    run_calm(panel, log_r, k_char, args.keep_market, cut, args.knot_calm,
+             real_panel.loc[panel.index], pred_panel.loc[panel.index])
 
     print(f"\nFIRST-HALF ESTIMATES:  gamma_named_hat = "
           f"{pools['H1']['named']['gamma']:.3f}  "

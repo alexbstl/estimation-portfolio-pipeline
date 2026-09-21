@@ -8,8 +8,14 @@ daily factor returns, where 104 weeks of history becomes roughly 520
 observations — enough to fit GARCH-type dynamics on K factors. ``vix`` is the
 only one that looks outside the return panel: it scales F by where the VIX sits
 relative to the same window — the whole of it by one exponent, or each of the
-factor model's two blocks by its own, and optionally with that response bent
-convex (a softplus) above a knot in the VIX ratio.
+factor model's two blocks by its own, and optionally with that response bent by
+a softplus hinge on either side: convex above a stress knot, concave (steeper)
+below a calm one.
+
+``sample`` and everything built on it can additionally shrink a *full* block of
+F — its eigenvalues (``ledoit_wolf``, ``eig_shrink``) or, with the variances
+left exactly as they are, its correlations toward the identity
+(``corr_shrink``). All three are off by default.
 
 Every estimator here imposes the factor model's block structure
 (``_apply_blocks``). All of them additionally repair a *diagonal-only* block's
@@ -145,6 +151,48 @@ def shrink_block_eigenvalues(S: np.ndarray, T: int) -> tuple:
     return (V * shrunk) @ V.T, ratios[::-1]
 
 
+def shrink_block_correlations(S: np.ndarray, delta: float) -> np.ndarray:
+    """Shrink one full block's *correlations* toward identity, variances kept.
+
+        F_block = diag(sd) [ (1 - delta) R + delta I ] diag(sd)
+
+    with ``sd`` the block's standard deviations and ``R`` its correlation
+    matrix. Because ``diag(sd) R diag(sd)`` is ``S`` itself and
+    ``diag(sd) I diag(sd)`` is ``diag(diag(S))``, that is the same matrix as
+
+        (1 - delta) S + delta diag(diag(S))
+
+    which is how it is computed here: no division by a standard deviation, so a
+    column whose variance is zero (a factor with no history in this window)
+    passes through instead of producing a NaN correlation. Every *variance* is
+    exactly what it was — the diagonal entry is ``(1 - delta) S_ii + delta
+    S_ii`` — and only the off-diagonals are scaled, each by the same
+    ``1 - delta``.
+
+    **PSD comes for free.** The result is a convex combination of two PSD
+    matrices: the block's own covariance and its diagonal. So does the block
+    structure: an entry that was zero because the factor model said so is still
+    zero, and ``delta = 1`` leaves a diagonal block.
+
+    **Why a constant delta, and why one for every full block.** The measurement
+    behind it (scratchpad ``corr_regime.py`` / ``corr_blend.py``, 2026-09-20) is
+    that the named block's correlations are too strong by roughly the same
+    factor in every VIX bucket and in both calendar halves — the market-vs-tilt
+    hedge correlation minimum-variance actually holds is predicted at about
+    -0.86 and realized at about -0.65 throughout — so the error is a *level*
+    error in the correlations and not a regime one, and a single number is the
+    whole of what the data asks for. It is deliberately not per block either:
+    under the default characteristic model there is exactly one full block (the
+    18 x 18 market + sectors + styles), the sub-industries and the residual PCs
+    being diagonal-only, so a per-block dial would have one setting and one
+    unreachable one.
+    """
+    if delta == 0.0:
+        return S
+    S = np.atleast_2d(S)
+    return (1.0 - delta) * S + delta * np.diag(np.diag(S))
+
+
 @register_factor_cov("sample")
 class SampleFactorCov(FactorCovEstimator):
     """Sample covariance of the window's factor returns.
@@ -173,10 +221,22 @@ class SampleFactorCov(FactorCovEstimator):
     the well-separated large ones (``shrink_block_eigenvalues``, which also
     keeps ``lam_1`` exactly). They answer the same question in incompatible
     ways and asking for both is an error rather than a composition.
+
+    **``corr_shrink`` is a third, and a different question.** Both of the above
+    are statements about the block's *eigenvalues*, which is to say about how
+    much variance each direction carries. ``corr_shrink`` leaves every variance
+    alone and weakens the *correlations*, pulling the block's correlation
+    matrix a constant fraction ``delta`` of the way toward the identity
+    (``shrink_block_correlations``). It composes with ``eig_shrink`` — they
+    move different things, and the eigenvalue step runs first, so the
+    correlations that are shrunk are the shrunk block's — but not with
+    ``ledoit_wolf``, whose additive lift toward ``mu I`` is itself mostly a
+    correlation shrinkage with the variances moved as a side effect; asking for
+    both is an error for the same reason as above.
     """
 
     def __init__(self, ledoit_wolf: bool = False, lw_alpha: Optional[float] = None,
-                 eig_shrink: str = "none"):
+                 eig_shrink: str = "none", corr_shrink: float = 0.0):
         if eig_shrink not in EIG_SHRINK_METHODS:
             raise ValueError(f"factor_cov.eig_shrink must be one of "
                              f"{list(EIG_SHRINK_METHODS)}, got {eig_shrink!r}")
@@ -188,23 +248,84 @@ class SampleFactorCov(FactorCovEstimator):
                 "nonlinear (each eigenvalue replaced by its own optimal "
                 "value). Composing them would shrink twice with no theory for "
                 "the pair; set exactly one.")
+        corr_shrink = float(corr_shrink)
+        if not 0.0 <= corr_shrink <= 1.0:
+            raise ValueError(f"factor_cov.corr_shrink is the fraction of the "
+                             f"way a full block's correlation matrix is pulled "
+                             f"toward the identity, so it must lie in [0, 1]; "
+                             f"got {corr_shrink}")
+        if ledoit_wolf and corr_shrink:
+            raise ValueError(
+                "factor_cov: ledoit_wolf and corr_shrink both weaken a full "
+                "block's correlations — linear shrinkage toward mu I does it "
+                "by adding a multiple of the identity, which moves the "
+                "variances too, while corr_shrink does it with the variances "
+                "held fixed. Composing them would shrink the correlations "
+                "twice; set exactly one.")
         self.ledoit_wolf = ledoit_wolf
         self.lw_alpha = lw_alpha
         self.eig_shrink = eig_shrink
+        self.corr_shrink = corr_shrink
 
     def _full_block(self, fr_block: np.ndarray) -> np.ndarray:
-        """The covariance of one *full* block: sample, LW-shrunk or eig-shrunk.
+        """The covariance of one *full* block, with whatever shrinkage is on.
 
         ``fr_block`` is the block's (T, k) slice of the window's factor
-        returns. With both options off this is exactly ``np.cov``, which is
-        what makes the default path bit-identical to the pre-option one.
+        returns. The order is eigenvalues first, correlations second: the
+        eigenvalue step is a statement about the sample spectrum of the block
+        and wants the sample block, and the correlation step is a statement
+        about the matrix that is going to be used. With every option off this
+        is exactly ``np.cov``, which is what makes the default path
+        bit-identical to the pre-option one.
         """
         if self.ledoit_wolf:
             return ledoit_wolf_from_returns(fr_block, alpha=self.lw_alpha)[0]
-        S = np.atleast_2d(np.cov(fr_block.T))
+        return self._shrink_full_block(np.atleast_2d(np.cov(fr_block.T)),
+                                       len(fr_block))
+
+    @property
+    def shrinks_full_blocks(self) -> bool:
+        """Whether any full-block shrinkage is on at all.
+
+        The guard that keeps every default path exactly what it was: with all
+        three off there is nothing to apply and the base covariance is returned
+        untouched rather than rebuilt block by block.
+        """
+        return bool(self.ledoit_wolf or self.eig_shrink != "none" or self.corr_shrink)
+
+    def _shrink_full_block(self, S: np.ndarray, T: int) -> np.ndarray:
+        """The two shrinkages that act on a finished block covariance.
+
+        ``T`` is the number of weekly observations the block was estimated
+        from, which the eigenvalue step needs and the correlation step does
+        not. Kept apart from ``_full_block`` because Ledoit-Wolf's linear
+        shrinkage needs the *returns* rather than their covariance, so it can
+        only run where they are available.
+        """
         if self.eig_shrink == "nonlinear":
-            return shrink_block_eigenvalues(S, len(fr_block))[0]
-        return S
+            S = shrink_block_eigenvalues(S, T)[0]
+        return shrink_block_correlations(S, self.corr_shrink)
+
+    def shrink_built_blocks(self, F: np.ndarray, fit: FactorFit) -> np.ndarray:
+        """Apply the full-block shrinkages to an F that was built some other way.
+
+        ``_full_block`` shrinks as it builds, which is what the sample path
+        does; an F assembled elsewhere — the EWMA base ``vix`` uses when
+        ``half_life`` is set — needs the same treatment applied afterwards, to
+        the same blocks. Diagonal-only blocks are skipped (they have no
+        correlations and no bulk spectrum to speak of) and so is everything
+        between blocks, exactly as on the sample path. Returns ``F`` itself
+        when no shrinkage is on, so the default path is untouched bit for bit.
+        """
+        if not self.shrinks_full_blocks:
+            return F
+        T = len(fit.factor_returns)
+        F = F.copy()
+        for sl, diagonal_only in (fit.blocks or [(slice(None), False)]):
+            if diagonal_only:
+                continue
+            F[sl, sl] = self._shrink_full_block(np.atleast_2d(F[sl, sl]), T)
+        return F
 
     def estimate(self, fit: FactorFit, date, train_daily: pd.DataFrame = None) -> np.ndarray:
         fr = fit.factor_returns.values
@@ -217,34 +338,36 @@ class SampleFactorCov(FactorCovEstimator):
                 else:
                     F[sl, sl] = self._full_block(fr[:, sl])
             return _ensure_psd(apply_live_weeks(F, fit))
-        if self.ledoit_wolf:
-            F, _ = ledoit_wolf_from_returns(fr, alpha=self.lw_alpha)
-            return F
-        if self.eig_shrink == "nonlinear":
-            return shrink_block_eigenvalues(np.atleast_2d(np.cov(fr.T)), len(fr))[0]
-        return np.atleast_2d(np.cov(fr.T))
+        # No blocks (plain PCA): the whole of F is the one full block.
+        return self._full_block(fr)
 
     def meta(self, fit: FactorFit, date) -> dict:
-        """What the eigenvalue shrinkage did to the block, per step.
+        """What the shrinkages did to the full block, per step.
 
-        Empty unless ``eig_shrink`` is on, so every other setting keeps exactly
+        Empty unless one of them is on, so every other setting keeps exactly
         the diagnostics columns it had. The block reported is the *first full
         block with more than one column* — the named characteristic block under
-        every model the option was built for, and the only full block any of
+        every model the options were built for, and the only full block any of
         them has. ``eig_ratio_j`` is direction j's ``lam_tilde / lam`` counting
         from the largest, so ``eig_ratio_1`` is the leading direction and is
-        1.0 by construction.
+        1.0 by construction. ``corr_shrink`` is the constant delta the block's
+        correlations were pulled toward the identity by — a setting rather than
+        a measurement, but it is what tells a saved run apart from the default
+        one, and it costs one column.
         """
+        meta = {}
+        if self.corr_shrink:
+            meta["corr_shrink"] = float(self.corr_shrink)
         if self.eig_shrink == "none":
-            return {}
+            return meta
         fr = fit.factor_returns.values
         blocks = [sl for sl, diagonal_only in (fit.blocks or [])
                   if not diagonal_only and len(range(*sl.indices(fr.shape[1]))) > 1]
         block = blocks[0] if blocks else slice(0, fr.shape[1])
         ratios = shrink_block_eigenvalues(np.atleast_2d(np.cov(fr[:, block].T)),
                                           len(fr))[1]
-        meta = {"eig_shrink_min_ratio": float(ratios.min()),
-                "eig_shrink_max_ratio": float(ratios.max())}
+        meta["eig_shrink_min_ratio"] = float(ratios.min())
+        meta["eig_shrink_max_ratio"] = float(ratios.max())
         meta.update({f"eig_ratio_{j + 1}": float(r) for j, r in enumerate(ratios)})
         return meta
 
@@ -696,6 +819,55 @@ def convex_log_scale(x, g, g_tail, x0: float, width: float):
     return g * x + (g_tail - g) * width * softplus((x - x0) / width)
 
 
+def calm_excess_log_scale(x, g, g_calm, x0_calm: float, width: float):
+    """``- (g_calm - g) w softplus((x0_calm - x) / w)`` — the calm-side term.
+
+    The mirror image of the tail term in ``convex_log_scale``, hinged the other
+    way: it is (exponentially) negligible *above* the calm knot and grows
+    linearly below it, adding ``(g_calm - g)(x - x0_calm)`` far below. Added to
+    ``g x`` it gives a curve whose slope is ``g_calm`` far below the knot and
+    ``g`` above it, which for ``g_calm >= g`` means a *steeper* response on the
+    calm side: the further the VIX sits below its window median, the harder the
+    factor variances are discounted.
+
+    Its second derivative in x is ``-(g_calm - g) / w * sigmoid'(.) <= 0``, so
+    the curve is **concave** there and flattens into the straight line ``g x``
+    as x approaches the knot — concave-then-linear, where the tail term is
+    linear-then-convex. Slope, and therefore monotonicity, is
+    ``g + (g_calm - g) sigmoid((x0_calm - x) / w)``, which stays between ``g``
+    and ``g_calm``: non-negative whenever both are, so the multiplier still
+    rises with the VIX ratio everywhere.
+
+    Like the tail term it is not zero at its own knot — ``w log 2`` there, with
+    a minus sign — so the curve sits a little *below* the straight line at
+    ``x = x0_calm`` and rejoins it a few widths above. ``g_calm == g`` makes it
+    identically zero.
+    """
+    return -(g_calm - g) * width * softplus((x0_calm - x) / width)
+
+
+def vix_log_scale(x, g, g_tail, x0: float, width: float,
+                  g_calm, x0_calm: float, width_calm: float):
+    """The full three-slope response: ``g_calm`` below, ``g``, then ``g_tail``.
+
+        phi(x) = g x
+                 + (g_tail - g) w  softplus((x - x0) / w)
+                 - (g_calm - g) wc softplus((x0_calm - x) / wc)
+
+    One hinge on each side of the body, each switching on only where the other
+    has died away, so the two compose without either one moving the region the
+    other was fitted on: the calm term is down to ``wc e^{-(x - x0_calm)/wc}``
+    a few widths above its knot, and the tail term to ``w e^{(x - x0)/w}`` a
+    few widths below its own. That is the point of hinging rather than, say,
+    adding a quadratic — a quadratic is large at both ends and cannot correct
+    one without moving the other.
+
+    With ``g_tail == g`` and ``g_calm == g`` this is exactly ``g x``.
+    """
+    return (convex_log_scale(x, g, g_tail, x0, width)
+            + calm_excess_log_scale(x, g, g_calm, x0_calm, width_calm))
+
+
 @register_factor_cov("vix")
 class VixScaledFactorCov(SampleFactorCov):
     """Sample (or EWMA) F scaled by where the VIX stands in the window.
@@ -803,19 +975,61 @@ class VixScaledFactorCov(SampleFactorCov):
     zero — so the default, and any setting with ``g_tail == g``, is the linear
     estimator above *term by term*: the code keeps the power-of-r path rather
     than recomputing it as ``exp(g log r)``, which could differ in the last bit.
+
+    **A steeper response below r = 1, as a second option.** The tail hinge
+    above was aimed at stress weeks. The calm end has its own, opposite error,
+    and the measurement (2026-09-20) is sharp about it: with the named block's
+    correlation error corrected, the market factor's per-bucket forecast bias is
+    0.52 in the calmest quintile of r against 0.99 in the stressed one, and the
+    alpha rows sit at 0.77-0.81 in Q1. Two things make it so. The base F is an
+    equal-weighted 104-week sample, so a calm week's window still carries the
+    stress weeks behind it; and the VIX response *below* the knot is too weak
+    to take them out — at a typical calm ratio of 0.72 the multiplier is
+    ``0.72 ** 1.25 = 0.66``, when 0.5 or less is what the realized variances
+    ask for. Raising ``gamma_named`` outright would buy that by breaking the
+    tail, which is the one end already calibrated.
+
+    So: the same hinge, mirrored, on the other side of a calm knot.
+
+        phi_k(x) = g_k x + (tail term) - (g_calm_k - g_k) wc softplus((x0c - x) / wc)
+        x0c = log(knot_calm),   wc = width_calm (defaulting to ``width``)
+
+    ``phi_k`` now has three slopes: ``g_calm_k`` far below the calm knot,
+    ``g_k`` between the two knots, and ``g_tail_k`` far above the tail knot.
+    ``g_calm_k >= g_k`` makes the calm side *steeper*, which is a **concave**
+    bend there (the opposite curvature to the tail's, and the right one: the
+    discount grows with how calm the week is), while the slope stays between
+    ``g_k`` and ``g_calm_k`` throughout, so the multiplier is still increasing
+    in the VIX ratio. ``knot_calm`` defaults to 1.0 — the VIX exactly at its own
+    window median, where the multiplier is 1 and the two regimes divide
+    naturally. See ``calm_excess_log_scale`` and ``vix_log_scale``.
+
+    Everything the tail option is, this is too: applied as the same diagonal
+    rescaling (correlations, zeros and blocks survive), spelled per block
+    (``gamma_calm_named`` / ``gamma_calm_pca``, each falling back to
+    ``gamma_calm`` and then to that block's own ``g_k``), off by default, and
+    identically zero when it is off — the estimator then keeps the power-of-r
+    path and is the linear one bit for bit. The two compose: both on is a
+    genuine three-slope response, and because each hinge has died away where
+    the other lives, turning the calm side on leaves the calibrated tail where
+    it was.
     """
 
     def __init__(self, gamma: float = 1.0, half_life: Optional[int] = None,
                  ledoit_wolf: bool = False, lw_alpha: Optional[float] = None,
-                 eig_shrink: str = "none",
+                 eig_shrink: str = "none", corr_shrink: float = 0.0,
                  gamma_named: Optional[float] = None,
                  gamma_pca: Optional[float] = None,
                  gamma_tail: Optional[float] = None,
                  gamma_tail_named: Optional[float] = None,
                  gamma_tail_pca: Optional[float] = None,
-                 knot: float = 1.4, width: float = 0.1):
+                 knot: float = 1.4, width: float = 0.1,
+                 gamma_calm: Optional[float] = None,
+                 gamma_calm_named: Optional[float] = None,
+                 gamma_calm_pca: Optional[float] = None,
+                 knot_calm: float = 1.0, width_calm: Optional[float] = None):
         super().__init__(ledoit_wolf=ledoit_wolf, lw_alpha=lw_alpha,
-                         eig_shrink=eig_shrink)
+                         eig_shrink=eig_shrink, corr_shrink=corr_shrink)
         self.gamma = float(gamma)
         self.gamma_named = None if gamma_named is None else float(gamma_named)
         self.gamma_pca = None if gamma_pca is None else float(gamma_pca)
@@ -824,22 +1038,38 @@ class VixScaledFactorCov(SampleFactorCov):
                                  else float(gamma_tail_named))
         self.gamma_tail_pca = (None if gamma_tail_pca is None
                                else float(gamma_tail_pca))
+        self.gamma_calm = None if gamma_calm is None else float(gamma_calm)
+        self.gamma_calm_named = (None if gamma_calm_named is None
+                                 else float(gamma_calm_named))
+        self.gamma_calm_pca = (None if gamma_calm_pca is None
+                               else float(gamma_calm_pca))
         self.knot = float(knot)
         self.width = float(width)
-        if self.knot <= 0:
-            raise ValueError(f"factor_cov 'vix': knot must be a positive VIX "
-                             f"ratio, got {self.knot}")
-        if self.width <= 0:
-            raise ValueError(f"factor_cov 'vix': width must be positive (it is "
-                             f"the log-ratio distance the slope rolls over), "
-                             f"got {self.width}")
+        self.knot_calm = float(knot_calm)
+        # ``width_calm`` defaults to ``width``: the two hinges roll over the
+        # same distance in log-ratio units unless there is a reason not to.
+        self.width_calm = self.width if width_calm is None else float(width_calm)
+        for name, value in (("knot", self.knot), ("knot_calm", self.knot_calm)):
+            if value <= 0:
+                raise ValueError(f"factor_cov 'vix': {name} must be a positive "
+                                 f"VIX ratio, got {value}")
+        for name, value in (("width", self.width), ("width_calm", self.width_calm)):
+            if value <= 0:
+                raise ValueError(f"factor_cov 'vix': {name} must be positive "
+                                 f"(it is the log-ratio distance the slope "
+                                 f"rolls over), got {value}")
         self.half_life = None if half_life is None else int(half_life)
         self._vix = None
 
     @property
     def x0(self) -> float:
-        """The knot in log-ratio units — where the extra response switches on."""
+        """The tail knot in log-ratio units — where the extra response switches on."""
         return float(np.log(self.knot))
+
+    @property
+    def x0_calm(self) -> float:
+        """The calm knot in log-ratio units — below it the response steepens."""
+        return float(np.log(self.knot_calm))
 
     def prepare(self, data: dict, cache=None) -> None:
         macro = data.get("macro")
@@ -854,9 +1084,26 @@ class VixScaledFactorCov(SampleFactorCov):
         self._vix = vix
 
     def _base(self, fit: FactorFit, date) -> np.ndarray:
+        """``F_base`` before the VIX multiplier: the sample F, or the EWMA one.
+
+        The full-block shrinkages apply to either. On the sample path they are
+        built in (``_full_block``); on the EWMA path the covariance is
+        assembled by ``_ewma_base`` and they are applied to its full blocks
+        afterwards (``shrink_built_blocks``) — the same blocks, the same
+        settings. Ledoit-Wolf is the exception and is refused here rather than
+        silently skipped: it is a shrinkage *of the returns*, and there is no
+        honest way to run it on a weighting it was not derived for.
+        """
         if self.half_life is None:
             return super().estimate(fit, date)
-        return _ensure_psd(_ewma_base(fit, self.half_life))
+        if self.ledoit_wolf:
+            raise ValueError(
+                "factor_cov 'vix': ledoit_wolf is estimated from the window's "
+                "factor returns and has no exponentially weighted form, so it "
+                "cannot be combined with half_life. Use eig_shrink or "
+                "corr_shrink on the EWMA base, or drop half_life.")
+        return _ensure_psd(self.shrink_built_blocks(
+            _ewma_base(fit, self.half_life), fit))
 
     def ratio(self, fit: FactorFit, date) -> float:
         """``VIX_t / median(VIX over the window)`` for this window, or 1.
@@ -891,10 +1138,12 @@ class VixScaledFactorCov(SampleFactorCov):
         """
         r = self.ratio(fit, date)
         g_tail = self.gamma if self.gamma_tail is None else self.gamma_tail
-        if g_tail == self.gamma:
+        g_calm = self.gamma if self.gamma_calm is None else self.gamma_calm
+        if g_tail == self.gamma and g_calm == self.gamma:
             return float(r ** self.gamma)
-        return float(np.exp(convex_log_scale(np.log(r), self.gamma, g_tail,
-                                             self.x0, self.width)))
+        return float(np.exp(vix_log_scale(np.log(r), self.gamma, g_tail, self.x0,
+                                          self.width, g_calm, self.x0_calm,
+                                          self.width_calm)))
 
     def _by_block(self, fit: FactorFit, named: float, pca: float,
                   default: float) -> np.ndarray:
@@ -954,6 +1203,27 @@ class VixScaledFactorCov(SampleFactorCov):
                               tail(g_pca, self.gamma_tail_pca),
                               tail(self.gamma, None))
 
+    def calm_exponents(self, fit: FactorFit) -> np.ndarray:
+        """(K,) per-factor calm exponent ``g_calm_k``, laid out like ``exponents``.
+
+        ``gamma_calm_named`` / ``gamma_calm_pca`` per block, each falling back
+        to ``gamma_calm`` and then to that block's own ``g_k`` — the last of
+        which makes the calm term vanish, so an unset calm side returns exactly
+        ``exponents(fit)`` and asks for no extra response below the knot. The
+        same three-step fallback ``tail_exponents`` uses, for the same reason:
+        "unset" has to mean "no correction", not "zero exponent".
+        """
+        def calm(g: float, block_calm: Optional[float]) -> float:
+            if block_calm is not None:
+                return block_calm
+            return self.gamma_calm if self.gamma_calm is not None else g
+
+        g_named = self.gamma if self.gamma_named is None else self.gamma_named
+        g_pca = self.gamma if self.gamma_pca is None else self.gamma_pca
+        return self._by_block(fit, calm(g_named, self.gamma_calm_named),
+                              calm(g_pca, self.gamma_calm_pca),
+                              calm(self.gamma, None))
+
     def log_scales(self, fit: FactorFit, date) -> np.ndarray:
         """(K,) log multiplier ``phi_k`` on each factor's *variance* at this step.
 
@@ -963,8 +1233,10 @@ class VixScaledFactorCov(SampleFactorCov):
         ``estimate``'s power-of-r in the last bit — it is a diagnostic, not the
         multiplier itself, and ``estimate`` keeps the exact path deliberately.
         """
-        return convex_log_scale(np.log(self.ratio(fit, date)), self.exponents(fit),
-                                self.tail_exponents(fit), self.x0, self.width)
+        return vix_log_scale(np.log(self.ratio(fit, date)), self.exponents(fit),
+                             self.tail_exponents(fit), self.x0, self.width,
+                             self.calm_exponents(fit), self.x0_calm,
+                             self.width_calm)
 
     def meta(self, fit: FactorFit, date) -> dict:
         """Where the VIX stood and what it did to F, per step.
@@ -1014,8 +1286,9 @@ class VixScaledFactorCov(SampleFactorCov):
         F = self._base(fit, date)
         r = self.ratio(fit, date)
         g, g_tail = self.exponents(fit), self.tail_exponents(fit)
+        g_calm = self.calm_exponents(fit)
 
-        if np.array_equal(g, g_tail):
+        if np.array_equal(g, g_tail) and np.array_equal(g, g_calm):
             # The linear response, written in powers of r so that it is what it
             # always was, bit for bit — not exp(g log r), which need not be.
             if np.all(g == g[0]):
@@ -1027,10 +1300,12 @@ class VixScaledFactorCov(SampleFactorCov):
             M = r ** ((g[:, None] + g[None, :]) / 2.0)
             return _ensure_psd(M * F)
 
-        # The convex response: the same S F S, with S = diag(exp(phi_k / 2)),
-        # so M_ij = exp((phi_i + phi_j) / 2) — again the geometric mean of what
-        # the two variances picked up, so correlations and zeros survive.
-        phi = convex_log_scale(np.log(r), g, g_tail, self.x0, self.width)
+        # The bent response — a tail hinge, a calm hinge or both: the same
+        # S F S, with S = diag(exp(phi_k / 2)), so M_ij = exp((phi_i + phi_j)
+        # / 2) — again the geometric mean of what the two variances picked up,
+        # so correlations and zeros survive.
+        phi = vix_log_scale(np.log(r), g, g_tail, self.x0, self.width,
+                            g_calm, self.x0_calm, self.width_calm)
         M = np.exp((phi[:, None] + phi[None, :]) / 2.0)
         return _ensure_psd(M * F)
 

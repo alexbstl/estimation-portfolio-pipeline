@@ -1,0 +1,430 @@
+# The "simple model": two constant corrections to the named block of F.
+#
+# The diagnosis this spec is priced against (scratchpad corr_regime.py /
+# corr_legs.py / corr_blend.py / eig_side_gap.py, 2026-09-20). Under the
+# deployed default — characteristic model, F = VIX-scaled sample, gamma_named
+# 1.25 / gamma_pca 0.75 — the 18 x 18 named block carries two errors, and both
+# are *constants* rather than regimes:
+#
+#   (1) its correlations are too strong. The hedge minimum-variance actually
+#       holds — its market leg against the sector/style combination it holds
+#       against it — has a predicted correlation of about -0.86 and a realized
+#       one of about -0.65, in every VIX bucket and in both calendar halves.
+#       `factor_cov.corr_shrink: delta` is the one-parameter family that fixes
+#       exactly that: R -> (1 - delta) R + delta I, variances untouched.
+#   (2) calm-window variances are too high. The market factor's forecast bias
+#       is 0.52 in the calmest quintile of the VIX ratio against 0.99 in the
+#       stressed one: the 104-week equal-weighted base F still carries the
+#       stress weeks behind a calm window, and the VIX response below r = 1 is
+#       too weak to take them out (at r = 0.72 the multiplier is 0.72 ** 1.25
+#       = 0.66, where the realized variances ask for about half).
+#       `factor_cov.gamma_calm` is the mirror image of the tail hinge: a
+#       steeper exponent below a calm knot, leaving the calibrated tail alone.
+#
+# The two interact, which is why they are scored together. Minimum-variance's
+# calm calibration today is the two errors cancelling — too much correlation
+# and too much variance, in opposite directions on a hedged book — so
+# correcting (1) alone *unmasks* (2): a constant delta of 0.25 takes minvar's
+# Q1 bias from 0.94 to 0.69 while taking its stress quintile from 1.50 to 1.09.
+#
+# What the fits say (scripts/corr_shrink_fit.py and scripts/vix_gamma_fit.py,
+# run 2026-09-20 on the default row of specs/eig_shrink_compare.yaml):
+#
+#   delta_hat  0.10 pooled (0.05 pre-2020, 0.14 from 2020), from the pairwise
+#              regression of realized on predicted off-diagonal correlations
+#              weighted by |predicted|, with the variance calibration divided
+#              out. Left in — the raw cross-moment — it reads 0.25, which is
+#              the number the portfolio-level family above wants: the gap
+#              between the two IS error (2), showing up inside a correlation
+#              statistic. So delta = 0.25 is being asked to do two jobs, and
+#              the rows below test whether splitting them does better.
+#   g_calm     the named core (market + sectors + styles) wants an exponent of
+#              1.74 on the calm side against 0.85 on the body and tail; the
+#              market column alone wants 4.99 against 1.19. Roughly twice the
+#              body exponent either way, which at gamma_named 1.25 is 2.5.
+#
+# Nine settings on each of four base rows:
+#
+#   A default    the deployed model: characteristic (market + 12 sectors + 5
+#                styles + 38 sub-industries, industry block diagonal-only) +
+#                k = 5 residual PCA, F = VIX-scaled sample at 1.25 / 0.75,
+#                GJR-GARCH D.
+#   B corr .25   correction (1) alone, at the size the portfolio family wants.
+#   C calm 2.5   correction (2) alone: gamma_calm_named 2.5, gamma_calm_pca 1.0.
+#   D            B + C — the pair the diagnosis argues for.
+#   E            the same with a gentler calm side (2.0), to see how much of D
+#                is the calm exponent and how much is its size.
+#   F            the same with a gentler delta (0.15), the other half of that
+#                question.
+#   G hl26       the EWMA alternative to the calm exponent: `half_life: 26` on
+#                the VIX estimator's base F makes it follow the window instead
+#                of averaging over it, which is the other way to stop a calm
+#                window carrying its stress weeks. With delta 0.25 so it is
+#                compared against D rather than against A.
+#   H full       D + `eig_shrink: nonlinear` + `factor_model.pca_variance:
+#                debiased` — the whole candidate "simple model", every
+#                correction measured so far that is safe on its own.
+#   I fitted     H at the *fitted* delta (0.10) instead of 0.25, the calm
+#                exponent unchanged at 2.5 (which is what the fit says).
+#                The honest version of H: it asks whether the portfolio
+#                numbers still want a delta the pairwise evidence does not.
+#
+# Base rows, defaults and row definitions are copied verbatim from
+# specs/eig_shrink_compare.yaml so `A` reproduces its `default` column and the
+# two experiments can be read side by side.
+experiment:
+  name: simple_model_compare
+  output_subdir: simple_model_compare
+
+  data:
+    source: sp500
+    start_date: "2010-01-01"
+    use_historical_constituents: true
+
+  evaluation:
+    benchmark: spy
+    rank_by: "Info Ratio"
+    extra_benchmarks: ["LO minvar tradable"]
+
+  defaults:
+    covariance:
+      method: characteristic
+      factor_model:
+        n_factors: 5
+      idiosyncratic:
+        refit_freq: 13
+
+    returns:
+      method: macro_kalman
+      frequency: daily
+      basis:
+        method: pca
+        n_factors: 10
+      params:
+        q_scale: 1.0e-6
+        burn_in: 26
+        robust: true
+        df: 3.0
+        fit_a: true
+        lasso_alpha: 0.02
+        phi_window: 26
+        phi_decay: 0.05
+        refit_freq: 4
+
+    backtest:
+      strategy: meanvar
+      window_weeks: 104
+      rebalance_freq: 2
+      risk_aversion: 2.0
+      constraints:
+        long_only: false
+        min_position: -0.01
+        max_position: 0.02
+        gross_exposure: 1.25
+
+  strategies:
+
+    # --- Tradable long-only minvar (the row the diagnosis is about) --------
+    "LO minvar tradable":
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar B corr25":
+      covariance:
+        factor_cov: { corr_shrink: 0.25 }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar C calm25":
+      covariance:
+        factor_cov: { gamma_calm_named: 2.5, gamma_calm_pca: 1.0 }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar D corr25 calm25":
+      covariance:
+        factor_cov: { corr_shrink: 0.25, gamma_calm_named: 2.5, gamma_calm_pca: 1.0 }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar E corr25 calm20":
+      covariance:
+        factor_cov: { corr_shrink: 0.25, gamma_calm_named: 2.0, gamma_calm_pca: 1.0 }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar F corr15 calm25":
+      covariance:
+        factor_cov: { corr_shrink: 0.15, gamma_calm_named: 2.5, gamma_calm_pca: 1.0 }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar G hl26 corr25":
+      covariance:
+        factor_cov: { half_life: 26, corr_shrink: 0.25 }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar H full":
+      covariance:
+        factor_cov: { corr_shrink: 0.25, gamma_calm_named: 2.5, gamma_calm_pca: 1.0, eig_shrink: nonlinear }
+        factor_model: { pca_variance: debiased }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar I fitted":
+      covariance:
+        factor_cov: { corr_shrink: 0.10, gamma_calm_named: 2.5, gamma_calm_pca: 1.0, eig_shrink: nonlinear }
+        factor_model: { pca_variance: debiased }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+
+    # --- Unconstrained long-short minvar: the covariance is the whole story ----
+    "LS minvar unconstrained":
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "LS minvar unc B corr25":
+      covariance:
+        factor_cov: { corr_shrink: 0.25 }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "LS minvar unc C calm25":
+      covariance:
+        factor_cov: { gamma_calm_named: 2.5, gamma_calm_pca: 1.0 }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "LS minvar unc D corr25 calm25":
+      covariance:
+        factor_cov: { corr_shrink: 0.25, gamma_calm_named: 2.5, gamma_calm_pca: 1.0 }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "LS minvar unc E corr25 calm20":
+      covariance:
+        factor_cov: { corr_shrink: 0.25, gamma_calm_named: 2.0, gamma_calm_pca: 1.0 }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "LS minvar unc F corr15 calm25":
+      covariance:
+        factor_cov: { corr_shrink: 0.15, gamma_calm_named: 2.5, gamma_calm_pca: 1.0 }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "LS minvar unc G hl26 corr25":
+      covariance:
+        factor_cov: { half_life: 26, corr_shrink: 0.25 }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "LS minvar unc H full":
+      covariance:
+        factor_cov: { corr_shrink: 0.25, gamma_calm_named: 2.5, gamma_calm_pca: 1.0, eig_shrink: nonlinear }
+        factor_model: { pca_variance: debiased }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "LS minvar unc I fitted":
+      covariance:
+        factor_cov: { corr_shrink: 0.10, gamma_calm_named: 2.5, gamma_calm_pca: 1.0, eig_shrink: nonlinear }
+        factor_model: { pca_variance: debiased }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+
+    # --- GE 1.25 RA3 (the deployed champion) -------------------------------
+    "GE 1.25 RA3":
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA3 B corr25":
+      covariance:
+        factor_cov: { corr_shrink: 0.25 }
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA3 C calm25":
+      covariance:
+        factor_cov: { gamma_calm_named: 2.5, gamma_calm_pca: 1.0 }
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA3 D corr25 calm25":
+      covariance:
+        factor_cov: { corr_shrink: 0.25, gamma_calm_named: 2.5, gamma_calm_pca: 1.0 }
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA3 E corr25 calm20":
+      covariance:
+        factor_cov: { corr_shrink: 0.25, gamma_calm_named: 2.0, gamma_calm_pca: 1.0 }
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA3 F corr15 calm25":
+      covariance:
+        factor_cov: { corr_shrink: 0.15, gamma_calm_named: 2.5, gamma_calm_pca: 1.0 }
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA3 G hl26 corr25":
+      covariance:
+        factor_cov: { half_life: 26, corr_shrink: 0.25 }
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA3 H full":
+      covariance:
+        factor_cov: { corr_shrink: 0.25, gamma_calm_named: 2.5, gamma_calm_pca: 1.0, eig_shrink: nonlinear }
+        factor_model: { pca_variance: debiased }
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA3 I fitted":
+      covariance:
+        factor_cov: { corr_shrink: 0.10, gamma_calm_named: 2.5, gamma_calm_pca: 1.0, eig_shrink: nonlinear }
+        factor_model: { pca_variance: debiased }
+      backtest: { risk_aversion: 3.0 }
+
+
+    # --- GE 1.5 RA2: the second alpha row, whose tail a fix must not break ----
+    "GE 1.5 RA2":
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 RA2 B corr25":
+      covariance:
+        factor_cov: { corr_shrink: 0.25 }
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 RA2 C calm25":
+      covariance:
+        factor_cov: { gamma_calm_named: 2.5, gamma_calm_pca: 1.0 }
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 RA2 D corr25 calm25":
+      covariance:
+        factor_cov: { corr_shrink: 0.25, gamma_calm_named: 2.5, gamma_calm_pca: 1.0 }
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 RA2 E corr25 calm20":
+      covariance:
+        factor_cov: { corr_shrink: 0.25, gamma_calm_named: 2.0, gamma_calm_pca: 1.0 }
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 RA2 F corr15 calm25":
+      covariance:
+        factor_cov: { corr_shrink: 0.15, gamma_calm_named: 2.5, gamma_calm_pca: 1.0 }
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 RA2 G hl26 corr25":
+      covariance:
+        factor_cov: { half_life: 26, corr_shrink: 0.25 }
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 RA2 H full":
+      covariance:
+        factor_cov: { corr_shrink: 0.25, gamma_calm_named: 2.5, gamma_calm_pca: 1.0, eig_shrink: nonlinear }
+        factor_model: { pca_variance: debiased }
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 RA2 I fitted":
+      covariance:
+        factor_cov: { corr_shrink: 0.10, gamma_calm_named: 2.5, gamma_calm_pca: 1.0, eig_shrink: nonlinear }
+        factor_model: { pca_variance: debiased }
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+

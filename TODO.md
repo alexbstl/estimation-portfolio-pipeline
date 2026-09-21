@@ -136,6 +136,45 @@ Part A's stationarity/lag/transform findings apply directly here — the return 
       (`LO minvar tradable` bias 1.136 -> 1.113 against 0.997) at a quarter of its factor-level
       cost (`Factor Bias Min` 0.584 -> 0.532 against 0.227). It improves QLIKE on three of four
       rows and moves neither Sharpe nor turnover. See the README, "Shrinking a full block of F".
+- [x] **Correlation shrinkage of a full block** — `covariance.factor_cov.corr_shrink: delta`
+      pulls each full block's correlation matrix a constant fraction toward the identity with the
+      variances untouched (`(1 - d) S + d diag(diag(S))`, PSD for free, `d = 1` a diagonal block).
+      The third shrinkage of a full block and the only one that is not about the eigenvalue
+      spectrum: it composes with `eig_shrink`, and is mutually exclusive with `ledoit_wolf`, which
+      weakens the same correlations by adding a multiple of the identity. **Off by default,
+      decision pending.** What it corrects: the named block's correlations are too strong by
+      roughly a constant factor in every VIX bucket and both calendar halves — the market-vs-tilt
+      hedge correlation minimum-variance holds is predicted at -0.86 and realized at -0.65.
+      `scripts/corr_shrink_fit.py` estimates delta from the pairwise regression of realized on
+      predicted off-diagonal correlations; `specs/simple_model_compare.yaml` prices it against and
+      alongside the calm exponent below. See the README, "The two constant errors of the named
+      block".
+- [x] **A steeper VIX response below a calm knot** — `covariance.factor_cov.gamma_calm`
+      (`gamma_calm_named` / `gamma_calm_pca`, `knot_calm`, `width_calm`) mirrors `gamma_tail`: the
+      log multiplier gains `-(g_calm - g) wc softplus((x0c - x) / wc)`, so the slope is `g_calm`
+      below the calm knot and `g` above it — a concave bend where the tail's is convex, and the
+      shape the calm buckets ask for. **Unset is the default and reproduces the linear estimator
+      bit for bit.** What it corrects: with the correlation error above fixed, the market factor's
+      forecast bias is 0.52 in the calmest quintile of `r` against 0.99 in the stressed one,
+      because the equal-weighted 104-week base F carries stress weeks a calm window's `r ** 1.25`
+      does not take out. `scripts/vix_gamma_fit.py` reports the fitted calm-side slope per block.
+      **Off by default, decision pending** — `specs/simple_model_compare.yaml`.
+- [ ] **Decide the "simple model" defaults** (`specs/simple_model_compare.yaml`, scored
+      2026-09-20). What the 36 rows say: the pair `corr_shrink` + `gamma_calm` is the first setting
+      that takes the alpha rows' calm bucket from 0.77-0.81 up to 0.91-0.96 while leaving their
+      stress bucket at 0.98-1.01, halves minvar's stress under-forecast (1.48 -> 1.13), improves
+      QLIKE on all four rows, and costs no Sharpe (it gains 0.07-0.10 on the minvar rows). Two
+      things are unresolved and neither is a code change:
+      * **the size of delta.** The pairwise fit supports 0.10; minvar's own hedge wants 0.25-0.30
+        (the cancellation gap -0.80/-0.52 closes to -0.61/-0.53 at 0.25). At 0.25 minvar's middle
+        buckets over-forecast (0.77-0.93) and the bottom-10 eigen-direction bias inverts to 0.75,
+        the failure mode linear LW was rejected for. 0.10-0.15 is the defensible compromise and is
+        what rows `F` and `I` measure.
+      * **the granularity of the calm exponent.** `gamma_calm_named` covers all 56 named columns,
+        but only the market and the sector/style core are over-forecast in calm weeks (pooled bias
+        0.62 and 0.86); the 38 sub-industry dummies are *under*-forecast there (1.10). The block is
+        too coarse a unit, and the cost shows as `Factor Bias Median` 1.226 -> 1.331. Either a
+        market-only / core-only exponent, or accept the median.
 
 #### Idiosyncratic variance (D_t)
 

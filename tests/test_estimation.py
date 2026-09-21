@@ -35,10 +35,13 @@ from pipeline.estimation.factor_models import (
 from pipeline.estimation.factor_cov import (
     apply_factor_var_scale,
     build_factor_cov,
+    calm_excess_log_scale,
     convex_log_scale,
     correlation_from_cov,
+    shrink_block_correlations,
     shrink_block_eigenvalues,
     softplus,
+    vix_log_scale,
 )
 from pipeline.estimation.shrinkage import nonlinear_eigenvalue_shrinkage
 from pipeline.estimation.frame import (
@@ -2434,6 +2437,261 @@ class TestNonlinearEigenvalueShrinkage:
         assert meta["eig_ratio_1"] == 1.0
         assert meta["eig_shrink_min_ratio"] <= 1.0 <= meta["eig_shrink_max_ratio"]
         assert f"eig_ratio_{n_etf}" in meta
+
+
+class TestCorrelationShrinkage:
+    """``factor_cov.corr_shrink``: weaker correlations, identical variances."""
+
+    def test_off_is_bit_identical(self, data):
+        tw, td, date = _window(data)
+
+        def F_for(**factor_cov):
+            est = build_covariance_estimator(_spec(
+                "hybrid_fwl", factor_model=FactorModelSpec(n_factors=3),
+                factor_cov=FactorCovSpec(method="sample", **factor_cov)))
+            est.prepare_walk_forward(data)
+            return est.fit_window(tw, td, date, 0).F
+
+        assert np.array_equal(F_for(), F_for(corr_shrink=0.0))
+
+    def test_variances_are_untouched_and_off_diagonals_scale(self):
+        """Every diagonal entry exactly as it was; every other one times 1 - delta."""
+        S = np.cov(np.random.RandomState(3).randn(200, 6).T)
+        for delta in (0.15, 0.25, 0.9):
+            shrunk = shrink_block_correlations(S, delta)
+            assert np.allclose(np.diag(shrunk), np.diag(S))
+            off = ~np.eye(6, dtype=bool)
+            assert np.allclose(shrunk[off], (1 - delta) * S[off])
+            assert np.linalg.eigvalsh(shrunk).min() > 0
+
+    def test_matches_the_correlation_form_it_is_documented_as(self):
+        """``diag(sd)[(1-d) R + d I]diag(sd)`` — the identity the docstring claims."""
+        S = np.cov(np.random.RandomState(11).randn(200, 5).T)
+        sd = np.sqrt(np.diag(S))
+        R = S / np.outer(sd, sd)
+        delta = 0.25
+        blended = (1 - delta) * R + delta * np.eye(5)
+        assert np.allclose(shrink_block_correlations(S, delta),
+                           np.outer(sd, sd) * blended)
+
+    def test_one_leaves_a_diagonal_block(self, data):
+        """``corr_shrink: 1.0`` empties the full block's off-diagonals only."""
+        tw, td, date = _window(data)
+        n_etf = data["etf_weekly_ret"].shape[1]
+
+        def F_for(corr_shrink):
+            est = build_covariance_estimator(_spec(
+                "hybrid_fwl", factor_model=FactorModelSpec(n_factors=3),
+                factor_cov=FactorCovSpec(method="sample", corr_shrink=corr_shrink)))
+            est.prepare_walk_forward(data)
+            return est.fit_window(tw, td, date, 0).F
+
+        plain, shrunk = F_for(0.0), F_for(1.0)
+        etf = shrunk[:n_etf, :n_etf]
+        assert np.allclose(etf, np.diag(np.diag(etf)))
+        assert np.allclose(np.diag(shrunk), np.diag(plain))
+        # The diagonal-only block and the structural zeros are untouched.
+        assert np.allclose(plain[n_etf:, n_etf:], shrunk[n_etf:, n_etf:])
+        assert np.all(shrunk[:n_etf, n_etf:] == 0)
+
+    def test_shrinks_inside_full_blocks_only(self, data):
+        """Same placement as the two eigenvalue shrinkages."""
+        tw, td, date = _window(data)
+        n_etf = data["etf_weekly_ret"].shape[1]
+
+        def F_for(corr_shrink):
+            est = build_covariance_estimator(_spec(
+                "hybrid_fwl", factor_model=FactorModelSpec(n_factors=3),
+                factor_cov=FactorCovSpec(method="sample", corr_shrink=corr_shrink)))
+            est.prepare_walk_forward(data)
+            return est.fit_window(tw, td, date, 0).F
+
+        plain, shrunk = F_for(0.0), F_for(0.3)
+        assert not np.allclose(plain[:n_etf, :n_etf], shrunk[:n_etf, :n_etf])
+        assert np.allclose(plain[n_etf:, n_etf:], shrunk[n_etf:, n_etf:])
+
+    def test_composes_with_eigenvalue_shrinkage(self, data):
+        """Both on is both applied — eigenvalues first, then correlations."""
+        tw, td, date = _window(data)
+
+        def F_for(**factor_cov):
+            est = build_covariance_estimator(_spec(
+                "hybrid_fwl", factor_model=FactorModelSpec(n_factors=3),
+                factor_cov=FactorCovSpec(method="sample", **factor_cov)))
+            est.prepare_walk_forward(data)
+            return est.fit_window(tw, td, date, 0).F
+
+        n_etf = data["etf_weekly_ret"].shape[1]
+        eig = F_for(eig_shrink="nonlinear")[:n_etf, :n_etf]
+        both = F_for(eig_shrink="nonlinear", corr_shrink=0.25)[:n_etf, :n_etf]
+        assert np.allclose(both, shrink_block_correlations(eig, 0.25))
+
+    def test_mutually_exclusive_with_ledoit_wolf(self):
+        with pytest.raises(ValueError, match="corr_shrink"):
+            build_factor_cov("sample", FactorCovSpec(
+                method="sample", ledoit_wolf=True, corr_shrink=0.25))
+
+    @pytest.mark.parametrize("delta", [-0.1, 1.5])
+    def test_out_of_range_is_refused(self, delta):
+        with pytest.raises(ValueError, match=r"\[0, 1\]"):
+            build_factor_cov("sample", FactorCovSpec(method="sample",
+                                                     corr_shrink=delta))
+
+    def test_reaches_the_ewma_base_of_the_vix_estimator(self):
+        """``half_life`` builds F elsewhere; the shrinkage still has to apply.
+
+        The EWMA base is assembled by ``_ewma_base`` rather than block by
+        block, so the shrinkage is applied to its full blocks afterwards —
+        this is the test that it is applied at all, which it was not for the
+        two eigenvalue shrinkages before 2026-09-20.
+        """
+        fit = TestVixScaledFactorCov._fit(blocks=[(slice(0, 2), False),
+                                                  (slice(2, 3), True)])
+        index = TestVixScaledFactorCov._daily_index(fit)
+        values = np.linspace(30.0, 12.0, len(index))
+
+        def F_for(**kw):
+            est = build_factor_cov("vix", FactorCovSpec(method="vix", half_life=26, **kw))
+            est.prepare({"macro": pd.DataFrame({"vix": values}, index=index)})
+            return est.estimate(fit, index[-1])
+
+        plain, shrunk = F_for(), F_for(corr_shrink=0.25)
+        assert np.array_equal(plain, F_for(corr_shrink=0.0))
+        assert np.allclose(np.diag(shrunk), np.diag(plain))
+        assert np.allclose(shrunk[0, 1], 0.75 * plain[0, 1])
+        assert np.allclose(plain[2:, 2:], shrunk[2:, 2:])
+
+    def test_ledoit_wolf_and_half_life_are_refused_rather_than_ignored(self):
+        """LW has no exponentially weighted form, so the pair is an error."""
+        fit = TestVixScaledFactorCov._fit()
+        index = TestVixScaledFactorCov._daily_index(fit)
+        est = build_factor_cov("vix", FactorCovSpec(
+            method="vix", half_life=26, ledoit_wolf=True))
+        est.prepare({"macro": pd.DataFrame(
+            {"vix": np.linspace(12.0, 30.0, len(index))}, index=index)})
+        with pytest.raises(ValueError, match="half_life"):
+            est.estimate(fit, index[-1])
+
+    def test_meta_records_delta_only_when_it_is_on(self, data):
+        tw, td, date = _window(data)
+
+        def meta_for(**factor_cov):
+            est = build_covariance_estimator(_spec(
+                "hybrid_fwl", factor_model=FactorModelSpec(n_factors=3),
+                factor_cov=FactorCovSpec(method="sample", **factor_cov)))
+            est.prepare_walk_forward(data)
+            return est.fit_window(tw, td, date, 0).meta
+
+        assert "corr_shrink" not in meta_for()
+        assert meta_for(corr_shrink=0.25)["corr_shrink"] == 0.25
+
+
+class TestCalmSideExponent:
+    """``factor_cov.gamma_calm``: a steeper VIX response below the calm knot."""
+
+    HARD = 1e-7      # a width this small is the hard hinge, to numerical taste
+
+    def test_unset_is_the_linear_response(self):
+        """No calm exponent, no calm term — ``phi`` is exactly ``g x``."""
+        x = np.linspace(-0.8, 0.8, 17)
+        phi = vix_log_scale(x, 1.25, 1.25, np.log(1.4), 0.1, 1.25, 0.0, 0.1)
+        assert np.allclose(phi, 1.25 * x, rtol=0, atol=0)
+
+    def test_hard_hinge_keeps_the_body_and_steepens_the_calm_side(self):
+        """knot_calm = 1 and width -> 0: ``x >= 0`` unchanged, ``x < 0`` steeper."""
+        x = np.linspace(-0.8, 0.8, 17)
+        phi = vix_log_scale(x, 1.25, 1.25, np.log(1.4), 0.1, 2.5, 0.0, self.HARD)
+        above, below = x >= 0, x < 0
+        assert np.allclose(phi[above], 1.25 * x[above], atol=1e-6)
+        assert np.allclose(phi[below], 2.5 * x[below], atol=1e-6)
+        # steeper below means a *smaller* multiplier there, never a larger one
+        assert np.all(phi[below] < 1.25 * x[below] + 1e-12)
+
+    def test_slope_stays_between_the_two_exponents(self):
+        """Monotone in x, and never steeper than ``g_calm`` nor flatter than ``g``."""
+        x = np.linspace(-1.2, 1.2, 601)
+        phi = vix_log_scale(x, 1.25, 1.25, np.log(1.4), 0.1, 2.5, 0.0, 0.1)
+        slope = np.diff(phi) / np.diff(x)
+        assert np.all(slope > 0)
+        assert slope.min() > 1.25 - 1e-6 and slope.max() < 2.5 + 1e-6
+
+    def test_concave_on_the_calm_side(self):
+        """The documented curvature: concave below the knot, linear above it."""
+        x = np.linspace(-1.0, -0.05, 400)
+        phi = calm_excess_log_scale(x, 1.25, 2.5, 0.0, 0.1) + 1.25 * x
+        assert np.all(np.diff(phi, 2) < 1e-12)
+
+    def test_composes_with_the_tail_without_moving_it(self):
+        """Turning the calm side on leaves the calibrated tail where it was."""
+        x = np.array([0.5, 0.8, 1.2])           # well above knot 1.4 -> x0 = 0.336
+        tail_only = vix_log_scale(x, 1.25, 2.0, np.log(1.4), 0.1, 1.25, 0.0, 0.1)
+        both = vix_log_scale(x, 1.25, 2.0, np.log(1.4), 0.1, 2.5, 0.0, 0.1)
+        assert np.allclose(tail_only, both, atol=5e-3)
+        assert np.all(both <= tail_only)
+
+    def test_estimator_is_bit_identical_when_the_calm_side_is_unset(self):
+        fit = TestVixScaledFactorCov._fit(blocks=[(slice(0, 2), False),
+                                                  (slice(2, 3), True)])
+        index = TestVixScaledFactorCov._daily_index(fit)
+        values = np.linspace(12.0, 30.0, len(index))
+        date = index[-1]
+
+        def F_for(**kw):
+            est = build_factor_cov("vix", FactorCovSpec(
+                method="vix", gamma_named=1.25, gamma_pca=0.75, **kw))
+            est.prepare({"macro": pd.DataFrame({"vix": values}, index=index)})
+            return est.estimate(fit, date)
+
+        assert np.array_equal(F_for(), F_for(gamma_calm=None))
+
+    def test_estimator_lowers_a_calm_window_and_keeps_psd(self):
+        """r < 1 with a steeper calm exponent gives a strictly smaller F."""
+        fit = TestVixScaledFactorCov._fit(blocks=[(slice(0, 2), False),
+                                                  (slice(2, 3), True)])
+        index = TestVixScaledFactorCov._daily_index(fit)
+        # A VIX that ends well below its own window median: r < 1.
+        values = np.linspace(30.0, 12.0, len(index))
+        date = index[-1]
+
+        def build(**kw):
+            est = build_factor_cov("vix", FactorCovSpec(
+                method="vix", gamma_named=1.25, gamma_pca=0.75, **kw))
+            est.prepare({"macro": pd.DataFrame({"vix": values}, index=index)})
+            return est
+
+        plain, calm = build(), build(gamma_calm_named=2.5, gamma_calm_pca=1.0)
+        assert calm.ratio(fit, date) < 1.0
+        F_plain, F_calm = plain.estimate(fit, date), calm.estimate(fit, date)
+        assert np.all(np.diag(F_calm) < np.diag(F_plain))
+        assert np.linalg.eigvalsh(F_calm).min() > 0
+        # Correlations are preserved exactly, as with every other exponent.
+        assert np.allclose(correlation_from_cov(F_calm[:2, :2]),
+                           correlation_from_cov(F_plain[:2, :2]))
+
+    def test_per_block_fallbacks(self):
+        """``gamma_calm_*`` -> ``gamma_calm`` -> that block's own ``g_k``."""
+        fit = TestVixScaledFactorCov._fit(blocks=[(slice(0, 2), False),
+                                                  (slice(2, 3), True)])
+        est = build_factor_cov("vix", FactorCovSpec(
+            method="vix", gamma_named=1.25, gamma_pca=0.75, gamma_calm=2.0,
+            gamma_calm_pca=0.9))
+        assert np.allclose(est.calm_exponents(fit), [2.0, 2.0, 0.9])
+
+        unset = build_factor_cov("vix", FactorCovSpec(
+            method="vix", gamma_named=1.25, gamma_pca=0.75))
+        assert np.array_equal(unset.calm_exponents(fit), unset.exponents(fit))
+
+    @pytest.mark.parametrize("field", ["knot_calm", "width_calm"])
+    def test_non_positive_knot_or_width_is_refused(self, field):
+        with pytest.raises(ValueError, match=field):
+            build_factor_cov("vix", FactorCovSpec(method="vix", **{field: 0.0}))
+
+    def test_width_calm_defaults_to_width(self):
+        est = build_factor_cov("vix", FactorCovSpec(method="vix", width=0.2))
+        assert est.width_calm == 0.2
+        assert build_factor_cov("vix", FactorCovSpec(
+            method="vix", width=0.2, width_calm=0.05)).width_calm == 0.05
+
 
 
 # ---------------------------------------------------------------------------

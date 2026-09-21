@@ -211,6 +211,19 @@ class FactorCovSpec:
     is immaterial on every metric (0.75 and 1.0 are indistinguishable); it is
     set to the fitted value. The convex option (``gamma_tail``) stays off: the
     corrected fit asks for a straight line. See the README and TODO.
+
+    Two further options address the two constant errors the 2026-09-20 regime
+    diagnosis found in the named block, and both are **off by default with the
+    decision pending**: ``corr_shrink`` (the block's correlations are too strong
+    by a constant factor — the hedge correlation minimum-variance holds is
+    predicted at -0.86 and realized at -0.65 in every VIX bucket and both
+    calendar halves) and ``gamma_calm`` (calm-window variances are too high —
+    the market factor's bias is 0.52 in the calmest quintile against 0.99 in
+    stress, because an equal-weighted 104-week base carries stress weeks and
+    ``r ** 1.25`` at r = 0.72 does not take them out). They are separate dials
+    because they are separate errors: correcting the correlations alone unmasks
+    the calm variances rather than fixing them. See their field comments below
+    and the README.
     """
     method: str = "vix"           # sample | macro | ewma | ogarch | dcc | vix
     # Linear shrinkage of each *full* block of F toward a scaled identity
@@ -231,6 +244,21 @@ class FactorCovSpec:
     # the one the k-frame's James-Stein step is aimed at. Off by default.
     # See `factor_cov.shrink_block_eigenvalues`.
     eig_shrink: str = "none"      # none | nonlinear
+    # Shrink each *full* block's CORRELATIONS toward the identity by a constant
+    # fraction, variances untouched:
+    #   F_block = diag(sd) [ (1 - delta) R + delta I ] diag(sd)
+    # which is the same matrix as (1 - delta) S + delta diag(diag(S)), so every
+    # variance (and therefore the whole VIX response, which is a diagonal
+    # rescaling) is exactly what it was and only the off-diagonals are scaled.
+    # PSD for free — a convex combination of the block and its own diagonal —
+    # and 1.0 leaves a diagonal block. It is the *third* shrinkage of a full
+    # block and the only one that is not about the eigenvalue spectrum: it
+    # composes with `eig_shrink` (which runs first) but not with `ledoit_wolf`,
+    # whose lift toward mu I weakens the same correlations with the variances
+    # moved as a side effect; asking for both raises. One delta covers every
+    # full block, there being exactly one under the default model. Off (0.0) by
+    # default. See `factor_cov.shrink_block_correlations`.
+    corr_shrink: float = 0.0
     window: int = 63              # macro: rolling-variance window (weeks)
     n_factors: Optional[int] = None   # macro: how many leading PCs to condition (None = all)
     ridge_alpha: float = 0.0      # macro: ridge penalty on the variance regression
@@ -277,6 +305,25 @@ class FactorCovSpec:
     gamma_tail_pca: Optional[float] = None
     knot: float = 1.4
     width: float = 0.1
+    # vix: the mirror image, below a *calm* knot. The log multiplier gains
+    #   - (g_calm_k - g_k) * width_calm * softplus((x0_calm - x) / width_calm)
+    # with x0_calm = log(knot_calm), so the slope is g_calm_k far below the calm
+    # knot and g_k above it: with g_calm_k >= g_k the response *steepens* as the
+    # VIX falls below its window median, which is a concave bend (the tail's is
+    # convex) and the shape the calm-bucket bias asks for — the 104-week base F
+    # carries stress weeks that a calm week's multiplier of r ** 1.25 does not
+    # remove. `gamma_calm` covers both blocks, `gamma_calm_named` /
+    # `gamma_calm_pca` one each; each falls back to `gamma_calm` and then to
+    # that block's own g_k, which is no correction at all and is the default.
+    # `knot_calm` is in *ratio* units (1.0 = the VIX at its window median);
+    # `width_calm` falls back to `width`. Composes with the tail: each hinge has
+    # died away where the other lives, so turning the calm side on leaves the
+    # calibrated tail where it is.
+    gamma_calm: Optional[float] = None
+    gamma_calm_named: Optional[float] = None
+    gamma_calm_pca: Optional[float] = None
+    knot_calm: float = 1.0
+    width_calm: Optional[float] = None
     # The shape of F over the characteristic model's sub-industry block
     # (`factor_model.industries`, on by default), and nothing at all without it.
     # "diagonal" (the default) makes the sub-industries their own diagonal-only
