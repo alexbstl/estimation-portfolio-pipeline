@@ -439,6 +439,22 @@ def risk_diagnostics_row(date, step, n_active, est, Sigma_t, w_opt_active,
                                 being kept exactly. Absent when the option is
                                 off; ``nonlinear`` is the default since
                                 2026-09-20.
+      * ``regime_*``            what ``factor_cov.regime_method`` did at this
+                                step, when it is on: ``regime_ratio`` (the VIX
+                                ratio the state was decided on),
+                                ``regime_state`` (1.0 in stress, 0.0 in calm),
+                                ``regime_stress_weight`` (the soft weight the
+                                multiplier was built from — equal to the state
+                                under ``vix_state``), ``regime_n_stress`` (how
+                                many weeks of the expanding history are in
+                                stress so far, the sample size behind every
+                                ``rho_k``), ``regime_shrink`` (the James-Stein
+                                weight left on the first named block's own
+                                ratios, 0 fully pooled and 1 fully per-factor),
+                                ``regime_rho_pooled`` and
+                                ``regime_rho_market`` / ``regime_mult_market``.
+                                Absent when the layer is off, which is the
+                                default.
       * ``corr_shrink``         the constant fraction
                                 ``factor_cov.corr_shrink`` pulled each full
                                 block's correlation matrix toward the identity
@@ -509,7 +525,7 @@ def risk_diagnostics_row(date, step, n_active, est, Sigma_t, w_opt_active,
         row.update(direction_diagnostics(est, w_opt_active, r_next_active))
     for key, value in est.meta.items():
         if key.startswith(("vra_", "r2_", "dshrink_", "jse_", "pc1_", "vix_",
-                           "eig_", "corr_")):
+                           "eig_", "corr_", "regime_")):
             row[key] = float(value)
     return row
 

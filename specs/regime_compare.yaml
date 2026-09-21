@@ -1,0 +1,326 @@
+# The regime layer: state-conditional per-factor variances on the named blocks.
+#
+# The question (2026-09-20). The "simple model" adopted the same day corrects
+# two *constant* errors of the 18 x 18 named block — correlations too strong by
+# one factor everywhere (`factor_cov.corr_shrink: 0.15`) and calm-window
+# variances too high by one hinge (`gamma_calm_named: 2.5`). Both are constants
+# because both errors are: the hedge correlation is off by the same amount in
+# every VIX bucket and in both calendar halves, and the calm/stress variance
+# error is one-sided in r.
+#
+# What they leave behind is the part that is NOT constant, and the measurement
+# is sharp about it (scratchpad `corr_legs.py`, `LO minvar tradable`):
+#
+#     realized V_s / V_m   0.485 (Q1 calm) ... 0.185 (Q5 stress)
+#     predicted v_s / v_m  0.493 (Q1 calm) ... 0.424 (Q5 stress)
+#
+# where V_m is the realized variance of the book's market leg and V_s that of
+# the sector + style leg it hedges with. The two legs move apart in stress by a
+# factor of about 2.4 and F lets them move apart by 1.16, because ONE exponent
+# `gamma_named` scales all 18 named variances by the same power of r: the
+# exponent is a statement about the LEVEL of factor risk and this is a
+# statement about its SHAPE.
+#
+# What is scored here. `factor_cov.regime_method` replaces the scalar
+# exponent's action on the named blocks' VARIANCES with state-conditional
+# per-factor variances, the correlations left pooled across states and shrunk
+# by `corr_shrink` (the pairwise evidence says the correlation error is a level
+# error in every bucket, and a state-conditional 18 x 18 correlation matrix
+# from the ~64 stress weeks in the whole sample is not estimable). In state
+# calm each named factor's variance is its window variance times c_k; in stress
+# times rho_k c_k, with rho_k the factor's own stress/calm variance ratio
+# (expanding history of weekly factor returns, James-Stein shrunk toward its
+# block's pooled ratio, clipped to [1, 25]) and c_k chosen so the pair averages
+# to the window's own variance over the window's own states. See
+# `pipeline/estimation/regime.py`.
+#
+# Six settings on each of four base rows:
+#
+#   A default    the 2026-09-20 simple model, following the schema defaults
+#                exactly: characteristic (market + 12 sectors + 5 styles + 38
+#                sub-industries, industry block diagonal-only) + k = 5 residual
+#                PCA, F = VIX-scaled sample at gamma_named 1.25 / gamma_pca
+#                0.75, corr_shrink 0.15, gamma_calm_named 2.5, eig_shrink
+#                nonlinear, pca_variance debiased, GJR-GARCH D. This row IS
+#                `specs/champions.yaml`, so its numbers must reproduce that
+#                file's.
+#   B state      the layer on, at the threshold the tail knot already uses
+#                (r = 1.4) with a 0.15 dead band below it. The exponent keeps
+#                the level and the layer adds the per-factor shape.
+#   C replace    the same, with `regime_replace_exponent: true` — the named and
+#                sub-industry blocks' body / tail / calm exponents all set to
+#                zero, so the two state variances carry the WHOLE of their VIX
+#                response and `gamma_pca` is left acting alone on the residual
+#                PCA block. A bet that the crossing is the entire signal and the
+#                continuous part of r is noise.
+#   D soft       the continuous cousin: a sigmoid stress weight
+#                w_t = sigmoid((log r - log 1.4) / 0.15) and a multiplier
+#                rho_k ** w_t. This IS the per-factor VIX gamma, done as a
+#                two-point response rather than a slope.
+#   E thr 1.3    B with the state entered earlier. More stress weeks, so rho_k
+#                is estimated on a larger and less extreme sample.
+#   F thr 1.6    B with it entered later: fewer, more extreme stress weeks.
+#   G calm only  added after B-F were scored, because they answered the level
+#                question badly in two opposite ways. `gamma_named: 0` with the
+#                layer on and `gamma_calm_named: 2.5` left alone: above the
+#                calm knot the named and sub-industry blocks have NO exponent
+#                at all and the two states carry their whole response, while
+#                below r = 1 — the region the state machine cannot see, every
+#                week under 1.4 being calm — the calm hinge keeps discounting
+#                exactly as it does today. It is `C` with the calm side put
+#                back, and it needs no new field: `gamma_named` covers the body
+#                and (through the fallback) the tail of both named blocks,
+#                `gamma_calm_named` covers the calm side of the named one, and
+#                `gamma_pca: 0.75` still acts alone on the residual PCA block.
+#
+# Nothing under `covariance` is pinned: this comparison is about a new option
+# against the CURRENT default, so row `A` has to be the current default and
+# every other row is that plus `regime_*`. (Every spec under `specs/` written
+# before 2026-09-20 pins the pre-flip model instead, because its rows were
+# scored against the model of the day.)
+experiment:
+  name: regime_compare
+  output_subdir: regime_compare
+
+  data:
+    source: sp500
+    start_date: "2010-01-01"
+    use_historical_constituents: true
+
+  evaluation:
+    benchmark: spy
+    rank_by: "Info Ratio"
+    # The same second yardstick `specs/champions.yaml` uses: "LO minvar
+    # tradable" is this risk model with no return signal, so the alpha rows are
+    # asked whether they earn their active risk over the floor the covariance
+    # alone reaches.
+    extra_benchmarks: ["LO minvar tradable"]
+
+  defaults:
+    covariance:
+      method: characteristic
+      factor_model:
+        n_factors: 5
+      idiosyncratic:
+        refit_freq: 13
+
+    returns:
+      method: macro_kalman
+      frequency: daily
+      basis:
+        method: pca
+        n_factors: 10
+      params:
+        q_scale: 1.0e-6
+        burn_in: 26
+        robust: true
+        df: 3.0
+        fit_a: true
+        lasso_alpha: 0.02
+        phi_window: 26
+        phi_decay: 0.05
+        refit_freq: 4
+
+    backtest:
+      strategy: meanvar
+      window_weeks: 104
+      rebalance_freq: 2
+      risk_aversion: 2.0
+      constraints:
+        long_only: false
+        min_position: -0.01
+        max_position: 0.02
+        gross_exposure: 1.25
+
+  strategies:
+
+    # --- Tradable long-only minvar: the row the diagnosis is about ---------
+    "LO minvar tradable":
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar B state":
+      covariance:
+        factor_cov: { regime_method: vix_state }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar C replace":
+      covariance:
+        factor_cov: { regime_method: vix_state, regime_replace_exponent: true }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar D soft":
+      covariance:
+        factor_cov: { regime_method: vix_soft, regime_width: 0.15 }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar E thr13":
+      covariance:
+        factor_cov: { regime_method: vix_state, regime_threshold: 1.3 }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar F thr16":
+      covariance:
+        factor_cov: { regime_method: vix_state, regime_threshold: 1.6 }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    # --- Unconstrained long-short minvar: the covariance is the whole story --
+    "LS minvar unconstrained":
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest: &ls_unconstrained
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "LS minvar unc B state":
+      covariance:
+        factor_cov: { regime_method: vix_state }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest: *ls_unconstrained
+
+    "LS minvar unc C replace":
+      covariance:
+        factor_cov: { regime_method: vix_state, regime_replace_exponent: true }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest: *ls_unconstrained
+
+    "LS minvar unc D soft":
+      covariance:
+        factor_cov: { regime_method: vix_soft, regime_width: 0.15 }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest: *ls_unconstrained
+
+    "LS minvar unc E thr13":
+      covariance:
+        factor_cov: { regime_method: vix_state, regime_threshold: 1.3 }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest: *ls_unconstrained
+
+    "LS minvar unc F thr16":
+      covariance:
+        factor_cov: { regime_method: vix_state, regime_threshold: 1.6 }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest: *ls_unconstrained
+
+    # --- The deployed champion --------------------------------------------
+    "GE 1.25 RA3":
+      backtest:
+        risk_aversion: 3.0
+
+    "GE 1.25 RA3 B state":
+      covariance:
+        factor_cov: { regime_method: vix_state }
+      backtest:
+        risk_aversion: 3.0
+
+    "GE 1.25 RA3 C replace":
+      covariance:
+        factor_cov: { regime_method: vix_state, regime_replace_exponent: true }
+      backtest:
+        risk_aversion: 3.0
+
+    "GE 1.25 RA3 D soft":
+      covariance:
+        factor_cov: { regime_method: vix_soft, regime_width: 0.15 }
+      backtest:
+        risk_aversion: 3.0
+
+    "GE 1.25 RA3 E thr13":
+      covariance:
+        factor_cov: { regime_method: vix_state, regime_threshold: 1.3 }
+      backtest:
+        risk_aversion: 3.0
+
+    "GE 1.25 RA3 F thr16":
+      covariance:
+        factor_cov: { regime_method: vix_state, regime_threshold: 1.6 }
+      backtest:
+        risk_aversion: 3.0
+
+    # --- The higher-gross alpha row ---------------------------------------
+    "GE 1.5 RA2":
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 RA2 B state":
+      covariance:
+        factor_cov: { regime_method: vix_state }
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 RA2 C replace":
+      covariance:
+        factor_cov: { regime_method: vix_state, regime_replace_exponent: true }
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 RA2 D soft":
+      covariance:
+        factor_cov: { regime_method: vix_soft, regime_width: 0.15 }
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 RA2 E thr13":
+      covariance:
+        factor_cov: { regime_method: vix_state, regime_threshold: 1.3 }
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 RA2 F thr16":
+      covariance:
+        factor_cov: { regime_method: vix_state, regime_threshold: 1.6 }
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    # --- G: the states above the calm knot, the calm hinge below it --------
+    # Added after B-F. See the header: `gamma_named: 0` removes the body and
+    # tail exponent from both named blocks (the layer's two states are their
+    # whole response above r = 1) while `gamma_calm_named: 2.5`, untouched,
+    # keeps the calm discount below it.
+    "LO minvar G calm only":
+      covariance:
+        factor_cov: { regime_method: vix_state, gamma_named: 0.0 }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LS minvar unc G calm only":
+      covariance:
+        factor_cov: { regime_method: vix_state, gamma_named: 0.0 }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest: *ls_unconstrained
+
+    "GE 1.25 RA3 G calm only":
+      covariance:
+        factor_cov: { regime_method: vix_state, gamma_named: 0.0 }
+      backtest:
+        risk_aversion: 3.0
+
+    "GE 1.5 RA2 G calm only":
+      covariance:
+        factor_cov: { regime_method: vix_state, gamma_named: 0.0 }
+      backtest:
+        constraints: { gross_exposure: 1.5 }

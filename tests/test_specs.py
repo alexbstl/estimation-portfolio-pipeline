@@ -1,8 +1,10 @@
 """Tests for the specs module: schema + loader (including legacy key mapping)."""
 import json
+from dataclasses import replace
 
 import pytest
 
+from pipeline.estimation.factor_cov import build_factor_cov
 from pipeline.specs import (
     BacktestSpec,
     CalibrationSpec,
@@ -593,6 +595,44 @@ class TestComponentParams:
         off = _cov_from({"factor_cov": {"method": "vix",
                                         "gamma_calm_named": None}}).factor_cov
         assert off.gamma_calm_named is None          # a spec can pin it back off
+
+    def test_regime_fields_are_declared_and_off_by_default(self):
+        """The regime layer: flat ``regime_*`` fields, like every other dial."""
+        assert _cov_from({}).factor_cov.regime_method == "none"
+        fc = _cov_from({"factor_cov": {
+            "method": "vix", "regime_method": "vix_soft",
+            "regime_threshold": 1.3, "regime_hysteresis": 0.2,
+            "regime_width": 0.05, "regime_replace_exponent": True}}).factor_cov
+        assert fc.regime_method == "vix_soft"
+        assert (fc.regime_threshold, fc.regime_hysteresis, fc.regime_width) == (1.3, 0.2, 0.05)
+        assert fc.regime_replace_exponent is True
+        assert fc.params == {}        # declared, so nothing falls through to params
+
+    def test_regime_fields_round_trip_through_a_strategy_override(self, tmp_path):
+        """A per-strategy override merges onto the defaults and reaches the estimator."""
+        path = tmp_path / "regime.yaml"
+        path.write_text(
+            "experiment:\n"
+            "  name: t\n"
+            "  defaults:\n"
+            "    covariance:\n"
+            "      method: characteristic\n"
+            "      factor_cov: { method: vix, regime_threshold: 1.6 }\n"
+            "  strategies:\n"
+            "    A: {}\n"
+            "    B:\n"
+            "      covariance:\n"
+            "        factor_cov: { regime_method: vix_state }\n")
+        spec = load_spec(path)
+        a = resolve_strategy(spec, "A")[0].factor_cov
+        b = resolve_strategy(spec, "B")[0].factor_cov
+        assert (a.regime_method, a.regime_threshold) == ("none", 1.6)
+        # the override adds the method without losing the defaults' threshold
+        assert (b.regime_method, b.regime_threshold) == ("vix_state", 1.6)
+
+        estimator = build_factor_cov("vix", replace(b, industry_cov="diagonal"))
+        assert estimator.regime.method == "vix_state"
+        assert estimator.regime.threshold == 1.6
 
     def test_every_component_block_passes_params_through(self):
         cov = _cov_from({

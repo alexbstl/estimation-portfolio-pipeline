@@ -203,18 +203,42 @@ Part A's stationarity/lag/transform findings apply directly here — the return 
       factor's stress bias 0.99 -> 0.80: it buys the level by making the timing worse). If a
       decaying base is ever wanted, the half-life has to be fitted first, on the same realized
       factor returns `vix_gamma_fit.py` uses.
-- [ ] **The regime layer: state-conditional variances on the named block.** The next step after
-      the simple model, and a different kind of correction from it. Both settings adopted above are
-      *constants*, fitted because the errors they answer are constants — the correlation error is a
-      level error in every VIX bucket and both calendar halves, and the calm/stress variance error
-      is one hinge. What is left is the part that is not constant: the named block's variances
-      conditional on a state. The shape to try is state-conditional variances with the
-      **correlations pooled across states and shrunk** — pooled because the pairwise evidence says
-      there is nothing regime-like in them to estimate, and shrunk because that is what
-      `corr_shrink` already does and a per-state correlation matrix from a fraction of 104 weeks
-      would be far worse. Overlaps with the Markov-switching Phi entry for the macro Kalman and
-      with DCC-MGARCH on the K factor returns; those are about the *alpha* state and this is about
-      F.
+- [x] **The regime layer: state-conditional variances on the named block** (built 2026-09-20,
+      `factor_cov.regime_method`, **off by default**). The next step after the simple model, and a
+      different kind of correction from it: both settings adopted above are *constants*, fitted
+      because the errors they answer are constants, and this is the part that is not. Built as
+      specified — a hysteresis state machine on the VIX ratio, per-factor stress/calm variance
+      ratios `rho_k` from the expanding history of weekly factor returns shrunk toward the block's
+      pooled ratio, and a normalization that preserves the window's own variance — with the
+      **correlations pooled across states and left to `corr_shrink`**, because the pairwise
+      evidence says there is nothing regime-like in them and a per-state 18 x 18 correlation from
+      124 stress weeks would be far worse. `pipeline/estimation/regime.py`,
+      `specs/regime_compare.yaml` (four base rows x seven settings), README.
+      **What it proved.** The shape error it was built for is real and the layer closes it:
+      `rho_market` is 5.5 against ~2 on the sectors and ~1.4 on the styles, the James-Stein weight
+      keeps 97% of that dispersion, and the predicted tilt/market variance ratio in the stress
+      quintile goes 0.40 -> 0.25 against a realized 0.22 (ratio bias 0.50 -> 0.89, top decile
+      0.59 -> 1.11). **Why it is off.** The level composes wrong. `rho_k` is measured on the raw
+      factor returns, so it already contains the response `r ** 1.25` supplies; with the exponent
+      left in place the predicted stress market variance is 2.4x what happens (37.1 against 15.5,
+      x 1e4) and minimum-variance's stress under-forecast is overshot into an over-forecast, while
+      the alpha rows' stress bucket — the one number the simple model got right, 0.98/1.00 — falls
+      to 0.77-0.84. Removing the exponent outright (`regime_replace_exponent`) fixes the stress
+      level (market factor bias 0.947 / 1.041) and loses the calm hinge with it (Q1 0.564);
+      `gamma_named: 0` with the calm hinge kept drops the whole level instead.
+- [ ] **The regime layer's next run: estimate `rho_k` net of the exponent.** One change, not a new
+      model: feed `state_variance_ratios` the factor returns divided by the VIX multiplier the
+      exponent applied to that week (`f_tk / exp(phi_k(x_t) / 2)`) rather than the raw ones, so the
+      layer measures only the state response the exponent has not already taken. The market-leg
+      table predicts a `rho_market` near 5.5 / 2.4 ~ 2.3 instead of 5.5. Score it the same way
+      (`specs/regime_compare.yaml` + `vix_regime_regime.py` + `regime_side_gap.py`), and keep the
+      two numbers that must not move: the alpha rows' stress bucket (0.98 / 1.00) and
+      `Factor Bias Median` (1.226). Worth noting what the scored rows already buy even while the
+      level is wrong — the unconstrained long-short book's max drawdown goes -23.7% -> -18.5% under
+      every state variant, and `vix_soft` gives the best QLIKE measured on either minvar row
+      (1.487 -> 1.378, 1.549 -> 1.443) at a pooled bias of 1.00. Overlaps with the
+      Markov-switching Phi entry for the macro Kalman and with DCC-MGARCH on the K factor returns;
+      those are about the *alpha* state and this is about F.
 
 #### Idiosyncratic variance (D_t)
 

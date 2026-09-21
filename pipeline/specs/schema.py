@@ -268,9 +268,14 @@ class FactorCovSpec:
     opposite of what the VIX estimator is for. Note also that ``half_life``
     is a hand-set constant here and has never been fitted.
 
+    **The regime layer is built and off by default** (``regime_method:
+    "none"``, 2026-09-20). It is the one correction that is *not* a constant:
+    state-conditional per-factor variances on the named blocks, with the
+    correlations still pooled across states and shrunk. See the field comments
+    below and ``pipeline/estimation/regime.py``.
+
     See the field comments below, the README, and ``TODO.md`` for what is
-    still open (the regime layer; the granularity of the calm exponent across
-    blocks).
+    still open (the granularity of the calm exponent across blocks).
     """
     method: str = "vix"           # sample | macro | ewma | ogarch | dcc | vix
     # Linear shrinkage of each *full* block of F toward a scaled identity
@@ -417,6 +422,53 @@ class FactorCovSpec:
     gamma_calm_pca: Optional[float] = None
     knot_calm: float = 1.0
     width_calm: Optional[float] = None
+    # vix: the REGIME LAYER — state-conditional per-factor variances on the
+    # named blocks of F, off by default. Everything above is a curve in the VIX
+    # ratio and therefore a statement about the *level* of factor risk: one
+    # exponent multiplies all 18 named variances by the same power of r, so
+    # their relative sizes are the window's in every state. The measurement the
+    # layer answers is that they are not — with minimum-variance's own weights
+    # the realized sector+style variance relative to the market's is about 0.45
+    # in calm weeks and 0.19 in stress, against a predicted 0.45 everywhere
+    # (scratchpad `corr_legs.py`, 2026-09-20).
+    #
+    #   regime_method  "none" (default), "vix_state" or "vix_soft".
+    #     "vix_state"  a hysteresis state machine on r splits every week into
+    #                  calm or stress; each named factor's variance is then its
+    #                  window variance times c_k in calm and rho_k c_k in
+    #                  stress, where rho_k is that factor's stress/calm variance
+    #                  ratio (estimated on the expanding history of weekly
+    #                  factor returns, James-Stein shrunk toward its block's
+    #                  pooled ratio, clipped to [1, 25]) and c_k normalizes the
+    #                  pair so the window's own variance is preserved. The
+    #                  CORRELATIONS are untouched — pooled over states and
+    #                  shrunk by `corr_shrink` — because the correlation error
+    #                  was measured as a level error in every bucket and a
+    #                  state-conditional 18 x 18 correlation from ~64 stress
+    #                  weeks is not estimable.
+    #     "vix_soft"   the continuous cousin: a sigmoid stress weight
+    #                  w_t = sigmoid((log r - log threshold) / regime_width) and
+    #                  a multiplier rho_k ** w_t times c_k. It is the per-factor
+    #                  VIX gamma done as a two-point response, and it converges
+    #                  on "vix_state" as the width goes to zero.
+    # `regime_threshold` is in *ratio* units (1.4 = the VIX 40% above its window
+    # median, the same place `knot` sits); `regime_hysteresis` is how far below
+    # it r has to fall before the state leaves stress, which is what stops the
+    # state flickering across the threshold; `regime_width` is the soft method's
+    # roll-over distance in log-ratio units. `regime_replace_exponent` sets the
+    # body, tail and calm exponents to ZERO on exactly the blocks the layer
+    # prices (named + sub-industry), so the two state variances carry the whole
+    # of their VIX response and `gamma_pca` is left acting alone on the residual
+    # PCA block; false composes the two instead, the exponent setting the level
+    # and the layer the per-factor shape. Read only by `vix`, and a no-op on a
+    # factor model that reports no blocks (plain PCA has no named block).
+    # See `pipeline/estimation/regime.py`.
+    regime_method: str = "none"        # none | vix_state | vix_soft
+    regime_threshold: float = 1.4
+    regime_hysteresis: float = 0.15
+    regime_width: float = 0.15
+    regime_replace_exponent: bool = False
+
     # The shape of F over the characteristic model's sub-industry block
     # (`factor_model.industries`, on by default), and nothing at all without it.
     # "diagonal" (the default) makes the sub-industries their own diagonal-only

@@ -43,6 +43,13 @@ from pipeline.estimation.factor_cov import (
     softplus,
     vix_log_scale,
 )
+from pipeline.estimation.regime import (
+    RHO_FLOOR,
+    hysteresis_states,
+    state_multipliers,
+    state_variance_ratios,
+    stress_weights,
+)
 from pipeline.estimation.shrinkage import nonlinear_eigenvalue_shrinkage
 from pipeline.estimation.frame import (
     EigenFrame,
@@ -2736,6 +2743,308 @@ class TestCalmSideExponent:
         assert build_factor_cov("vix", _plain_fc(
             method="vix", width=0.2, width_calm=0.05)).width_calm == 0.05
 
+
+
+# ---------------------------------------------------------------------------
+# (h2) The regime layer: state-conditional per-factor variances
+# ---------------------------------------------------------------------------
+
+class TestRegimeStateMachine:
+    """``regime.hysteresis_states``: the dead band that stops the state flickering."""
+
+    def test_plain_threshold_flickers_and_hysteresis_does_not(self):
+        """A path that crosses 1.4 every other week: 0 hysteresis flips, 0.15 holds."""
+        ratio = np.array([1.0, 1.45, 1.35, 1.45, 1.32, 1.50, 1.38, 1.44, 0.9])
+        bare = hysteresis_states(ratio, threshold=1.4, hysteresis=0.0)
+        held = hysteresis_states(ratio, threshold=1.4, hysteresis=0.15)
+
+        # The bare threshold changes state at nearly every step ...
+        assert int(np.abs(np.diff(bare.astype(int))).sum()) == 8
+        # ... the dead band [1.25, 1.4] enters once and leaves once.
+        assert int(np.abs(np.diff(held.astype(int))).sum()) == 2
+        assert list(held) == [False] + [True] * 7 + [False]
+
+    def test_entry_and_exit_levels(self):
+        """Enter above the threshold, leave only below ``threshold - hysteresis``."""
+        # 1.30 is inside the band: it neither enters from calm nor exits stress.
+        assert not hysteresis_states(np.array([1.30]), 1.4, 0.15)[0]
+        assert hysteresis_states(np.array([1.45, 1.30]), 1.4, 0.15)[1]
+        assert not hysteresis_states(np.array([1.45, 1.20]), 1.4, 0.15)[1]
+
+    def test_starts_calm(self):
+        """An unresolved first week is not evidence of stress."""
+        assert not hysteresis_states(np.array([1.39, 1.0]), 1.4, 0.15)[0]
+
+    def test_zero_hysteresis_is_the_plain_threshold(self):
+        """Which is what makes ``vix_soft`` converge on ``vix_state``."""
+        ratio = np.linspace(0.5, 2.0, 41)
+        assert np.array_equal(hysteresis_states(ratio, 1.4, 0.0), ratio > 1.4)
+
+
+class TestStateVarianceRatios:
+    """``regime.state_variance_ratios``: rho_k and its James-Stein shrinkage."""
+
+    @staticmethod
+    def _panel(n_calm, n_stress, true_rho, seed=3):
+        """Weekly returns whose stress weeks are ``sqrt(rho_k)`` times as volatile."""
+        rng = np.random.RandomState(seed)
+        stress = np.array([False] * n_calm + [True] * n_stress)
+        scale = np.where(stress[:, None], np.sqrt(np.asarray(true_rho)), 1.0)
+        returns = rng.randn(len(stress), len(true_rho)) * scale
+        return returns, np.ones_like(returns, dtype=bool), stress
+
+    def test_recovers_a_common_ratio(self):
+        returns, live, stress = self._panel(600, 600, [4.0] * 8)
+        rho, info = state_variance_ratios(returns, live, stress)
+        assert np.allclose(rho, 4.0, rtol=0.2)
+        assert info["rho_pooled"] == pytest.approx(4.0, rel=0.15)
+
+    def test_few_stress_weeks_pool_to_the_block(self):
+        """One true dispersion, seen through 8 stress weeks and through 400.
+
+        ``w = tau^2 / (tau^2 + sigma^2)`` and ``sigma^2 ~ 2 / n_s``, so the same
+        modest spread is mostly noise at 8 stress weeks and mostly real at 400.
+        Taken over seeds, because a single draw of ``S^2`` is itself noisy.
+        """
+        true_rho = [2.5, 1.5] * 4
+
+        def weights(n_stress):
+            return [state_variance_ratios(*self._panel(400, n_stress, true_rho, seed=s))
+                    [1]["shrink_weight"] for s in range(12)]
+
+        assert float(np.median(weights(8))) < 0.5
+        assert float(np.median(weights(400))) > 0.8
+
+    def test_dispersion_that_is_only_noise_is_pooled_outright(self):
+        """No true spread at all: the observed one is the noise floor, w -> 0."""
+        weights = [state_variance_ratios(*self._panel(400, 12, [3.0] * 12, seed=s))[1]
+                   ["shrink_weight"] for s in range(8)]
+        assert float(np.median(weights)) < 0.15
+
+    def test_a_genuinely_different_column_survives_the_shrinkage(self):
+        """Dispersion the noise cannot explain keeps a per-factor ratio."""
+        true_rho = [8.0] + [1.5] * 7
+        rho, info = state_variance_ratios(*self._panel(800, 800, true_rho, seed=5))
+        assert info["shrink_weight"] > 0.5
+        assert rho[0] > 2 * rho[1:].max()
+
+    def test_columns_with_too_little_history_take_the_pooled_ratio(self):
+        """A column live in only a handful of weeks has no ratio of its own."""
+        returns, live, stress = self._panel(300, 300, [3.0] * 8, seed=2)
+        live[:, 0] = False
+        live[-4:, 0] = True                    # < MIN_STATE_WEEKS in either state
+        rho, info = state_variance_ratios(returns, live, stress)
+        assert info["n_estimable"] == 7
+        assert rho[0] == pytest.approx(info["rho_pooled"])
+
+    def test_no_stress_weeks_leaves_the_block_alone(self):
+        returns, live, stress = self._panel(300, 0, [3.0] * 8)
+        rho, info = state_variance_ratios(returns, live, stress)
+        assert np.array_equal(rho, np.ones(8))
+        assert info["shrink_weight"] == 0.0
+
+    def test_the_ratio_is_floored_at_one(self):
+        """Stress variance below calm is noise, and the floor says so."""
+        returns, live, stress = self._panel(500, 500, [0.25] * 8)
+        rho, _ = state_variance_ratios(returns, live, stress)
+        assert np.all(rho >= RHO_FLOOR)
+
+
+class TestStateMultipliers:
+    """``regime.state_multipliers``: the c_k that preserves the window's variance."""
+
+    def test_the_window_average_of_the_multiplier_is_one(self):
+        """The layer redistributes variance between the states; it adds no level."""
+        rho = np.array([5.0, 2.0, 1.0])
+        weights = np.array([0.0] * 80 + [1.0] * 24)       # 24 of 104 weeks in stress
+        live = np.ones((104, 3), dtype=bool)
+
+        calm = state_multipliers(rho, weights, live, weight_now=0.0)
+        stress = state_multipliers(rho, weights, live, weight_now=1.0)
+        pi_s = weights.mean()
+        assert np.allclose((1 - pi_s) * calm + pi_s * stress, 1.0)
+        # and the two levels stand in exactly the ratio rho_k
+        assert np.allclose(stress / calm, rho)
+
+    def test_the_closed_form(self):
+        rho = np.array([4.0])
+        weights = np.array([0.0] * 78 + [1.0] * 26)
+        live = np.ones((104, 1), dtype=bool)
+        pi_s = 0.25
+        assert state_multipliers(rho, weights, live, 0.0)[0] == pytest.approx(
+            1.0 / ((1 - pi_s) + pi_s * 4.0))
+
+    def test_rho_one_is_the_identity(self):
+        rho = np.ones(4)
+        weights = np.random.RandomState(0).rand(104)
+        live = np.ones((104, 4), dtype=bool)
+        assert np.allclose(state_multipliers(rho, weights, live, 0.7), 1.0)
+
+    def test_normalization_uses_each_column_s_live_weeks(self):
+        """A column that existed only in calm weeks is normalized on those."""
+        rho = np.array([4.0, 4.0])
+        weights = np.array([0.0] * 52 + [1.0] * 52)
+        live = np.ones((104, 2), dtype=bool)
+        live[52:, 1] = False                      # column 1 never saw a stress week
+        m = state_multipliers(rho, weights, live, weight_now=0.0)
+        assert m[0] == pytest.approx(1.0 / 2.5)   # pi_s = 0.5 for column 0
+        assert m[1] == pytest.approx(1.0)         # pi_s = 0 for column 1
+
+
+def _regime_vix(index, calm=14.0, stress=40.0, stress_slice=None):
+    """A daily VIX that is flat and calm except over ``stress_slice``."""
+    values = np.full(len(index), calm)
+    if stress_slice is not None:
+        values[stress_slice] = stress
+    return values
+
+
+class TestRegimeLayerInTheEstimator:
+    """``factor_cov.regime_method`` end to end on ``vix``."""
+
+    T = 300
+
+    @staticmethod
+    def _blocks():
+        return [(slice(0, 4), False), (slice(4, 6), True)]
+
+    @classmethod
+    def _fits(cls, seed=0):
+        """A walk-forward sequence of 104-week windows over one weekly panel."""
+        rng = np.random.RandomState(seed)
+        index = pd.date_range("2016-01-01", periods=cls.T, freq="W-FRI")
+        names = ["market", "sec_a", "sec_b", "style", "pc1", "pc2"]
+        panel = pd.DataFrame(rng.randn(cls.T, 6) * 0.01, index=index, columns=names)
+        fits = []
+        for end in range(103, cls.T, 2):
+            window = panel.iloc[end - 103:end + 1]
+            fits.append(FactorFit(
+                factor_returns=window, loadings=np.eye(6),
+                residuals=np.zeros((len(window), 6)), K_primary=6, names=names,
+                blocks=cls._blocks(), block_labels=["named", "pca"]))
+        return index, fits
+
+    @classmethod
+    def _data(cls, index):
+        """Daily VIX spanning the panel, with one long stress episode in the middle."""
+        daily = pd.date_range(index[0] - pd.Timedelta(weeks=110),
+                              index[-1] + pd.Timedelta(days=3), freq="D")
+        middle = (daily >= index[150]) & (daily <= index[200])
+        return _vix_data(daily, _regime_vix(daily, stress_slice=middle))
+
+    @staticmethod
+    def _build(**kwargs):
+        return build_factor_cov("vix", _plain_fc(
+            method="vix", gamma_named=1.25, gamma_pca=0.75, **kwargs))
+
+    def _walk(self, est, index, fits):
+        """Run the estimator over every window; return the last F and meta."""
+        for fit in fits:
+            F = est.estimate(fit, fit.factor_returns.index[-1])
+        return F, est.meta(fits[-1], fits[-1].factor_returns.index[-1])
+
+    def test_none_is_the_vix_estimator_bit_for_bit(self):
+        index, fits = self._fits()
+        data = self._data(index)
+        plain, off = self._build(), self._build(regime_method="none")
+        plain.prepare(data)
+        off.prepare(data)
+        F_plain, meta_plain = self._walk(plain, index, fits)
+        F_off, meta_off = self._walk(off, index, fits)
+        assert np.array_equal(F_plain, F_off)
+        assert meta_plain == meta_off
+        assert not any(k.startswith("regime_") for k in meta_off)
+
+    def test_state_layer_keeps_blocks_correlations_and_psd(self):
+        index, fits = self._fits()
+        est = self._build(regime_method="vix_state")
+        est.prepare(self._data(index))
+        plain = self._build()
+        plain.prepare(self._data(index))
+
+        F, meta = self._walk(est, index, fits)
+        F_plain, _ = self._walk(plain, index, fits)
+
+        assert np.all(F[:4, 4:] == 0) and np.all(F[4:, :4] == 0)
+        assert np.allclose(F[4:, 4:], np.diag(np.diag(F[4:, 4:])))
+        assert np.linalg.eigvalsh(F).min() > 0
+        # The layer moves variances, never correlations, and never the PCA block.
+        assert np.allclose(correlation_from_cov(F[:4, :4]),
+                           correlation_from_cov(F_plain[:4, :4]))
+        assert np.allclose(F[4:, 4:], F_plain[4:, 4:])
+
+    def test_meta_reports_the_state_and_the_ratio(self):
+        index, fits = self._fits()
+        est = self._build(regime_method="vix_state")
+        est.prepare(self._data(index))
+        _, meta = self._walk(est, index, fits)
+        for key in ("regime_ratio", "regime_state", "regime_stress_weight",
+                    "regime_n_stress", "regime_shrink", "regime_rho_pooled",
+                    "regime_rho_market", "regime_mult_market"):
+            assert key in meta and np.isfinite(meta[key])
+        assert meta["regime_state"] in (0.0, 1.0)
+        # ``regime_ratio`` is the estimator's own r, not a second definition.
+        assert meta["regime_ratio"] == pytest.approx(meta["vix_ratio"], rel=1e-9)
+        assert meta["regime_n_stress"] > 0
+
+    def test_soft_converges_on_the_state_as_the_width_vanishes(self):
+        """``vix_soft`` at a vanishing width is ``vix_state`` at zero hysteresis."""
+        index, fits = self._fits()
+        data = self._data(index)
+        hard = self._build(regime_method="vix_state", regime_hysteresis=0.0)
+        soft = self._build(regime_method="vix_soft", regime_width=1e-6,
+                           regime_hysteresis=0.0)
+        hard.prepare(data)
+        soft.prepare(data)
+        F_hard, _ = self._walk(hard, index, fits)
+        F_soft, _ = self._walk(soft, index, fits)
+        assert np.allclose(F_hard, F_soft, rtol=1e-6)
+
+    def test_replace_exponent_zeroes_the_named_blocks_only(self):
+        index, fits = self._fits()
+        est = self._build(regime_method="vix_state", regime_replace_exponent=True)
+        est.prepare(self._data(index))
+        fit = fits[-1]
+        for exponents in (est.exponents(fit), est.tail_exponents(fit),
+                          est.calm_exponents(fit)):
+            assert np.array_equal(exponents[:4], np.zeros(4))
+            assert np.array_equal(exponents[4:], np.full(2, 0.75))
+        # ... and the flag does nothing at all with the layer off.
+        off = self._build(regime_replace_exponent=True)
+        off.prepare(self._data(index))
+        assert np.array_equal(off.exponents(fit), self._build().exponents(fit))
+
+    def test_a_fit_with_no_blocks_is_untouched(self):
+        """Plain PCA has no named block, so there is nothing to condition."""
+        index, fits = self._fits()
+        flat = [FactorFit(factor_returns=f.factor_returns, loadings=f.loadings,
+                          residuals=f.residuals, K_primary=6, names=f.names)
+                for f in fits]
+        data = self._data(index)
+        est, plain = self._build(regime_method="vix_state"), self._build()
+        est.prepare(data)
+        plain.prepare(data)
+        assert np.array_equal(self._walk(est, index, flat)[0],
+                              self._walk(plain, index, flat)[0])
+
+    @pytest.mark.parametrize("kwargs,match", [
+        ({"regime_method": "markov"}, "regime_method"),
+        ({"regime_method": "vix_state", "regime_threshold": 0.0}, "regime_threshold"),
+        ({"regime_method": "vix_state", "regime_hysteresis": 2.0}, "regime_hysteresis"),
+        ({"regime_method": "vix_soft", "regime_width": 0.0}, "regime_width"),
+    ])
+    def test_bad_settings_are_refused(self, kwargs, match):
+        with pytest.raises(ValueError, match=match):
+            self._build(**kwargs)
+
+    def test_the_history_expands_past_one_window(self):
+        """rho is estimated on every week seen, not on the current 104."""
+        index, fits = self._fits()
+        est = self._build(regime_method="vix_state")
+        est.prepare(self._data(index))
+        self._walk(est, index, fits)
+        assert len(est.regime._history.returns) == self.T
+        assert est.regime._history.returns.index[-1] == fits[-1].factor_returns.index[-1]
 
 
 # ---------------------------------------------------------------------------

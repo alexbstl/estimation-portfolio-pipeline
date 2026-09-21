@@ -124,6 +124,19 @@ here. Add to this file rather than to the README or the math notes.
   (`factor_models.SUBTHRESHOLD_EXCESS_FLOOR`) is for.
 - Engle, R. (2002). "Dynamic Conditional Correlation: A Simple Class of Multivariate GARCH
   Models." *Journal of Business and Economic Statistics* 20(3). `factor_cov: dcc`.
+- Hamilton, J. D. (1989). "A New Approach to the Economic Analysis of Nonstationary Time Series
+  and the Business Cycle." *Econometrica* 57(2). The regime-switching framing behind
+  `factor_cov.regime_method` (`pipeline/estimation/regime.py`): a small number of discrete states,
+  each with its own second moments, and a persistent state process. Two deliberate departures.
+  The state here is **observed, not filtered** — it is a hysteresis threshold on the VIX ratio
+  rather than a latent Markov chain whose transition matrix and smoothed probabilities are
+  estimated jointly with the variances — because the whole sample holds about 25 stress episodes
+  and a two-state Markov switching model fitted on 18 factor series from that would be estimating
+  more than the data supports; the dead band is the cheap stand-in for the persistence a
+  transition matrix would supply. And only the **variances** switch: the correlations are pooled
+  across states and shrunk, on the measurement that the correlation error is a level error in
+  every VIX bucket. `regime_method: vix_soft` replaces the hard state with a logistic weight,
+  which is the smooth-transition (STAR) reading of the same object.
 - J.P. Morgan / Reuters (1996). *RiskMetrics — Technical Document*, 4th edition. The
   exponentially weighted covariance and the decay convention behind it: the weight on an
   observation `k` periods old is `lambda^k`, which is the `half_life` parametrisation

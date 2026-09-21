@@ -368,7 +368,7 @@ only what differs.
 | `covariance` | `method: "characteristic"`, `params: {}` |
 | `covariance.factor_model` | `method: "pca"`, `n_factors: 5`, `jse_pc1: false`, `shrink_all_pcs: false`, `half_life: null`, `q_scale: 0.0001`, `a_diag: 1.0`, `styles: null`, `beta_shrink: 0.5`, `industries: true`, `industry_min_members: 5`, `pca_variance: "debiased"`, `params: {}` — `n_factors` is K (the total factor count) for `pca`-family models and k (the residual PCA count) for `characteristic`; specs that want a 10-factor PCA model set it explicitly. `styles: null` is the default **five** (`beta`, `momentum`, `reversal`, `volatility`, `rate_beta`) and `industries: true` adds the GICS sub-industry dummy block, both **since 2026-09-19** — that is `K_char = 1 + 12 + 5 + 38 = 56` on the real universe, against 17 before. A spec that wants the older, narrower model — every historical comparison under `specs/` does — pins `industries: false` and `styles: [beta, momentum, reversal, volatility]`, which is also what a run with no macro panel needs, since `rate_beta` is the one style that reads one. See [the characteristic model](#the-characteristic-small-barra-model) for why both are defaults and what the standing survivorship caveat is. `pca_variance: debiased` replaces the residual PCA block's in-sample eigenvalues by what each direction is worth out of sample and hands the difference back to `D` — **on by default since 2026-09-20**, as one of the four fields of the "simple model" (see [*The two constant errors of the named block*](#the-two-constant-errors-of-the-named-block-corr_shrink-and-gamma_calm-measured-2026-09-20) and [where the residual variance goes](#where-the-residual-variance-goes-d-or-the-residual-pca-block-measured-2026-09-20)). It is read only by the `characteristic` model; `pca_variance: sample` restores the pre-2026-09-20 split, which every historical comparison spec under `specs/` pins |
 | `covariance.exposure` | `method: "raw"`, `q_scale: 0.0001`, `a_diag: 1.0`, `params: {}` |
-| `covariance.factor_cov` | `method: "vix"`, `ledoit_wolf: false`, `lw_alpha: null`, `eig_shrink: "nonlinear"`, `corr_shrink: 0.15`, `window: 63`, `n_factors: null`, `ridge_alpha: 0.0`, `half_life: null`, `p: 1`, `o: 1`, `q: 1`, `refit_freq: 13`, `weekly_scale: null`, `gamma: 1.0`, `gamma_named: 1.25`, `gamma_pca: 0.75`, `gamma_tail: null`, `gamma_tail_named: null`, `gamma_tail_industry: null`, `gamma_tail_pca: null`, `knot: 1.4`, `width: 0.1`, `gamma_calm: null`, `gamma_calm_named: 2.5`, `gamma_calm_industry: null`, `gamma_calm_pca: null`, `knot_calm: 1.0`, `width_calm: null`, `industry_cov: "diagonal"`, `params: {}` — `half_life: null` means each estimator's own default: 26 weeks for `ewma`/`ogarch`/`dcc`, and no decay at all (a plain sample `F`) for `vix`. `vix`'s exponents on the VIX ratio are one per *block of F*: `gamma_named` over the named characteristic factors and `gamma_pca` over the residual PCA factors (they were called `gamma_named`/`gamma_resid` until 2026-09-18, which read as the idiosyncratic `D` — the loader still accepts the old names with a warning). Neither touches `D`, which the VIX never scales. `gamma` is what a factor model with no blocks (plain PCA) uses, and what either block exponent falls back to when set to `null`. `gamma_tail` (with `gamma_tail_named`/`gamma_tail_pca`, `knot` and `width`) optionally bends the response convex above a knot and is **off by default**. `gamma_calm` (with `gamma_calm_named`/`gamma_calm_industry`/`gamma_calm_pca`, `knot_calm` and `width_calm`, the last falling back to `width`) is its mirror image below a calm knot — a *steeper* exponent when the VIX sits under its window median, which is a concave bend — and is **on by default since 2026-09-20 at `gamma_calm_named: 2.5`, over the named block only**: `gamma_calm_industry` and `gamma_calm_pca` stay `null`, which means no calm term at all, so the sub-industry block and the residual PCA block keep one straight line on both sides of the knot. Unset, either term is identically zero and the estimator is the linear one term by term. Both hinges resolve over the same three block labels (`named`, `industry`, `pca`), each falling back to the scalar and then to that block's own `g_k`; the *body* exponent has no `gamma_industry` — the sub-industries take `gamma_named` there, and the calm side is the only place the two are told apart. See [*The two constant errors of the named block*](#the-two-constant-errors-of-the-named-block-corr_shrink-and-gamma_calm-measured-2026-09-20). `industry_cov` is the shape of `F` over the characteristic model's sub-industry block (on by default since 2026-09-19), and nothing at all without it: `diagonal` gives the sub-industries their own diagonal-only block — variances kept, every covariance with the market, the sectors, the styles, the residual PCs and each other set to zero — and `full` folds them into the named block and estimates the whole 56 x 56 from 104 weekly observations, which was priced on 2026-09-19 and rejected (`Factor Bias Max` 21.6 against 2.0). Every factor-cov estimator honours it, because every one of them imposes `fit.blocks`. `ledoit_wolf` and `eig_shrink` are the two shrinkages of a *full* block of F's **eigenvalues** and are mutually exclusive (asking for both raises): linear toward a scaled identity, or Ledoit-Wolf (2020) nonlinear on the eigenvalues with the leading one kept — see "Shrinking a full block of F" below. `corr_shrink: delta` is the third and the only one that is not about the spectrum: it pulls the same block's *correlation* matrix a constant fraction of the way toward the identity with every variance left exactly as it was, composes with `eig_shrink` (which runs first) and is mutually exclusive with `ledoit_wolf` (which weakens the same correlations by adding a multiple of the identity). `ledoit_wolf` stays off; `eig_shrink: nonlinear` and `corr_shrink: 0.15` are **on by default since 2026-09-20**, and `eig_shrink: "none"` with `corr_shrink: 0.0` is the pre-2026-09-20 estimator bit for bit. Which estimators read them matters, because a constructor that does not take a field drops it: `corr_shrink` reaches `sample` and `vix`, `eig_shrink` reaches `sample`, `macro` and `vix`, and the calm/tail exponents are `vix`-only — `ewma`, `ogarch` and `dcc` take none of them and are unaffected by the default change. **`vix` at `gamma_named: 1.25` / `gamma_pca: 0.75` is the default since 2026-09-18** — see "Factor covariance (F_t)" below; `method: "sample"` restores the plain sample covariance. `half_life: null` on `vix` means no decay at all, and `half_life` is a hand-set constant wherever it is set — it has never been fitted |
+| `covariance.factor_cov` | `method: "vix"`, `ledoit_wolf: false`, `lw_alpha: null`, `eig_shrink: "nonlinear"`, `corr_shrink: 0.15`, `window: 63`, `n_factors: null`, `ridge_alpha: 0.0`, `half_life: null`, `p: 1`, `o: 1`, `q: 1`, `refit_freq: 13`, `weekly_scale: null`, `gamma: 1.0`, `gamma_named: 1.25`, `gamma_pca: 0.75`, `gamma_tail: null`, `gamma_tail_named: null`, `gamma_tail_industry: null`, `gamma_tail_pca: null`, `knot: 1.4`, `width: 0.1`, `gamma_calm: null`, `gamma_calm_named: 2.5`, `gamma_calm_industry: null`, `gamma_calm_pca: null`, `knot_calm: 1.0`, `width_calm: null`, `regime_method: "none"`, `regime_threshold: 1.4`, `regime_hysteresis: 0.15`, `regime_width: 0.15`, `regime_replace_exponent: false`, `industry_cov: "diagonal"`, `params: {}` — `half_life: null` means each estimator's own default: 26 weeks for `ewma`/`ogarch`/`dcc`, and no decay at all (a plain sample `F`) for `vix`. `vix`'s exponents on the VIX ratio are one per *block of F*: `gamma_named` over the named characteristic factors and `gamma_pca` over the residual PCA factors (they were called `gamma_named`/`gamma_resid` until 2026-09-18, which read as the idiosyncratic `D` — the loader still accepts the old names with a warning). Neither touches `D`, which the VIX never scales. `gamma` is what a factor model with no blocks (plain PCA) uses, and what either block exponent falls back to when set to `null`. `gamma_tail` (with `gamma_tail_named`/`gamma_tail_pca`, `knot` and `width`) optionally bends the response convex above a knot and is **off by default**. `gamma_calm` (with `gamma_calm_named`/`gamma_calm_industry`/`gamma_calm_pca`, `knot_calm` and `width_calm`, the last falling back to `width`) is its mirror image below a calm knot — a *steeper* exponent when the VIX sits under its window median, which is a concave bend — and is **on by default since 2026-09-20 at `gamma_calm_named: 2.5`, over the named block only**: `gamma_calm_industry` and `gamma_calm_pca` stay `null`, which means no calm term at all, so the sub-industry block and the residual PCA block keep one straight line on both sides of the knot. Unset, either term is identically zero and the estimator is the linear one term by term. Both hinges resolve over the same three block labels (`named`, `industry`, `pca`), each falling back to the scalar and then to that block's own `g_k`; the *body* exponent has no `gamma_industry` — the sub-industries take `gamma_named` there, and the calm side is the only place the two are told apart. See [*The two constant errors of the named block*](#the-two-constant-errors-of-the-named-block-corr_shrink-and-gamma_calm-measured-2026-09-20). `industry_cov` is the shape of `F` over the characteristic model's sub-industry block (on by default since 2026-09-19), and nothing at all without it: `diagonal` gives the sub-industries their own diagonal-only block — variances kept, every covariance with the market, the sectors, the styles, the residual PCs and each other set to zero — and `full` folds them into the named block and estimates the whole 56 x 56 from 104 weekly observations, which was priced on 2026-09-19 and rejected (`Factor Bias Max` 21.6 against 2.0). Every factor-cov estimator honours it, because every one of them imposes `fit.blocks`. `ledoit_wolf` and `eig_shrink` are the two shrinkages of a *full* block of F's **eigenvalues** and are mutually exclusive (asking for both raises): linear toward a scaled identity, or Ledoit-Wolf (2020) nonlinear on the eigenvalues with the leading one kept — see "Shrinking a full block of F" below. `corr_shrink: delta` is the third and the only one that is not about the spectrum: it pulls the same block's *correlation* matrix a constant fraction of the way toward the identity with every variance left exactly as it was, composes with `eig_shrink` (which runs first) and is mutually exclusive with `ledoit_wolf` (which weakens the same correlations by adding a multiple of the identity). `ledoit_wolf` stays off; `eig_shrink: nonlinear` and `corr_shrink: 0.15` are **on by default since 2026-09-20**, and `eig_shrink: "none"` with `corr_shrink: 0.0` is the pre-2026-09-20 estimator bit for bit. Which estimators read them matters, because a constructor that does not take a field drops it: `corr_shrink` reaches `sample` and `vix`, `eig_shrink` reaches `sample`, `macro` and `vix`, and the calm/tail exponents are `vix`-only — `ewma`, `ogarch` and `dcc` take none of them and are unaffected by the default change. **`vix` at `gamma_named: 1.25` / `gamma_pca: 0.75` is the default since 2026-09-18** — see "Factor covariance (F_t)" below; `method: "sample"` restores the plain sample covariance. `half_life: null` on `vix` means no decay at all, and `half_life` is a hand-set constant wherever it is set — it has never been fitted. The `regime_*` fields are the **regime layer**, `vix`-only and **off by default**: `regime_method: vix_state` replaces the exponent's action on the named and sub-industry blocks' *variances* with state-conditional per-factor ones (the correlations pooled across states and left to `corr_shrink`), `vix_soft` does the same with a logistic weight, `regime_replace_exponent` zeroes those blocks' exponents so the states carry their whole response, and `none` is a no-op returning the same matrix. See [*The regime layer*](#the-regime-layer-state-conditional-variances-on-the-named-block-built-and-measured-2026-09-20-off-by-default) |
 | `covariance.idiosyncratic` | `method: "garch"`, `p: 1`, `o: 1`, `q: 1`, `refit_freq: 13`, `weekly_scale: null`, `scale_shrink: 0.5`, `n_jobs: -1`, `shrink: "none"`, `shrink_q: 0.1`, `shrink_groups: "sector_vol"`, `params: {}` — `shrink: group` turns on the cross-sectional shrinkage of D described below; `none` (the default) leaves D exactly as the estimator produced it. `scale_shrink` is how much of the measured daily -> weekly variance scale is the stock's own ratio rather than the panel's median (a declared field since 2026-09-20; it was reachable as `params.scale_shrink` before, at the same default) |
 | `covariance.residual` | `method: "none"`, `C: 0.5`, `n_factors: null`, `params: {}` |
 | `covariance.calibration` | `method: "none"`, `window: 26`, `mode: "total"`, `floor: 0.5`, `cap: 2.0`, `params: {}` |
@@ -650,6 +650,22 @@ Each has its own registry and its own block in `CovarianceSpec`.
   `scripts/vix_gamma_fit.py` reports the fitted calm-side slope per block and
   `specs/simple_model_compare.yaml` scores it; see
   [*The two constant errors of the named block*](#the-two-constant-errors-of-the-named-block-corr_shrink-and-gamma_calm-measured-2026-09-20).
+
+  **A regime layer on the named blocks' variances, as a third option (2026-09-20, off by
+  default).** All three settings above are a *curve* in `r`: one exponent per block, bent at one
+  or two knots, multiplying every factor of that block by the same power of `r`. So the relative
+  sizes of the named variances are whatever the 104-week window said, in every state — and the
+  measurement says they should not be (the tilt leg's realized variance relative to the market
+  leg's is 0.47 in calm weeks and 0.20 in stress, against a predicted 0.43 throughout).
+  `regime_method: "vix_state"` splits the weeks into calm and stress with a hysteresis threshold
+  on the same `r`, gives each named factor its own stress/calm variance ratio `rho_k` (expanding
+  history, James-Stein shrunk toward the block's pooled ratio) and applies
+  `F -> diag(sqrt(m)) F diag(sqrt(m))` with `m` normalized so the window's own variance is
+  preserved — the correlations pooled across states and left to `corr_shrink`.
+  `regime_method: "vix_soft"` is the same with a logistic weight in place of the hard state.
+  **It is built, scored and off** (`specs/regime_compare.yaml`); see
+  [*The regime layer*](#the-regime-layer-state-conditional-variances-on-the-named-block-built-and-measured-2026-09-20-off-by-default)
+  for what it fixes, what it costs, and the one change it still needs.
 - **`garch`** fits a per-asset (GJR-)GARCH — `sigma^2_t = omega + alpha e^2_{t-1} +
   gamma e^2_{t-1} I[e<0] + beta sigma^2_{t-1}`, with `o: 1` enabling the leverage term — on the
   factor model's *daily residual* returns `r_d - B f_d`, not on total returns: D is what
@@ -1116,13 +1132,186 @@ rank gradient is flattened rather than inverted — bottom-10 0.861 against top-
 `d = 0.25` the bottom-10 falls to 0.754 and at `d = 0` it sat at 1.355. It has still crossed 1,
 which is the honest reading and the residual cost of the pair.
 
-**The regime layer is the next step**, and it is a different question from either of these: both
+**The regime layer was the next step**, and it is a different question from either of these: both
 corrections here are *constants*, fitted because the errors they answer are constants, and what
 they leave behind is the part that is not — state-conditional variances on the named block, with
 the correlations pooled across states and shrunk (the pairwise evidence is that the correlation
-error is a level error in every bucket, so there is nothing there for a regime to explain). Note
-also that `half_life` is a hand-set constant everywhere it appears in this pipeline and has never
-been fitted; row `G` is the only place an EWMA base was priced at all.
+error is a level error in every bucket, so there is nothing there for a regime to explain). It was
+built and scored the same day and is **off by default**; see
+[*The regime layer*](#the-regime-layer-state-conditional-variances-on-the-named-block-built-and-measured-2026-09-20-off-by-default)
+below. Note also that `half_life` is a hand-set constant everywhere it appears in this pipeline and
+has never been fitted; row `G` is the only place an EWMA base was priced at all.
+
+#### The regime layer: state-conditional variances on the named block (built and measured 2026-09-20, **off by default**)
+
+Everything in the section above is a *constant*, and both errors it answers are constants. What
+they leave behind is not. The sharpest statement of it is the **leg-size** measurement
+(`corr_legs.py`, then `regime_side_gap.py`): `LO minvar tradable` hedges its unit market exposure
+with sector and style tilts, and the realized variance of the tilt leg relative to the market leg
+collapses in stress while the model's does not.
+
+| `LO minvar tradable` | | Q1 (calm) | Q2 | Q3 | Q4 | Q5 (stress) | Top decile | All |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `v_s / v_m` predicted | A (default) | 0.434 | 0.444 | 0.422 | 0.441 | **0.396** | **0.367** | 0.417 |
+| `V_s / V_m` realized | | 0.472 | 0.369 | 0.362 | 0.372 | **0.196** | **0.217** | 0.270 |
+| ratio bias (real / pred) | | 1.086 | 0.831 | 0.857 | 0.844 | **0.495** | **0.590** | 0.647 |
+
+The legs move apart by a factor of 2.4 between the calmest and the most stressed quintile and `F`
+lets them move apart by 1.16, because one exponent `gamma_named` multiplies all 18 named variances
+by the same power of `r`. That is not a level error and no exponent, hinge or knot can fix it: the
+exponent is a statement about the *level* of factor risk and this is a statement about its *shape*.
+
+**What the layer is.** `factor_cov.regime_method` adds, on the named and sub-industry blocks only:
+
+```
+s_t in {calm, stress}   hysteresis threshold on r:   enter above `regime_threshold`,
+                        leave below `regime_threshold - regime_hysteresis`
+rho_k                   = mean{f_tk^2 : t stress} / mean{f_tk^2 : t calm}, over the EXPANDING
+                          history of weekly factor returns up to this rebalance, shrunk in logs
+                          toward the block's pooled ratio, clipped to [1, 25]
+m_k                     = c_k in calm, rho_k c_k in stress, with c_k = 1 / ((1 - pi_s) + pi_s rho_k)
+F                       -> diag(sqrt(m)) F diag(sqrt(m))
+```
+
+`pi_s` is the stress fraction of the current window's own weeks, so `m_k` averages to 1 over the
+window: the layer **redistributes** the window's variance between the states and adds no level.
+The shrinkage weight is the empirical-Bayes / James-Stein one, `tau^2 / (tau^2 + sigma^2)` with
+`sigma^2 = mean_k(2/n_s + 2/n_c)` the sampling variance of `log rho_hat` and `tau^2` the part of
+the observed dispersion that noise cannot explain, so a block with few stress weeks is pooled
+outright. **The correlations are not touched**: pooled across states and shrunk by `corr_shrink`,
+because the correlation error was measured as a level error in every bucket and a state-conditional
+18 x 18 correlation matrix from ~124 stress weeks is not estimable. `regime_method: vix_soft` is
+the continuous cousin — a logistic stress weight `w_t = sigmoid((log r - log threshold) /
+regime_width)` and `rho_k ** w_t` in place of the two levels — and is the per-factor VIX gamma done
+as a two-point response; it converges on `vix_state` as the width goes to zero.
+`regime_replace_exponent: true` zeroes the body, tail *and* calm exponents on exactly those blocks.
+See [`pipeline/estimation/regime.py`](pipeline/estimation/regime.py) and `specs/regime_compare.yaml`.
+
+**The state series and `rho_k`** (`regime_state_summary.py`, 744 weekly factor returns 2012-01-20
+to 2026-04-17). At the default `threshold: 1.4`, `hysteresis: 0.15`: **124 weeks in stress (16.7%),
+25 episodes, mean length 4.96 weeks** (median 2, max 39). The dead band is doing its job — at zero
+hysteresis the same path gives 104 stress weeks in 30 episodes of mean length 3.47, i.e. 60 state
+changes against 50. `threshold: 1.3` gives 154 weeks / 31 episodes and `1.6` gives 72 / 16.
+
+`rho_k` at the last rebalance, named block (pooled 1.91, James-Stein weight 0.969, all 18 columns
+estimable at `n_s = 124`):
+
+| factor | `rho_k` | `m` calm | `m` stress | | factor | `rho_k` |
+| --- | --- | --- | --- | --- | --- | --- |
+| **market** | **5.48** | 0.550 | 3.014 | | `sector_Health Care` | 2.52 |
+| `sector_Consumer Staples` | 4.16 | 0.634 | 2.637 | | `sector_Real Estate` | 2.47 |
+| `sector_Consumer Disc.` | 3.21 | 0.712 | 2.287 | | `rate_beta` | 2.35 |
+| `sector_Energy` | 3.08 | 0.725 | 2.231 | | `momentum` | 2.32 |
+| `sector_Info Tech` | 2.12 | 0.831 | 1.758 | | `sector_Utilities` | 1.98 |
+| `sector_Industrials` | 1.75 | 0.879 | 1.540 | | `sector_Comm. Svcs` | 1.89 |
+| `sector_Financials` | 1.50 | 0.917 | 1.371 | | `reversal` | 1.43 |
+| `sector_Materials` | 2.06 | 0.838 | 1.725 | | `volatility` | 1.17 |
+| | | | | | `beta` | 1.00 (floored) |
+
+The sub-industry block: pooled 1.43, James-Stein weight 0.724, 34 of 38 columns estimable (the
+other four are pooled for want of stress weeks), `rho_k` quantiles 1.00 / 1.21 / 1.43 / 1.67 / 2.95.
+Read the market's 5.48 against the sectors' ~2 and the styles' ~1.4: **the per-factor dispersion the
+leg-size table asked for is there, it is large, and the shrinkage keeps 97% of it.**
+
+**And the layer does close the shape error.** Same table as above, under `B state`:
+
+| `LO minvar tradable` | | Q1 (calm) | Q4 | Q5 (stress) | Top decile | All |
+| --- | --- | --- | --- | --- | --- | --- |
+| ratio bias `(V_s/V_m) / (v_s/v_m)` | A (default) | 1.086 | 0.844 | **0.495** | **0.590** | 0.647 |
+| | B (`vix_state`) | 0.870 | 0.757 | **0.891** | **1.109** | 0.888 |
+| | C (`replace_exponent`) | 0.877 | 0.753 | **0.830** | **1.030** | 0.754 |
+
+**But no variant is adoptable, because the level composes wrong.** The same attribution, on the
+market leg alone (variances x 1e4):
+
+| `LO minvar tradable` | | Q1 (calm) | Q4 | Q5 (stress) | Top decile | All |
+| --- | --- | --- | --- | --- | --- | --- |
+| predicted market variance | A | 2.975 | 6.912 | 15.676 | 17.889 | 6.798 |
+| | B | 1.666 | 4.523 | **37.127** | **46.490** | 9.644 |
+| | C | 3.822 | 3.635 | 17.298 | 16.889 | 6.181 |
+| realized market variance | (all) | 1.217 | 4.092 | 15.510 | 18.296 | 5.185 |
+| market factor bias | A | 0.640 | 0.769 | **0.995** | **1.011** | 0.873 |
+| | B | 0.855 | 0.951 | **0.646** | **0.627** | 0.733 |
+| | C | **0.564** | 1.061 | 0.947 | 1.041 | 0.916 |
+
+`rho_market = 5.5` is measured on the *raw* factor returns, so it already contains the response
+`r ** 1.25` supplies; leaving the exponent in place (`B`) multiplies the two and predicts a stress
+market variance **2.4x** what happens. Removing the exponent outright (`C`) gets the stress level
+right (0.947 / 1.041) and loses the calm hinge with it, so the calm end goes to 0.564. Row `G`
+(`gamma_named: 0`, the calm hinge kept) is the third corner and fails the other way: with no body
+exponent at all the whole forecast level drops (`Pred Vol` 11.6 -> 10.1) and every bucket goes
+under-forecast.
+
+Portfolio-level bias by VIX bucket (`vix_regime_regime.py`; `bias = std(realized / sqrt(pred))`):
+
+| row | | Q1 (calm) | Q2 | Q3 | Q4 | Q5 (stress) | Top decile | All |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `LO minvar tradable` | A default | 1.023 | 0.987 | 0.826 | 0.906 | **1.225** | **1.101** | **1.011** |
+| | B state | 1.176 | 1.147 | 0.967 | 1.163 | 0.863 | 0.743 | 1.078 |
+| | C replace | 0.821 | 0.966 | 0.938 | 1.287 | 1.253 | 1.301 | 1.076 |
+| | D soft | 1.136 | 1.086 | 0.870 | 0.899 | 0.955 | 0.761 | **1.003** |
+| | E thr 1.3 | 1.239 | 1.199 | 1.045 | 1.088 | 0.792 | 0.753 | 1.093 |
+| | F thr 1.6 | 1.092 | 1.089 | 0.885 | 1.098 | 1.288 | 0.693 | 1.106 |
+| | G calm only | 1.177 | 1.165 | 1.014 | 1.313 | 1.258 | 1.304 | 1.197 |
+| `LS minvar unconstrained` | A default | 1.099 | 0.913 | 0.881 | 0.919 | **1.239** | **1.102** | 1.031 |
+| | B state | 1.230 | 1.066 | 1.020 | 1.180 | 0.930 | 0.827 | 1.102 |
+| | D soft | 1.195 | 1.002 | 0.924 | 0.908 | 1.003 | 0.841 | **1.024** |
+| `GE 1.25 RA3` | A default | 0.901 | 1.011 | 0.900 | 0.899 | **0.982** | **0.981** | 0.952 |
+| | B state | 1.070 | 1.140 | 1.063 | 1.088 | **0.766** | **0.767** | 1.045 |
+| | D soft | 1.030 | 1.100 | 0.975 | 0.908 | **0.827** | **0.789** | 0.984 |
+| | F thr 1.6 | 0.996 | 1.097 | 1.018 | 1.041 | 0.951 | 0.739 | 1.034 |
+| `GE 1.5 RA2` | A default | 0.949 | 1.015 | 0.904 | 0.907 | **0.999** | **0.960** | 0.965 |
+| | B state | 1.113 | 1.147 | 1.050 | 1.086 | **0.793** | **0.772** | 1.054 |
+| | D soft | 1.077 | 1.102 | 0.966 | 0.902 | **0.842** | **0.791** | 0.992 |
+
+Minimum-variance's stress under-forecast — 1.225 / 1.239, the one thing the simple model left
+behind — is closed by every state variant and **overshot** into over-forecast by most of them; and
+the alpha rows' stress bucket, which the simple model got to 0.982 / 0.999 and which is the number
+the deployment is judged on, is broken by all of them (0.77-0.84 under `B`/`D`/`E`, 1.09-1.20 under
+`C`). The best single variant is `D` (`vix_soft`): pooled bias 1.003 / 1.024 / 0.984 / 0.992 on the
+four rows, the best `QLIKE` of anything measured on the two minvar rows (1.487 -> 1.378 and
+1.549 -> 1.443), and it leaves `Factor Bias` alone (min/median/max 0.566 / 1.231 / 1.996 against the
+default's 0.566 / 1.226 / 2.014). It still costs the alpha rows' stress calibration and about 0.03
+Sharpe on tradable minvar.
+
+Portfolio-level cost:
+
+| row | | Vol Bias | QLIKE | MZ Slope | `Factor Bias` min / med / max | Sharpe | Max DD | Avg Turnover | % Out [0.8,1.25] |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `LO minvar tradable` | A | **1.011** | 1.487 | **1.256** | 0.566 / **1.226** / **2.014** | **0.738** | -31.9 | **25.2** | **20.4** |
+| | B | 1.078 | 1.466 | 0.371 | 0.570 / 1.240 / 1.967 | 0.714 | -32.1 | 26.5 | 39.0 |
+| | C | 1.076 | 1.553 | 0.659 | 0.591 / 1.299 / 2.557 | 0.717 | -32.0 | 26.4 | **17.1** |
+| | D | **1.003** | **1.378** | 0.356 | 0.566 / 1.231 / 1.996 | 0.708 | -31.9 | 26.9 | 27.9 |
+| | E | 1.093 | 1.445 | 0.440 | 0.569 / 1.238 / 1.980 | 0.684 | -32.4 | 26.9 | 45.4 |
+| | F | 1.106 | 1.581 | 0.255 | 0.570 / 1.229 / 2.082 | 0.719 | -31.7 | 26.6 | 35.7 |
+| | G | 1.197 | 1.548 | 0.667 | 0.649 / 1.304 / 2.557 | 0.717 | -32.1 | 26.4 | 37.2 |
+| `LS minvar unconstrained` | A | **1.031** | 1.549 | **1.197** | 0.566 / **1.226** / **2.014** | **0.953** | -23.7 | **59.3** | **26.4** |
+| | B | 1.102 | 1.542 | 0.588 | 0.570 / 1.240 / 1.967 | 0.847 | **-18.6** | 65.6 | 41.3 |
+| | D | **1.024** | **1.443** | 0.757 | 0.566 / 1.231 / 1.996 | 0.894 | -19.0 | 63.3 | 28.6 |
+| `GE 1.25 RA3` | A | **0.952** | **1.416** | 0.347 | 0.566 / **1.226** / **2.014** | 0.759 | -45.0 | 30.2 | 23.0 |
+| | B | 1.045 | 1.481 | 0.184 | 0.570 / 1.240 / 1.967 | 0.757 | -43.8 | 30.2 | 24.5 |
+| | C | 1.028 | 1.565 | 0.341 | 0.591 / 1.299 / 2.557 | **0.782** | -46.9 | 30.2 | **11.5** |
+| | D | 0.984 | 1.424 | 0.206 | 0.566 / 1.231 / 1.996 | 0.780 | -44.7 | 30.2 | 21.2 |
+| | F | 1.034 | 1.487 | 0.159 | 0.570 / 1.229 / 2.082 | **0.788** | -43.4 | 30.2 | 26.0 |
+| `GE 1.5 RA2` | A | **0.965** | **1.429** | 0.328 | 0.566 / **1.226** / **2.014** | 0.815 | -46.4 | 30.2 | 22.7 |
+| | B | 1.054 | 1.478 | 0.198 | 0.570 / 1.240 / 1.967 | 0.799 | -45.9 | 30.2 | 26.0 |
+| | D | 0.992 | 1.463 | 0.215 | 0.566 / 1.231 / 1.996 | 0.812 | -45.8 | 30.2 | 19.3 |
+| | F | 1.044 | 1.532 | 0.174 | 0.570 / 1.229 / 2.082 | **0.826** | -45.4 | 30.2 | 26.0 |
+
+Two things are worth keeping from that table even though the layer is not adopted. The
+unconstrained long-short book's **maximum drawdown improves from -23.7% to -18.5%** under every
+state variant, which is the layer taking risk off in stress and is the clearest evidence the state
+is real; and `C`'s **`% Out [0.8,1.25]` of 11.5% on the champion**, against the default's 23.0%, is
+the best rolling calibration any setting has produced here — bought, as the buckets show, by moving
+the error from stress into calm rather than removing it.
+
+**The decision: `regime_method` stays `"none"`.** The layer is built, tested and correct, and it
+closes the error it was built for; what it does not yet do is compose with the exponent without
+double-counting. **The next run is one change**, not a new model: estimate `rho_k` on the factor
+returns *net of the VIX multiplier the exponent already applies to them* — `f_tk / exp(phi_k(x_t)/2)`
+rather than `f_tk` — so the layer measures only the state response the exponent has not already
+taken. That should give a `rho_market` nearer 5.5 / 2.4 ~ 2.3, which is the number `B`'s market-leg
+table says is missing. `TODO.md` carries it.
 
 #### Where the residual variance goes: `D` or the residual PCA block (measured 2026-09-20)
 

@@ -44,6 +44,7 @@ from sklearn.linear_model import LinearRegression, Ridge
 from .base import DAILY_TO_WEEKLY, empirical_weekly_scale, make_registry
 from .factor_models import FactorFit
 from .garch import fit_garch_single, forecast_next_variance
+from .regime import StateConditionalVariances, vix_ratio_at
 from .shrinkage import ledoit_wolf_from_returns, nonlinear_eigenvalue_shrinkage
 
 
@@ -1027,6 +1028,35 @@ class VixScaledFactorCov(SampleFactorCov):
     bias 1.10 against the market's 0.62 — and the residual PCA block because
     its own fitted calm slope (0.85 against a body of 0.95) asks for no
     steepening. See ``calm_exponents`` and the README.
+
+    **A regime layer on the named blocks' variances, as a third option
+    (2026-09-20, off by default).** Everything above is a *curve*: one exponent
+    per block, bent at one or two knots, multiplying every factor of that block
+    by the same power of r. So the relative sizes of the named variances are
+    whatever the 104-week window said, in every state. The measurement says
+    they are not: the realized variance of the sector + style leg relative to
+    the market leg is about 0.45 in calm weeks and 0.19 in stress, where the
+    model predicts 0.45 throughout (scratchpad ``corr_legs.py``, 2026-09-20).
+    One scalar exponent cannot express that, because it is not a statement
+    about the *level* of factor risk but about its *shape*.
+
+    ``regime_method: "vix_state"`` adds that shape as a two-state layer. A
+    hysteresis state machine on the same ratio r splits every week into calm or
+    stress; each named factor gets its own stress/calm variance ratio
+    ``rho_k``, estimated from the expanding history of weekly factor returns
+    and shrunk toward its block's pooled ratio; and the finished multiplier
+    ``m_k`` is normalized so that its average over the window's own states is
+    1, which makes the layer *redistribute* the window's variance between the
+    states rather than add level to it. F is then
+    ``diag(sqrt(m)) F diag(sqrt(m))`` — the same diagonal congruence as
+    everything above, so the correlations (pooled over states, and shrunk by
+    ``corr_shrink``) are untouched, the zeros and the block structure survive,
+    and PSD-ness cannot break. ``regime_method: "vix_soft"`` is the continuous
+    cousin, the hard state replaced by a sigmoid weight and the two levels by
+    ``rho_k ** w_t``; ``regime_replace_exponent`` zeroes the exponent on
+    exactly the blocks the layer covers, so the states carry their whole VIX
+    response. The whole of it is in ``pipeline/estimation/regime.py``, and
+    ``"none"`` — the default — is a no-op returning the same object.
     """
 
     def __init__(self, gamma: float = 1.0, half_life: Optional[int] = None,
@@ -1043,9 +1073,22 @@ class VixScaledFactorCov(SampleFactorCov):
                  gamma_calm_named: Optional[float] = None,
                  gamma_calm_industry: Optional[float] = None,
                  gamma_calm_pca: Optional[float] = None,
-                 knot_calm: float = 1.0, width_calm: Optional[float] = None):
+                 knot_calm: float = 1.0, width_calm: Optional[float] = None,
+                 regime_method: str = "none", regime_threshold: float = 1.4,
+                 regime_hysteresis: float = 0.15, regime_width: float = 0.15,
+                 regime_replace_exponent: bool = False):
         super().__init__(ledoit_wolf=ledoit_wolf, lw_alpha=lw_alpha,
                          eig_shrink=eig_shrink, corr_shrink=corr_shrink)
+        # The regime layer is a component rather than a handful of fields: it
+        # keeps a walk-forward state (the expanding factor-return history) and
+        # its algebra is a module of its own. The spec's ``regime_*`` fields are
+        # flat for the same reason ``gamma_tail`` / ``knot`` / ``width`` are —
+        # every setting of this estimator is reachable as one key of
+        # ``factor_cov`` — and they are its constructor arguments here.
+        self.regime = StateConditionalVariances(
+            method=regime_method, threshold=regime_threshold,
+            hysteresis=regime_hysteresis, width=regime_width,
+            replace_exponent=regime_replace_exponent)
         self.gamma = float(gamma)
         self.gamma_named = None if gamma_named is None else float(gamma_named)
         self.gamma_pca = None if gamma_pca is None else float(gamma_pca)
@@ -1102,6 +1145,9 @@ class VixScaledFactorCov(SampleFactorCov):
             raise ValueError("factor_cov.method='vix' found no positive VIX "
                              "observations in the macro data")
         self._vix = vix
+        # The regime layer reads the same series, one week at a time, and
+        # forgets any previous walk-forward run's history here.
+        self.regime.prepare(vix)
 
     def _base(self, fit: FactorFit, date) -> np.ndarray:
         """``F_base`` before the VIX multiplier: the sample F, or the EWMA one.
@@ -1131,19 +1177,12 @@ class VixScaledFactorCov(SampleFactorCov):
         1.0 whenever the window carries no usable VIX history — no observation
         on or before ``date``, or no ``date`` at all — which leaves the base
         estimate exactly as it was, whatever the exponents.
+
+        The arithmetic lives in ``regime.vix_ratio_at`` because the regime layer
+        needs exactly this number for every *past* week as well, and two
+        spellings of one ratio would be two definitions of the state.
         """
-        if self._vix is None or date is None:
-            return 1.0
-        start = fit.factor_returns.index[0]
-        window = self._vix.loc[start:date]
-        history = window if len(window) else self._vix.loc[:date]
-        if len(history) == 0:
-            return 1.0
-        median = float(history.median())
-        latest = float(history.iloc[-1])
-        if not (median > 0 and np.isfinite(latest)):
-            return 1.0
-        return float(latest / median)
+        return vix_ratio_at(self._vix, date, fit.factor_returns.index[0])
 
     def scale(self, fit: FactorFit, date) -> float:
         """The scalar multiplier for this window's F, or 1.
@@ -1203,6 +1242,28 @@ class VixScaledFactorCov(SampleFactorCov):
             out[sl] = for_label.get(label, named)
         return out
 
+    def _without_replaced_blocks(self, g: np.ndarray, fit: FactorFit) -> np.ndarray:
+        """``g`` with a zero wherever the regime layer has taken the response over.
+
+        ``regime_replace_exponent`` is the reading of the regime layer in which
+        the two-state variances carry the *whole* of the named blocks' VIX
+        response rather than only its per-factor part: the body, tail and calm
+        exponents all go to zero on exactly the blocks
+        ``StateConditionalVariances`` prices, leaving ``r ** g`` acting on the
+        residual PCA block alone. Zeroing all three together is what keeps the
+        three equal where they were equal, so the estimator still takes its
+        linear path on those columns.
+
+        Returns ``g`` itself with the layer off or the flag unset, so nothing
+        about the default estimator changes.
+        """
+        if not self.regime.replaces_exponent:
+            return g
+        g = np.array(g, dtype=float, copy=True)
+        for sl, _names in self.regime.blocks(fit):
+            g[sl] = 0.0
+        return g
+
     def exponents(self, fit: FactorFit) -> np.ndarray:
         """(K,) per-factor exponent ``g_k`` on the VIX ratio.
 
@@ -1217,7 +1278,8 @@ class VixScaledFactorCov(SampleFactorCov):
         """
         g_named = self.gamma if self.gamma_named is None else self.gamma_named
         g_pca = self.gamma if self.gamma_pca is None else self.gamma_pca
-        return self._by_block(fit, g_named, g_named, g_pca, self.gamma)
+        return self._without_replaced_blocks(
+            self._by_block(fit, g_named, g_named, g_pca, self.gamma), fit)
 
     def tail_exponents(self, fit: FactorFit) -> np.ndarray:
         """(K,) per-factor tail exponent ``g_tail_k``, laid out like ``exponents``.
@@ -1241,10 +1303,11 @@ class VixScaledFactorCov(SampleFactorCov):
 
         g_named = self.gamma if self.gamma_named is None else self.gamma_named
         g_pca = self.gamma if self.gamma_pca is None else self.gamma_pca
-        return self._by_block(fit, tail(g_named, self.gamma_tail_named),
-                              tail(g_named, self.gamma_tail_industry),
-                              tail(g_pca, self.gamma_tail_pca),
-                              tail(self.gamma, None))
+        return self._without_replaced_blocks(
+            self._by_block(fit, tail(g_named, self.gamma_tail_named),
+                           tail(g_named, self.gamma_tail_industry),
+                           tail(g_pca, self.gamma_tail_pca),
+                           tail(self.gamma, None)), fit)
 
     def calm_exponents(self, fit: FactorFit) -> np.ndarray:
         """(K,) per-factor calm exponent ``g_calm_k``, laid out like ``exponents``.
@@ -1279,10 +1342,11 @@ class VixScaledFactorCov(SampleFactorCov):
 
         g_named = self.gamma if self.gamma_named is None else self.gamma_named
         g_pca = self.gamma if self.gamma_pca is None else self.gamma_pca
-        return self._by_block(fit, calm(g_named, self.gamma_calm_named),
-                              calm(g_named, self.gamma_calm_industry),
-                              calm(g_pca, self.gamma_calm_pca),
-                              calm(self.gamma, None))
+        return self._without_replaced_blocks(
+            self._by_block(fit, calm(g_named, self.gamma_calm_named),
+                           calm(g_named, self.gamma_calm_industry),
+                           calm(g_pca, self.gamma_calm_pca),
+                           calm(self.gamma, None)), fit)
 
     def log_scales(self, fit: FactorFit, date) -> np.ndarray:
         """(K,) log multiplier ``phi_k`` on each factor's *variance* at this step.
@@ -1337,9 +1401,16 @@ class VixScaledFactorCov(SampleFactorCov):
                          for label, value in per_block.items()})
         else:
             meta["vix_scale"] = float(phi[0])
+        # And the regime layer's own keys, empty unless it is on.
+        meta.update(self.regime.meta(fit, date))
         return meta
 
-    def estimate(self, fit: FactorFit, date, train_daily: pd.DataFrame = None) -> np.ndarray:
+    def _vix_scaled(self, fit: FactorFit, date) -> np.ndarray:
+        """``S F_base S`` with ``S = diag(exp(phi_k / 2))`` — the VIX response alone.
+
+        Everything ``estimate`` did before the regime layer existed, and still
+        the whole of it whenever that layer is off.
+        """
         F = self._base(fit, date)
         r = self.ratio(fit, date)
         g, g_tail = self.exponents(fit), self.tail_exponents(fit)
@@ -1352,10 +1423,10 @@ class VixScaledFactorCov(SampleFactorCov):
                 # One exponent for every factor: the scalar multiplier, whether
                 # it came from ``gamma`` alone, from a fit with no blocks, or
                 # from per-block exponents that happen to agree.
-                return _ensure_psd(float(r ** g[0]) * F)
+                return float(r ** g[0]) * F
             # M_ij = r ** ((g_i + g_j) / 2), i.e. S F S with S = diag(r ** (g/2)).
             M = r ** ((g[:, None] + g[None, :]) / 2.0)
-            return _ensure_psd(M * F)
+            return M * F
 
         # The bent response — a tail hinge, a calm hinge or both: the same
         # S F S, with S = diag(exp(phi_k / 2)), so M_ij = exp((phi_i + phi_j)
@@ -1364,7 +1435,19 @@ class VixScaledFactorCov(SampleFactorCov):
         phi = vix_log_scale(np.log(r), g, g_tail, self.x0, self.width,
                             g_calm, self.x0_calm, self.width_calm)
         M = np.exp((phi[:, None] + phi[None, :]) / 2.0)
-        return _ensure_psd(M * F)
+        return M * F
+
+    def estimate(self, fit: FactorFit, date, train_daily: pd.DataFrame = None) -> np.ndarray:
+        """The VIX-scaled F, then the regime layer's state-conditional variances.
+
+        Two diagonal congruences, one after the other: the exponent's
+        ``exp(phi_k / 2)`` and the layer's ``sqrt(m_k)``. They commute, each
+        preserves the other's correlations and zeros, and with the layer off the
+        second is the identity *object* — ``rescale`` returns what it was given —
+        so this is the pre-regime estimator bit for bit.
+        """
+        return _ensure_psd(
+            self.regime.rescale(self._vix_scaled(fit, date), fit, date))
 
 
 # ---------------------------------------------------------------------------
