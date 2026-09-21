@@ -38,6 +38,7 @@ from pipeline.estimation.factor_cov import (
     calm_excess_log_scale,
     convex_log_scale,
     correlation_from_cov,
+    shrink_block_correlation_eigenvalues,
     shrink_block_correlations,
     shrink_block_eigenvalues,
     softplus,
@@ -2673,6 +2674,191 @@ class TestCorrelationShrinkage:
 
         assert "corr_shrink" not in meta_for()
         assert meta_for(corr_shrink=0.25)["corr_shrink"] == 0.25
+
+
+def _near_arbitrage_panel(rho_true=0.6, K=18, T=104, seed=1377):
+    """A panel whose first two factors are correlated 0.6 and *sample* 0.79.
+
+    The near-arbitrage direction ``(e_0 - e_1) / sqrt 2`` then carries
+    ``1 - 0.6 = 0.40`` of correlation variance in truth and ``1 - 0.79 = 0.21``
+    in the sample: a small eigenvalue of R that 104 weeks has pushed down, which
+    is the error ``corr_eig_shrink`` exists to correct. The seed is the one that
+    lands the sample correlation on 0.79 rather than anything about the draw.
+    """
+    R = np.eye(K)
+    R[0, 1] = R[1, 0] = rho_true
+    X = np.random.RandomState(seed).multivariate_normal(np.zeros(K), R, T)
+    return X, R
+
+
+class TestCorrelationEigenvalueShrinkage:
+    """``factor_cov.corr_eig_shrink``: R's small eigenvalues, per direction.
+
+    The instrument, off by default. ``corr_shrink`` raises every small
+    eigenvalue of a full block's correlation matrix by one constant; this
+    raises each by what the sample spectrum says it is depressed by.
+    """
+
+    def test_off_is_bit_identical(self, data):
+        """The default option leaves F exactly what it was, bit for bit."""
+        tw, td, date = _window(data)
+
+        def F_for(**factor_cov):
+            est = build_covariance_estimator(_spec(
+                "hybrid_fwl", factor_model=FactorModelSpec(n_factors=3),
+                factor_cov=_plain_fc(method="sample", **factor_cov)))
+            est.prepare_walk_forward(data)
+            return est.fit_window(tw, td, date, 0).F
+
+        assert np.array_equal(F_for(), F_for(corr_eig_shrink="none"))
+
+    def test_result_is_still_a_correlation_matrix_with_the_same_variances(self):
+        """Unit diagonal, PSD, and every variance exactly as it came in."""
+        X, _ = _near_arbitrage_panel()
+        S = np.cov(X.T)
+        for exempt in (True, False):
+            shrunk, _ = shrink_block_correlation_eigenvalues(
+                S, len(X), exempt_leading=exempt)
+            assert np.allclose(np.diag(shrunk), np.diag(S))
+            R = correlation_from_cov(shrunk)
+            assert np.allclose(np.diag(R), 1.0)
+            assert np.linalg.eigvalsh(R).min() > 0
+            assert np.allclose(shrunk, shrunk.T)
+
+    def test_leading_eigenvalue_is_kept_when_asked(self):
+        """``corr_eig_exempt_leading`` is exactly ratio 1 on direction 1."""
+        X, _ = _near_arbitrage_panel()
+        S = np.cov(X.T)
+        _, exempt = shrink_block_correlation_eigenvalues(S, len(X))
+        _, full = shrink_block_correlation_eigenvalues(S, len(X),
+                                                       exempt_leading=False)
+        assert exempt[0] == 1.0
+        assert full[0] != 1.0
+        # The bulk is shrunk either way, and in the same direction: the small
+        # eigenvalues (last, the ratios being descending) are raised.
+        assert exempt[-1] > 1.0 and full[-1] > 1.0
+
+    def test_the_near_arbitrage_direction_moves_toward_the_truth(self):
+        """Sample 0.21, truth 0.40 — the shrunk block has to sit between them.
+
+        The direction is ``(e_0 - e_1) / sqrt 2``, the combination that would
+        cancel if the two factors moved together: exactly the shape of the
+        market-versus-tilt hedge a minimum-variance book holds.
+        """
+        X, R_true = _near_arbitrage_panel()
+        S = np.cov(X.T)
+        shrunk, _ = shrink_block_correlation_eigenvalues(S, len(X))
+        v = np.zeros(len(R_true))
+        v[0], v[1] = 1 / np.sqrt(2), -1 / np.sqrt(2)
+        sample = float(v @ correlation_from_cov(S) @ v)
+        after = float(v @ correlation_from_cov(shrunk) @ v)
+        truth = float(v @ R_true @ v)
+        assert sample < after < truth
+        assert abs(after - truth) < abs(sample - truth)
+
+    def test_too_small_a_block_is_left_alone(self):
+        S = np.array([[2.0, 0.5], [0.5, 1.0]])
+        shrunk, ratios = shrink_block_correlation_eigenvalues(S, 104)
+        assert np.array_equal(shrunk, S) and np.array_equal(ratios, [1.0, 1.0])
+
+    def test_a_dead_column_passes_through(self):
+        """A factor with no history in the window has no correlation to shrink."""
+        X, _ = _near_arbitrage_panel()
+        S = np.cov(X.T)
+        S[3, :] = S[:, 3] = 0.0
+        shrunk, ratios = shrink_block_correlation_eigenvalues(S, len(X))
+        assert np.array_equal(shrunk, S) and np.all(ratios == 1.0)
+
+    def test_shrinks_inside_full_blocks_only(self, data):
+        """Same placement as the other three: the ETF block moves, nothing else."""
+        tw, td, date = _window(data)
+        n_etf = data["etf_weekly_ret"].shape[1]
+
+        def F_for(corr_eig_shrink):
+            est = build_covariance_estimator(_spec(
+                "hybrid_fwl", factor_model=FactorModelSpec(n_factors=3),
+                factor_cov=_plain_fc(method="sample",
+                                     corr_eig_shrink=corr_eig_shrink)))
+            est.prepare_walk_forward(data)
+            return est.fit_window(tw, td, date, 0).F
+
+        plain, shrunk = F_for("none"), F_for("nonlinear")
+        assert not np.allclose(plain[:n_etf, :n_etf], shrunk[:n_etf, :n_etf])
+        assert np.allclose(np.diag(plain), np.diag(shrunk))
+        assert np.allclose(plain[n_etf:, n_etf:], shrunk[n_etf:, n_etf:])
+        assert np.all(shrunk[:n_etf, n_etf:] == 0)
+
+    def test_composes_in_the_documented_order(self, data):
+        """Covariance eigenvalues, then R's, then the constant delta."""
+        tw, td, date = _window(data)
+        n_etf = data["etf_weekly_ret"].shape[1]
+
+        def F_for(**factor_cov):
+            est = build_covariance_estimator(_spec(
+                "hybrid_fwl", factor_model=FactorModelSpec(n_factors=3),
+                factor_cov=_plain_fc(method="sample", **factor_cov)))
+            est.prepare_walk_forward(data)
+            return est.fit_window(tw, td, date, 0).F
+
+        T = len(_window(data)[0])
+        eig = F_for(eig_shrink="nonlinear")[:n_etf, :n_etf]
+        both = F_for(eig_shrink="nonlinear",
+                     corr_eig_shrink="nonlinear")[:n_etf, :n_etf]
+        assert np.allclose(both, shrink_block_correlation_eigenvalues(eig, T)[0])
+        all_three = F_for(eig_shrink="nonlinear", corr_eig_shrink="nonlinear",
+                          corr_shrink=0.15)[:n_etf, :n_etf]
+        assert np.allclose(all_three, shrink_block_correlations(both, 0.15))
+
+    def test_mutually_exclusive_with_ledoit_wolf(self):
+        with pytest.raises(ValueError, match="corr_eig_shrink"):
+            build_factor_cov("sample", _plain_fc(
+                method="sample", ledoit_wolf=True, corr_eig_shrink="nonlinear"))
+
+    def test_unknown_method_is_refused(self):
+        with pytest.raises(ValueError, match="corr_eig_shrink"):
+            build_factor_cov("sample", _plain_fc(method="sample",
+                                                 corr_eig_shrink="linear"))
+
+    def test_reaches_the_ewma_base_of_the_vix_estimator(self):
+        """``half_life`` builds F elsewhere; the shrinkage still has to apply."""
+        fit = TestVixScaledFactorCov._fit(blocks=[(slice(0, 3), False),
+                                                  (slice(3, 4), True)])
+        index = TestVixScaledFactorCov._daily_index(fit)
+        values = np.linspace(30.0, 12.0, len(index))
+
+        def F_for(**kw):
+            est = build_factor_cov("vix", _plain_fc(method="vix", half_life=26, **kw))
+            est.prepare({"macro": pd.DataFrame({"vix": values}, index=index)})
+            return est.estimate(fit, index[-1])
+
+        plain, shrunk = F_for(), F_for(corr_eig_shrink="nonlinear")
+        assert np.array_equal(plain, F_for(corr_eig_shrink="none"))
+        assert np.allclose(np.diag(shrunk), np.diag(plain))
+        assert not np.allclose(shrunk[:3, :3], plain[:3, :3])
+        assert np.allclose(plain[3:, 3:], shrunk[3:, 3:])
+
+    def test_meta_reports_the_ratios(self, data):
+        """``corr_eig_*`` reaches ``CovEstimate.meta``, and only when asked."""
+        tw, td, date = _window(data)
+
+        def meta_for(**factor_cov):
+            est = build_covariance_estimator(_spec(
+                "hybrid_fwl", factor_model=FactorModelSpec(n_factors=3),
+                factor_cov=_plain_fc(method="sample", **factor_cov)))
+            est.prepare_walk_forward(data)
+            return est.fit_window(tw, td, date, 0).meta
+
+        assert not [k for k in meta_for() if k.startswith("corr_eig_")]
+        meta = meta_for(corr_eig_shrink="nonlinear")
+        n_etf = data["etf_weekly_ret"].shape[1]
+        assert meta["corr_eig_ratio_1"] == 1.0
+        assert meta["corr_eig_min_ratio"] <= 1.0 <= meta["corr_eig_max_ratio"]
+        assert f"corr_eig_ratio_{n_etf}" in meta
+        # And the two eigenvalue reports coexist without displacing each other.
+        both = meta_for(eig_shrink="nonlinear", corr_eig_shrink="nonlinear")
+        assert both["eig_ratio_1"] == 1.0 and both["corr_eig_ratio_1"] == 1.0
+        assert meta_for(corr_eig_shrink="nonlinear",
+                        corr_eig_exempt_leading=False)["corr_eig_ratio_1"] != 1.0
 
 
 class TestCalmSideExponent:

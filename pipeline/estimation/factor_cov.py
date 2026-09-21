@@ -14,8 +14,10 @@ below a calm one.
 
 ``sample`` and everything built on it can additionally shrink a *full* block of
 F — its eigenvalues (``ledoit_wolf``, ``eig_shrink``) or, with the variances
-left exactly as they are, its correlations toward the identity
-(``corr_shrink``). All three are off by default.
+left exactly as they are, its correlations: toward the identity by a constant
+(``corr_shrink``), or per direction by raising the small eigenvalues of the
+block's own correlation matrix (``corr_eig_shrink``). All four are off in the
+constructor; the spec turns the middle two on by default.
 
 Every estimator here imposes the factor model's block structure
 (``_apply_blocks``). All of them additionally repair a *diagonal-only* block's
@@ -95,6 +97,8 @@ def _ensure_psd(F: np.ndarray, eps: float = 1e-8) -> np.ndarray:
 
 EIG_SHRINK_METHODS = ("none", "nonlinear")
 
+CORR_EIG_SHRINK_METHODS = ("none", "nonlinear")
+
 
 def shrink_block_eigenvalues(S: np.ndarray, T: int) -> tuple:
     """Nonlinear eigenvalue shrinkage of one full block of F, leading value kept.
@@ -151,6 +155,108 @@ def shrink_block_eigenvalues(S: np.ndarray, T: int) -> tuple:
     shrunk[:-1] = nonlinear_eigenvalue_shrinkage(lam[:-1], T - 1)
     ratios = np.where(lam > 0, shrunk / np.where(lam > 0, lam, 1.0), 1.0)
     return (V * shrunk) @ V.T, ratios[::-1]
+
+
+def shrink_block_correlation_eigenvalues(S: np.ndarray, T: int,
+                                         exempt_leading: bool = True) -> tuple:
+    """Nonlinear eigenvalue shrinkage of one full block's *correlation* matrix.
+
+    ``S`` is a block's covariance and ``T`` the number of weekly observations
+    behind it; the returned pair is the block with its correlations rebuilt and
+    the ``(K,)`` vector of ratios ``lam_tilde / lam`` of **R's** spectrum,
+    ordered by descending eigenvalue.
+
+    **Why the correlation matrix and not the covariance.**
+    ``shrink_block_eigenvalues`` above shrinks the spectrum of the block's
+    *covariance* F. That spectrum is dominated by scale: the market factor's
+    variance is an order of magnitude larger than a style's, so F's leading
+    eigenvalue is essentially "the market is big" and its small eigenvalues are
+    the low-variance factors, wherever they point. The direction a
+    minimum-variance book is actually exposed to is not a low-variance factor
+    but a low-*correlation-residual* combination: it holds one unit of market
+    and a basket of sector and style tilts against it, and what it is betting
+    on is that the combination nearly cancels. A near-arbitrage combination
+    like that is a small eigenvalue of the block's **correlation** matrix R,
+    which is scale-free and says only how much of each direction is left once
+    the factors' own sizes are divided out. The measured symptom is exactly
+    there: the predicted market-vs-tilt cancellation is -0.68 of the two gross
+    legs against a realized -0.53, so the model thinks that combination is
+    quieter than it is.
+
+    **What it does.** ``R = D^-1/2 S D^-1/2`` with ``D = diag(diag(S))``;
+    eigendecompose ``R = V diag(lam) V'``; replace ``lam`` by the Ledoit-Wolf
+    (2020) analytical nonlinear shrinkage of it (``nonlinear_eigenvalue_
+    shrinkage``, the same routine the covariance version uses, at the same
+    degrees of freedom ``T - 1`` — the block came from ``np.cov``, which
+    demeans, so that is what it was estimated with, and the concentration ratio
+    the oracle is evaluated at is the number of shrunk eigenvalues over
+    ``T - 1``); renormalise; recombine with the block's own standard
+    deviations. Every *variance* is therefore exactly what it was, as under
+    ``shrink_block_correlations``, and only the correlations move.
+
+    **Why the renormalisation.** ``V diag(lam_tilde) V'`` is symmetric and PSD
+    but its diagonal is no longer 1: nonlinear shrinkage raises the small
+    eigenvalues and lowers the large ones, and each diagonal entry
+    ``sum_j V_ij^2 lam_tilde_j`` is a different convex mixture of them, so the
+    entries move by different amounts. A matrix with a diagonal that is not 1
+    is not a correlation matrix, and rebuilding ``diag(sd) R_tilde diag(sd)``
+    from it would change the block's variances — the one thing this correction
+    is not about. So ``R_tilde`` is put back on the unit diagonal,
+    ``D_t^-1/2 R_tilde D_t^-1/2`` with ``D_t = diag(diag(R_tilde))``, which is
+    a diagonal congruence and therefore keeps PSD-ness, before the standard
+    deviations go back on.
+
+    **The leading eigenvalue, and why exempting it is the default.**
+    ``exempt_leading`` keeps ``lam_1`` of R at its sample value and shrinks
+    ``lam_2 ... lam_K`` only, exactly as ``shrink_block_eigenvalues`` does for
+    F. R's leading eigenvalue is the block's *average co-movement* — the
+    all-factors-together direction, which for the named block is the market and
+    what moves with it — and it is the one direction the per-bucket diagnostics
+    say is already calibrated (the market factor's stress bias is 0.99). It is
+    also, as for F, the direction the k-frame's James-Stein step and the
+    dispersion-bias literature are aimed at, so leaving it alone keeps two
+    corrections from competing over one number. And it is the same argument
+    the kernel density makes: a spike well clear of the bulk is not part of the
+    limiting spectral distribution the oracle formula assumes, and left in it
+    widens the bandwidth ``h lam_1`` enough to smear mass across everything
+    else. ``exempt_leading=False`` shrinks the whole spectrum, which is scored
+    but not adopted.
+
+    **Guards.** A block too small to have a bulk (``K < 3``) is returned
+    unchanged with ratios of 1, as is one with a non-positive variance (a
+    factor with no history in this window has no correlation to shrink and
+    dividing by its zero standard deviation would produce NaNs) and one whose
+    shrunk sub-spectrum is not strictly positive.
+
+    This is an **instrument, off by default** (``factor_cov.corr_eig_shrink``).
+    Per-eigendirection shrinkage on a K = 18 block estimated from T = 104
+    weeks is a lot of freedom for the amount of data behind it; see the README
+    for what it was measured to do and what it was measured to cost.
+    """
+    S = np.atleast_2d(np.asarray(S, dtype=float))
+    K = S.shape[0]
+    if K < 3:
+        return S, np.ones(K)
+    var = np.diag(S)
+    if not np.all(var > 0):
+        return S, np.ones(K)
+    sd = np.sqrt(var)
+    R = S / np.outer(sd, sd)
+
+    lam, V = np.linalg.eigh(R)                     # ascending
+    shrunk = lam.copy()
+    body = slice(0, K - 1) if exempt_leading else slice(0, K)
+    shrunk[body] = nonlinear_eigenvalue_shrinkage(lam[body], T - 1)
+    if not np.all(shrunk > 0):
+        return S, np.ones(K)
+    ratios = np.where(lam > 0, shrunk / np.where(lam > 0, lam, 1.0), 1.0)
+
+    R_tilde = (V * shrunk) @ V.T
+    d = np.sqrt(np.diag(R_tilde))
+    if not np.all(d > 0):
+        return S, np.ones(K)
+    R_tilde = R_tilde / np.outer(d, d)
+    return np.outer(sd, sd) * R_tilde, ratios[::-1]
 
 
 def shrink_block_correlations(S: np.ndarray, delta: float) -> np.ndarray:
@@ -235,13 +341,35 @@ class SampleFactorCov(FactorCovEstimator):
     ``ledoit_wolf``, whose additive lift toward ``mu I`` is itself mostly a
     correlation shrinkage with the variances moved as a side effect; asking for
     both is an error for the same reason as above.
+
+    **``corr_eig_shrink`` is the per-direction version of that third one, and
+    an instrument rather than a default.** ``corr_shrink`` raises every small
+    eigenvalue of the block's correlation matrix R by the same constant
+    ``delta``. ``corr_eig_shrink: "nonlinear"`` instead applies the same
+    Ledoit-Wolf (2020) nonlinear shrinkage to R's own spectrum, so that a
+    direction is lifted by as much as the sample spectrum says its eigenvalue
+    is noise-depressed and no more (``shrink_block_correlation_eigenvalues``,
+    which keeps R's leading eigenvalue under ``corr_eig_exempt_leading``, puts
+    R back on the unit diagonal afterwards and leaves every variance exactly as
+    it was). It composes with both of the others — the covariance eigenvalues
+    first, then R's, then the constant delta — and is refused with
+    ``ledoit_wolf`` for the same reason ``corr_shrink`` is. It is **off by
+    default**: 18 directions fitted from 104 weeks is a great deal of freedom
+    for the data behind it, which is what the overfitting checks in the README
+    are for.
     """
 
     def __init__(self, ledoit_wolf: bool = False, lw_alpha: Optional[float] = None,
-                 eig_shrink: str = "none", corr_shrink: float = 0.0):
+                 eig_shrink: str = "none", corr_shrink: float = 0.0,
+                 corr_eig_shrink: str = "none",
+                 corr_eig_exempt_leading: bool = True):
         if eig_shrink not in EIG_SHRINK_METHODS:
             raise ValueError(f"factor_cov.eig_shrink must be one of "
                              f"{list(EIG_SHRINK_METHODS)}, got {eig_shrink!r}")
+        if corr_eig_shrink not in CORR_EIG_SHRINK_METHODS:
+            raise ValueError(f"factor_cov.corr_eig_shrink must be one of "
+                             f"{list(CORR_EIG_SHRINK_METHODS)}, got "
+                             f"{corr_eig_shrink!r}")
         if ledoit_wolf and eig_shrink != "none":
             raise ValueError(
                 "factor_cov: ledoit_wolf and eig_shrink are two different "
@@ -264,10 +392,20 @@ class SampleFactorCov(FactorCovEstimator):
                 "variances too, while corr_shrink does it with the variances "
                 "held fixed. Composing them would shrink the correlations "
                 "twice; set exactly one.")
+        if ledoit_wolf and corr_eig_shrink != "none":
+            raise ValueError(
+                "factor_cov: ledoit_wolf and corr_eig_shrink both weaken a "
+                "full block's correlations — linear shrinkage toward mu I by "
+                "adding a multiple of the identity (which moves the variances "
+                "with them), against raising the correlation matrix's own "
+                "small eigenvalues with the variances held fixed. Composing "
+                "them would shrink the correlations twice; set exactly one.")
         self.ledoit_wolf = ledoit_wolf
         self.lw_alpha = lw_alpha
         self.eig_shrink = eig_shrink
         self.corr_shrink = corr_shrink
+        self.corr_eig_shrink = corr_eig_shrink
+        self.corr_eig_exempt_leading = bool(corr_eig_exempt_leading)
 
     def _full_block(self, fr_block: np.ndarray) -> np.ndarray:
         """The covariance of one *full* block, with whatever shrinkage is on.
@@ -290,22 +428,42 @@ class SampleFactorCov(FactorCovEstimator):
         """Whether any full-block shrinkage is on at all.
 
         The guard that keeps every default path exactly what it was: with all
-        three off there is nothing to apply and the base covariance is returned
+        four off there is nothing to apply and the base covariance is returned
         untouched rather than rebuilt block by block.
         """
-        return bool(self.ledoit_wolf or self.eig_shrink != "none" or self.corr_shrink)
+        return bool(self.ledoit_wolf or self.eig_shrink != "none"
+                    or self.corr_eig_shrink != "none" or self.corr_shrink)
 
     def _shrink_full_block(self, S: np.ndarray, T: int) -> np.ndarray:
-        """The two shrinkages that act on a finished block covariance.
+        """The three shrinkages that act on a finished block covariance.
 
         ``T`` is the number of weekly observations the block was estimated
-        from, which the eigenvalue step needs and the correlation step does
-        not. Kept apart from ``_full_block`` because Ledoit-Wolf's linear
-        shrinkage needs the *returns* rather than their covariance, so it can
-        only run where they are available.
+        from, which the two eigenvalue steps need and the constant correlation
+        step does not. Kept apart from ``_full_block`` because Ledoit-Wolf's
+        linear shrinkage needs the *returns* rather than their covariance, so
+        it can only run where they are available.
+
+        **The order, and why it is this one.** ``eig_shrink`` first: it is a
+        statement about the sample spectrum of the *covariance* and wants the
+        block as the window measured it. Then ``corr_eig_shrink``, which is a
+        statement about the spectrum of the *correlation* matrix — it reads the
+        correlations of whatever it is handed, so running it after the
+        covariance step means it corrects the correlations that are actually
+        going to be used rather than a matrix that no longer exists. Then the
+        constant ``corr_shrink`` delta, which is the same correction with the
+        per-direction structure taken out: applying a uniform lift to R's small
+        eigenvalues after a per-direction one is composition (the two add on
+        the small directions and the delta alone acts on the large ones),
+        where the reverse order would have the per-direction step re-reading a
+        spectrum the delta had already flattened and shrinking it a second
+        time. All three compose, and each is off by default except
+        ``corr_shrink``.
         """
         if self.eig_shrink == "nonlinear":
             S = shrink_block_eigenvalues(S, T)[0]
+        if self.corr_eig_shrink == "nonlinear":
+            S = shrink_block_correlation_eigenvalues(
+                S, T, self.corr_eig_exempt_leading)[0]
         return shrink_block_correlations(S, self.corr_shrink)
 
     def shrink_built_blocks(self, F: np.ndarray, fit: FactorFit) -> np.ndarray:
@@ -356,21 +514,39 @@ class SampleFactorCov(FactorCovEstimator):
         correlations were pulled toward the identity by — a setting rather than
         a measurement, but it is what tells a saved run apart from the default
         one, and it costs one column.
+
+        ``corr_eig_ratio_j`` is the same per-direction report for
+        ``corr_eig_shrink``, and about the *correlation* matrix's spectrum
+        rather than the covariance's: direction j's ``lam_tilde / lam`` of R,
+        counting from the largest, so ``corr_eig_ratio_1`` is 1.0 whenever the
+        leading direction is exempt. The ratios are measured on the block as
+        ``_shrink_full_block`` sees it -- after the covariance eigenvalue step,
+        when that is on as well -- so the two reports read in the order the
+        corrections are applied.
         """
         meta = {}
         if self.corr_shrink:
             meta["corr_shrink"] = float(self.corr_shrink)
-        if self.eig_shrink == "none":
+        if self.eig_shrink == "none" and self.corr_eig_shrink == "none":
             return meta
         fr = fit.factor_returns.values
         blocks = [sl for sl, diagonal_only in (fit.blocks or [])
                   if not diagonal_only and len(range(*sl.indices(fr.shape[1]))) > 1]
         block = blocks[0] if blocks else slice(0, fr.shape[1])
-        ratios = shrink_block_eigenvalues(np.atleast_2d(np.cov(fr[:, block].T)),
-                                          len(fr))[1]
-        meta["eig_shrink_min_ratio"] = float(ratios.min())
-        meta["eig_shrink_max_ratio"] = float(ratios.max())
-        meta.update({f"eig_ratio_{j + 1}": float(r) for j, r in enumerate(ratios)})
+        S, T = np.atleast_2d(np.cov(fr[:, block].T)), len(fr)
+        if self.eig_shrink == "nonlinear":
+            S, ratios = shrink_block_eigenvalues(S, T)
+            meta["eig_shrink_min_ratio"] = float(ratios.min())
+            meta["eig_shrink_max_ratio"] = float(ratios.max())
+            meta.update({f"eig_ratio_{j + 1}": float(r)
+                         for j, r in enumerate(ratios)})
+        if self.corr_eig_shrink == "nonlinear":
+            ratios = shrink_block_correlation_eigenvalues(
+                S, T, self.corr_eig_exempt_leading)[1]
+            meta["corr_eig_min_ratio"] = float(ratios.min())
+            meta["corr_eig_max_ratio"] = float(ratios.max())
+            meta.update({f"corr_eig_ratio_{j + 1}": float(r)
+                         for j, r in enumerate(ratios)})
         return meta
 
 
@@ -1063,6 +1239,8 @@ class VixScaledFactorCov(SampleFactorCov):
     def __init__(self, gamma: float = 1.0, half_life: Optional[int] = None,
                  ledoit_wolf: bool = False, lw_alpha: Optional[float] = None,
                  eig_shrink: str = "none", corr_shrink: float = 0.0,
+                 corr_eig_shrink: str = "none",
+                 corr_eig_exempt_leading: bool = True,
                  gamma_named: Optional[float] = None,
                  gamma_pca: Optional[float] = None,
                  gamma_tail: Optional[float] = None,
@@ -1079,7 +1257,9 @@ class VixScaledFactorCov(SampleFactorCov):
                  regime_hysteresis: float = 0.15, regime_width: float = 0.15,
                  regime_replace_exponent: bool = False):
         super().__init__(ledoit_wolf=ledoit_wolf, lw_alpha=lw_alpha,
-                         eig_shrink=eig_shrink, corr_shrink=corr_shrink)
+                         eig_shrink=eig_shrink, corr_shrink=corr_shrink,
+                         corr_eig_shrink=corr_eig_shrink,
+                         corr_eig_exempt_leading=corr_eig_exempt_leading)
         # The regime layer is a component rather than a handful of fields: it
         # keeps a walk-forward state (the expanding factor-return history) and
         # its algebra is a module of its own. The spec's ``regime_*`` fields are
@@ -1412,9 +1592,10 @@ class VixScaledFactorCov(SampleFactorCov):
         below the calm knot).
 
         The base estimator's own keys come along — the ``eig_*`` ratios when
-        ``eig_shrink`` is on, the ``corr_shrink`` delta when that is — because
-        both happen inside ``_base`` and are as much a part of what produced
-        this F as the VIX multiplier is.
+        ``eig_shrink`` is on, the ``corr_eig_*`` ratios when
+        ``corr_eig_shrink`` is, the ``corr_shrink`` delta when that is —
+        because all of them happen inside ``_base`` and are as much a part of
+        what produced this F as the VIX multiplier is.
         """
         phi = self.log_scales(fit, date)
         meta = {**super().meta(fit, date),

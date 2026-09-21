@@ -1,0 +1,294 @@
+# Per-direction shrinkage of the named block's CORRELATION matrix,
+# `factor_cov.corr_eig_shrink`, priced against the constant delta it
+# generalises. An INSTRUMENT: default off, and scored with overfitting checks.
+#
+# The motivation (scratchpad champ_side_gap.py, 2026-09-20). Under the deployed
+# "simple model" default the tradable long-only minimum-variance book is still
+# under-forecast in stress: bias 1.23 in the top VIX quintile, 1.10 in the top
+# decile, against 0.83-1.02 in the four calm buckets. The attribution says the
+# gap is not a level error in any one factor variance but the *cross term* of
+# the named block: minimum-variance holds one unit of market against a basket
+# of sector and style tilts, the model predicts that the two cancel to -0.68 of
+# the gross legs, and the market delivers -0.53. The market factor's own bias
+# in that bucket is 1.01 and the sector/style leg's is fine; what is wrong is
+# how much the model thinks they cancel.
+#
+# A cancellation is a *correlation* statement. The hedge is a near-arbitrage
+# combination of the market and its tilts — a direction that would be silent if
+# the factors moved together — which is a SMALL EIGENVALUE OF R, the named
+# block's 18 x 18 correlation matrix. It is not a small eigenvalue of F: F's
+# spectrum is dominated by scale (the market's variance is an order of
+# magnitude above a style's), so F's small eigenvalues are the low-variance
+# factors wherever they point, and `eig_shrink: nonlinear` — which already runs
+# on F and is already in the default — is aimed at a different set of
+# directions.
+#
+# `corr_shrink: 0.15` is the correction that IS about R, and it is a constant:
+# R -> (1 - d) R + d I raises every one of R's small eigenvalues by the same
+# amount, whether the sample says that direction is noise-depressed or not.
+# `corr_eig_shrink: nonlinear` is the per-direction version: the Ledoit-Wolf
+# (2020) analytical nonlinear shrinkage applied to R's own spectrum, so each
+# direction is lifted by as much as the sample spectrum says it is depressed.
+# The shrunk R is renormalised to the unit diagonal and recombined with the
+# block's own standard deviations, so every variance — and therefore the whole
+# VIX response, which is a diagonal rescaling — is exactly what it was.
+#
+# The concern this spec has to answer is overfitting, and it is a real one: 18
+# eigen-directions estimated from 104 weekly observations is a lot of freedom.
+# So the rows below are scored not only on level (bias, QLIKE) but on the two
+# metrics that expose unrewarded week-to-week variation (`MZ Slope`, `% Out`),
+# on the calendar halves separately, and on how far the shrinker actually moves
+# R's eigenvalues window by window.
+#
+# Five settings on each of four base rows:
+#
+#   A default       the deployed model, unchanged: characteristic (market + 12
+#                   sectors + 5 styles + 38 sub-industries, industry block
+#                   diagonal-only) + k = 5 residual PCA, F = VIX-scaled sample
+#                   at 1.25 / 0.75 with `gamma_calm_named: 2.5`, `eig_shrink:
+#                   nonlinear`, `corr_shrink: 0.15`, GJR-GARCH D.
+#   B corr_eig      A + `corr_eig_shrink: nonlinear`. The instrument ON TOP of
+#                   the constant delta: does the per-direction lift add
+#                   anything the uniform one does not?
+#   C corr_eig only `corr_eig_shrink: nonlinear` with `corr_shrink: 0.0`. Does
+#                   it REPLACE the constant delta — i.e. is the constant just a
+#                   blunt version of the same correction?
+#   D no exempt     B with `corr_eig_exempt_leading: false`, so R's leading
+#                   eigenvalue (the block's average co-movement, which the
+#                   market factor calibrates) is shrunk too. The check on the
+#                   exemption, which is otherwise adopted from `eig_shrink` by
+#                   analogy rather than by measurement.
+#   E corr 0.25     the uniform alternative at the larger delta — the setting
+#                   the portfolio-level hedge fit asked for and that was
+#                   rejected on 2026-09-20 because it inverts the block's
+#                   eigen-rank gradient (bottom-10 directions 1.36
+#                   under-forecast -> 0.75 over-forecast). It is here as THE
+#                   comparison: if per-direction shrinkage is worth anything,
+#                   it is that it can buy the stress gain 0.25 buys without
+#                   0.25's damage to the middle buckets and the rank gradient.
+#
+# Base rows are the four the covariance decisions are always taken on: the
+# tradable long-only minvar book the diagnosis is about, the unconstrained
+# long-short one where the covariance is the whole story, the deployed champion
+# and its higher-gross sibling. `evaluation.extra_benchmarks` puts the tradable
+# minvar row in the relative tables so the alpha rows can be read against it.
+experiment:
+  name: corr_eig_compare
+  output_subdir: corr_eig_compare
+
+  data:
+    source: sp500
+    start_date: "2010-01-01"
+    use_historical_constituents: true
+
+  evaluation:
+    benchmark: spy
+    rank_by: "Info Ratio"
+    extra_benchmarks: ["LO minvar tradable"]
+
+  defaults:
+    # Nothing pinned: `A` IS the schema default of 2026-09-20, and every other
+    # row says exactly what it changes relative to it. That is the opposite
+    # convention to specs/simple_model_compare.yaml, whose rows predate the
+    # flip and have to pin the pre-flip values to keep their labels meaning
+    # what they meant; here the default is the thing being measured against.
+    covariance:
+      method: characteristic
+      factor_model:
+        n_factors: 5
+      idiosyncratic:
+        refit_freq: 13
+
+    returns:
+      method: macro_kalman
+      frequency: daily
+      basis:
+        method: pca
+        n_factors: 10
+      params:
+        q_scale: 1.0e-6
+        burn_in: 26
+        robust: true
+        df: 3.0
+        fit_a: true
+        lasso_alpha: 0.02
+        phi_window: 26
+        phi_decay: 0.05
+        refit_freq: 4
+
+    backtest:
+      strategy: meanvar
+      window_weeks: 104
+      rebalance_freq: 2
+      risk_aversion: 2.0
+      constraints:
+        long_only: false
+        min_position: -0.01
+        max_position: 0.02
+        gross_exposure: 1.25
+
+  strategies:
+
+    # --- Tradable long-only minvar (the row the diagnosis is about) --------
+    "LO minvar tradable":
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar B corr_eig":
+      covariance:
+        factor_cov: { corr_eig_shrink: nonlinear }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar C corr_eig only":
+      covariance:
+        factor_cov: { corr_eig_shrink: nonlinear, corr_shrink: 0.0 }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar D no exempt":
+      covariance:
+        factor_cov: { corr_eig_shrink: nonlinear, corr_eig_exempt_leading: false }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar E corr25":
+      covariance:
+        factor_cov: { corr_shrink: 0.25 }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+
+    # --- Unconstrained long-short minvar: the covariance is the whole story ----
+    "LS minvar unconstrained":
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "LS minvar unc B corr_eig":
+      covariance:
+        factor_cov: { corr_eig_shrink: nonlinear }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "LS minvar unc C corr_eig only":
+      covariance:
+        factor_cov: { corr_eig_shrink: nonlinear, corr_shrink: 0.0 }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "LS minvar unc D no exempt":
+      covariance:
+        factor_cov: { corr_eig_shrink: nonlinear, corr_eig_exempt_leading: false }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "LS minvar unc E corr25":
+      covariance:
+        factor_cov: { corr_shrink: 0.25 }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+
+    # --- GE 1.25 RA3 (the deployed champion) -------------------------------
+    "GE 1.25 RA3":
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA3 B corr_eig":
+      covariance:
+        factor_cov: { corr_eig_shrink: nonlinear }
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA3 C corr_eig only":
+      covariance:
+        factor_cov: { corr_eig_shrink: nonlinear, corr_shrink: 0.0 }
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA3 D no exempt":
+      covariance:
+        factor_cov: { corr_eig_shrink: nonlinear, corr_eig_exempt_leading: false }
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA3 E corr25":
+      covariance:
+        factor_cov: { corr_shrink: 0.25 }
+      backtest: { risk_aversion: 3.0 }
+
+
+    # --- GE 1.5 RA2: the second alpha row, whose tail a fix must not break ----
+    "GE 1.5 RA2":
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 RA2 B corr_eig":
+      covariance:
+        factor_cov: { corr_eig_shrink: nonlinear }
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 RA2 C corr_eig only":
+      covariance:
+        factor_cov: { corr_eig_shrink: nonlinear, corr_shrink: 0.0 }
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 RA2 D no exempt":
+      covariance:
+        factor_cov: { corr_eig_shrink: nonlinear, corr_eig_exempt_leading: false }
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 RA2 E corr25":
+      covariance:
+        factor_cov: { corr_shrink: 0.25 }
+      backtest:
+        constraints: { gross_exposure: 1.5 }

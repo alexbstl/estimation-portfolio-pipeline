@@ -343,6 +343,31 @@ class FactorCovSpec:
     # `ewma`, `ogarch` and `dcc` do not take it and drop it silently.
     # See `factor_cov.shrink_block_correlations`.
     corr_shrink: float = 0.15
+    # The per-direction version of `corr_shrink`, and an INSTRUMENT: it is OFF
+    # by default and has not been adopted. Where `corr_shrink` raises every
+    # small eigenvalue of a full block's correlation matrix R by the same
+    # constant delta, "nonlinear" applies the Ledoit-Wolf (2020) analytical
+    # nonlinear shrinkage to R's own spectrum, so a direction is lifted by as
+    # much as the sample spectrum says its eigenvalue is noise-depressed and no
+    # more. R rather than F because the direction a minimum-variance book is
+    # exposed to is a near-arbitrage *combination* — one unit of market against
+    # the sector and style tilts held to cancel it — which is a small
+    # eigenvalue of the scale-free correlation matrix, not of the covariance
+    # whose spectrum is dominated by how big the market factor is. The shrunk R
+    # is put back on the unit diagonal before the standard deviations go back
+    # on, so every variance is exactly what it was. Composes with everything
+    # except `ledoit_wolf` (which asking for both raises, as with
+    # `corr_shrink`): `eig_shrink` first, then this, then the constant delta.
+    # See `factor_cov.shrink_block_correlation_eigenvalues` and the README.
+    corr_eig_shrink: str = "none"      # none | nonlinear
+    # Keep R's LEADING eigenvalue at its sample value and shrink the rest, the
+    # same exemption `eig_shrink` makes for F's. R's leading eigenvalue is the
+    # block's average co-movement — the market and what moves with it — which
+    # the per-bucket diagnostics say is already calibrated (market stress bias
+    # 0.99) and which the k-frame's James-Stein step is aimed at; it is also a
+    # spike the kernel density behind the oracle formula is not built for.
+    # False shrinks the whole spectrum. Only read when `corr_eig_shrink` is on.
+    corr_eig_exempt_leading: bool = True
     window: int = 63              # macro: rolling-variance window (weeks)
     n_factors: Optional[int] = None   # macro: how many leading PCs to condition (None = all)
     ridge_alpha: float = 0.0      # macro: ridge penalty on the variance regression

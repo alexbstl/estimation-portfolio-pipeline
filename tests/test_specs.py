@@ -180,6 +180,11 @@ class TestLegacyPriceSource:
         assert (c.factor_cov.knot_calm, c.factor_cov.width_calm) == (1.0, None)
         assert c.factor_cov.corr_shrink == 0.15
         assert c.factor_cov.eig_shrink == "nonlinear"
+        # The per-direction version of `corr_shrink` is an instrument and is
+        # NOT part of the default: off, and exempting R's leading eigenvalue
+        # when it is turned on.
+        assert c.factor_cov.corr_eig_shrink == "none"
+        assert c.factor_cov.corr_eig_exempt_leading is True
         assert c.factor_model.pca_variance == "debiased"
         # `half_life: None` above is no decay at all for `vix` — a plain
         # sample base F. It is a hand-set constant wherever it is set and has
@@ -573,6 +578,17 @@ class TestComponentParams:
         cov = _cov_from({"factor_cov": {"method": "vix", "corr_shrink": 0.0}})
         assert cov.factor_cov.corr_shrink == 0.0
         assert cov.factor_cov.params == {}
+
+    def test_corr_eig_shrink_is_a_declared_field_defaulting_off(self):
+        """The instrument: off unless a spec asks for it, with its own exemption."""
+        assert _cov_from({}).factor_cov.corr_eig_shrink == "none"
+        assert _cov_from({}).factor_cov.corr_eig_exempt_leading is True
+        fc = _cov_from({"factor_cov": {"method": "vix",
+                                       "corr_eig_shrink": "nonlinear",
+                                       "corr_eig_exempt_leading": False}}).factor_cov
+        assert fc.corr_eig_shrink == "nonlinear"
+        assert fc.corr_eig_exempt_leading is False
+        assert fc.params == {}
 
     def test_pca_variance_is_a_declared_field_defaulting_on(self):
         assert _cov_from({}).factor_model.pca_variance == "debiased"

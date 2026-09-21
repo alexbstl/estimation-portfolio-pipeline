@@ -60,6 +60,35 @@ here. Add to this file rather than to the README or the math notes.
 - Hansen, P. R. and Lunde, A. (2005). "A Forecast Comparison of Volatility Models: Does Anything
   Beat a GARCH(1,1)?" *Journal of Applied Econometrics* 20(7). Model comparison done properly.
 
+## Alpha-signal evaluation (what `pipeline/alpha_diagnostics.py` computes)
+
+- Grinold, R. C. and Kahn, R. N. (2000). *Active Portfolio Management*, 2nd ed. McGraw-Hill.
+  The fundamental law of active management, `IR = IC * sqrt(BR)`: the information coefficient is
+  the correlation between forecast and realized active returns, breadth the number of independent
+  bets a year. `alpha_diagnostics.grinold_kahn` reports it under two breadth assumptions, because
+  for a factor-timing signal the textbook count (active names x rebalances) is not the number of
+  independent forecasts the model actually makes — ten PCA factors are.
+- Clarke, R., de Silva, H. and Thorley, S. (2002). "Portfolio Constraints and the Fundamental
+  Law of Active Management." *Financial Analysts Journal* 58(5). The transfer coefficient, which
+  extends the law to `IR = IC * sqrt(BR) * TC`: the cross-sectional correlation between
+  risk-adjusted forecasts `mu_i / sigma_i` and risk-adjusted active weights `w_i sigma_i`, equal
+  to 1 for the unconstrained mean-variance book and falling as constraints bind. This is
+  `alpha_diagnostics.tc_series`, the implementation half of the signal-vs-implementation
+  diagnosis.
+- Mincer, J. and Zarnowitz, V. (1969) — as above, applied here to the *factor* forecast rather
+  than to a variance: realized factor return on forecast factor return, slope 1 for a forecast
+  that is scaled right.
+- Newey, W. K. and West, K. D. (1987). "A Simple, Positive Semi-Definite, Heteroskedasticity and
+  Autocorrelation Consistent Covariance Matrix." *Econometrica* 55(3). The Bartlett-weighted
+  long-run variance behind the IC's t-statistic (`alpha_diagnostics.newey_west_se`); a filtered
+  signal's IC is positively autocorrelated, so the ordinary standard error of its mean is too
+  small.
+- Politis, D. N. and Romano, J. P. (1992). "A Circular Block-Resampling Procedure for Stationary
+  Data." In *Exploring the Limits of the Bootstrap*, Wiley. The circular block bootstrap behind
+  the factor-accuracy standard errors: whole rebalance rows resampled in blocks that wrap around
+  the end of the sample, so the factors keep their contemporaneous correlation and the serial
+  dependence inside a block survives.
+
 ## Practitioner risk-model testing (bias statistic, regime adjustment, specific risk)
 
 - Menchero, J., Orr, D. J. and Wang, J. (2011). "The Barra US Equity Model (USE4): Methodology
@@ -134,7 +163,12 @@ here. Add to this file rather than to the README or the math notes.
   transform in closed form — which is why it is that kernel and not a Gaussian. Applied here to the
   named block's sub-spectrum `lam_2 .. lam_K` at `q = (K-1)/(T-1)`, the leading eigenvalue being
   kept as the sample value; see `pipeline/estimation/factor_cov.py::shrink_block_eigenvalues` for
-  why the spike is removed first and why the asymptotics are rough at K = 18.
+  why the spike is removed first and why the asymptotics are rough at K = 18. The same routine is
+  applied to the spectrum of the block's *correlation* matrix by `factor_cov.corr_eig_shrink`
+  (`shrink_block_correlation_eigenvalues`, an instrument and off by default): the paper is
+  scale-equivariant and says nothing about which matrix its argument is, so the only extra step is
+  putting the shrunk `R` back on the unit diagonal — the oracle is a statement about each
+  eigenvalue separately and does not preserve the diagonal.
 - Marchenko, V. A. and Pastur, L. A. (1967). "Distribution of Eigenvalues for Some Sets of Random
   Matrices." *Matematicheskii Sbornik* 72(4). The noise eigenvalue edge
   `sigma^2 (1 + sqrt(N/T))^2` that `covariance.frame.rank: mp` keeps directions above
