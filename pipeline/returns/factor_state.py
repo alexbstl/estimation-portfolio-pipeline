@@ -60,7 +60,8 @@ class FactorStateEstimator(ReturnEstimator):
         mu_factor[:K] = mu_primary
 
         return ReturnEstimate(mu=basis.loadings @ mu_factor,
-                              meta={"mu_factor": mu_factor})
+                              meta={"mu_factor": mu_factor},
+                              factor_forecast=mu_primary)
 
     @abstractmethod
     def _filter_factor_state(self, factor_arr, F_diag, freq_scale) -> np.ndarray:

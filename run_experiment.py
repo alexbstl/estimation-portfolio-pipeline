@@ -34,6 +34,7 @@ from pipeline.evaluation import (DIRECTION_BIAS_FILE, FULL, HOLDOUT, RELATIVE_VS
                                 SELECTION, evaluate_windows, relative_groups,
                                 window_filename)
 from pipeline.risk_diagnostics import direction_summary
+from pipeline.alpha_diagnostics import alpha_metrics_table
 
 
 OUTPUT_DIR = Path("output")
@@ -89,6 +90,9 @@ def _compare_dir(spec, output_dir: Path) -> Path:
 # prints them. The band has to match ``risk_diagnostics.CALIBRATION_BAND``.
 CALIBRATION_COLUMNS = ("Roll Bias Last", "Roll Bias Min", "Roll Bias Max",
                        "% Out [0.8,1.25]")
+
+# The compact alpha-signal table, written beside the three metrics tables.
+ALPHA_METRICS_FILE = "alpha_metrics.parquet"
 
 
 def _print_calibration(risk):
@@ -207,6 +211,34 @@ def _print_windows(windows: dict):
     print(table.to_string())
 
 
+def _print_alpha(compare_dir: Path):
+    """One line per strategy: does the alpha signal rank anything, and does it survive.
+
+    Read back from the ``alpha_metrics.parquet`` the evaluation step wrote, so
+    it prints on the cached path as well as after a live run. ``IC`` is the
+    mean rank correlation of mu with the next holding period's returns, ``t``
+    its Newey-West t-statistic, and ``TC`` the mean transfer coefficient — how
+    much of mu the optimizer's book actually expresses. Strategies with no
+    signal files (an older run, or a ``risk_only`` row) are absent from the
+    file and print nothing. The full set of tables is
+    ``scripts/alpha_signal.py``.
+    """
+    path = compare_dir / ALPHA_METRICS_FILE if compare_dir is not None else None
+    if path is None or not path.exists():
+        return
+    table = pd.read_parquet(path)
+    if table.empty:
+        return
+    print(f"\n{'='*60}")
+    print("ALPHA SIGNAL (IC of mu, its t-stat, and what reaches the book)")
+    print("=" * 60)
+    width = max(len(str(label)) for label in table.index)
+    for label, row in table.iterrows():
+        print(f"  {str(label):<{width}}  IC {row['IC']:+.4f}  "
+              f"ICIR {row['ICIR']:+.3f}  t {row['t-stat']:+5.2f}  "
+              f"TC {row['TC']:.3f}  factor corr {row['Factor Corr']:+.4f}")
+
+
 def _print_metrics(windows: dict, compare_dir: Path = None):
     """Print the absolute table, then one benchmark-relative table per benchmark,
     then the risk one — all on the full sample — and the selection/holdout block.
@@ -245,6 +277,7 @@ def _print_metrics(windows: dict, compare_dir: Path = None):
         if compare_dir is not None:
             _print_directions(compare_dir, risk.index)
 
+    _print_alpha(compare_dir)
     _print_windows(windows)
 
 
@@ -319,7 +352,34 @@ def _evaluate_and_save(spec, strategy_names, all_series, data, compare_dir: Path
         metrics.to_parquet(compare_dir / window_filename("metrics", window))
         relative.to_parquet(compare_dir / window_filename("relative_metrics", window))
         risk.to_parquet(compare_dir / window_filename("risk_metrics", window))
+
+    _save_alpha_metrics(spec, strategy_names, all_series.columns, data, compare_dir)
     return windows
+
+
+def _save_alpha_metrics(spec, strategy_names, labels, data, compare_dir: Path):
+    """Write ``alpha_metrics.parquet``: IC, ICIR, t-stat and TC per strategy.
+
+    Scored from the per-step signal files the backtest wrote, so it runs here
+    with the rest of the evaluation rather than in the backtest — and, like the
+    rest of the evaluation, on the cached path too. A strategy that wrote no
+    ``mu.parquet`` (a run from before those files existed) is left out, and an
+    experiment where none did writes no file at all, which is what makes the
+    printed block appear only when there is something to print.
+
+    Full-sample only, at each strategy's own holding horizon: the per-window
+    and per-regime cuts are ``scripts/alpha_signal.py``, which is where the
+    bootstrap standard errors live too.
+    """
+    bt_dirs = {label: compare_dir / _label_to_dirname(label) / "backtest"
+               for label in labels
+               if (compare_dir / _label_to_dirname(label) / "backtest").is_dir()}
+    if not bt_dirs or "weekly_ret" not in (data or {}):
+        return
+    table = alpha_metrics_table(bt_dirs, data["weekly_ret"],
+                                _rebalance_freqs(spec, strategy_names))
+    if not table.empty:
+        table.to_parquet(compare_dir / ALPHA_METRICS_FILE)
 
 
 # ---------------------------------------------------------------------------

@@ -22,8 +22,10 @@ One step of ``run_walk_forward``, in the order the loop reads:
 8. ``solve_step`` maps last step's weights onto the active names, builds the
    tax-aware sell penalty, and solves the cached CVXPY problem.
 9. The step records weights, the risk-parity benchmark, a mu diagnostic row, a
-   risk diagnostic row (predicted variances now, realized ones next week), and
-   holding-age statistics.
+   risk diagnostic row (predicted variances now, realized ones next week), the
+   signal-level record (mu and sigma per name, and the factor forecast beside
+   the factor returns the next eight weeks delivered), and holding-age
+   statistics.
 
 After the loop, weights are forward-filled to weekly and multiplied by realized
 returns to give the OOS series. Everything is written to ``output_dir/backtest/``.
@@ -45,6 +47,15 @@ from .specs import BacktestSpec
 
 # Minimum data coverage in a training window for a ticker to count as active.
 MIN_DATA_COVERAGE = 0.5
+
+# How many weeks of realized factor returns each factor forecast is stored
+# against (``factor_forecast.parquet``). The forecast is a one-week expected
+# return, but the question the alpha diagnostics ask is how long the signal
+# stays informative, so the realized side is kept week by week and the
+# cumulative horizons are summed at analysis time. Eight weeks is four
+# biweekly rebalances — past the point where a signal that only works at the
+# holding horizon would have shown itself.
+ALPHA_HORIZON_WEEKS = 8
 
 
 # ---------------------------------------------------------------------------
@@ -296,6 +307,61 @@ def mu_diagnostics_row(date, step, n_active, ret_est, Sigma_t, base_ra,
     return row
 
 
+def factor_forecast_row(date, step, basis, f_hat, forward_returns) -> dict:
+    """One row of ``factor_forecast.parquet``: what was forecast, and what came.
+
+    A factor-timing alpha model forecasts ``f_hat`` and the loadings turn it
+    into ``mu = L f_hat``. Portfolio-level evaluation scores the composition of
+    the forecast, the loadings, the covariance and the constraints all at once;
+    this row is the forecast on its own, next to the thing it was a forecast
+    *of*.
+
+    Columns, with ``<name>`` running over ``basis.primary_factor_names()``:
+
+      * ``f_hat_<name>``        the expected weekly return of that factor,
+                                exactly the vector the optimizer's mu was built
+                                from.
+      * ``f_real_w<h>_<name>``  the realized return of that factor in week
+                                ``h`` after ``date``, for ``h = 1 ..
+                                ALPHA_HORIZON_WEEKS``, measured in **the basis
+                                as it stood at** ``date`` — not a refit. That
+                                is the whole point: the basis is refitted every
+                                window and a PCA eigenvector can rotate or flip
+                                sign between steps, so a realized return taken
+                                from a later window's basis would be a
+                                different factor and the correlation with
+                                ``f_hat`` would be noise. Holding the loadings
+                                fixed is also what makes the horizon-``h``
+                                cumulative return the simple sum
+                                ``f_real_w1 + ... + f_real_wh``.
+
+    Weeks the sample does not reach (the last few rebalance dates) are NaN, so
+    a horizon is averaged over the steps that had it.
+
+    ``basis.realize_factor_returns`` is the basis's own inverse — exact for the
+    orthonormal PCA loadings every live spec pins, and the model's own answer
+    for anything else (see ``AlphaBasis.realize_factor_returns``).
+    """
+    names = basis.primary_factor_names()
+    K = len(names)
+    f_hat = np.asarray(f_hat, dtype=float)
+
+    row = {"date": date, "step": step}
+    row.update({f"f_hat_{name}": float(f_hat[j]) if j < len(f_hat) else np.nan
+                for j, name in enumerate(names)})
+
+    for h in range(1, ALPHA_HORIZON_WEEKS + 1):
+        if h <= len(forward_returns):
+            realized = np.asarray(basis.realize_factor_returns(forward_returns[h - 1]),
+                                  dtype=float)
+        else:
+            realized = np.full(K, np.nan)
+        row.update({f"f_real_w{h}_{name}": (float(realized[j]) if j < len(realized)
+                                            else np.nan)
+                    for j, name in enumerate(names)})
+    return row
+
+
 def direction_diagnostics(est, w, r_next) -> dict:
     """Split the predicted and realized portfolio variance over the frame directions.
 
@@ -461,6 +527,17 @@ def risk_diagnostics_row(date, step, n_active, est, Sigma_t, w_opt_active,
                                 at this step, variances untouched. Absent only
                                 when it is 0.0; the default is 0.15 since
                                 2026-09-20.
+      * ``corr_eig_*``          what ``factor_cov.corr_eig_shrink: nonlinear``
+                                did to the *correlation* matrix of the same
+                                block: ``corr_eig_min_ratio`` and
+                                ``corr_eig_max_ratio``, the extremes of
+                                ``lam_tilde / lam`` over R's spectrum, and
+                                ``corr_eig_ratio_j`` for each direction
+                                counting from the largest — so
+                                ``corr_eig_ratio_1`` is 1.0 under the default
+                                ``corr_eig_exempt_leading``. Absent when the
+                                option is off, which is the default: it is an
+                                instrument, not an adopted correction.
 
     ``Sigma_t`` and ``est.F`` are the *corrected* ones (after
     ``apply_cov_corrections``), so the row scores what the optimizer actually
@@ -550,18 +627,38 @@ def update_holding_stats(w_prev_series, w_opt_full, holding_age, rebalance_freq,
                           if total_weight > 1e-12 else 0.0)
 
 
-def next_week_returns(weekly_ret_full, date, active_tickers):
-    """The active names' returns over the week after ``date``, or None if there is none.
+def forward_week_returns(weekly_ret_full, date, active_tickers, n_weeks):
+    """The active names' returns for each of the ``n_weeks`` weeks after ``date``.
 
-    The risk diagnostics score a prediction made at ``date`` against the week
-    immediately following it — the first week the chosen weights are held. The
-    last rebalance date has no such week and gets None.
+    A list of ``(N_active,)`` arrays, shortest-last: the first entry is the
+    week immediately following ``date`` — the first week the chosen weights
+    are held, and the only week a one-week variance forecast was made for —
+    and the list runs out near the end of the sample, so the last rebalance
+    date gets an empty list.
+
+    The risk diagnostics want only the first entry; the alpha diagnostics want
+    the whole list, to score one forecast against horizons of one to
+    ``ALPHA_HORIZON_WEEKS`` weeks. Both read it from here so the sample is cut
+    the same way for each.
     """
     all_dates = weekly_ret_full.index
-    next_loc = all_dates.get_loc(date) + 1
-    if next_loc >= len(all_dates):
-        return None
-    return weekly_ret_full.iloc[next_loc].reindex(active_tickers).values
+    start = all_dates.get_loc(date) + 1
+    stop = min(start + n_weeks, len(all_dates))
+    return [weekly_ret_full.iloc[i].reindex(active_tickers).values
+            for i in range(start, stop)]
+
+
+def wide_by_date(series_by_date: dict, universe) -> pd.DataFrame:
+    """``{date: Series over that step's active names}`` -> a date x universe frame.
+
+    The active sub-universe changes from step to step, so the per-step Series
+    are on different names; stacking them on the full universe leaves NaN
+    wherever a name was not active, which is the honest entry — a name with no
+    forecast is not a name forecast to return zero.
+    """
+    frame = pd.DataFrame(series_by_date).T.reindex(columns=universe)
+    frame.index.name = "date"
+    return frame
 
 
 def backtest_returns(weights_df, returns_df) -> pd.Series:
@@ -672,6 +769,13 @@ def run_walk_forward(bt: BacktestSpec, data: dict, output_dir: Path,
     rp_weights = pd.DataFrame(index=rebalance_dates, columns=universe, dtype=float)
     mu_diagnostics = []
     risk_diagnostics = []
+    # The signal-level record: mu and sigma over the active names at each step,
+    # and the factor forecast for the estimators that make one. Kept as dicts
+    # of Series keyed by rebalance date and assembled into wide frames after
+    # the loop — see the save block for what each file is.
+    mu_by_date = {}
+    sigma_by_date = {}
+    factor_forecasts = []
     holding_age = pd.Series(0, index=universe, dtype=int)
     st_turnover_frac = []   # fraction of turnover from positions held < threshold
     st_weight_frac = []     # fraction of |portfolio weight| in positions held < threshold
@@ -709,9 +813,23 @@ def run_walk_forward(bt: BacktestSpec, data: dict, output_dir: Path,
             w_opt_active = solve_step(problems, bt, est, ret_est.mu, window,
                                       w_prev_series, holding_age, ra_t,
                                       tax_aware, suppress_dpp_warning, solver_stats)
+
+            # The weeks after this rebalance, cut once and read twice: the risk
+            # diagnostics score the first of them, the alpha diagnostics all of
+            # them.
+            forward = forward_week_returns(weekly_ret_full, date,
+                                           window.active_tickers, ALPHA_HORIZON_WEEKS)
             risk_diagnostics.append(risk_diagnostics_row(
                 date, step, window.n_active, est, Sigma_t, w_opt_active,
-                next_week_returns(weekly_ret_full, date, window.active_tickers)))
+                forward[0] if forward else None))
+
+            mu_by_date[date] = pd.Series(ret_est.mu, index=window.active_tickers)
+            sigma_by_date[date] = pd.Series(np.sqrt(np.maximum(np.diag(Sigma_t), 0.0)),
+                                            index=window.active_tickers)
+            if ret_est.factor_forecast is not None:
+                factor_forecasts.append(factor_forecast_row(
+                    date, step, basis, ret_est.factor_forecast, forward))
+
             w_opt_full = scatter_to_universe(w_opt_active, window.active_mask, N_full)
             rp_weights.loc[date] = scatter_to_universe(
                 risk_parity_weights(Sigma_t), window.active_mask, N_full)
@@ -733,6 +851,32 @@ def run_walk_forward(bt: BacktestSpec, data: dict, output_dir: Path,
     if risk_diagnostics:
         pd.DataFrame(risk_diagnostics).set_index("date").to_parquet(
             bt_dir / "risk_diagnostics.parquet")
+
+    # --- The signal-level record (``pipeline/alpha_diagnostics.py``) ----------
+    # Three files that say what the alpha model actually claimed, so that a run
+    # can be asked whether its signal or its implementation is the problem.
+    # None of them is read by the backtest or the evaluation, and a strategy
+    # with no such claim to make simply writes fewer of them.
+    #
+    #   mu.parquet               rebalance date x full universe: the mu the
+    #                            optimizer was handed, NaN for a name that was
+    #                            not active that step (which is *not* zero —
+    #                            zero is a real forecast, absence is not).
+    #   sigma.parquet            the same shape: sqrt(diag(Sigma_t)) after the
+    #                            corrections, i.e. the per-name volatility the
+    #                            optimizer priced mu against. The transfer
+    #                            coefficient needs both halves of mu/sigma.
+    #   factor_forecast.parquet  one row per step, the factor forecast beside
+    #                            the realized factor returns of the following
+    #                            weeks (``factor_forecast_row``). Absent for an
+    #                            estimator that does not forecast in factor
+    #                            space.
+    if mu_by_date:
+        wide_by_date(mu_by_date, universe).to_parquet(bt_dir / "mu.parquet")
+        wide_by_date(sigma_by_date, universe).to_parquet(bt_dir / "sigma.parquet")
+    if factor_forecasts:
+        pd.DataFrame(factor_forecasts).set_index("date").to_parquet(
+            bt_dir / "factor_forecast.parquet")
 
     # Holding stats skip the first rebalance — there is no w_prev to compare to.
     holding_stats = pd.DataFrame({

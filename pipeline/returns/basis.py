@@ -78,6 +78,11 @@ class AlphaBasis:
     # cross-sectional regression). None falls back to ``daily @ loadings``.
     daily_factor_fn: Optional[Callable] = None
 
+    # The model's own inverse: one week of asset returns -> the factor returns
+    # it would report for that week. None falls back to ``r @ loadings``. See
+    # ``realize_factor_returns``.
+    realized_factor_fn: Optional[Callable] = None
+
     # -- shapes ------------------------------------------------------------
     @property
     def N(self) -> int:
@@ -123,6 +128,31 @@ class AlphaBasis:
             return self.daily_factor_fn(train_daily)
         return project_daily(train_daily, self.universe, self.loadings)
 
+    def realize_factor_returns(self, r_next) -> np.ndarray:
+        """One week of asset returns -> the factor returns *this basis* reports.
+
+        The inverse of ``mu = loadings @ f``, and the thing a factor forecast
+        has to be scored against: ``f_hat`` was a statement about these
+        numbers, so the alpha diagnostics need the basis's own answer for the
+        week that followed, not the risk model's.
+
+        ``r_next`` is a single week's cross-section in the row order of
+        ``loadings`` (the window's active names). The underlying model answers
+        when it can — ``FactorFit.realize_factor_returns`` for a basis from a
+        fit, ``CovEstimate.realize_factor_returns`` for the risk model's own —
+        and otherwise the projection ``r_next @ loadings`` is used, which
+        inverts the model *exactly* for orthonormal loadings (PCA, which is
+        what ``returns.basis`` pins in every live spec) and is indicative at
+        best for anything else.
+
+        The result may be shorter than ``K_total`` — a composed estimate
+        realizes only its primary factors — so callers that want the primary
+        block take ``[:K_primary]`` and tolerate a short answer.
+        """
+        if self.realized_factor_fn is not None:
+            return np.asarray(self.realized_factor_fn(r_next), dtype=float)
+        return np.nan_to_num(np.asarray(r_next, dtype=float)) @ self.loadings
+
     # -- constructors ------------------------------------------------------
     @classmethod
     def from_cov_estimate(cls, est) -> "AlphaBasis":
@@ -141,6 +171,7 @@ class AlphaBasis:
             exposures=est.exposures,
             name=RISK_MODEL_BASIS,
             daily_factor_fn=est.get_daily_factor_returns,
+            realized_factor_fn=est.realize_factor_returns,
         )
 
     @classmethod
@@ -162,6 +193,7 @@ class AlphaBasis:
             name=name,
             factor_names=list(fit.names),
             daily_factor_fn=fit.daily_factor_returns,
+            realized_factor_fn=fit.realize_factor_returns,
         )
 
 

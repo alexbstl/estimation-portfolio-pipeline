@@ -35,7 +35,9 @@ from . import (
     register_return_estimator,
     build_return_estimator,
 )
-from .adaptive_channels import AdaptiveChannels, covariance_channel
+from .adaptive_channels import (
+    AdaptiveChannels, covariance_channel, forwarded_factor_forecast,
+)
 from .basis import basis_for
 
 
@@ -223,4 +225,6 @@ class AdaptiveFilterEstimator(ReturnEstimator):
             D_correction=D_correction,
             ra_multiplier=ra_multiplier,
             Sigma_correction=Sigma_correction,
+            factor_forecast=forwarded_factor_forecast(
+                base_est.factor_forecast, self.channels, live),
         )

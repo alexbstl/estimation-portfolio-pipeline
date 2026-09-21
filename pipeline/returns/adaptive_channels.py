@@ -151,6 +151,25 @@ class AdaptiveChannels:
         return min(self.ra_cap, max(self.ra_floor, ratio ** self.ra_sensitivity))
 
 
+def forwarded_factor_forecast(base_forecast, channels: AdaptiveChannels, live: bool):
+    """The controller's own ``f_hat``: the inner estimator's plus the return channel.
+
+    The caller forms ``mu = base_mu + L_primary @ correction``, so in factor
+    space the forecast the optimizer actually acted on is
+    ``f_hat_inner + correction`` — same columns, same order. That sum is what
+    ``ReturnEstimate.factor_forecast`` promises, so the diagnostics score the
+    controller and not the estimator hiding inside it.
+
+    None when the inner estimator does not forecast in factor space at all
+    (``bl`` as an inner model), in which case there is no factor forecast to
+    correct and none is reported.
+    """
+    if base_forecast is None:
+        return None
+    base = np.asarray(base_forecast, dtype=float)
+    return base + channels.correction if live else base
+
+
 def covariance_channel(channels: AdaptiveChannels, L_primary: np.ndarray,
                        is_risk_basis: bool):
     """The covariance channel as the fields ``ReturnEstimate`` declares.

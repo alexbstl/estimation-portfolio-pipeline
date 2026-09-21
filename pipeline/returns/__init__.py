@@ -91,6 +91,23 @@ class ReturnEstimate:
         so it is the same either way.
     ra_multiplier : scalar multiplying the risk aversion for this step, or None.
         Composes with the VIX-conditioned dynamic RA: ``RA *= ra_multiplier``.
+    factor_forecast : (K_primary,) expected *factor* returns in the alpha
+        basis, or None. This is the ``f_hat`` of ``mu = L f_hat``: the thing a
+        factor-timing estimator actually forecasts, before the loadings turn it
+        into a statement about assets. Nothing in the pipeline reads it — it is
+        written to ``backtest/factor_forecast.parquet`` and scored against the
+        realized factor returns of the following weeks
+        (``pipeline/alpha_diagnostics.py``), which is the only way to ask
+        whether the signal or its implementation is what fails.
+
+        It is a named field rather than a ``meta`` key because it has a
+        contract: the entries are in the order of
+        ``AlphaBasis.primary_factor_names()``, and they are the forecast the
+        estimator's own mu was built from — an adaptive controller that adds a
+        factor-space correction on top reports the *sum*, not the inner
+        estimator's half. An estimator that does not forecast in factor space
+        (``bl``, ``risk_only``, ``luenberger``) leaves it None and no file is
+        written for that strategy.
     """
     mu: np.ndarray
     meta: Dict[str, Any] = field(default_factory=dict)
@@ -99,6 +116,7 @@ class ReturnEstimate:
     D_correction: Optional[np.ndarray] = None
     ra_multiplier: Optional[float] = None
     Sigma_correction: Optional[RankKCorrection] = None
+    factor_forecast: Optional[np.ndarray] = None
 
 
 # ---------------------------------------------------------------------------

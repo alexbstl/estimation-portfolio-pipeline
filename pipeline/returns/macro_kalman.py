@@ -560,4 +560,5 @@ class MacroKalmanEstimator(ReturnEstimator):
         if self.phi_decay is not None:
             meta["phi_decay"] = self.phi_decay
 
-        return ReturnEstimate(mu=mu, meta=meta)
+        return ReturnEstimate(mu=mu, meta=meta,
+                              factor_forecast=mu_factor_primary)
