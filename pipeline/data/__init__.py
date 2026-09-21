@@ -6,9 +6,10 @@ Data layer: S&P 500 constituents, prices, returns, macro and ETF data.
 Modules:
   config.py        DataConfig
   constituents.py  current (Wikipedia) + point-in-time S&P 500 membership
-  prices.py        yfinance / Alpaca daily closes, the merge between them, and
-                   the price-level discontinuity check (recycled listings,
-                   unadjusted splits, bad prints)
+  prices.py        yfinance / Alpaca daily closes, the merge between them, the
+                   vendor re-adjustment check the incremental update runs over
+                   its download overlap, and the price-level discontinuity
+                   check (recycled listings, unadjusted splits, bad prints)
   macro.py         FRED series
   fundamentals.py  SEC EDGAR shares outstanding, book equity, SIC code
   etf.py           sector/market ETF closes (observable factors)
@@ -35,11 +36,13 @@ from .fundamentals import (
 )
 from .macro import download_macro, macro_health
 from .prices import (
+    apply_price_rescales,
     download_prices,
     download_prices_alpaca,
     flag_price_discontinuities,
     mask_price_discontinuities,
     merge_price_sources,
+    price_adjustment_report,
     price_discontinuity_mask,
 )
 from .store import collect_data, load_data, update_data
@@ -59,6 +62,8 @@ __all__ = [
     "download_prices",
     "download_prices_alpaca",
     "merge_price_sources",
+    "price_adjustment_report",
+    "apply_price_rescales",
     "flag_price_discontinuities",
     "price_discontinuity_mask",
     "mask_price_discontinuities",

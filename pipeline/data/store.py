@@ -32,10 +32,14 @@ from .fundamentals import (
 )
 from .macro import download_macro
 from .prices import (
+    PRICE_OVERLAP_DAYS,
+    apply_price_rescales,
     download_configured_prices,
     download_prices,
     download_prices_alpaca,
+    empty_adjustment_report,
     merge_price_sources,
+    price_adjustment_report,
 )
 from .universe import apply_universe_config, compute_returns
 
@@ -158,7 +162,8 @@ def _load_group(data_dir: Path, files):
 
 def _data_bundle(constituents, prices, daily_ret, weekly_ret, macro, universe,
                  hist_constituents, etf_prices, etf_daily_ret, etf_weekly_ret,
-                 benchmarks=None, fundamentals=None, price_health=None):
+                 benchmarks=None, fundamentals=None, price_health=None,
+                 price_adjustments=None):
     """The dict every public entry point returns.
 
     ``benchmarks`` is the ``(prices, daily_ret, weekly_ret)`` triple for the
@@ -169,12 +174,18 @@ def _data_bundle(constituents, prices, daily_ret, weekly_ret, macro, universe,
     (``flag_price_discontinuities``), one row per flagged ticker plus a
     ``dropped`` column saying which the universe filter removed; empty when
     nothing flagged or ``max_discontinuities`` is off.
+    ``price_adjustments`` is what the incremental update had to do about a
+    vendor re-adjustment (``prices.price_adjustment_report``), one row per
+    ticker rescaled or re-downloaded; empty on every other entry point and on
+    an update that found the cache already on the vendor's scale.
     """
     bench_prices, bench_daily_ret, bench_weekly_ret = benchmarks or _empty_triple()
     if fundamentals is None:
         fundamentals = pd.DataFrame(columns=FUNDAMENTAL_COLUMNS)
     if price_health is None:
         price_health = pd.DataFrame()
+    if price_adjustments is None:
+        price_adjustments = empty_adjustment_report()
     return {
         "constituents": constituents,
         "prices": prices,
@@ -184,6 +195,7 @@ def _data_bundle(constituents, prices, daily_ret, weekly_ret, macro, universe,
         "fundamentals": fundamentals,
         "universe": universe,
         "price_health": price_health,
+        "price_adjustments": price_adjustments,
         "hist_constituents": hist_constituents,
         "etf_prices": etf_prices,
         "etf_daily_ret": etf_daily_ret,
@@ -405,6 +417,85 @@ def _add_new_tickers(cfg: DataConfig, prices: pd.DataFrame, superset,
     return prices, added
 
 
+ADJUSTMENT_PRINT_LIMIT = 25
+
+
+def _print_adjustments(report):
+    """The adjustment report as a table, furthest from 1 first.
+
+    A quarterly dividend season puts hundreds of near-1 factors in here, so
+    only the ``ADJUSTMENT_PRINT_LIMIT`` biggest are printed — the ones at the
+    top are the splits and the re-downloads, which are what anyone reading
+    this wants to see. The frame itself comes back whole in the bundle.
+    """
+    counts = ", ".join(f"{n} {action}"
+                       for action, n in report["action"].value_counts().items())
+    through = report["through"].max()
+    print(f"  Vendor re-adjustments: {len(report)} tickers ({counts}), "
+          f"cached history through {through.date()}")
+    ordered = report.reindex((report["factor"] - 1.0).abs()
+                             .sort_values(ascending=False).index)
+    print(f"    {'ticker':<8}{'factor':>12}{'overlap':>9}  action")
+    for ticker, row in ordered.head(ADJUSTMENT_PRINT_LIMIT).iterrows():
+        print(f"    {ticker:<8}{row['factor']:>12.6f}{int(row['n_overlap']):>9}"
+              f"  {row['action']}")
+    if len(ordered) > ADJUSTMENT_PRINT_LIMIT:
+        print(f"    ... and {len(ordered) - ADJUSTMENT_PRINT_LIMIT} more, "
+              f"every factor within "
+              f"{(ordered['factor'] - 1.0).abs().iloc[ADJUSTMENT_PRINT_LIMIT]:.4f} of 1")
+
+
+def _reconcile_price_adjustments(cfg: DataConfig, prices: pd.DataFrame,
+                                 new_prices: pd.DataFrame, verbose=True):
+    """Put the cached history back on the vendor's current scale.
+
+    ``new_prices`` overlaps the cache by ``PRICE_OVERLAP_DAYS``, which is what
+    makes the vendor's adjustment measurable: see the "Vendor re-adjustment"
+    section of ``prices.py`` for the three cases. Returns ``(prices, report)``
+    with the rescales applied and the re-downloaded columns replaced; the
+    report's ``action`` says what was actually done, so a re-download that came
+    back empty reads ``redownload_failed`` rather than silently passing.
+    """
+    report = price_adjustment_report(prices, new_prices)
+    if report.empty:
+        return prices, report
+
+    prices = apply_price_rescales(prices, report)
+    rescaled = list(report.index[report["action"] == "rescale"])
+    if rescaled:
+        report.loc[rescaled, "action"] = "rescaled"
+
+    stale = list(report.index[report["action"] == "redownload"])
+    if stale:
+        warnings.warn(
+            f"{len(stale)} tickers mix two adjustment scales inside the cached "
+            f"overlap window (e.g. {stale[:5]}); re-downloading their full "
+            "history.")
+        full = download_configured_prices(cfg, stale, start=cfg.start_date,
+                                          verbose=verbose)
+        got = [t for t in stale
+               if not full.empty and t in full.columns and full[t].notna().any()]
+        if got:
+            prices = prices.copy()
+            prices[got] = full[got].reindex(index=prices.index)
+        report.loc[got, "action"] = "redownloaded"
+        missed = [t for t in stale if t not in got]
+        if missed:
+            report.loc[missed, "action"] = "redownload_failed"
+            warnings.warn(f"No history came back for {missed}; their cached "
+                          "columns still mix two adjustment scales.")
+
+    insufficient = list(report.index[report["action"] == "insufficient_overlap"])
+    if insufficient:
+        warnings.warn(
+            f"{len(insufficient)} tickers disagree with the fresh download on "
+            f"too few overlapping days to repair (e.g. {insufficient[:5]}).")
+
+    if verbose:
+        _print_adjustments(report)
+    return prices, report
+
+
 def _write_returns(prices, data_dir: Path, verbose=True):
     daily_ret, weekly_ret = compute_returns(prices)
     daily_ret.to_parquet(data_dir / "returns_daily.parquet")
@@ -462,6 +553,15 @@ def update_data(cfg: DataConfig, output_dir: Path, verbose=True):
     Reads existing prices.parquet, refreshes the constituent lists, backfills
     any newly-added constituent, fetches new bars from Alpaca (or yfinance),
     appends, and recomputes returns. Much faster than full collect_data().
+
+    The fetch starts ``PRICE_OVERLAP_DAYS`` *before* the last cached date, not
+    after it: comparing the overlapping closes is what catches a vendor
+    re-adjustment (a split or an ex-dividend) that would otherwise glue two
+    price scales together in the same column. ``_reconcile_price_adjustments``
+    rescales or re-downloads what it finds and the bundle's
+    ``price_adjustments`` says which. A run that rescales or re-downloads
+    changes returns history, so the regression baseline has to be re-saved
+    after it.
     """
     data_dir = output_dir / "data"
     prices_path = data_dir / "prices.parquet"
@@ -489,22 +589,33 @@ def update_data(cfg: DataConfig, output_dir: Path, verbose=True):
         superset = _build_superset_tickers(current_tickers, hist_constituents,
                                            verbose=verbose)
 
-    def _finish_early():
+    def _finish_early(adjustments=None):
         """Return the cached bundle, backfilling new tickers first if any.
 
         The fundamentals still refresh here: prices being up to date says
         nothing about whether a quarter has been filed since, and this is the
-        branch a Monday-morning update takes.
+        branch a Monday-morning update takes. ``adjustments`` is the vendor
+        re-adjustment report when this branch is reached *after* a download —
+        the rescaled frame is already on disk, but the returns still have to
+        be recomputed from it.
         """
         px, added = _add_new_tickers(cfg, prices, superset, prices_path, verbose=verbose)
-        if added:
+        if added or (adjustments is not None and not adjustments.empty):
             _write_returns(px, data_dir, verbose=verbose)
         _refresh_fundamentals(cfg, superset or tickers, output_dir, verbose=verbose,
                               hist_constituents=hist_constituents,
                               constituents=constituents)
-        return load_data(output_dir, cfg)
+        bundle = load_data(output_dir, cfg)
+        if adjustments is not None:
+            bundle["price_adjustments"] = adjustments
+        return bundle
 
-    from_date = (last_date + pd.Timedelta(days=1)).strftime("%Y-%m-%d")
+    # Deliberately *before* ``last_date``, not after it: the overlapping days
+    # are what make a vendor re-adjustment measurable (see the "Vendor
+    # re-adjustment" section of ``prices.py``). Only the rows past
+    # ``last_date`` are appended, as before.
+    overlap_start = prices.index[-min(PRICE_OVERLAP_DAYS, len(prices))]
+    from_date = overlap_start.strftime("%Y-%m-%d")
     today = pd.Timestamp.now().normalize()
 
     # Up to date means "holds the last business day before today": on a
@@ -514,22 +625,31 @@ def update_data(cfg: DataConfig, output_dir: Path, verbose=True):
     if last_date >= last_business_day:
         if verbose:
             print("  Data is up to date — nothing to fetch.")
-        # Still reload and return
+        # Nothing is downloaded here, so a re-adjustment that landed since the
+        # last run is not visible on this branch — it is caught by the next
+        # run that does have a bar to fetch, which is the run that would
+        # otherwise append across it.
         return _finish_early()
 
     new_prices = download_configured_prices(cfg, tickers, start=from_date, verbose=verbose)
 
+    # Reconcile before trimming: the repair lives entirely in the overlap.
+    prices, adjustments = _reconcile_price_adjustments(
+        cfg, prices, new_prices, verbose=verbose)
+    if not adjustments.empty:
+        prices.to_parquet(prices_path)
+
     if new_prices.empty:
         if verbose:
             print("  No new data available.")
-        return _finish_early()
+        return _finish_early(adjustments)
 
     # Append new rows (only dates after existing data)
     new_prices = new_prices.loc[new_prices.index > last_date]
     if new_prices.empty:
         if verbose:
             print("  No new dates to add.")
-        return _finish_early()
+        return _finish_early(adjustments)
 
     # Align columns and append
     new_prices = new_prices.reindex(columns=prices.columns)
@@ -580,7 +700,8 @@ def update_data(cfg: DataConfig, output_dir: Path, verbose=True):
     return _data_bundle(constituents, prices, daily_ret, weekly_ret, macro,
                         universe, hist_constituents, etf_prices,
                         etf_daily_ret, etf_weekly_ret, benchmarks,
-                        fundamentals=fundamentals, price_health=price_health)
+                        fundamentals=fundamentals, price_health=price_health,
+                        price_adjustments=adjustments)
 
 
 # ---------------------------------------------------------------------------

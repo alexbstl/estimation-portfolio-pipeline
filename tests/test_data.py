@@ -21,8 +21,10 @@ from pipeline.data import (
     update_data,
 )
 from pipeline.data.prices import (
+    apply_price_rescales,
     flag_price_discontinuities,
     mask_price_discontinuities,
+    price_adjustment_report,
     price_discontinuity_mask,
 )
 from pipeline.data import constituents as constituents_mod
@@ -550,6 +552,84 @@ class TestMergePriceSources:
 
 
 # ---------------------------------------------------------------------------
+# price_adjustment_report / apply_price_rescales
+# ---------------------------------------------------------------------------
+
+def _cached_panel(n=10, level=100.0):
+    idx = pd.bdate_range("2026-03-02", periods=n)
+    return pd.DataFrame({"AAA": level + np.arange(n, dtype=float),
+                         "BBB": 50.0 + np.arange(n, dtype=float)}, index=idx)
+
+
+class TestPriceAdjustmentReport:
+    def test_identical_overlap_reports_nothing(self):
+        cached = _cached_panel()
+        fresh = cached.iloc[5:] * 1.0
+        assert price_adjustment_report(cached, fresh).empty
+
+    def test_constant_factor_is_a_rescale(self):
+        cached = _cached_panel()
+        fresh = cached.iloc[5:].copy()
+        fresh["AAA"] = fresh["AAA"] / 25.0          # a 25:1 split
+        report = price_adjustment_report(cached, fresh)
+
+        assert list(report.index) == ["AAA"]
+        assert report.loc["AAA", "action"] == "rescale"
+        assert report.loc["AAA", "factor"] == pytest.approx(1 / 25)
+        assert report.loc["AAA", "n_overlap"] == 5
+        assert report.loc["AAA", "through"] == cached.index[-1]
+
+    def test_dividend_sized_factor_is_caught_too(self):
+        cached = _cached_panel()
+        fresh = cached.iloc[5:].copy()
+        fresh["BBB"] = fresh["BBB"] * 0.994         # one ex-dividend
+        report = price_adjustment_report(cached, fresh)
+        assert list(report.index) == ["BBB"]
+        assert report.loc["BBB", "action"] == "rescale"
+        assert report.loc["BBB", "factor"] == pytest.approx(0.994)
+
+    def test_inconsistent_ratio_asks_for_a_redownload(self):
+        """The action fell *inside* the cache: no one factor repairs it."""
+        cached = _cached_panel()
+        fresh = cached.iloc[5:].copy()
+        fresh.iloc[:2, fresh.columns.get_loc("AAA")] /= 25.0
+        report = price_adjustment_report(cached, fresh)
+        assert report.loc["AAA", "action"] == "redownload"
+
+    def test_too_few_comparable_days_is_reported_not_repaired(self):
+        cached = _cached_panel()
+        fresh = cached.iloc[-2:].copy() / 25.0
+        report = price_adjustment_report(cached, fresh)
+        assert set(report["action"]) == {"insufficient_overlap"}
+
+    def test_no_overlap_and_empty_frames(self):
+        cached = _cached_panel()
+        later = cached.copy()
+        later.index = later.index + pd.Timedelta(days=365)
+        assert price_adjustment_report(cached, later / 25.0).empty
+        assert price_adjustment_report(cached, pd.DataFrame()).empty
+        assert price_adjustment_report(pd.DataFrame(), cached).empty
+
+    def test_rescale_is_applied_to_the_whole_column_and_copies(self):
+        cached = _cached_panel()
+        before = cached.copy()
+        fresh = cached.iloc[5:].copy()
+        fresh["AAA"] = fresh["AAA"] / 25.0
+        out = apply_price_rescales(cached, price_adjustment_report(cached, fresh))
+
+        np.testing.assert_allclose(out["AAA"].values, before["AAA"].values / 25.0)
+        np.testing.assert_allclose(out["BBB"].values, before["BBB"].values)
+        pd.testing.assert_frame_equal(cached, before)
+
+    def test_only_rescale_rows_touch_the_frame(self):
+        cached = _cached_panel()
+        fresh = cached.iloc[5:].copy()
+        fresh.iloc[:2, fresh.columns.get_loc("AAA")] /= 25.0
+        out = apply_price_rescales(cached, price_adjustment_report(cached, fresh))
+        pd.testing.assert_frame_equal(out, cached)
+
+
+# ---------------------------------------------------------------------------
 # DataConfig.fred_series
 # ---------------------------------------------------------------------------
 
@@ -856,6 +936,139 @@ class TestUpdateDataNewTickers:
         (tmp_path / "data").mkdir()
         assert update_data(DataConfig(), tmp_path, verbose=False) == {}
         assert sentinel["called"]
+
+
+# ---------------------------------------------------------------------------
+# update_data — vendor re-adjustment over the download overlap
+# ---------------------------------------------------------------------------
+
+def _readjustment_setup(tmp_path, monkeypatch, responder, calls=None):
+    """Seed a stale store whose price download is ``responder``.
+
+    ``responder(tickers, start)`` stands in for the vendor: the update path
+    calls it once for the overlapping window and again, per ticker, for any
+    full re-download. Membership is frozen at the cached tickers so nothing
+    but the adjustment logic moves.
+    """
+    last_date = pd.Timestamp.now().normalize() - pd.Timedelta(days=10)
+    output_dir, prices0 = _seed_output_dir(tmp_path, last_date)
+    calls = _patch_downloads(monkeypatch, tmp_path, calls=calls)
+    monkeypatch.setattr(
+        store_mod, "get_sp500_tickers",
+        lambda: pd.DataFrame({"ticker": EXISTING, "name": EXISTING,
+                              "sector": ["S"] * 2, "industry": ["I"] * 2}))
+
+    def fake_download(cfg, tickers, start, verbose=True):
+        calls.setdefault("downloads", []).append((sorted(tickers), start))
+        return responder(list(tickers), start)
+
+    monkeypatch.setattr(store_mod, "download_configured_prices", fake_download)
+    cfg = DataConfig(use_historical_constituents=False, min_weeks=1,
+                     min_price=0.0, max_discontinuities=None)
+    return output_dir, prices0, cfg, calls
+
+
+def _new_rows(prices0, scale=1.0, n=3):
+    """``n`` fresh bars after the cached history, at ``scale`` of its level."""
+    idx = pd.bdate_range(start=prices0.index[-1] + pd.Timedelta(days=1), periods=n)
+    last = prices0.iloc[-1]
+    return pd.DataFrame({t: [float(last[t]) * scale] * n for t in prices0.columns},
+                        index=idx)
+
+
+class TestUpdateDataReadjustment:
+    def test_unchanged_overlap_appends_as_before(self, tmp_path, monkeypatch):
+        def responder(tickers, start):
+            return pd.concat([prices0.loc[pd.Timestamp(start):],
+                              _new_rows(prices0)])
+
+        output_dir, prices0, cfg, calls = _readjustment_setup(
+            tmp_path, monkeypatch, lambda t, s: responder(t, s))
+
+        out = update_data(cfg, output_dir, verbose=False)
+
+        assert out["price_adjustments"].empty
+        on_disk = pd.read_parquet(output_dir / "data" / "prices.parquet")
+        pd.testing.assert_frame_equal(on_disk.loc[prices0.index], prices0,
+                                      check_freq=False)
+        assert len(on_disk) == len(prices0) + 3
+        # one download only: the overlap window, no full re-download
+        assert len(calls["downloads"]) == 1
+
+    def test_constant_factor_rescales_the_cached_history(self, tmp_path, monkeypatch):
+        """A 25:1 split after the cache was built — BKNG's defect, in miniature."""
+        def responder(tickers, start):
+            fresh = prices0.loc[pd.Timestamp(start):].copy()
+            fresh["OLD1"] = fresh["OLD1"] / 25.0
+            return pd.concat([fresh, _new_rows(prices0)
+                              .assign(OLD1=float(prices0["OLD1"].iloc[-1]) / 25.0)])
+
+        output_dir, prices0, cfg, calls = _readjustment_setup(
+            tmp_path, monkeypatch, lambda t, s: responder(t, s))
+
+        out = update_data(cfg, output_dir, verbose=False)
+
+        report = out["price_adjustments"]
+        assert list(report.index) == ["OLD1"]
+        assert report.loc["OLD1", "action"] == "rescaled"
+        assert report.loc["OLD1", "factor"] == pytest.approx(1 / 25)
+
+        on_disk = pd.read_parquet(output_dir / "data" / "prices.parquet")
+        np.testing.assert_allclose(on_disk.loc[prices0.index, "OLD1"].values,
+                                   prices0["OLD1"].values / 25.0)
+        np.testing.assert_allclose(on_disk.loc[prices0.index, "OLD2"].values,
+                                   prices0["OLD2"].values)
+        # and the step across the split date is gone from the returns
+        daily = pd.read_parquet(output_dir / "data" / "returns_daily.parquet")
+        assert daily["OLD1"].abs().max() < 0.1
+        assert len(calls["downloads"]) == 1
+
+    def test_inconsistent_overlap_redownloads_the_column(self, tmp_path, monkeypatch):
+        """Two scales already inside the cache: only a full history repairs it."""
+        full_history = {}
+
+        def responder(tickers, start):
+            if tickers == ["OLD1"]:                 # the full re-download
+                idx = prices0.index.union(_new_rows(prices0).index)
+                frame = pd.DataFrame({"OLD1": np.linspace(7.0, 8.0, len(idx))},
+                                     index=idx)
+                full_history["frame"] = frame
+                return frame
+            fresh = prices0.loc[pd.Timestamp(start):].copy()
+            # only the *second half* of the overlap was re-adjusted
+            fresh.iloc[: len(fresh) // 2, fresh.columns.get_loc("OLD1")] /= 25.0
+            return pd.concat([fresh, _new_rows(prices0)])
+
+        output_dir, prices0, cfg, calls = _readjustment_setup(
+            tmp_path, monkeypatch, lambda t, s: responder(t, s))
+
+        with pytest.warns(UserWarning, match="two adjustment scales"):
+            out = update_data(cfg, output_dir, verbose=False)
+
+        report = out["price_adjustments"]
+        assert report.loc["OLD1", "action"] == "redownloaded"
+        assert calls["downloads"][-1] == (["OLD1"], cfg.start_date)
+
+        on_disk = pd.read_parquet(output_dir / "data" / "prices.parquet")
+        np.testing.assert_allclose(
+            on_disk.loc[prices0.index, "OLD1"].values,
+            full_history["frame"].loc[prices0.index, "OLD1"].values)
+        np.testing.assert_allclose(on_disk.loc[prices0.index, "OLD2"].values,
+                                   prices0["OLD2"].values)
+
+    def test_the_overlap_is_downloaded_from_before_the_last_cached_date(
+            self, tmp_path, monkeypatch):
+        output_dir, prices0, cfg, calls = _readjustment_setup(
+            tmp_path, monkeypatch,
+            lambda tickers, start: pd.concat([prices0.loc[pd.Timestamp(start):],
+                                              _new_rows(prices0)]))
+
+        update_data(cfg, output_dir, verbose=False)
+
+        start = pd.Timestamp(calls["downloads"][0][1])
+        assert start < prices0.index[-1]
+        assert start == prices0.index[-min(store_mod.PRICE_OVERLAP_DAYS,
+                                           len(prices0))]
 
 
 # ---------------------------------------------------------------------------

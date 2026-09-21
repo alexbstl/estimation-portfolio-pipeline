@@ -13,10 +13,13 @@ and both halves sail through ``max_missing``.
 Two more defects live in the same panel and want telling apart from that one:
 
 * an **unadjusted corporate action**, where every close before some date is on
-  a different scale from every close after it. The incremental update appends
-  new bars without re-adjusting the cached history, so a split lands in the
-  file as a one-day collapse — BKNG's 2026-03-30 25:1 sits there today, on a
-  name that was an index member that week.
+  a different scale from every close after it. This is what the incremental
+  update used to leave behind when it appended new bars onto a history the
+  vendor had since re-adjusted — BKNG's 2026-03-30 25:1 sat in the file that
+  way, on a name that was an index member that week. ``update_data`` now
+  reconciles its download overlap against the cache (see "Vendor
+  re-adjustment" in ``pipeline/data/prices.py``), so this script is the
+  after-the-fact check on that rather than the only line of defence.
 * a **lone bad print**, one close from nowhere that the next day undoes.
 
 All three show up as a close that is wildly out of line with the days around

@@ -262,6 +262,138 @@ def download_configured_prices(cfg, tickers, start, verbose=True):
 
 
 # ---------------------------------------------------------------------------
+# Vendor re-adjustment: keeping a cached panel on one scale
+# ---------------------------------------------------------------------------
+#
+# yfinance serves *adjusted* closes: every bar it hands out is divided by the
+# split and dividend factors of every corporate action that has happened since
+# that bar. So the series is internally consistent at the moment it is
+# downloaded and never again — the next split or ex-dividend retro-divides the
+# whole history, including the part already sitting in ``prices.parquet``.
+#
+# An append-only update therefore glues two scales together. BKNG's 25:1 on
+# 2026-03-30 is the loud version (4062.14 on 03-27 against 164.70 on 03-30, a
+# -96% week that never happened); an ordinary quarterly dividend is the quiet
+# one, a few tenths of a percent of fake return on each ex-date, which is also
+# why market caps built from an adjusted price drift.
+#
+# The repair needs no split calendar: download the new bars with an *overlap*
+# over days already on disk and read the vendor's adjustment straight off the
+# ratio ``new / cached`` across it.
+#
+#   ratio == 1 everywhere         nothing happened; append as before.
+#   ratio == c != 1 everywhere    the vendor re-adjusted since the last run.
+#                                 Its adjustment is one constant multiplier on
+#                                 every bar before the action, and the cache
+#                                 ends before it, so multiplying the cached
+#                                 column by ``c`` is exact — for a split and
+#                                 for a dividend alike.
+#   ratio not constant            the two scales are already interleaved
+#                                 *inside* the cache (the action fell in the
+#                                 overlap window and an earlier run appended
+#                                 across it). No single factor repairs that,
+#                                 so the column is re-downloaded in full.
+#
+# 30 trading days of overlap is the default: long enough that a fortnight of
+# halts or a late-reporting vendor still leaves a usable comparison, short
+# enough to cost nothing on top of a download that is being made anyway.
+
+PRICE_OVERLAP_DAYS = 30    # cached trading days re-downloaded for comparison
+ADJUSTMENT_TOL = 1e-4      # relative; how far from 1 (and from flat) is "equal"
+MIN_OVERLAP_OBS = 3        # fewest comparable closes that can justify a repair
+
+ADJUSTMENT_COLUMNS = ["factor", "n_overlap", "action", "through"]
+_ADJUSTMENT_DTYPES = {"factor": float, "n_overlap": int,
+                      "action": object, "through": "datetime64[ns]"}
+
+
+def empty_adjustment_report():
+    report = pd.DataFrame(columns=["ticker"] + ADJUSTMENT_COLUMNS)
+    return report.astype(_ADJUSTMENT_DTYPES).set_index("ticker")
+
+
+def price_adjustment_report(cached, fresh, tol=ADJUSTMENT_TOL,
+                            min_overlap=MIN_OVERLAP_OBS):
+    """Which cached columns the vendor has re-adjusted under us.
+
+    Compares ``cached`` and ``fresh`` on the dates and tickers they share,
+    using only days both frames price at a positive close. One row per ticker
+    that needs *something done*; a ticker whose overlap agrees to within
+    ``tol`` is absent, which is nearly all of them.
+
+    ``factor``     the median of ``fresh / cached`` over the overlap — the
+                   multiplier that puts the cached history on the vendor's
+                   current scale (``1/25`` for a 25:1 split, ``0.997`` for a
+                   quarterly dividend).
+    ``n_overlap``  comparable closes the factor was measured on.
+    ``action``     ``"rescale"``   the ratio is that one constant: multiply
+                                   the cached column by it.
+                   ``"redownload"`` the ratio is not constant: the cached
+                                   column already mixes two scales and only a
+                                   full re-download fixes it.
+                   ``"insufficient_overlap"`` the ratio disagrees with 1 but
+                                   rests on fewer than ``min_overlap`` days —
+                                   reported, never acted on.
+    ``through``    the last cached date, i.e. everything a rescale covers.
+    """
+    if cached is None or fresh is None or cached.empty or fresh.empty:
+        return empty_adjustment_report()
+    overlap = cached.index.intersection(fresh.index)
+    if len(overlap) == 0:
+        return empty_adjustment_report()
+
+    through = cached.index.max()
+    rows = []
+    for ticker in cached.columns:
+        if ticker not in fresh.columns:
+            continue
+        pair = pd.DataFrame({"old": cached.loc[overlap, ticker],
+                             "new": fresh.loc[overlap, ticker]}).dropna()
+        pair = pair[(pair["old"] > 0) & (pair["new"] > 0)]
+        if pair.empty:
+            continue
+        ratio = (pair["new"] / pair["old"]).to_numpy(dtype=float)
+        factor = float(np.median(ratio))
+        flat = float(ratio.max() / ratio.min() - 1.0)
+        if flat <= tol and abs(factor - 1.0) <= tol:
+            continue
+        if len(ratio) < min_overlap:
+            action = "insufficient_overlap"
+        elif flat <= tol:
+            action = "rescale"
+        else:
+            action = "redownload"
+        rows.append({"ticker": ticker, "factor": factor,
+                     "n_overlap": len(ratio), "action": action,
+                     "through": through})
+
+    if not rows:
+        return empty_adjustment_report()
+    report = pd.DataFrame(rows, columns=["ticker"] + ADJUSTMENT_COLUMNS)
+    report = report.astype(_ADJUSTMENT_DTYPES).set_index("ticker")
+    return report.sort_values("factor")
+
+
+def apply_price_rescales(prices, report):
+    """Put every ``"rescale"`` row's cached history onto the vendor's scale.
+
+    Returns a new frame; ``prices`` is not modified. Exact rather than
+    approximate: the vendor's adjustment *is* a single multiplier on every bar
+    before the corporate action, and the cached frame ends before it.
+    """
+    if report is None or report.empty:
+        return prices
+    tickers = [t for t in report.index[report["action"] == "rescale"]
+               if t in prices.columns]
+    if not tickers:
+        return prices
+    factors = report.loc[tickers, "factor"].astype(float)
+    out = prices.copy()
+    out[tickers] = out[tickers].mul(factors, axis=1)
+    return out
+
+
+# ---------------------------------------------------------------------------
 # Price health: level discontinuities
 # ---------------------------------------------------------------------------
 #
@@ -274,9 +406,10 @@ def download_configured_prices(cfg, tickers, start, verbose=True):
 # rather than abut, so each one looks well populated and continuous.
 #
 # Two other defects show up in the same panel and are worth separating from
-# that one: an unadjusted corporate action (BKNG's 2026-03-30 split sits in
-# the cache at 25x, because the incremental update appends new bars without
-# re-adjusting the old ones) and a lone bad print.
+# that one: an unadjusted corporate action (BKNG's 2026-03-30 split sat in the
+# cache at 25x, from an incremental update appending new bars onto a history
+# the vendor had re-adjusted — see "Vendor re-adjustment" above, which is now
+# where that is caught) and a lone bad print.
 #
 # What does catch it is a robust *level* test. Compare every close to the
 # median of the days around it (the day itself excluded, so a bad print cannot
@@ -397,7 +530,7 @@ def flag_price_discontinuities(prices, window=DISCONTINUITY_WINDOW,
     One arithmetic fact worth knowing before reading ``max_ratio``: a *shift*
     of factor r registers as ``(r + 1) / 2``, not r, because the window
     straddles the boundary and the reference median lands halfway between the
-    two levels. A 25:1 unadjusted split reads 13x (BKNG's does), a 10:1 reads
+    two levels. A 25:1 unadjusted split reads 13x (BKNG's did), a 10:1 reads
     5.5x, and below about 9:1 a shift stops clearing the default threshold
     altogether. A *spike* has no such discount — it reads at its full size.
     Lowering ``ratio`` to catch smaller splits costs false positives fast:
@@ -464,8 +597,10 @@ def mask_price_discontinuities(prices, report=None, max_fraction=0.05,
     * **Blanking a level shift does not repair it.** A shift means everything
       on one side of the boundary is on the wrong scale; deleting the boundary
       day just moves it one day over, and the next day flags instead. BKNG's
-      unadjusted 2026-03-30 split is the live example — one flagged day, and
-      masking it leaves the other 4,000 days just as inconsistent.
+      unadjusted 2026-03-30 split was the worked example — one flagged day,
+      and masking it left the other 4,000 days just as inconsistent. What
+      repairs a shift is the scale itself: a rescale or a re-download, which
+      is what the update path now does over its download overlap.
     * **Past a few percent there is no majority listing left to keep.**
       Blanking then manufactures a continuous series that never traded.
 

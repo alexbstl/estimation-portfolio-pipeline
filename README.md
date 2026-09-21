@@ -2380,31 +2380,69 @@ model, then scales the filtered state back up by 5. More responsive, noisier.
   straddles the boundary: a 25:1 split reads 13x, a 10:1 reads 5.5x, and below about 9:1 a shift
   stops clearing the default threshold.
 
-  On the 2026-04-15 panel (1005 tickers) **20 tickers flag**, 9 of them in the 672-name clean
-  universe: TIE, BOL, CFC, AAZ, BMC, PTV, NCC, GME and BKNG. `max_discontinuities: 0` with
-  `discontinuity_action: "drop_ticker"` (the defaults) takes the universe to **663**.
+  On the 2026-09-21 panel (1005 tickers) **20 tickers flag**, 9 of them in the 674-name clean
+  universe: TIE, BOL, CFC, AAZ, BMC, PTV, NCC, GME and MI. `max_discontinuities: 0` with
+  `discontinuity_action: "drop_ticker"` (the defaults) takes the universe to **665**.
   `"mask_days"` instead blanks the flagged closes of tickers whose flags are *all* spikes covering
   at most `discontinuity_repair_max_fraction` (5%) of their closes and lets `max_missing` judge
-  what is left, which keeps NCC and GME and lands at **665**. `drop_ticker` is the default because
+  what is left, which keeps NCC and GME and lands at **667**. `drop_ticker` is the default because
   a dropped name costs breadth while a repaired-but-still-wrong name costs correctness, and because
   blanking a *shift* never repairs it — deleting the boundary day only moves the boundary. Setting
   `max_discontinuities: null` restores the pre-2026-09 universe exactly.
 
-  **`BKNG` is the row to read first**: it is a *current* index member, and its only flag is a
-  single 25:1 level shift on 2026-03-30 that shows up as a -96% weekly return. That is not a
-  recycled listing but the incremental update's own doing — see the next bullet.
-- **Incremental update** (`update_data`, `--update-data`) appends only new bars for the tickers
-  already cached, re-scrapes the current constituents every run, refreshes the historical snapshots
-  on their monthly gate, backfills full history for any ticker that has newly entered the superset,
-  then recomputes returns and re-fetches macro, fundamentals and ETF data. **It does not
-  re-adjust the cached history for corporate actions**: yfinance's `auto_adjust=True` retro-divides
-  a split across the whole series it serves, but an append only ever writes the *new* bars, so
-  after a split the old bars stay on the pre-split scale and the file carries a one-day collapse at
-  the split date. BKNG's 2026-03-30 25:1 is sitting in `prices.parquet` that way now. A full
-  `collect_data` (or deleting `prices.parquet`) fixes it; until the update path re-adjusts,
-  `scripts/price_health.py --members-only` is what finds the next one. The fundamentals are
+  **`BKNG` was the row to read first** on that panel: a *current* index member whose only flag was
+  a single 25:1 level shift on 2026-03-30 showing up as a -96% weekly return. That was not a
+  recycled listing but the incremental update's own doing, and it is fixed at the source — see the
+  next bullet. A *current member* flagged here is always either a false positive or a live data
+  bug, so that is still the row to read first.
+- **Incremental update** (`update_data`, `--update-data`) appends new bars for the tickers already
+  cached, re-scrapes the current constituents every run, refreshes the historical snapshots on
+  their monthly gate, backfills full history for any ticker that has newly entered the superset,
+  then recomputes returns and re-fetches macro, fundamentals and ETF data. The fundamentals are
   re-pulled in full rather than appended, which costs nothing inside the EDGAR cache's own 7-day
   gate.
+
+  **The price download starts 30 trading days *before* the last cached date** (`PRICE_OVERLAP_DAYS`),
+  and that overlap is what keeps the file on one adjustment scale. yfinance serves *adjusted*
+  closes: every split and every ex-dividend retro-divides the entire history it hands out,
+  including the part already in `prices.parquet`. An append-only update therefore glues the old
+  scale to the new one — loudly for a split (BKNG's 2026-03-30 25:1 sat in the file as 4062.14 on
+  03-27 against 164.70 on 03-30, a -96% week that never happened) and quietly for every quarterly
+  dividend, a few tenths of a percent of fake return on each ex-date. That quiet version is also
+  why a market cap built from an adjusted price drifts.
+
+  No split calendar is needed to repair it, because the vendor's adjustment *is* a single
+  multiplier: `price_adjustment_report` reads it straight off the ratio `new / cached` across the
+  overlap, per ticker (tolerance 1e-4 relative, at least 3 comparable closes).
+
+  | overlap ratio | what it means | what happens |
+  |---|---|---|
+  | 1 everywhere | nothing went ex since the last run | append, as before |
+  | a constant `c != 1` | the vendor re-adjusted after the cache was written | multiply the cached column by `c` — exact, for a split and a dividend alike — then append |
+  | not constant | the action fell *inside* the overlap and an earlier run already appended across it, so the column mixes two scales | re-download that ticker's full history and replace the column, with a warning |
+
+  What was done comes back in the bundle as **`price_adjustments`** (`factor`, `n_overlap`,
+  `action`, `through`), printed in verbose mode; tickers whose overlap agrees are absent from it.
+  **A run that rescales or re-downloads changes returns history, so the regression baseline has to
+  be re-saved after it** (re-run `specs/regression_small.yaml`, then
+  `python scripts/regression.py save`) — deliberately, and after reading the report, since
+  the same thing would happen if a column had been silently corrupted. The one blind spot is the
+  "data is up to date" branch: it downloads nothing, so it measures nothing, and a re-adjustment
+  that lands there is caught by the next run that has a bar to fetch — which is the run that would
+  otherwise have appended across it.
+
+  **The first update after this change is expensive, and only the first.** Measured on 2026-09-21,
+  updating the 2026-04-15 panel: **655 of 1005 columns needed something**, 5 a plain rescale
+  (PSX 0.9876, EQT 0.9941, EBAY 0.9942, WMT 0.9957, COST 0.9970 — all ex-dividends that landed
+  after the cache was written) and **650 a full re-download**, because the cache had been appended
+  to daily *through* the overlap window and so already carried the break inside it. 478 of the 655
+  factors sit in (0.9, 1) — ordinary dividend drift the panel had been quietly accumulating — and
+  the tail is the real corporate actions: BKNG 25:1, KLAC 10:1, CVNA 5:1, CRWD 4:1, APH and MNST
+  2:1, FDX's spin-off, DD 2.975 and the reverse splits POM 18x and NCRA 30x. Afterwards BKNG runs
+  161.69 (03-27) → 163.89 (03-30) instead of 4062.14 → 164.70, `scripts/price_health.py
+  --members-only` flags **no current index member**, and the clean universe is 665 (663 before,
+  +BKNG +EMC +GENZ +KVUE, −MI −NFX). Once a cache has been through this, later updates see a
+  constant factor or none at all, and the re-download branch should be rare.
 - **Fit cache** — [`pipeline/cache.py`](pipeline/cache.py) is a dict-like on-disk cache under
   `output/cache/`. Values are written to a temp file and moved into place with `os.replace`,
   so a reader never sees a half-written entry, and the file name is a sha1 of a canonical key string
