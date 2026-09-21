@@ -684,11 +684,38 @@ not keep yet.
   existed. Nothing in the pipeline tunes, filters or ranks on the holdout window — that is the point
   of the field, and it only holds if the holdout is read once, after the choice is made. See the
   README's [*Selection and holdout windows*].
-- [ ] **NEXT — champion re-selection on the settled covariance** (`specs/reselection.yaml`, 57 rows,
-  ~17 min at `--jobs 4`). **Written and validated 2026-09-20; NOT YET RUN** — a concurrent
-  data-layer change (`DataConfig.max_discontinuities`, the price-discontinuity filter) moved the
-  universe from 672 names to 663 mid-session, so the sweep has to start after the universe is
-  re-baselined, in one go, with `--force-backtest`. The deployed "GE 1.25 RA3" was selected under a
+- [x] **Champion re-selection on the settled covariance** — RUN 2026-09-21 on the re-baselined
+  universe (665 names, OOS 2014-01-10 -> 2026-09-18, 57 rows in 16.2 min, no solver fallbacks).
+  Results in `output/backtest_compare/reselection/`. **The deployed `GE 1.25 RA3` does not clear the
+  bar**: its selection-window IR against the `LO minvar tradable` floor is 0.278 against equal
+  weight's 0.364 (rank 23/56). Only nine strategy rows beat EW there, and six of the nine are the
+  same variation — `lasso_alpha: 0.05` on macro_kalman (`MKL05`), which sweeps the top six. After
+  the four criteria in order (floor > EW; IR vs SPY > 0 in both windows; turnover <= the deployed
+  row's with the position limits respected and no fallbacks; Vol Bias in [0.85, 1.15] in both
+  windows) three rows survive: `MKL05 GE1.5 RA5` (0.471), `MKL05 GE1.25 RA2` (0.466),
+  `MKL05 LO RA3` (0.370). **Proposed champion `MKL05 GE1.5 RA5`, runner-up `MKL05 GE1.25 RA2`** —
+  owner's call, `specs/champions.yaml` deliberately untouched.
+  - **The honest caveat, and it is a large one.** Spearman rank correlation between the
+    selection-window and holdout IR against the floor, across all 58 scored rows, is **-0.034**
+    (p = 0.80) — indistinguishable from zero. The statistic the whole selection is decided on has
+    no measurable out-of-sample rank information, so the gap between the three survivors is not
+    meaningful and neither is `MKL05`'s sweep of the top six. The IR against SPY does persist
+    (rho = +0.47, p < 0.001), which is mostly market exposure re-appearing rather than alpha.
+  - `MKL05 LO RA3` is the one row that is top-quartile in *both* windows (9/56 selection, 12/56
+    holdout), has the widest positive IR vs SPY in both (0.320 / 0.236), the lowest turnover of the
+    three, and is long-only. If consistency across windows is preferred to the selection-window
+    margin — and with rho at zero there is a case for it — that is the row to deploy.
+  - The floor itself flipped: 9/56 rows beat EW on it in the selection window against 36/56 in the
+    holdout, because tradable minvar underperformed badly in the 2023-2026 up-market (holdout
+    Sharpe 0.868 against EW's 1.107). Holdout IR-vs-floor is largely "did you carry more market
+    exposure than minvar", which nearly the whole field did.
+  - `bl` at RA 3 collapses onto (approximately) the equal-weight book — `lambda_ra` equal to the
+    backtest's risk aversion makes the unconstrained optimum exactly `w_eq` — so its three RA3 rows
+    are the same book in all three constraint families (0.993 correlation with EW Benchmark,
+    turnover 0.5%/wk). Worth knowing before reading a `bl` row as an alpha result.
+  - The holdout window has now been read, once. Re-running this sweep with a different grid because
+    the holdout disliked the winner spends the only untouched sample this project has.
+- [ ] **(superseded, kept for the design rationale) champion re-selection sweep design.** The deployed "GE 1.25 RA3" was selected under a
   risk model with three defects since fixed (idiosyncratic-variance scale, Kalman-B vs PCA-L
   exposure mismatch, the D / residual-PCA split) and on the full sample with no holdout, so its
   margin over the field mixes signal with selection luck. The spec gives six alpha configurations
@@ -697,13 +724,10 @@ not keep yet.
   `factor_kalman` / `bl` as controls — crossing risk aversion {2, 3, 5} with three constraint
   families (long-only, gross 1.25, gross 1.5), tradable from the start (max position 2%, turnover
   limit 0.30, `rebalance_freq: 2`), against the `LO minvar tradable` floor and on the 2023-04-01
-  holdout split. **The bar is equal weight**: EW earns IR 0.46 against that floor, the same as the
-  alpha family, so a champion that cannot beat 0.46 there is not earning its machinery. Standing
-  notes:
-  - Whatever comes out, `specs/champions.yaml` is not to be changed without the owner's call — the
-    deployment trades it.
-  - The holdout window is to be read once, after the ranking. Re-running the sweep with a different
-    grid because the holdout disliked the winner spends the only untouched sample this project has.
+  holdout split. **The bar is equal weight**: on the re-baselined universe EW earns IR 0.364 against
+  that floor in the selection window, so a champion that cannot beat 0.364 there is not earning its
+  machinery. `specs/champions.yaml` is not to be changed without the owner's call — the deployment
+  trades it.
 - [ ] **`adaptive_filter` cannot run on a dynamic universe** (found 2026-09-20 while building
   `specs/reselection.yaml`, which is why it has no `adaptive_filter` rows). The controller keeps
   last step's mu as a bare `(N,)` array in `_prev_mu_asset` and subtracts this step's realized
