@@ -30,7 +30,9 @@ from pipeline.estimation.factor_models import build_factor_model
 from pipeline.backtest import run_walk_forward
 from pipeline.cache import DiskCache
 from pipeline.data import DataConfig, load_data, collect_data, update_data
-from pipeline.evaluation import DIRECTION_BIAS_FILE, evaluate, relative_groups
+from pipeline.evaluation import (DIRECTION_BIAS_FILE, FULL, HOLDOUT, RELATIVE_VS,
+                                SELECTION, evaluate_windows, relative_groups,
+                                window_filename)
 from pipeline.risk_diagnostics import direction_summary
 
 
@@ -133,9 +135,87 @@ def _print_directions(compare_dir: Path, labels):
         print(f"  {str(label):<{width}}  {summary}")
 
 
-def _print_metrics(absolute, relative, risk=None, compare_dir: Path = None):
+# The six numbers a champion is actually picked on, and where each is read
+# from: how the row did (Sharpe), whether it beat the market (IR), whether it
+# beat the floor the risk model alone reaches (IR vs the first extra
+# benchmark), whether its own risk forecast was honest (Vol Bias), and what it
+# cost to hold (Max DD, turnover).
+SIDE_BY_SIDE = (
+    ("Sharpe",   "absolute", "Sharpe"),
+    ("IR",       "relative", "Info Ratio"),
+    ("IR/floor", "relative", None),        # filled in from the extra benchmark
+    ("VolBias",  "risk",     "Vol Bias"),
+    ("MaxDD",    "absolute", "Max Drawdown"),
+    ("Turn",     "absolute", "Avg Turnover"),
+)
+WINDOW_HEADS = {SELECTION: "sel", HOLDOUT: "hold"}
+
+
+def _floor_benchmark(relative) -> str:
+    """The first extra benchmark's name, or "" when the spec named none.
+
+    That is the minimum-variance floor in every spec that sets one, and the
+    column the re-selection criteria rank on.
+    """
+    _, groups = relative_groups(relative)
+    return next(iter(groups), "")
+
+
+def _window_summary(tables, floor: str):
+    """One window's six side-by-side columns, indexed by strategy in the ranked order.
+
+    The three tables do not share an index — the benchmark has no relative row,
+    and only strategies with risk diagnostics have a risk row — so the columns
+    are reindexed onto the absolute table's rather than left to pandas, which
+    would align them on a *sorted* union and quietly throw the ranking away.
+    """
+    absolute, relative, risk = tables
+    sources = {"absolute": absolute, "relative": relative,
+               "risk": risk if risk is not None else pd.DataFrame()}
+    columns = {}
+    for label, source, column in SIDE_BY_SIDE:
+        if column is None:
+            column = f"Info Ratio{RELATIVE_VS}{floor}" if floor else None
+        frame = sources[source]
+        if column is not None and column in frame.columns:
+            columns[label] = frame[column].reindex(absolute.index)
+    return pd.DataFrame(columns, index=absolute.index)
+
+
+def _print_windows(windows: dict):
+    """Selection beside holdout, one row per strategy, in the ranked order.
+
+    Printed only when the spec set ``evaluation.holdout_start``. The rows are
+    ranked on the selection window alone — the holdout columns are here to be
+    read *after* a row has been chosen, never to choose it.
+    """
+    if SELECTION not in windows or HOLDOUT not in windows:
+        return
+    floor = _floor_benchmark(windows[SELECTION][1])
+    by_window = {head: _window_summary(windows[window], floor)
+                 for window, head in WINDOW_HEADS.items()}
+    metrics = list(next(iter(by_window.values())).columns)
+    table = pd.concat(by_window, axis=1).swaplevel(0, 1, axis=1)
+    table = table[[(metric, head) for metric in metrics
+                   for head in WINDOW_HEADS.values()]]
+
+    print(f"\n{'='*60}")
+    print("SELECTION vs HOLDOUT (ranked on the selection window only)")
+    if floor:
+        print(f"IR is vs the primary benchmark, IR/floor vs {floor}")
+    print("=" * 60)
+    print(table.to_string())
+
+
+def _print_metrics(windows: dict, compare_dir: Path = None):
     """Print the absolute table, then one benchmark-relative table per benchmark,
-    then the risk one."""
+    then the risk one — all on the full sample — and the selection/holdout block.
+
+    The full-sample tables stay the headline even when a holdout is set: they
+    are the whole record of what each row did. What the holdout changes is the
+    *order* (it is the selection window's) and the block underneath.
+    """
+    absolute, relative, risk = windows[FULL]
     print(f"\n{'='*60}")
     print("OOS PERFORMANCE METRICS")
     print("=" * 60)
@@ -164,6 +244,8 @@ def _print_metrics(absolute, relative, risk=None, compare_dir: Path = None):
         _print_calibration(risk)
         if compare_dir is not None:
             _print_directions(compare_dir, risk.index)
+
+    _print_windows(windows)
 
 
 def _rolling_paths(compare_dir: Path, labels) -> dict:
@@ -206,7 +288,7 @@ def _rebalance_freqs(spec, strategy_names) -> dict:
             for name in strategy_names}
 
 
-def _evaluate_and_save(spec, strategy_names, all_series, data, compare_dir: Path):
+def _evaluate_and_save(spec, strategy_names, all_series, data, compare_dir: Path) -> dict:
     """Score ``all_series`` and write the three tables into ``compare_dir``.
 
     Absolute (``performance_metrics`` plus ``Excess Sharpe``), benchmark-relative,
@@ -217,20 +299,27 @@ def _evaluate_and_save(spec, strategy_names, all_series, data, compare_dir: Path
     reads — the spec's ``evaluation:`` block, the saved weights, the per-step
     risk diagnostics — is on disk either way. That is what lets an
     evaluation-only change (another ``extra_benchmarks`` entry, a different
-    ``rank_by``) take effect without re-running the backtests it does not touch.
+    ``rank_by``, a ``holdout_start``) take effect without re-running the
+    backtests it does not touch.
+
+    Returns ``{window: (absolute, relative, risk)}``. A spec with no
+    ``evaluation.holdout_start`` has the single ``FULL`` window and writes the
+    same three files it always did; with one, the selection and holdout tables
+    are written beside them under their own suffixes.
     """
     weights, holding_stats, risk_diag = _backtest_frames(compare_dir, all_series.columns)
-    metrics, relative, risk = evaluate(
+    windows = evaluate_windows(
         all_series, spec.evaluation, data,
         weights_by_strategy=weights,
         holding_stats_by_strategy=holding_stats,
         risk_diag_by_strategy=risk_diag,
         rebalance_freq_by_strategy=_rebalance_freqs(spec, strategy_names),
         rolling_paths=_rolling_paths(compare_dir, all_series.columns))
-    metrics.to_parquet(compare_dir / "metrics.parquet")
-    relative.to_parquet(compare_dir / "relative_metrics.parquet")
-    risk.to_parquet(compare_dir / "risk_metrics.parquet")
-    return metrics, relative, risk
+    for window, (metrics, relative, risk) in windows.items():
+        metrics.to_parquet(compare_dir / window_filename("metrics", window))
+        relative.to_parquet(compare_dir / window_filename("relative_metrics", window))
+        risk.to_parquet(compare_dir / window_filename("risk_metrics", window))
+    return windows
 
 
 # ---------------------------------------------------------------------------
@@ -446,18 +535,21 @@ def run_experiment(spec_path: Path, force_redownload=False, force_backtest=False
             if all_series_path.exists():
                 # Re-score the cached returns rather than reprint the saved
                 # tables, so the spec's evaluation block is honoured here too.
-                metrics, relative, risk = _evaluate_and_save(
+                windows = _evaluate_and_save(
                     spec, strategy_names, pd.read_parquet(all_series_path), data,
                     compare_dir)
             else:
-                # Backtests from before the combined series was saved.
+                # Backtests from before the combined series was saved. Only the
+                # full-sample tables were ever written, so that is the one
+                # window there is to print.
                 metrics = pd.read_parquet(compare_dir / "metrics.parquet")
                 relative_path = compare_dir / "relative_metrics.parquet"
                 relative = (pd.read_parquet(relative_path)
                             if relative_path.exists() else None)
                 risk_path = compare_dir / "risk_metrics.parquet"
                 risk = pd.read_parquet(risk_path) if risk_path.exists() else None
-            _print_metrics(metrics, relative, risk, compare_dir)
+                windows = {FULL: (metrics, relative, risk)}
+            _print_metrics(windows, compare_dir)
             return compare_dir
 
     # Run backtests
@@ -500,8 +592,7 @@ def run_experiment(spec_path: Path, force_redownload=False, force_backtest=False
     all_series = pd.concat(to_concat, axis=1, sort=True)
     all_series.to_parquet(compare_dir / "all_oos_returns.parquet")
 
-    metrics, relative, risk = _evaluate_and_save(spec, strategy_names, all_series,
-                                                 data, compare_dir)
+    windows = _evaluate_and_save(spec, strategy_names, all_series, data, compare_dir)
 
     timings_df = pd.Series(timings, name="seconds")
     timings_df.to_frame().to_parquet(compare_dir / "timings.parquet")
@@ -532,7 +623,7 @@ def run_experiment(spec_path: Path, force_redownload=False, force_backtest=False
     else:
         print("\nSolver fallbacks: none.")
 
-    _print_metrics(metrics, relative, risk, compare_dir)
+    _print_metrics(windows, compare_dir)
 
     print(f"\nResults saved to {compare_dir}/")
     return compare_dir

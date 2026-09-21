@@ -10,7 +10,9 @@ import pandas as pd
 import pytest
 from joblib import Parallel, delayed
 
+import run_experiment
 from pipeline.data.universe import compute_returns
+from pipeline.evaluation import FULL, HOLDOUT, SELECTION
 from run_experiment import run_strategy
 
 N_TICKERS = 30
@@ -135,3 +137,67 @@ class TestWorker:
         loaded = run_strategy(spec_path, "risk_only", output_dir, flags, data=data)
         reloaded = run_strategy(spec_path, "risk_only", output_dir, flags)
         pd.testing.assert_series_equal(loaded["returns"], reloaded["returns"])
+
+
+# ---------------------------------------------------------------------------
+# The selection / holdout print block
+# ---------------------------------------------------------------------------
+
+class TestWindowSummary:
+    """``_window_summary`` reads three tables that do not share an index.
+
+    The benchmark columns have no relative row and only strategies with risk
+    diagnostics have a risk row, so letting pandas align the columns itself
+    produces a *sorted* union index — which silently replaces the ranking with
+    alphabetical order. These tests pin the ranked order instead.
+    """
+
+    @staticmethod
+    def _tables():
+        ranked = ["Zulu", "Alpha", "Mike"]                    # deliberately not sorted
+        absolute = pd.DataFrame({"Sharpe": [0.9, 0.8, 0.7],
+                                 "Max Drawdown": [-10.0, -20.0, -30.0],
+                                 "Avg Turnover": [25.0, 26.0, 27.0]}, index=ranked)
+        # No row for "Mike": a benchmark column gets no relative row.
+        relative = pd.DataFrame({"Info Ratio": [0.5, 0.4],
+                                 "Info Ratio vs Floor": [0.3, 0.2]},
+                                index=["Zulu", "Alpha"])
+        # Only one row: benchmarks write no risk diagnostics.
+        risk = pd.DataFrame({"Vol Bias": [1.02]}, index=["Alpha"])
+        return absolute, relative, risk
+
+    def test_rows_keep_the_ranked_order(self):
+        summary = run_experiment._window_summary(self._tables(), "Floor")
+        assert list(summary.index) == ["Zulu", "Alpha", "Mike"]
+
+    def test_missing_rows_are_nan_not_dropped(self):
+        summary = run_experiment._window_summary(self._tables(), "Floor")
+        assert np.isnan(summary.loc["Mike", "IR"])           # no relative row
+        assert np.isnan(summary.loc["Zulu", "VolBias"])      # no risk row
+        assert summary.loc["Alpha", "VolBias"] == 1.02
+        assert summary.loc["Zulu", "IR/floor"] == 0.3
+
+    def test_columns_are_the_six_in_order(self):
+        summary = run_experiment._window_summary(self._tables(), "Floor")
+        assert list(summary.columns) == ["Sharpe", "IR", "IR/floor",
+                                         "VolBias", "MaxDD", "Turn"]
+
+    def test_no_extra_benchmark_drops_only_that_column(self):
+        summary = run_experiment._window_summary(self._tables(), "")
+        assert "IR/floor" not in summary.columns
+        assert list(summary.index) == ["Zulu", "Alpha", "Mike"]
+
+    def test_nothing_printed_without_both_windows(self, capsys):
+        """A spec with no holdout date has one window and no block to print."""
+        run_experiment._print_windows({FULL: self._tables()})
+        assert capsys.readouterr().out == ""
+
+    def test_both_windows_print_side_by_side(self, capsys):
+        windows = {SELECTION: self._tables(), HOLDOUT: self._tables(),
+                   FULL: self._tables()}
+        run_experiment._print_windows(windows)
+        printed = capsys.readouterr().out
+        assert "SELECTION vs HOLDOUT" in printed
+        assert "ranked on the selection window only" in printed
+        # The ranked order survives into the printed table.
+        assert printed.index("Zulu") < printed.index("Alpha") < printed.index("Mike")

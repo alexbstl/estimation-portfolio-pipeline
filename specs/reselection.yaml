@@ -1,0 +1,367 @@
+# Champion re-selection, 2026-09-20 — the whole alpha space, on a split sample.
+#
+# WHY THIS EXISTS
+#
+# The deployed champion ("GE 1.25 RA3": macro_kalman alpha, risk aversion 3,
+# gross exposure 1.25) was chosen under a risk model with three defects that
+# have since been fixed — the mis-scaled idiosyncratic variance, the Kalman-B
+# vs PCA-L exposure mismatch, and the residual variance split between D and the
+# residual PCA block — and it was chosen on the full sample, which is also the
+# sample its hyperparameters were tuned on. So its margin over the field is
+# part risk-model artifact and part selection luck, and nothing in the record
+# separates the two. Now that the covariance is settled (the "simple model" is
+# the schema default since 2026-09-20), the choice is worth making again from
+# scratch.
+#
+# THE BAR
+#
+# Equal weight earns an information ratio of 0.46 against the tradable
+# minimum-variance floor — the same as the alpha family does. A champion that
+# cannot beat 0.46 on that column is not earning its machinery, whatever its
+# Sharpe against SPY says. That is why `extra_benchmarks` carries
+# "LO minvar tradable": the primary benchmark (SPY) asks whether the apparatus
+# beat owning the market, and the floor asks whether the alpha process earned
+# the active risk it took over what the covariance alone already reaches. The
+# second question is the one this re-selection is decided on.
+#
+# THE SPLIT
+#
+# `evaluation.holdout_start: 2023-04-01` cuts the OOS sample (2014-01 ->
+# 2026-04) into a ~9-year selection window and a 3-year holdout. `rank_by`
+# ranks on the selection window only; the holdout numbers are printed beside
+# the ranked rows and are to be read ONCE, after the choice is made. Tuning
+# anything against them — re-running with a different grid because the holdout
+# disliked the winner — spends the only untouched sample this project has and
+# puts us back where the deployed champion was chosen.
+#
+# THE RISK MODEL IS NOT PINNED — deliberately, and unlike every other spec
+# under `specs/`. Those files pin the pre-2026-09-20 model because their rows
+# are historical comparisons that have to keep reproducing what they produced.
+# This file is the opposite: it asks what to deploy *under the current default*,
+# so it sets no `covariance:` block at all and follows the schema default (the
+# characteristic "small Barra" model, K_char 56 + 5 residual PCs, `vix` factor
+# covariance at gamma_named 1.25 / gamma_pca 0.75, corr_shrink 0.15,
+# gamma_calm_named 2.5, eig_shrink nonlinear, pca_variance debiased, GARCH D
+# refit every 13 weeks). That is bit for bit `specs/champions.yaml`'s covariance
+# block, which writes the same values out by hand.
+#
+# `returns.basis` IS pinned, at PCA(10), exactly as champions.yaml pins it. The
+# alpha model and the risk model deliberately use different factor spaces: every
+# estimator here was tuned against a 10-factor PCA space, and letting the risk
+# model's 56 mixed characteristic columns carry the alpha model along would
+# change the alpha model too — a second variable riding on a comparison that is
+# already crossing seven of them.
+#
+# THE GRID (57 rows, ~1 min each, ~17 min at --jobs 4)
+#
+# Alpha x constraints x risk aversion, with tradability built in from the start
+# rather than checked afterwards: max position 2%, turnover limit 0.30 and
+# rebalance_freq 2 on every row, which is what the deployment actually trades.
+#
+#   * Six alpha configurations get the full 3 x 3 grid — risk aversion
+#     {2, 3, 5} x {LO, GE 1.25, GE 1.5}: macro_kalman at the champion's own
+#     parameters, two variations of the two parameters that matter most to it
+#     (below), l1_adaptive at its best recorded configuration, and
+#     factor_kalman and bl as controls. Every alpha gets the same treatment,
+#     so no row can win or lose on how much of the constraint space it was
+#     allowed to search.
+#   * `risk_only` needs no RA dimension at all: mu is identically zero, so the
+#     mean-variance objective collapses to minimum variance and every RA gives
+#     the same book. It gets one row per constraint family, and the long-only
+#     one is the floor the whole table is scored against.
+#
+# `adaptive_filter` is NOT in this sweep, though it is a registered alpha and
+# belongs in a re-selection. It cannot run on a dynamic universe: it keeps last
+# step's mu as an (N,) array and subtracts this step's realized returns from it
+# (`_prediction_error`, pipeline/returns/adaptive_filter.py), so the first
+# rebalance where the S&P membership changes raises a shape error — measured
+# here on 2026-09-20, "operands could not be broadcast together with shapes
+# (329,) (330,)" at step 1. The fix belongs in the estimator (align on tickers,
+# or reset the channel state when the cross-section changes), not in a spec,
+# and until it lands `adaptive_filter` is only runnable with
+# `use_historical_constituents: false`. Add its rows back once it is fixed.
+#
+# The two macro_kalman variations are of the parameters the README singles out
+# as the ones that keep its cross-sectional ranking from freezing: the window
+# Phi is fit on (`phi_window` / `phi_decay`) and how hard Phi is sparsified
+# (`lasso_alpha`). "MKw52" widens the window from 26 to 52 weeks and slows the
+# decay from 0.05 to 0.03 — a longer memory for the macro-to-factor map.
+# "MKL05" leaves the window alone and raises the L1 penalty from 0.02 to 0.05,
+# which keeps fewer macro columns in Phi.
+#
+# TWO THINGS THAT WOULD OTHERWISE BE SILENT
+#
+#   * `bl` is given `strategy: equal`, not its default `meanvar`. With
+#     `meanvar` the equilibrium weights are the unconstrained minimum-variance
+#     ones, so `mu = lambda_ra * Sigma @ w_eq` is a CONSTANT vector, `mu'w` is
+#     a constant under `sum(w) = 1`, and the row is minimum variance wearing a
+#     different name — five rows that would silently duplicate the minvar ones.
+#     With `strategy: equal` the prior is the reverse-optimized equal-weight
+#     market, which is a real cross-sectional signal.
+#   * The defaults' `returns.params` block is macro_kalman's, and a strategy
+#     that switches `method` still deep-merges it (`build_return_estimator`
+#     drops the keys the new estimator does not take, by design). Most of those
+#     keys land in an estimator's `**kwargs` and vanish, but two do not:
+#     `burn_in` and `lasso_alpha` are real parameters of `l1_adaptive` too. The
+#     l1 rows therefore state both explicitly rather than inheriting
+#     macro_kalman's 0.02 penalty by accident.
+#
+# The LO family sets `gross_exposure: null` rather than 1.0. A fully invested
+# long-only book has gross exposure identically 1, so a 1.0 cap is a redundant
+# constraint that is always exactly tight — which is a numerical hazard at the
+# boundary and buys nothing.
+
+experiment:
+  name: reselection
+  output_subdir: reselection
+
+  data:
+    source: sp500
+    start_date: "2010-01-01"
+    use_historical_constituents: true
+
+  evaluation:
+    benchmark: spy
+    rank_by: "Info Ratio"
+    # Selection 2014-01 -> 2023-03 (~9 years), holdout 2023-04 -> 2026-04.
+    holdout_start: "2023-04-01"
+    extra_benchmarks: ["LO minvar tradable"]
+
+  defaults:
+    # No `covariance:` block — see the header. This file follows the schema
+    # default (the "simple model") on purpose.
+
+    returns:
+      method: macro_kalman
+      frequency: daily
+      basis:
+        method: pca
+        n_factors: 10
+      params:
+        q_scale: 1.0e-6
+        burn_in: 26
+        robust: true
+        df: 3.0
+        fit_a: true
+        lasso_alpha: 0.02
+        phi_window: 26
+        phi_decay: 0.05
+        refit_freq: 4
+
+    backtest:
+      strategy: meanvar
+      window_weeks: 104
+      rebalance_freq: 2
+      risk_aversion: 3.0
+      constraints:
+        long_only: false
+        min_position: -0.01
+        max_position: 0.02
+        gross_exposure: 1.25
+        turnover_limit: 0.30
+
+  strategies:
+    # --- macro_kalman, the champion's own parameters (the incumbent) ---------
+    # "GE 1.25 RA3 (deployed)" is this grid's RA3 / GE 1.25 cell and is bit for
+    # bit the spec the live deployment trades; it is named for what it is rather
+    # than "MK GE1.25 RA3" so that it can be found at a glance in the ranked
+    # table. There is deliberately no separate copy of it — a duplicate row
+    # would be a second identical backtest.
+    "MK LO RA2":
+      backtest: { risk_aversion: 2.0, constraints: { long_only: true, max_position: 0.02, gross_exposure: null } }
+    "MK LO RA3":
+      backtest: { risk_aversion: 3.0, constraints: { long_only: true, max_position: 0.02, gross_exposure: null } }
+    "MK LO RA5":
+      backtest: { risk_aversion: 5.0, constraints: { long_only: true, max_position: 0.02, gross_exposure: null } }
+
+    "MK GE1.25 RA2":
+      backtest: { risk_aversion: 2.0 }
+    "GE 1.25 RA3 (deployed)":
+      backtest: { risk_aversion: 3.0 }
+    "MK GE1.25 RA5":
+      backtest: { risk_aversion: 5.0 }
+
+    "MK GE1.5 RA2":
+      backtest: { risk_aversion: 2.0, constraints: { gross_exposure: 1.5 } }
+    "MK GE1.5 RA3":
+      backtest: { risk_aversion: 3.0, constraints: { gross_exposure: 1.5 } }
+    "MK GE1.5 RA5":
+      backtest: { risk_aversion: 5.0, constraints: { gross_exposure: 1.5 } }
+
+    # --- macro_kalman, a longer and more slowly decayed Phi window -----------
+    "MKw52 LO RA2":
+      returns: { params: { phi_window: 52, phi_decay: 0.03 } }
+      backtest: { risk_aversion: 2.0, constraints: { long_only: true, max_position: 0.02, gross_exposure: null } }
+    "MKw52 LO RA3":
+      returns: { params: { phi_window: 52, phi_decay: 0.03 } }
+      backtest: { risk_aversion: 3.0, constraints: { long_only: true, max_position: 0.02, gross_exposure: null } }
+    "MKw52 LO RA5":
+      returns: { params: { phi_window: 52, phi_decay: 0.03 } }
+      backtest: { risk_aversion: 5.0, constraints: { long_only: true, max_position: 0.02, gross_exposure: null } }
+
+    "MKw52 GE1.25 RA2":
+      returns: { params: { phi_window: 52, phi_decay: 0.03 } }
+      backtest: { risk_aversion: 2.0 }
+    "MKw52 GE1.25 RA3":
+      returns: { params: { phi_window: 52, phi_decay: 0.03 } }
+      backtest: { risk_aversion: 3.0 }
+    "MKw52 GE1.25 RA5":
+      returns: { params: { phi_window: 52, phi_decay: 0.03 } }
+      backtest: { risk_aversion: 5.0 }
+
+    "MKw52 GE1.5 RA2":
+      returns: { params: { phi_window: 52, phi_decay: 0.03 } }
+      backtest: { risk_aversion: 2.0, constraints: { gross_exposure: 1.5 } }
+    "MKw52 GE1.5 RA3":
+      returns: { params: { phi_window: 52, phi_decay: 0.03 } }
+      backtest: { risk_aversion: 3.0, constraints: { gross_exposure: 1.5 } }
+    "MKw52 GE1.5 RA5":
+      returns: { params: { phi_window: 52, phi_decay: 0.03 } }
+      backtest: { risk_aversion: 5.0, constraints: { gross_exposure: 1.5 } }
+
+    # --- macro_kalman, a sparser Phi ----------------------------------------
+    "MKL05 LO RA2":
+      returns: { params: { lasso_alpha: 0.05 } }
+      backtest: { risk_aversion: 2.0, constraints: { long_only: true, max_position: 0.02, gross_exposure: null } }
+    "MKL05 LO RA3":
+      returns: { params: { lasso_alpha: 0.05 } }
+      backtest: { risk_aversion: 3.0, constraints: { long_only: true, max_position: 0.02, gross_exposure: null } }
+    "MKL05 LO RA5":
+      returns: { params: { lasso_alpha: 0.05 } }
+      backtest: { risk_aversion: 5.0, constraints: { long_only: true, max_position: 0.02, gross_exposure: null } }
+
+    "MKL05 GE1.25 RA2":
+      returns: { params: { lasso_alpha: 0.05 } }
+      backtest: { risk_aversion: 2.0 }
+    "MKL05 GE1.25 RA3":
+      returns: { params: { lasso_alpha: 0.05 } }
+      backtest: { risk_aversion: 3.0 }
+    "MKL05 GE1.25 RA5":
+      returns: { params: { lasso_alpha: 0.05 } }
+      backtest: { risk_aversion: 5.0 }
+
+    "MKL05 GE1.5 RA2":
+      returns: { params: { lasso_alpha: 0.05 } }
+      backtest: { risk_aversion: 2.0, constraints: { gross_exposure: 1.5 } }
+    "MKL05 GE1.5 RA3":
+      returns: { params: { lasso_alpha: 0.05 } }
+      backtest: { risk_aversion: 3.0, constraints: { gross_exposure: 1.5 } }
+    "MKL05 GE1.5 RA5":
+      returns: { params: { lasso_alpha: 0.05 } }
+      backtest: { risk_aversion: 5.0, constraints: { gross_exposure: 1.5 } }
+
+    # --- l1_adaptive at its best recorded configuration ---------------------
+    # Plain Lasso 0.01 (not adaptive), alpha 0.95, all three channels on, inner
+    # robust_dual_kalman on daily factor returns, the six-column macro subset —
+    # docs/l1_adaptive_math.md. `burn_in` and `lasso_alpha` are stated because
+    # the defaults' macro_kalman block would otherwise supply them.
+    "L1 LO RA2":
+      returns: { method: l1_adaptive, params: { inner_method: robust_dual_kalman, inner_params: { a_diag: 0.99, q_mu: 1.0e-6, q_C: 1.0e-8, r_scale: 1.0, df: 3.0, frequency: daily }, alpha: 0.95, adaptation_gain: 0.1, sigma_max: 0.15, burn_in: 26, lasso_alpha: 0.01, adaptive_lasso: false, cov_correction: true, cov_correction_scale: 1.0, adaptive_ra: true, macro_cols: [treasury_10y, treasury_2y, inflation_breakeven, vix, wti_oil, ovx] } }
+      backtest: { risk_aversion: 2.0, constraints: { long_only: true, max_position: 0.02, gross_exposure: null } }
+    "L1 LO RA3":
+      returns: { method: l1_adaptive, params: { inner_method: robust_dual_kalman, inner_params: { a_diag: 0.99, q_mu: 1.0e-6, q_C: 1.0e-8, r_scale: 1.0, df: 3.0, frequency: daily }, alpha: 0.95, adaptation_gain: 0.1, sigma_max: 0.15, burn_in: 26, lasso_alpha: 0.01, adaptive_lasso: false, cov_correction: true, cov_correction_scale: 1.0, adaptive_ra: true, macro_cols: [treasury_10y, treasury_2y, inflation_breakeven, vix, wti_oil, ovx] } }
+      backtest: { risk_aversion: 3.0, constraints: { long_only: true, max_position: 0.02, gross_exposure: null } }
+    "L1 LO RA5":
+      returns: { method: l1_adaptive, params: { inner_method: robust_dual_kalman, inner_params: { a_diag: 0.99, q_mu: 1.0e-6, q_C: 1.0e-8, r_scale: 1.0, df: 3.0, frequency: daily }, alpha: 0.95, adaptation_gain: 0.1, sigma_max: 0.15, burn_in: 26, lasso_alpha: 0.01, adaptive_lasso: false, cov_correction: true, cov_correction_scale: 1.0, adaptive_ra: true, macro_cols: [treasury_10y, treasury_2y, inflation_breakeven, vix, wti_oil, ovx] } }
+      backtest: { risk_aversion: 5.0, constraints: { long_only: true, max_position: 0.02, gross_exposure: null } }
+
+    "L1 GE1.25 RA2":
+      returns: { method: l1_adaptive, params: { inner_method: robust_dual_kalman, inner_params: { a_diag: 0.99, q_mu: 1.0e-6, q_C: 1.0e-8, r_scale: 1.0, df: 3.0, frequency: daily }, alpha: 0.95, adaptation_gain: 0.1, sigma_max: 0.15, burn_in: 26, lasso_alpha: 0.01, adaptive_lasso: false, cov_correction: true, cov_correction_scale: 1.0, adaptive_ra: true, macro_cols: [treasury_10y, treasury_2y, inflation_breakeven, vix, wti_oil, ovx] } }
+      backtest: { risk_aversion: 2.0 }
+    "L1 GE1.25 RA3":
+      returns: { method: l1_adaptive, params: { inner_method: robust_dual_kalman, inner_params: { a_diag: 0.99, q_mu: 1.0e-6, q_C: 1.0e-8, r_scale: 1.0, df: 3.0, frequency: daily }, alpha: 0.95, adaptation_gain: 0.1, sigma_max: 0.15, burn_in: 26, lasso_alpha: 0.01, adaptive_lasso: false, cov_correction: true, cov_correction_scale: 1.0, adaptive_ra: true, macro_cols: [treasury_10y, treasury_2y, inflation_breakeven, vix, wti_oil, ovx] } }
+      backtest: { risk_aversion: 3.0 }
+    "L1 GE1.25 RA5":
+      returns: { method: l1_adaptive, params: { inner_method: robust_dual_kalman, inner_params: { a_diag: 0.99, q_mu: 1.0e-6, q_C: 1.0e-8, r_scale: 1.0, df: 3.0, frequency: daily }, alpha: 0.95, adaptation_gain: 0.1, sigma_max: 0.15, burn_in: 26, lasso_alpha: 0.01, adaptive_lasso: false, cov_correction: true, cov_correction_scale: 1.0, adaptive_ra: true, macro_cols: [treasury_10y, treasury_2y, inflation_breakeven, vix, wti_oil, ovx] } }
+      backtest: { risk_aversion: 5.0 }
+
+    "L1 GE1.5 RA2":
+      returns: { method: l1_adaptive, params: { inner_method: robust_dual_kalman, inner_params: { a_diag: 0.99, q_mu: 1.0e-6, q_C: 1.0e-8, r_scale: 1.0, df: 3.0, frequency: daily }, alpha: 0.95, adaptation_gain: 0.1, sigma_max: 0.15, burn_in: 26, lasso_alpha: 0.01, adaptive_lasso: false, cov_correction: true, cov_correction_scale: 1.0, adaptive_ra: true, macro_cols: [treasury_10y, treasury_2y, inflation_breakeven, vix, wti_oil, ovx] } }
+      backtest: { risk_aversion: 2.0, constraints: { gross_exposure: 1.5 } }
+    "L1 GE1.5 RA3":
+      returns: { method: l1_adaptive, params: { inner_method: robust_dual_kalman, inner_params: { a_diag: 0.99, q_mu: 1.0e-6, q_C: 1.0e-8, r_scale: 1.0, df: 3.0, frequency: daily }, alpha: 0.95, adaptation_gain: 0.1, sigma_max: 0.15, burn_in: 26, lasso_alpha: 0.01, adaptive_lasso: false, cov_correction: true, cov_correction_scale: 1.0, adaptive_ra: true, macro_cols: [treasury_10y, treasury_2y, inflation_breakeven, vix, wti_oil, ovx] } }
+      backtest: { risk_aversion: 3.0, constraints: { gross_exposure: 1.5 } }
+    "L1 GE1.5 RA5":
+      returns: { method: l1_adaptive, params: { inner_method: robust_dual_kalman, inner_params: { a_diag: 0.99, q_mu: 1.0e-6, q_C: 1.0e-8, r_scale: 1.0, df: 3.0, frequency: daily }, alpha: 0.95, adaptation_gain: 0.1, sigma_max: 0.15, burn_in: 26, lasso_alpha: 0.01, adaptive_lasso: false, cov_correction: true, cov_correction_scale: 1.0, adaptive_ra: true, macro_cols: [treasury_10y, treasury_2y, inflation_breakeven, vix, wti_oil, ovx] } }
+      backtest: { risk_aversion: 5.0, constraints: { gross_exposure: 1.5 } }
+
+    # --- controls: the same 3 x 3 grid, different alpha ----------------------
+    # factor_kalman — the plain linear filter on factor returns, no macro term:
+    # what the macro driving term in macro_kalman is worth over the same filter
+    # without it.
+    "FK LO RA2":
+      returns: { method: factor_kalman, params: { q_scale: 1.0e-6, a_diag: 0.99, burn_in: 26 } }
+      backtest: { risk_aversion: 2.0, constraints: { long_only: true, max_position: 0.02, gross_exposure: null } }
+    "FK LO RA3":
+      returns: { method: factor_kalman, params: { q_scale: 1.0e-6, a_diag: 0.99, burn_in: 26 } }
+      backtest: { risk_aversion: 3.0, constraints: { long_only: true, max_position: 0.02, gross_exposure: null } }
+    "FK LO RA5":
+      returns: { method: factor_kalman, params: { q_scale: 1.0e-6, a_diag: 0.99, burn_in: 26 } }
+      backtest: { risk_aversion: 5.0, constraints: { long_only: true, max_position: 0.02, gross_exposure: null } }
+
+    "FK GE1.25 RA2":
+      returns: { method: factor_kalman, params: { q_scale: 1.0e-6, a_diag: 0.99, burn_in: 26 } }
+      backtest: { risk_aversion: 2.0 }
+    "FK GE1.25 RA3":
+      returns: { method: factor_kalman, params: { q_scale: 1.0e-6, a_diag: 0.99, burn_in: 26 } }
+      backtest: { risk_aversion: 3.0 }
+    "FK GE1.25 RA5":
+      returns: { method: factor_kalman, params: { q_scale: 1.0e-6, a_diag: 0.99, burn_in: 26 } }
+      backtest: { risk_aversion: 5.0 }
+
+    "FK GE1.5 RA2":
+      returns: { method: factor_kalman, params: { q_scale: 1.0e-6, a_diag: 0.99, burn_in: 26 } }
+      backtest: { risk_aversion: 2.0, constraints: { gross_exposure: 1.5 } }
+    "FK GE1.5 RA3":
+      returns: { method: factor_kalman, params: { q_scale: 1.0e-6, a_diag: 0.99, burn_in: 26 } }
+      backtest: { risk_aversion: 3.0, constraints: { gross_exposure: 1.5 } }
+    "FK GE1.5 RA5":
+      returns: { method: factor_kalman, params: { q_scale: 1.0e-6, a_diag: 0.99, burn_in: 26 } }
+      backtest: { risk_aversion: 5.0, constraints: { gross_exposure: 1.5 } }
+
+    # bl — the reverse-optimized equal-weight prior, no views. `strategy: equal`
+    # is load-bearing; see the header.
+    "BL LO RA2":
+      returns: { method: bl, params: { lambda_ra: 3.0, tau: 0.05, strategy: equal } }
+      backtest: { risk_aversion: 2.0, constraints: { long_only: true, max_position: 0.02, gross_exposure: null } }
+    "BL LO RA3":
+      returns: { method: bl, params: { lambda_ra: 3.0, tau: 0.05, strategy: equal } }
+      backtest: { risk_aversion: 3.0, constraints: { long_only: true, max_position: 0.02, gross_exposure: null } }
+    "BL LO RA5":
+      returns: { method: bl, params: { lambda_ra: 3.0, tau: 0.05, strategy: equal } }
+      backtest: { risk_aversion: 5.0, constraints: { long_only: true, max_position: 0.02, gross_exposure: null } }
+
+    "BL GE1.25 RA2":
+      returns: { method: bl, params: { lambda_ra: 3.0, tau: 0.05, strategy: equal } }
+      backtest: { risk_aversion: 2.0 }
+    "BL GE1.25 RA3":
+      returns: { method: bl, params: { lambda_ra: 3.0, tau: 0.05, strategy: equal } }
+      backtest: { risk_aversion: 3.0 }
+    "BL GE1.25 RA5":
+      returns: { method: bl, params: { lambda_ra: 3.0, tau: 0.05, strategy: equal } }
+      backtest: { risk_aversion: 5.0 }
+
+    "BL GE1.5 RA2":
+      returns: { method: bl, params: { lambda_ra: 3.0, tau: 0.05, strategy: equal } }
+      backtest: { risk_aversion: 2.0, constraints: { gross_exposure: 1.5 } }
+    "BL GE1.5 RA3":
+      returns: { method: bl, params: { lambda_ra: 3.0, tau: 0.05, strategy: equal } }
+      backtest: { risk_aversion: 3.0, constraints: { gross_exposure: 1.5 } }
+    "BL GE1.5 RA5":
+      returns: { method: bl, params: { lambda_ra: 3.0, tau: 0.05, strategy: equal } }
+      backtest: { risk_aversion: 5.0, constraints: { gross_exposure: 1.5 } }
+
+    # --- the floors: same risk model, same limits, no return signal ----------
+    # One per constraint family and no RA sweep: with mu identically zero the
+    # mean-variance objective is minimum variance at every risk aversion.
+    # "LO minvar tradable" is the name `evaluation.extra_benchmarks` resolves,
+    # and it is the bar every row above has to clear.
+    "LO minvar tradable":
+      returns: { method: risk_only }
+      backtest: { strategy: minvar, constraints: { long_only: true, max_position: 0.02, gross_exposure: null } }
+    "LS minvar GE1.25":
+      returns: { method: risk_only }
+      backtest: { strategy: minvar }
+    "LS minvar GE1.5":
+      returns: { method: risk_only }
+      backtest: { strategy: minvar, constraints: { gross_exposure: 1.5 } }

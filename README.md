@@ -273,6 +273,7 @@ experiment:
     extra_benchmarks: []      # more of the same, each adding a suffixed column group
     rank_by: "Info Ratio"     # metrics column the printed/saved tables sort on
     risk_free: treasury_3m    # macro column, annualised percent; "" = zero
+    holdout_start: null       # a date splits the sample into selection + holdout
 
   defaults:
     covariance:
@@ -379,7 +380,7 @@ only what differs.
 | `backtest` | `strategy: "meanvar"`, `window_type: "rolling"`, `window_weeks: 260`, `rebalance_freq: 1`, `warmup_weeks: 104`, `risk_aversion: 3.0`, `tc_penalty: 0.0`, `l2_reg: 0.0`, `tax_multiplier: 1.0`, `holding_threshold_weeks: 52` |
 | `backtest.constraints` | `long_only: true`, `dollar_neutral: false`, `max_position: 0.05`, `min_position: null`, `gross_exposure: null`, `factor_exp_limit: null`, `turnover_limit: 0.3` — `factor_exp_limit` is off by default (meaningless for a factor model with a market intercept column, see below); set it explicitly for a PCA-family model that wants it |
 | `backtest.dynamic_ra` | `enabled: false`, `gamma: 2.0`, `cap: 20.0`, `floor: 0.0` |
-| `evaluation` | `benchmark: "spy"`, `extra_benchmarks: []`, `rank_by: "Info Ratio"`, `risk_free: "treasury_3m"` |
+| `evaluation` | `benchmark: "spy"`, `extra_benchmarks: []`, `rank_by: "Info Ratio"`, `risk_free: "treasury_3m"`, `holdout_start: null` — `holdout_start` is a date that splits the OOS sample into a selection and a holdout window; `null` is a single full-sample evaluation, unchanged from before the field existed. See [*Selection and holdout windows*](#selection-and-holdout-windows) |
 
 `min_position: null` means `-max_position` when `long_only: false`. Four `DataSpec` fields exist in
 the schema but are not read by `run_experiment.py`: `source`, `path`, `fred_api_key` and
@@ -2354,14 +2355,54 @@ model, then scales the filtered state back up by 5. More responsive, noisier.
   `etf_tickers`: `FWLFactorModel.prepare` turns *every* column of the ETF weekly returns into a
   factor, and a benchmark must not become one.
 - **Universe** — `get_clean_universe` keeps tickers with at least `min_weeks` (156) weekly
-  observations and a median price at or above `min_price`. With
-  `use_historical_constituents: true` the download covers the *superset* — everything ever in the
-  index — and the walk-forward loop picks the active subset per step, which is how index additions
-  and removals stay point-in-time.
+  observations, at most `max_missing` (0.20) missing days inside their own listed span, a median
+  price at or above `min_price`, and at most `max_discontinuities` price-level discontinuities
+  (see below). With `use_historical_constituents: true` the download covers the *superset* —
+  everything ever in the index — and the walk-forward loop picks the active subset per step, which
+  is how index additions and removals stay point-in-time.
+- **Price health** (`flag_price_discontinuities`, `scripts/price_health.py`) — the download keys on
+  the *listing symbol*, and listing symbols get recycled, so a few columns hold two different
+  instruments' price levels **interleaved within the same weeks**: TIE trades around \$3 through
+  2014 with scattered closes at \$16,100, CBE around \$68 with closes at \$0.002. A listing-*gap*
+  test does not find that — the two levels interleave rather than abut, so each one looks
+  continuous and both halves clear `max_missing`. A robust *level* test does: every close against
+  the median of the surrounding 21 trading days, **the day itself excluded**, flagged when it is
+  more than `5x` off.
+
+  Why 5x: a genuine one-day 5x move in an S&P 500 name is a bankruptcy or a squeeze, and the worst
+  real one in the panel is GME's 6.1x over the January 2021 squeeze, correctly labelled a *spike*.
+  The defects this is aimed at clear the bar by orders of magnitude (1e3 to 1e7 for the interleaved
+  listings), so there is no calibration cliff anywhere near it. The report separates a lone
+  **spike** the level reverts across (a bad print) from a **shift** it changes across (a splice or
+  an unadjusted corporate action) and calls a ticker **mixed** when it has both — which is the
+  signature of two interleaved listings, since whichever one is the local majority keeps changing.
+  Read `max_ratio` knowing that a shift of factor r registers as `(r + 1) / 2`, because the window
+  straddles the boundary: a 25:1 split reads 13x, a 10:1 reads 5.5x, and below about 9:1 a shift
+  stops clearing the default threshold.
+
+  On the 2026-04-15 panel (1005 tickers) **20 tickers flag**, 9 of them in the 672-name clean
+  universe: TIE, BOL, CFC, AAZ, BMC, PTV, NCC, GME and BKNG. `max_discontinuities: 0` with
+  `discontinuity_action: "drop_ticker"` (the defaults) takes the universe to **663**.
+  `"mask_days"` instead blanks the flagged closes of tickers whose flags are *all* spikes covering
+  at most `discontinuity_repair_max_fraction` (5%) of their closes and lets `max_missing` judge
+  what is left, which keeps NCC and GME and lands at **665**. `drop_ticker` is the default because
+  a dropped name costs breadth while a repaired-but-still-wrong name costs correctness, and because
+  blanking a *shift* never repairs it — deleting the boundary day only moves the boundary. Setting
+  `max_discontinuities: null` restores the pre-2026-09 universe exactly.
+
+  **`BKNG` is the row to read first**: it is a *current* index member, and its only flag is a
+  single 25:1 level shift on 2026-03-30 that shows up as a -96% weekly return. That is not a
+  recycled listing but the incremental update's own doing — see the next bullet.
 - **Incremental update** (`update_data`, `--update-data`) appends only new bars for the tickers
   already cached, re-scrapes the current constituents every run, refreshes the historical snapshots
   on their monthly gate, backfills full history for any ticker that has newly entered the superset,
-  then recomputes returns and re-fetches macro, fundamentals and ETF data. The fundamentals are
+  then recomputes returns and re-fetches macro, fundamentals and ETF data. **It does not
+  re-adjust the cached history for corporate actions**: yfinance's `auto_adjust=True` retro-divides
+  a split across the whole series it serves, but an append only ever writes the *new* bars, so
+  after a split the old bars stay on the pre-split scale and the file carries a one-day collapse at
+  the split date. BKNG's 2026-03-30 25:1 is sitting in `prices.parquet` that way now. A full
+  `collect_data` (or deleting `prices.parquet`) fixes it; until the update path re-adjusts,
+  `scripts/price_health.py --members-only` is what finds the next one. The fundamentals are
   re-pulled in full rather than appended, which costs nothing inside the EDGAR cache's own 7-day
   gate.
 - **Fit cache** — [`pipeline/cache.py`](pipeline/cache.py) is a dict-like on-disk cache under
@@ -2471,6 +2512,48 @@ to W-FRI, forward-filled and divided by `100 * 52`. An empty string, a missing c
 with no numeric values (the current `treasury_3m`) means a zero rate — the last two warn. All three
 tables are sorted by `evaluation.rank_by` descending: whichever table owns that column is sorted and
 the others follow the same order, so `metrics.parquet` ends up in `Info Ratio` order by default.
+
+### Selection and holdout windows
+
+`evaluation.holdout_start` is a date. Set it and `evaluate` scores three windows instead of one — the
+**selection** window (weeks before the date), the **holdout** window (from the date on) and the
+**full** sample — writing each window's three tables beside the full-sample ones:
+
+```
+metrics.parquet            relative_metrics.parquet            risk_metrics.parquet            # full sample
+metrics_selection.parquet  relative_metrics_selection.parquet  risk_metrics_selection.parquet
+metrics_holdout.parquet    relative_metrics_holdout.parquet    risk_metrics_holdout.parquet
+```
+
+Two rules make the split mean something:
+
+- **`rank_by` ranks on the selection window, and every other table follows that order.** The holdout
+  window never decides which row is on top. `run_experiment.py` prints the full-sample tables as
+  usual and then a compact `SELECTION vs HOLDOUT` block — Sharpe, information ratio against the
+  primary benchmark, information ratio against the first extra benchmark (the minimum-variance floor
+  in every spec that names one), `Vol Bias`, max drawdown and average turnover, each in both windows
+  side by side.
+- **Nothing in the pipeline tunes, filters or ranks on the holdout window.** That is the whole point
+  of the field, and it only holds if the holdout is read once — after the choice is made. Re-running
+  a sweep with a different grid because the holdout disliked the winner spends the sample and leaves
+  you where you started.
+
+Why it exists: every champion this project has picked was picked on the full sample, which is also
+the sample its hyperparameters were tuned on, so the winning row's margin over the field mixes signal
+with selection luck and there is nothing left over to separate them. `specs/reselection.yaml` is the
+first spec to use it (selection 2014-01 to 2023-03, holdout 2023-04 onward).
+
+Two mechanical notes. Every per-strategy frame the evaluation reads is dated — returns by week,
+weights and risk diagnostics by rebalance date — so one half-open `[start, end)` date filter cuts all
+of them to the same window, and a window's turnover, `Vol Bias` and drawdown are that window's own.
+The per-step `risk_diagnostics_rolling.parquet` is written by the full-sample pass only: it is a
+property of the run rather than of a window, and a window pass would otherwise overwrite it with a
+truncated copy. The risk *table's* rolling-calibration columns are per window either way, and on a
+short window they are mostly `NaN` — the calibration is a trailing 52 rebalance rows, which a
+three-year holdout at `rebalance_freq: 2` barely reaches.
+
+With `holdout_start` unset there is one window, the numbers are exactly what they were before the
+field existed, and the same three files are written.
 
 ### Risk-forecast diagnostics
 

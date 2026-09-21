@@ -371,6 +371,147 @@ def risk_table(all_returns, risk_diag_by_strategy, rebalance_freq_by_strategy,
     return table
 
 
+# ---------------------------------------------------------------------------
+# Evaluation windows
+# ---------------------------------------------------------------------------
+
+# The windows ``EvaluationSpec.holdout_start`` splits the OOS sample into.
+# ``FULL`` is the whole of it, and is the only one a spec without a holdout
+# date produces.
+SELECTION, HOLDOUT, FULL = "selection", "holdout", "full"
+
+
+def window_filename(stem: str, window: str) -> str:
+    """``metrics.parquet`` for the full sample, ``metrics_selection.parquet`` for a window.
+
+    The full-sample tables keep their historical names so that every reader of
+    an experiment directory — the cached path of ``run_experiment.py``, the
+    scripts under ``scripts/``, a notebook — finds what it has always found,
+    and the window tables sit beside them under a suffix.
+    """
+    return f"{stem}.parquet" if window == FULL else f"{stem}_{window}.parquet"
+
+
+def _window_bounds(holdout_start) -> dict:
+    """``{window: (start, end)}``, each half-open ``[start, end)``; ``None`` is open."""
+    if not holdout_start:
+        return {FULL: (None, None)}
+    cut = pd.Timestamp(holdout_start)
+    return {SELECTION: (None, cut), HOLDOUT: (cut, None), FULL: (None, None)}
+
+
+def _between(frame, start, end):
+    """The rows of a date-indexed frame or series that fall in ``[start, end)``.
+
+    Every per-strategy frame the evaluation reads is dated — returns by week,
+    weights and risk diagnostics by rebalance date — so one date filter cuts
+    all of them to the same window, and a rebalance date that is not a week
+    date needs no special case.
+    """
+    if frame is None or len(frame) == 0:
+        return frame
+    index = pd.DatetimeIndex(frame.index)
+    keep = np.ones(len(index), dtype=bool)
+    if start is not None:
+        keep &= index >= start
+    if end is not None:
+        keep &= index < end
+    return frame[keep]
+
+
+def _sliced(frames_by_label, start, end) -> dict:
+    """``_between`` applied to every frame of a ``{label: frame}`` mapping."""
+    return {label: _between(frame, start, end)
+            for label, frame in (frames_by_label or {}).items()}
+
+
+def _tables(all_returns, eval_spec, data, rf, weights_by_strategy,
+            holding_stats_by_strategy, risk_diag_by_strategy,
+            rebalance_freq_by_strategy, rolling_paths):
+    """The three unranked tables for one window. See ``evaluate`` for what they hold."""
+    absolute_rows = {}
+    for label in all_returns.columns:
+        series = all_returns[label].dropna()
+        row = performance_metrics(series,
+                                  weights=weights_by_strategy.get(label),
+                                  holding_stats=holding_stats_by_strategy.get(label))
+        absolute_rows[label] = _insert_after(row, "Sharpe", "Excess Sharpe",
+                                             _excess_sharpe(series, rf))
+    absolute = pd.DataFrame(absolute_rows).T
+    absolute.index.name = "Strategy"
+
+    bench = benchmark_series(eval_spec.benchmark, all_returns, data)
+    relative_rows = {label: relative_metrics(all_returns[label], bench, rf=rf)
+                     for label in all_returns.columns if label != bench.name}
+    relative = pd.DataFrame(relative_rows).T
+    relative.index.name = "Strategy"
+    for extra in _resolve_extra_benchmarks(eval_spec.extra_benchmarks,
+                                           all_returns, data):
+        relative = relative.join(
+            _relative_group(all_returns, extra, rf, relative.index))
+    relative["Benchmark"] = bench.name
+
+    risk = risk_table(all_returns, risk_diag_by_strategy, rebalance_freq_by_strategy,
+                      rolling_paths=rolling_paths)
+    return absolute, relative, risk
+
+
+def evaluate_windows(all_returns, eval_spec, data, weights_by_strategy=None,
+                     holding_stats_by_strategy=None, risk_diag_by_strategy=None,
+                     rebalance_freq_by_strategy=None, rolling_paths=None) -> dict:
+    """``{window: (absolute, relative, risk)}`` for each window of the spec.
+
+    Without ``eval_spec.holdout_start`` there is one window, ``FULL``, and this
+    is ``evaluate`` with the tuple in a dict. With it there are three —
+    ``SELECTION`` (before the date), ``HOLDOUT`` (from it on) and ``FULL`` — and
+    two things follow that the caller must not undo:
+
+    * **``rank_by`` ranks on the selection window, and the other two follow that
+      order.** The holdout window never decides which row is on top; it is
+      scored so that the row already chosen can be read on a sample that the
+      choice did not touch.
+    * **Only the full-sample pass writes ``rolling_paths``.** The augmented
+      per-step frame is a property of the run, not of a window, and a window
+      pass would otherwise overwrite it with a truncated one. The *table's*
+      rolling columns are per window either way, and on a short window they are
+      mostly NaN: the calibration is a trailing 52 rebalance rows, which a
+      three-year holdout at ``rebalance_freq: 2`` barely reaches.
+    """
+    weights_by_strategy = weights_by_strategy or {}
+    holding_stats_by_strategy = holding_stats_by_strategy or {}
+    risk_diag_by_strategy = risk_diag_by_strategy or {}
+    rebalance_freq_by_strategy = rebalance_freq_by_strategy or {}
+    rf = risk_free_weekly((data or {}).get("macro"), eval_spec.risk_free)
+
+    windows = {}
+    for window, (start, end) in _window_bounds(eval_spec.holdout_start).items():
+        returns = _between(all_returns, start, end)
+        if returns is None or returns.empty:
+            raise ValueError(
+                f"the {window!r} window of holdout_start="
+                f"{eval_spec.holdout_start!r} holds no weeks of the "
+                f"{all_returns.index.min().date()}..{all_returns.index.max().date()} "
+                f"OOS sample — pick a date inside it.")
+        windows[window] = _tables(
+            returns, eval_spec, data, rf,
+            _sliced(weights_by_strategy, start, end),
+            _sliced(holding_stats_by_strategy, start, end),
+            _sliced(risk_diag_by_strategy, start, end),
+            rebalance_freq_by_strategy,
+            rolling_paths if window == FULL else None)
+
+    ranked_on = SELECTION if SELECTION in windows else FULL
+    absolute, relative, risk = windows[ranked_on]
+    absolute, relative = _rank(absolute, relative, eval_spec.rank_by)
+    windows[ranked_on] = (absolute, relative, _follow(risk, absolute.index))
+    for window, (other_abs, other_rel, other_risk) in windows.items():
+        if window != ranked_on:
+            windows[window] = (_follow(other_abs, absolute.index),
+                               _follow(other_rel, relative.index),
+                               _follow(other_risk, absolute.index))
+    return windows
+
+
 def evaluate(all_returns, eval_spec, data, weights_by_strategy=None,
              holding_stats_by_strategy=None, risk_diag_by_strategy=None,
              rebalance_freq_by_strategy=None, rolling_paths=None):
@@ -402,37 +543,16 @@ def evaluate(all_returns, eval_spec, data, weights_by_strategy=None,
     All three tables are ordered by ``eval_spec.rank_by`` descending. That column
     usually lives on the relative table only (``Info Ratio``); the absolute and
     risk tables then follow the same order, so they read top-to-bottom alike.
+
+    These are the *full-sample* tables. With ``eval_spec.holdout_start`` set
+    they are ordered by the selection window's ranking rather than their own,
+    and the per-window tables are ``evaluate_windows``, of which this is the
+    ``FULL`` entry.
     """
-    weights_by_strategy = weights_by_strategy or {}
-    holding_stats_by_strategy = holding_stats_by_strategy or {}
-    risk_diag_by_strategy = risk_diag_by_strategy or {}
-    rebalance_freq_by_strategy = rebalance_freq_by_strategy or {}
-    rf = risk_free_weekly((data or {}).get("macro"), eval_spec.risk_free)
-
-    absolute_rows = {}
-    for label in all_returns.columns:
-        series = all_returns[label].dropna()
-        row = performance_metrics(series,
-                                  weights=weights_by_strategy.get(label),
-                                  holding_stats=holding_stats_by_strategy.get(label))
-        absolute_rows[label] = _insert_after(row, "Sharpe", "Excess Sharpe",
-                                             _excess_sharpe(series, rf))
-    absolute = pd.DataFrame(absolute_rows).T
-    absolute.index.name = "Strategy"
-
-    bench = benchmark_series(eval_spec.benchmark, all_returns, data)
-    relative_rows = {label: relative_metrics(all_returns[label], bench, rf=rf)
-                     for label in all_returns.columns if label != bench.name}
-    relative = pd.DataFrame(relative_rows).T
-    relative.index.name = "Strategy"
-    for extra in _resolve_extra_benchmarks(eval_spec.extra_benchmarks,
-                                           all_returns, data):
-        relative = relative.join(
-            _relative_group(all_returns, extra, rf, relative.index))
-    relative["Benchmark"] = bench.name
-
-    risk = risk_table(all_returns, risk_diag_by_strategy, rebalance_freq_by_strategy,
-                      rolling_paths=rolling_paths)
-
-    absolute, relative = _rank(absolute, relative, eval_spec.rank_by)
-    return absolute, relative, _follow(risk, absolute.index)
+    return evaluate_windows(
+        all_returns, eval_spec, data,
+        weights_by_strategy=weights_by_strategy,
+        holding_stats_by_strategy=holding_stats_by_strategy,
+        risk_diag_by_strategy=risk_diag_by_strategy,
+        rebalance_freq_by_strategy=rebalance_freq_by_strategy,
+        rolling_paths=rolling_paths)[FULL]

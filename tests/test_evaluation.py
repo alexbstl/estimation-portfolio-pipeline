@@ -12,8 +12,12 @@ import pandas as pd
 import pytest
 
 from pipeline.evaluation import (
+    FULL,
+    HOLDOUT,
+    SELECTION,
     benchmark_series,
     evaluate,
+    evaluate_windows,
     relative_groups,
     relative_metrics,
     risk_free_weekly,
@@ -432,3 +436,89 @@ class TestEvaluateRiskTable:
                               risk_diag_by_strategy={"Good": _risk_diag(pred_var=0.0004)},
                               rebalance_freq_by_strategy={"Good": 4})
         assert risk.loc["Good", "Pred Vol"] == round(0.02 * np.sqrt(52) * 100, 2)
+
+
+# ---------------------------------------------------------------------------
+# Selection / holdout windows
+# ---------------------------------------------------------------------------
+
+# Halfway through WEEKS, so both windows are 80 weeks long.
+HOLDOUT_START = WEEKS[80]
+
+
+def _holdout_spec(**overrides):
+    """The extra-benchmark spec with a holdout date on the EW benchmark."""
+    params = dict(benchmark="equal", rank_by="Info Ratio", risk_free="",
+                  holdout_start=str(HOLDOUT_START.date()))
+    params.update(overrides)
+    return EvaluationSpec(**params)
+
+
+@pytest.fixture
+def split_returns():
+    """Two strategies that swap places at the cut.
+
+    ``Early`` beats the benchmark by 0.3% a week before ``HOLDOUT_START`` and
+    lags it by as much after; ``Late`` is its mirror image. So the selection
+    window ranks ``Early`` first and the holdout window ranks ``Late`` first,
+    which is what makes it visible which window the ranking came from.
+    """
+    rng = np.random.RandomState(11)
+    bench = pd.Series(rng.randn(N_WEEKS) * 0.02 + 0.001, index=WEEKS)
+    edge = np.where(WEEKS < HOLDOUT_START, 0.003, -0.003)
+    return pd.DataFrame({
+        "Early": bench + rng.randn(N_WEEKS) * 0.004 + edge,
+        "Late": bench + rng.randn(N_WEEKS) * 0.004 - edge,
+        "EW Benchmark": bench,
+    })
+
+
+class TestHoldoutWindows:
+    def test_no_holdout_date_is_a_single_full_window(self, experiment_returns):
+        windows = evaluate_windows(experiment_returns, _holdout_spec(holdout_start=None),
+                                   _data())
+        assert list(windows) == [FULL]
+
+    def test_full_tables_are_unchanged_by_setting_a_holdout(self, split_returns):
+        plain = evaluate(split_returns, _holdout_spec(holdout_start=None), _data())
+        split = evaluate(split_returns, _holdout_spec(), _data())
+        # Same numbers for every row; only the row order is the selection
+        # window's rather than the full sample's.
+        for without, with_holdout in zip(plain, split):
+            pd.testing.assert_frame_equal(without.reindex(with_holdout.index),
+                                          with_holdout)
+
+    def test_each_window_scores_exactly_its_own_weeks(self, split_returns):
+        windows = evaluate_windows(split_returns, _holdout_spec(), _data())
+        plain = _holdout_spec(holdout_start=None)
+        for window, weeks in ((SELECTION, split_returns.index < HOLDOUT_START),
+                              (HOLDOUT, split_returns.index >= HOLDOUT_START)):
+            expected_abs, expected_rel, _ = evaluate(split_returns[weeks], plain, _data())
+            absolute, relative, _ = windows[window]
+            pd.testing.assert_frame_equal(expected_abs.reindex(absolute.index), absolute)
+            pd.testing.assert_frame_equal(expected_rel.reindex(relative.index), relative)
+
+    def test_ranking_uses_the_selection_window(self, split_returns):
+        windows = evaluate_windows(split_returns, _holdout_spec(), _data())
+        selection, holdout, full = (windows[w][1] for w in (SELECTION, HOLDOUT, FULL))
+
+        assert selection.loc["Early", "Info Ratio"] > selection.loc["Late", "Info Ratio"]
+        assert holdout.loc["Late", "Info Ratio"] > holdout.loc["Early", "Info Ratio"]
+        # Every table reads top-to-bottom in the selection window's order, the
+        # holdout one included — it is scored, never ranked on.
+        for table in (selection, holdout, full):
+            assert list(table.index) == ["Early", "Late"]
+
+    def test_risk_diagnostics_are_split_too(self, split_returns):
+        windows = evaluate_windows(
+            split_returns, _holdout_spec(), _data(),
+            risk_diag_by_strategy={"Early": _risk_diag()},
+            rebalance_freq_by_strategy={"Early": 4})
+        counts = {window: windows[window][2].loc["Early", "n"]
+                  for window in (SELECTION, HOLDOUT, FULL)}
+        assert counts[SELECTION] > 0 and counts[HOLDOUT] > 0
+        assert counts[SELECTION] + counts[HOLDOUT] == counts[FULL]
+
+    def test_a_date_outside_the_sample_is_an_error(self, split_returns):
+        with pytest.raises(ValueError, match="holds no weeks"):
+            evaluate(split_returns, _holdout_spec(holdout_start="2099-01-01"), _data())

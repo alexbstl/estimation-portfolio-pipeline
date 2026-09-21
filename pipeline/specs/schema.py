@@ -770,6 +770,22 @@ class EvaluationSpec:
     extra_benchmarks: List[str] = field(default_factory=list)
     rank_by: str = "Info Ratio"     # metrics column used to order the printed/saved tables
     risk_free: str = "treasury_3m"  # macro column with an annualised yield in percent; "" = zero
+    # A date that splits the OOS sample into a *selection* window (before it)
+    # and a *holdout* window (from it on). ``None`` (the default) is a single
+    # full-sample evaluation — what every spec did before the field existed,
+    # and bit-for-bit unchanged by it.
+    #
+    # Why it exists: every champion this project has picked was picked on the
+    # full sample, which is also the sample its hyperparameters were tuned on,
+    # so the winning row's margin over the field is part selection luck and
+    # there is no untouched sample left to say how much. With this set,
+    # ``evaluate`` scores all three windows, ``rank_by`` ranks on the selection
+    # window only, and the holdout numbers are printed beside the ranked rows
+    # so that they are read *after* the choice is made rather than as part of
+    # making it. Nothing in the pipeline ranks, filters or tunes on the holdout
+    # window — that is the whole discipline the field is here to support, and
+    # it only holds if the holdout is looked at once.
+    holdout_start: Optional[str] = None
 
 
 # ---------------------------------------------------------------------------
