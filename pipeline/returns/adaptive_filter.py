@@ -27,6 +27,7 @@ See docs/adaptive_filter_math.md for the full mathematical description.
 from typing import Optional
 
 import numpy as np
+import pandas as pd
 
 from . import (
     ReturnEstimate,
@@ -48,6 +49,24 @@ def _demean(x: np.ndarray) -> np.ndarray:
 @register_return_estimator("adaptive_filter")
 class AdaptiveFilterEstimator(ReturnEstimator):
     """Adaptive filter wrapping any inner return estimator.
+
+    Carrying state across steps
+    ---------------------------
+    This estimator is the one that remembers something about the *assets*: last
+    step's mu, which next step's realized returns are scored against. The
+    cross-section is not fixed — the backtest re-picks an active sub-universe at
+    every rebalance from point-in-time index membership and data coverage — so
+    that memory is held as a ``pd.Series`` indexed by ticker and reindexed onto
+    the current step's universe before it is used. A name that has left is
+    forgotten; a name that has just arrived has no forecast to be scored and so
+    contributes no error term until it has been through one step. Holding it
+    positionally instead is what raised ``operands could not be broadcast
+    together with shapes (329,) (330,)`` at the first membership change.
+
+    The same convention, one level down: the controller's factor-space state
+    lives in ``AdaptiveChannels`` and is keyed on the basis's factor names (see
+    ``AdaptiveChannels.start``). Per-asset state is keyed by ticker, per-factor
+    state by factor name, and both are aligned once at the top of a step.
 
     Parameters
     ----------
@@ -123,37 +142,60 @@ class AdaptiveFilterEstimator(ReturnEstimator):
             ra_floor=ra_floor,
             ra_cap=ra_cap,
         )
-        self._prev_mu_asset: Optional[np.ndarray] = None  # (N,) last step's predicted returns
+        # Last step's predicted returns, indexed by ticker — see the class
+        # docstring on why it is not a bare (N,) array.
+        self._prev_mu: Optional[pd.Series] = None
 
     @property
     def requires_factors(self) -> bool:
         return self.inner.requires_factors
 
-    def _prediction_error(self, L_primary, train_weekly) -> np.ndarray:
+    def _prediction_error(self, L_primary, train_weekly, universe) -> Optional[np.ndarray]:
         """Cross-sectional error of last step's mu, projected to factor space.
 
         Realized returns are the actual ones, not L @ f_realized, so the error
         captures everything the model gets wrong: the factor return forecast,
         the factor structure, and idiosyncratic moves.
+
+        Both sides are aligned to ``universe`` — the row order of
+        ``L_primary`` — and the error is measured only over the names that have
+        both a forecast from last step and a realization in this window. Names
+        that just joined the index have no forecast to score, so they are left
+        out of the demeaning and out of the least-squares fit rather than being
+        given a fabricated mu of zero. None when fewer than two names qualify,
+        which makes the demeaned error degenerate.
         """
         n = min(self.rebalance_freq, len(train_weekly))
-        r_realized = train_weekly.iloc[-n:].mean().values            # (N,)
-        e_asset = _demean(self._prev_mu_asset) - _demean(r_realized)  # (N,)
-        return np.linalg.lstsq(L_primary, e_asset, rcond=None)[0]     # (K,)
+        realized = train_weekly.iloc[-n:].mean().reindex(universe)
+        forecast = self._prev_mu.reindex(universe)
+
+        scored = (forecast.notna() & realized.notna()).to_numpy()
+        if scored.sum() < 2:
+            return None
+
+        e_asset = (_demean(forecast.to_numpy()[scored])
+                   - _demean(realized.to_numpy()[scored]))              # (N_scored,)
+        return np.linalg.lstsq(L_primary[scored], e_asset, rcond=None)[0]   # (K,)
 
     def estimate(self, cov_est, train_weekly, train_daily=None, date=None, step=0, **kwargs):
         basis = basis_for(cov_est, kwargs)
         K = basis.K_primary
         L_primary = basis.loadings[:, :K]
-        self.channels.start(K)
+        self.channels.start(basis.primary_factor_names())
+
+        # The tickers in the row order of the loadings, which is the order mu
+        # comes back in. A hand-built basis may not name them; the training
+        # frame's columns are the same names in the same order.
+        universe = basis.universe if basis.universe is not None else list(train_weekly.columns)
 
         e_factor = None
-        if self._prev_mu_asset is not None and step > 0:
-            e_factor = self._prediction_error(L_primary, train_weekly)
-            self.channels.update(e_factor)
+        if self._prev_mu is not None and step > 0:
+            e_factor = self._prediction_error(L_primary, train_weekly, universe)
+            if e_factor is not None:
+                self.channels.update(e_factor)
 
         base_est = self.inner.estimate(cov_est, train_weekly, train_daily, date, step, **kwargs)
-        self._prev_mu_asset = base_est.mu.copy()
+        self._prev_mu = pd.Series(base_est.mu, index=universe)
 
         live = step >= self.burn_in
         mu = base_est.mu + self.channels.mu_correction(L_primary) if live else base_est.mu

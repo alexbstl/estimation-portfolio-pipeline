@@ -160,15 +160,23 @@ where $m_t^{\text{VIX}}$ is the optional VIX-based dynamic RA multiplier (identi
 
 ## Summary of State
 
-Three persistent vectors, one matrix, and one scalar — all in K-dimensional factor space:
+Three persistent vectors, one matrix, and one scalar — one in asset space, the rest in K-dimensional
+factor space:
 
-| State | Dimension | Role |
-|---|---|---|
-| $\mu_{\text{base},t}$ | N | Previous asset-space prediction (for computing $e_{t+1}$) |
-| $\hat{\sigma}_t$ | K | Adaptive disturbance estimate (clipped to $\pm\sigma_{\max}$) |
-| $c_t$ | K | Filtered return correction |
-| $\Sigma_{e,t}$ | K × K | Cross-sectional prediction error covariance (drives cov correction) |
-| $\bar{E}_t$ | 1 | EMA of $\|e_t\|^2$ (baseline for RA scaling) |
+| State | Dimension | Keyed by | Role |
+|---|---|---|---|
+| $\mu_{\text{base},t}$ | N | ticker | Previous asset-space prediction (for computing $e_{t+1}$) |
+| $\hat{\sigma}_t$ | K | factor name | Adaptive disturbance estimate (clipped to $\pm\sigma_{\max}$) |
+| $c_t$ | K | factor name | Filtered return correction |
+| $\Sigma_{e,t}$ | K × K | factor name | Cross-sectional prediction error covariance (drives cov correction) |
+| $\bar{E}_t$ | 1 | — | EMA of $\|e_t\|^2$ (baseline for RA scaling) |
+
+Neither N nor K is fixed across steps: the backtest re-picks the active sub-universe at every
+rebalance, and a factor model whose columns follow the cross-section gains and loses factors with
+it. So every row above is stored keyed by name and reindexed onto the current step's universe and
+factor space before it is used — see the README's *Carrying state across a changing cross-section*.
+A name with no prediction from last step is left out of $e_t$ entirely rather than entering it with
+$\mu_{\text{base}} = 0$, which after demeaning would be a claim rather than an absence.
 
 ---
 

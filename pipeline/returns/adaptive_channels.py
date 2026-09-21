@@ -39,16 +39,37 @@ Given ``e_factor`` each step, three channels come out of the same state:
 
 The caller decides *when* the channels are live (burn-in, reference model
 fitted); this class only decides *what* they say.
+
+All of this state is carried across steps, and the factor space it lives in is
+refitted every window, so ``start`` reconciles the two by factor *name* — see
+its docstring, and ``basis.AlphaBasis.primary_factor_names``.
 """
 import numpy as np
+import pandas as pd
+
+
+def _realign(vec: np.ndarray, old_names: pd.Index, new_names: list) -> np.ndarray:
+    """Move a (K,) state vector from ``old_names`` onto ``new_names``, zero-filled."""
+    return pd.Series(vec, index=old_names).reindex(new_names).fillna(0.0).to_numpy()
+
+
+def _realign_matrix(mat: np.ndarray, old_names: pd.Index, new_names: list) -> np.ndarray:
+    """Move a (K, K) state matrix from ``old_names`` onto ``new_names``, zero-filled.
+
+    Both axes are the same factor space, so both are reindexed: a new factor
+    arrives with a zero row *and* a zero column, i.e. no error covariance with
+    anything, which is what "no observations yet" means.
+    """
+    return (pd.DataFrame(mat, index=old_names, columns=old_names)
+            .reindex(index=new_names, columns=new_names).fillna(0.0).to_numpy())
 
 
 class AdaptiveChannels:
     """Controller state plus the three channels computed from it.
 
-    ``start(K)`` allocates the state once the factor count is known, ``update``
-    advances it by one error observation, and the three readers below report
-    what the channels currently ask for.
+    ``start(factor_names)`` aligns the state to this step's factor space,
+    ``update`` advances it by one error observation, and the three readers below
+    report what the channels currently ask for.
     """
 
     def __init__(self, alpha, adaptation_gain, sigma_max, cov_error_alpha,
@@ -62,17 +83,40 @@ class AdaptiveChannels:
         self.ra_floor = ra_floor
         self.ra_cap = ra_cap
 
+        # The three arrays below are all in the order of ``factor_names``, which
+        # is the only thing that says which factor each entry belongs to.
+        self.factor_names = None    # (K,) names the state below is keyed on
         self.sigma_hat = None       # (K,) adaptive disturbance estimate
         self.correction = None      # (K,) low-pass filtered correction
         self.error_cov = None       # (K, K) EMA of the error outer product
         self.error_norm_ema = 0.0   # scalar baseline for the RA channel
 
-    def start(self, K: int) -> None:
-        """Allocate the factor-space state on the first call (no-op afterwards)."""
-        if self.sigma_hat is None:
+    def start(self, factor_names) -> None:
+        """Align the factor-space state to this step's factor space.
+
+        The first call allocates it. Later calls reindex it onto the current
+        window's factor names: a factor this window no longer has is forgotten,
+        one it has gained starts from the neutral zero state, and the rest keep
+        what they had. When the names are unchanged — every step of a fixed-K
+        model such as PCA, which is the usual case — nothing is touched and the
+        arrays are the same objects, so the alignment costs nothing and changes
+        no number.
+
+        ``error_norm_ema`` is not reindexed: it is one scalar about the size of
+        the whole error vector, not a per-factor quantity.
+        """
+        names = list(factor_names)
+        if self.factor_names is None:
+            K = len(names)
             self.sigma_hat = np.zeros(K)
             self.correction = np.zeros(K)
             self.error_cov = np.zeros((K, K))
+        elif names != self.factor_names:
+            old = pd.Index(self.factor_names)
+            self.sigma_hat = _realign(self.sigma_hat, old, names)
+            self.correction = _realign(self.correction, old, names)
+            self.error_cov = _realign_matrix(self.error_cov, old, names)
+        self.factor_names = names
 
     def update(self, e_factor: np.ndarray) -> None:
         """Advance the adaptation law, the low-pass filter and both error EMAs."""

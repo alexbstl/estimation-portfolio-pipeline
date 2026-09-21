@@ -61,6 +61,8 @@ class AlphaBasis:
     name : ``"risk"`` for the risk model's own factor space, otherwise the
         configured alpha factor model's method name — what the mu diagnostics
         record and what ``is_risk_model`` tests.
+    factor_names : the factor model's own names for the K columns, or None.
+        See ``primary_factor_names``.
     """
 
     factor_returns: np.ndarray
@@ -70,6 +72,7 @@ class AlphaBasis:
     universe: Optional[list] = None
     exposures: Optional[np.ndarray] = None
     name: str = RISK_MODEL_BASIS
+    factor_names: Optional[list] = None
 
     # Custom daily projection (e.g. the characteristic model's per-day
     # cross-sectional regression). None falls back to ``daily @ loadings``.
@@ -93,6 +96,26 @@ class AlphaBasis:
         it can be added to ``F`` only when that space is the risk model's own.
         """
         return self.name == RISK_MODEL_BASIS
+
+    def primary_factor_names(self) -> list:
+        """Names for the ``K_primary`` factors that carry modelled dynamics.
+
+        These are the keys an estimator's factor-space state is carried on from
+        one step to the next (``adaptive_channels.AdaptiveChannels.start``): the
+        basis is refitted every window, and a model whose columns depend on the
+        cross-section — the characteristic model's sectors and sub-industries —
+        gains and loses some as names come and go. Aligning on the names keeps
+        each factor's state with that factor instead of with its old position.
+
+        A basis from a ``FactorFit`` has the model's own names. A basis taken
+        from a ``CovEstimate`` has none — the estimate does not carry them, and
+        a rotation into the eigenframe would have invalidated them anyway — so
+        its columns are labelled by position, which is exactly the identity they
+        had before this method existed.
+        """
+        if self.factor_names is not None:
+            return list(self.factor_names[:self.K_primary])
+        return [f"f{i}" for i in range(self.K_primary)]
 
     def daily_factor_returns(self, train_daily: pd.DataFrame) -> np.ndarray:
         """Project daily asset returns onto this basis -> (T_d, K)."""
@@ -137,6 +160,7 @@ class AlphaBasis:
             universe=fit.universe,
             exposures=fit.exposure_path,
             name=name,
+            factor_names=list(fit.names),
             daily_factor_fn=fit.daily_factor_returns,
         )
 

@@ -403,14 +403,18 @@ class L1AdaptiveEstimator(ReturnEstimator):
         basis = basis_for(cov_est, kwargs)
         K = basis.K_primary
         L_primary = basis.loadings[:, :K]
-        self.channels.start(K)
+        self.channels.start(basis.primary_factor_names())
 
         macro = kwargs.get("macro")
         macro_weekly = self._get_macro_weekly(macro, date) if macro is not None else None
 
-        # Fit/refit the reference model periodically after burn-in (~1 year).
+        # Fit/refit the reference model periodically after burn-in (~1 year),
+        # and whenever the basis has changed its factor count under us — Phi is
+        # (K, M), so a stale K would emit an error vector of the wrong length.
+        # A fixed-K basis (PCA) never triggers this.
+        stale_K = self._Phi is not None and self._Phi.shape[0] != K
         if (step >= self.burn_in and macro_weekly is not None
-                and (not self._fitted or step % self.burn_in == 0)):
+                and (not self._fitted or stale_K or step % self.burn_in == 0)):
             self._fit_reference_model(macro_weekly, basis.factor_returns[:, :K], train_weekly)
 
         e_factor = None

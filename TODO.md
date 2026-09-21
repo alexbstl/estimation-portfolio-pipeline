@@ -728,16 +728,35 @@ not keep yet.
   that floor in the selection window, so a champion that cannot beat 0.364 there is not earning its
   machinery. `specs/champions.yaml` is not to be changed without the owner's call — the deployment
   trades it.
-- [ ] **`adaptive_filter` cannot run on a dynamic universe** (found 2026-09-20 while building
-  `specs/reselection.yaml`, which is why it has no `adaptive_filter` rows). The controller keeps
-  last step's mu as a bare `(N,)` array in `_prev_mu_asset` and subtracts this step's realized
-  returns from it (`_prediction_error`, `pipeline/returns/adaptive_filter.py`), so the first
-  rebalance at which S&P membership changes raises `operands could not be broadcast together with
-  shapes (329,) (330,)`. It is only runnable today with `use_historical_constituents: false`, which
-  is not how anything is scored any more. Fix in the estimator — align on tickers (keep mu as a
-  Series), or reset the channel state when the cross-section changes — then add its nine rows back
-  to the re-selection sweep. `l1_adaptive` shares `AdaptiveChannels` but not this state, and is
-  unaffected.
+- [x] **`adaptive_filter` cannot run on a dynamic universe — fixed 2026-09-21.** The controller kept
+  last step's mu as a bare `(N,)` array and subtracted this step's realized returns from it, so the
+  first rebalance at which S&P membership changed raised `operands could not be broadcast together
+  with shapes (329,) (330,)`. State is now keyed by name and aligned at the top of each step: the
+  per-asset memory is a `pd.Series` indexed by ticker (`_prev_mu`), and a name with no forecast from
+  last step contributes no error term rather than a fabricated mu of zero. The same convention was
+  applied one level down to the shared controller state, which had the same latent failure by a
+  different route: `AdaptiveChannels.start` now takes the basis's factor names
+  (`AlphaBasis.primary_factor_names()`) and reindexes `sigma_hat` / `correction` / `error_cov` onto
+  them, because `K_primary` is not constant for a factor model whose columns follow the
+  cross-section — the characteristic model's `K_char` is `len(panels[-1].f.index)`, so a
+  sub-industry dropping below `industry_min_members` changes it. Both alignments are exact no-ops on
+  a fixed cross-section: `specs/regression_small.yaml` is PASS at 0 diff, `l1_adaptive` included.
+  Nine `adaptive_filter` rows added to `specs/reselection.yaml` and scored through
+  `specs/reselection_af.yaml` (a subset spec: `run_experiment.py` runs a whole spec); the
+  `LO minvar tradable` floor reproduces the full run's bit for bit, so the two tables compare
+  directly. **It does not change the re-selection**: all nine rows have a *negative* information
+  ratio against the floor on the selection window (-0.21 to -0.33) where equal weight earns 0.364
+  and the deployed row 0.278, and Sharpe 0.35-0.42 against the floor's own 0.718. The diagnosis is
+  in the risk table — `Vol Bias` 0.79-0.81 against the floor's 1.055, i.e. it over-forecasts risk
+  badly and holds a book that is too defensive to earn anything. That is the `cov_correction_scale:
+  3.0` channel, inherited from `specs/adaptive_filter_experiment.yaml` where it was tuned at RA 18,
+  `max_position` 0.03 and the pre-2026-09-20 risk model; on this grid it triple-counts estimation
+  risk on top of a risk aversion that is already doing the work. Its *holdout* numbers are strong
+  (IR vs floor 0.90-1.06 against EW's 0.743 and the deployed row's 0.881) — noted and not acted on,
+  because re-opening the choice on the holdout is the one thing the split exists to prevent. If the
+  controller is worth another look, the honest next step is a `cov_correction_scale` variation added
+  to the grid as a configuration in its own right (as `MKw52` / `MKL05` are for macro_kalman) and
+  re-ranked on the selection window.
 - [ ] **Freeze mu experiment**: save mu predictions, then sweep RA/constraints with frozen signal
 - [ ] **Capacity analysis**: at what AUM does market impact eat the alpha?
 - [ ] **Sector/industry attribution**: which GICS sectors drive returns?

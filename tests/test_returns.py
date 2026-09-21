@@ -208,6 +208,156 @@ class TestCorrectionChannels:
 
 
 # ---------------------------------------------------------------------------
+# Carrying state across a changing cross-section
+# ---------------------------------------------------------------------------
+
+def _restrict(cov_est: CovEstimate, weekly, daily, tickers) -> tuple:
+    """The same estimate and data seen on a sub-universe, in ``tickers`` order.
+
+    What the backtest does every step: ``select_window`` re-picks the active
+    names from point-in-time index membership and data coverage, and everything
+    downstream — the covariance fit, the basis, mu — lives in that sub-universe.
+    """
+    rows = [cov_est.universe.index(t) for t in tickers]
+    restricted = CovEstimate(
+        B=cov_est.B[rows],
+        F=cov_est.F,
+        D_diag=cov_est.D_diag[rows],
+        factor_returns=cov_est.factor_returns,
+        loadings=cov_est.loadings[rows],
+        exposures=cov_est.exposures[:, rows],
+        universe=list(tickers),
+        K_primary=cov_est.K_primary,
+    )
+    return restricted, weekly[list(tickers)], daily[list(tickers)]
+
+
+class TestDynamicUniverse:
+    """Per-asset state is keyed by ticker, so membership changes are survivable.
+
+    The controller remembers last step's mu and scores this step's realized
+    returns against it. The cross-section is not fixed, so that memory has to be
+    aligned by name; held positionally it used to raise a broadcast error at the
+    first S&P membership change.
+    """
+
+    @pytest.fixture
+    def setup(self):
+        N, K, T_w = 50, 5, 100
+        return _make_cov_estimate(N, K, T_w), *_make_train_data(N, T_w), N, K
+
+    def _controller(self):
+        return build_return_estimator("adaptive_filter", {
+            "inner_method": "robust_kalman", "burn_in": 0,
+            "cov_correction": True, "adaptive_ra": True,
+        })
+
+    def test_a_name_added_and_a_name_dropped(self, setup):
+        cov_est, weekly, daily, N, K = setup
+        date = weekly.index[-1]
+        all_names = list(cov_est.universe)
+        # Step 0 holds TICK0 and not TICK49; step 1 the other way round. The
+        # 48 names in between survive and must keep their state.
+        first = all_names[:-1]
+        second = all_names[1:]
+
+        est = self._controller()
+        for step, names in enumerate([first, second, second]):
+            sub_est, sub_weekly, sub_daily = _restrict(cov_est, weekly, daily, names)
+            result = est.estimate(sub_est, sub_weekly, sub_daily, date, step)
+            assert result.mu.shape == (len(names),)
+            assert np.isfinite(result.mu).all()
+
+        # Dropped names are forgotten, added ones are carried from now on.
+        assert list(est._prev_mu.index) == second
+        # The membership change did not silence the controller: it still scored
+        # the 48 survivors and the channels moved.
+        assert result.meta["l1_prediction_error_norm"] > 0.0
+
+    def test_state_follows_the_ticker_not_the_position(self, setup):
+        """Permuting the cross-section permutes the answer and nothing else.
+
+        The sharpest statement of the convention: two runs that share step 0 and
+        differ at step 1 only in the *order* of the same names must give the
+        same mu, in each run's own order. Positional state would score each name
+        against a different name's forecast and give something else entirely.
+        """
+        cov_est, weekly, daily, N, K = setup
+        date = weekly.index[-1]
+        names = list(cov_est.universe)
+        shuffled = list(np.random.RandomState(0).permutation(names))
+        order = [names.index(t) for t in shuffled]
+        shuffled_inputs = _restrict(cov_est, weekly, daily, shuffled)
+
+        plain, reordered = self._controller(), self._controller()
+        # Step 0 is identical for both: the natural order.
+        plain.estimate(cov_est, weekly, daily, date, 0)
+        reordered.estimate(cov_est, weekly, daily, date, 0)
+
+        a = plain.estimate(cov_est, weekly, daily, date, 1)
+        b = reordered.estimate(*shuffled_inputs, date, 1)
+        np.testing.assert_allclose(a.mu[order], b.mu, rtol=1e-9, atol=1e-15)
+
+    def test_constant_universe_is_the_positional_arithmetic(self, setup):
+        """Aligning is a no-op when nothing moves — bit for bit, not nearly.
+
+        On a fixed cross-section ``reindex`` returns the same values in the same
+        order, so the prediction error must be exactly what the pre-fix bare
+        ``(N,)`` arithmetic computed. Checked against that formula written out.
+        """
+        from pipeline.returns.adaptive_filter import _demean
+
+        cov_est, weekly, daily, N, K = setup
+        date = weekly.index[-1]
+        L_primary = cov_est.B[:, :K]
+        realized = weekly.iloc[-1:].mean().to_numpy()
+
+        est = self._controller()
+        prev_mu = None
+        for step in range(4):
+            expected = None
+            if prev_mu is not None and step > 0:
+                e_asset = _demean(prev_mu) - _demean(realized)
+                expected = np.linalg.lstsq(L_primary, e_asset, rcond=None)[0]
+
+            result = est.estimate(cov_est, weekly, daily, date, step)
+
+            if expected is not None:
+                assert (result.meta["l1_prediction_error_norm"]
+                        == float(np.linalg.norm(expected)))
+            prev_mu = result.meta["l1_base_mu"]
+
+    def test_factor_state_follows_the_factor_name(self, setup):
+        """The same convention one level down, for the per-factor state.
+
+        The basis is refitted every window and a model whose columns depend on
+        the cross-section can gain and lose factors. The channels' state is
+        keyed on the factor names, so a surviving factor keeps its adaptation
+        state when a neighbour disappears, and a new factor starts neutral.
+        """
+        from pipeline.returns.adaptive_channels import AdaptiveChannels
+
+        channels = AdaptiveChannels(alpha=0.5, adaptation_gain=1.0, sigma_max=1.0,
+                                    cov_error_alpha=0.5, cov_correction_scale=1.0,
+                                    ra_sensitivity=0.5, ra_floor=1.0, ra_cap=3.0)
+        channels.start(["mkt", "energy", "tech"])
+        channels.update(np.array([0.1, 0.2, 0.3]))
+        before = dict(zip(channels.factor_names, channels.sigma_hat))
+
+        # "energy" empties out, "health" appears.
+        channels.start(["mkt", "tech", "health"])
+        assert channels.sigma_hat.shape == (3,)
+        assert channels.error_cov.shape == (3, 3)
+        after = dict(zip(channels.factor_names, channels.sigma_hat))
+        assert after["mkt"] == before["mkt"]
+        assert after["tech"] == before["tech"]
+        assert after["health"] == 0.0
+        # A new factor has no measured covariance with anything yet.
+        assert np.all(channels.error_cov[2] == 0.0)
+        assert np.all(channels.error_cov[:, 2] == 0.0)
+
+
+# ---------------------------------------------------------------------------
 # The alpha basis
 # ---------------------------------------------------------------------------
 

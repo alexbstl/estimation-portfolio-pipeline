@@ -2241,6 +2241,32 @@ From `e_factor` onward they are the same controller,
 All three switch on only after `burn_in` steps (and, for `l1_adaptive`, once the reference model is
 fitted).
 
+#### Carrying state across a changing cross-section
+
+These are the only alpha estimators that remember anything from one rebalance to the next, and the
+things they remember are indexed by objects that come and go. `select_window` re-picks the active
+sub-universe at every step from point-in-time index membership and data coverage, and the factor
+model is refitted on that window. So both kinds of state are keyed by **name**, never by position,
+and are aligned once at the top of a step:
+
+- **Per-asset**, by ticker. `adaptive_filter` keeps last step's mu as a `pd.Series` and reindexes it
+  onto the current universe. A name that has left the index is forgotten; a name that has just
+  joined has no forecast to be scored and contributes no error term until it has been through one
+  step (rather than being handed a fabricated mu of zero, which would show up as a real error).
+- **Per-factor**, by factor name — `AdaptiveChannels.start`, on
+  [`AlphaBasis.primary_factor_names()`](pipeline/returns/basis.py). A fixed-K model such as PCA
+  never moves, but the characteristic model's columns follow the cross-section: a sub-industry below
+  `industry_min_members` at this date is simply not there. A surviving factor keeps its adaptation
+  state, a new one starts at zero with zero error covariance. A basis taken from a `CovEstimate` has
+  no names to offer — the estimate does not carry them, and a rotation into the eigenframe would
+  have invalidated them anyway — so its columns are labelled by position, which is the identity they
+  always had.
+
+When nothing moves, both alignments are exact no-ops and change no number. Holding the per-asset
+state positionally is what used to raise `operands could not be broadcast together with shapes
+(329,) (330,)` at the first membership change, which kept `adaptive_filter` out of the re-selection
+sweep until 2026-09-21.
+
 *Historical (pre-rework spec)*: the `l1_adaptive` configuration recorded in
 [`docs/l1_adaptive_math.md`](docs/l1_adaptive_math.md) — plain Lasso 0.01, `alpha=0.95`, `Gamma=0.1`,
 all three channels on, RA=18, inner `robust_dual_kalman` (daily) — reported Sharpe 0.937 and max

@@ -52,16 +52,17 @@
 # change the alpha model too — a second variable riding on a comparison that is
 # already crossing seven of them.
 #
-# THE GRID (57 rows, ~1 min each, ~17 min at --jobs 4)
+# THE GRID (66 rows, ~1 min each, ~20 min at --jobs 4)
 #
 # Alpha x constraints x risk aversion, with tradability built in from the start
 # rather than checked afterwards: max position 2%, turnover limit 0.30 and
 # rebalance_freq 2 on every row, which is what the deployment actually trades.
 #
-#   * Six alpha configurations get the full 3 x 3 grid — risk aversion
+#   * Seven alpha configurations get the full 3 x 3 grid — risk aversion
 #     {2, 3, 5} x {LO, GE 1.25, GE 1.5}: macro_kalman at the champion's own
 #     parameters, two variations of the two parameters that matter most to it
-#     (below), l1_adaptive at its best recorded configuration, and
+#     (below), the two adaptive controllers (l1_adaptive at its best recorded
+#     configuration, adaptive_filter over the same inner estimator), and
 #     factor_kalman and bl as controls. Every alpha gets the same treatment,
 #     so no row can win or lose on how much of the constraint space it was
 #     allowed to search.
@@ -70,16 +71,21 @@
 #     the same book. It gets one row per constraint family, and the long-only
 #     one is the floor the whole table is scored against.
 #
-# `adaptive_filter` is NOT in this sweep, though it is a registered alpha and
-# belongs in a re-selection. It cannot run on a dynamic universe: it keeps last
-# step's mu as an (N,) array and subtracts this step's realized returns from it
-# (`_prediction_error`, pipeline/returns/adaptive_filter.py), so the first
-# rebalance where the S&P membership changes raises a shape error — measured
-# here on 2026-09-20, "operands could not be broadcast together with shapes
-# (329,) (330,)" at step 1. The fix belongs in the estimator (align on tickers,
-# or reset the channel state when the cross-section changes), not in a spec,
-# and until it lands `adaptive_filter` is only runnable with
-# `use_historical_constituents: false`. Add its rows back once it is fixed.
+# The nine `adaptive_filter` rows were added on 2026-09-21 and are the only
+# rows in this file not run as part of it. They were missing until then because
+# the estimator could not run on a dynamic universe at all — it kept last
+# step's mu as a bare (N,) array, so the first rebalance where the S&P
+# membership changed raised "operands could not be broadcast together with
+# shapes (329,) (330,)". That is fixed (the per-asset state is keyed by ticker
+# now) and the rows were scored through `specs/reselection_af.yaml`, which
+# carries them plus the `LO minvar tradable` floor and this file's evaluation
+# block — `run_experiment.py` runs a whole spec and cannot run a subset of one.
+# Their numbers are in output/backtest_compare/reselection_af, and they do not
+# change the ranking: all nine come in at a NEGATIVE information ratio against
+# the floor on the selection window (-0.21 to -0.33, against equal weight's
+# 0.364), with `Vol Bias` around 0.80 where the floor is 1.055 — the
+# `cov_correction_scale: 3.0` they inherit over-forecasts risk enough to hold a
+# book too defensive to earn anything. See the TODO entry.
 #
 # The two macro_kalman variations are of the parameters the README singles out
 # as the ones that keep its cross-sectional ranking from freezing: the window
@@ -283,6 +289,51 @@ experiment:
       backtest: { risk_aversion: 3.0, constraints: { gross_exposure: 1.5 } }
     "L1 GE1.5 RA5":
       returns: { method: l1_adaptive, params: { inner_method: robust_dual_kalman, inner_params: { a_diag: 0.99, q_mu: 1.0e-6, q_C: 1.0e-8, r_scale: 1.0, df: 3.0, frequency: daily }, alpha: 0.95, adaptation_gain: 0.1, sigma_max: 0.15, burn_in: 26, lasso_alpha: 0.01, adaptive_lasso: false, cov_correction: true, cov_correction_scale: 1.0, adaptive_ra: true, macro_cols: [treasury_10y, treasury_2y, inflation_breakeven, vix, wti_oil, ovx] } }
+      backtest: { risk_aversion: 5.0, constraints: { gross_exposure: 1.5 } }
+
+    # --- adaptive_filter: the same controller, its own forecast error --------
+    # The sibling of the l1 rows above. `AdaptiveChannels` is the same machine
+    # in both; the difference is what measures the error — here last step's mu
+    # against what actually happened, cross-sectionally demeaned, rather than a
+    # macro AR(1) innovation. The inner estimator is deliberately the same
+    # robust_dual_kalman on daily factor returns, so the pair isolates the
+    # error signal and nothing else.
+    #
+    # `alpha` 0.98 and `cov_correction_scale` 3.0 are the fullest variant of
+    # `specs/adaptive_filter_experiment.yaml`, this estimator's only prior
+    # sweep. `rebalance_freq: 2` is not from that spec: it is how many weeks of
+    # realized return `_prediction_error` averages, and it should be the
+    # horizon the forecast was actually held for, which on this grid is
+    # `backtest.rebalance_freq: 2`. `burn_in` is stated for the same reason the
+    # l1 rows state it — the defaults' block is macro_kalman's.
+    "AF LO RA2":
+      returns: { method: adaptive_filter, params: { inner_method: robust_dual_kalman, inner_params: { a_diag: 0.99, q_mu: 1.0e-6, q_C: 1.0e-8, r_scale: 1.0, df: 3.0, frequency: daily }, alpha: 0.98, adaptation_gain: 0.1, sigma_max: 0.15, burn_in: 26, rebalance_freq: 2, cov_correction: true, cov_correction_scale: 3.0, adaptive_ra: true } }
+      backtest: { risk_aversion: 2.0, constraints: { long_only: true, max_position: 0.02, gross_exposure: null } }
+    "AF LO RA3":
+      returns: { method: adaptive_filter, params: { inner_method: robust_dual_kalman, inner_params: { a_diag: 0.99, q_mu: 1.0e-6, q_C: 1.0e-8, r_scale: 1.0, df: 3.0, frequency: daily }, alpha: 0.98, adaptation_gain: 0.1, sigma_max: 0.15, burn_in: 26, rebalance_freq: 2, cov_correction: true, cov_correction_scale: 3.0, adaptive_ra: true } }
+      backtest: { risk_aversion: 3.0, constraints: { long_only: true, max_position: 0.02, gross_exposure: null } }
+    "AF LO RA5":
+      returns: { method: adaptive_filter, params: { inner_method: robust_dual_kalman, inner_params: { a_diag: 0.99, q_mu: 1.0e-6, q_C: 1.0e-8, r_scale: 1.0, df: 3.0, frequency: daily }, alpha: 0.98, adaptation_gain: 0.1, sigma_max: 0.15, burn_in: 26, rebalance_freq: 2, cov_correction: true, cov_correction_scale: 3.0, adaptive_ra: true } }
+      backtest: { risk_aversion: 5.0, constraints: { long_only: true, max_position: 0.02, gross_exposure: null } }
+
+    "AF GE1.25 RA2":
+      returns: { method: adaptive_filter, params: { inner_method: robust_dual_kalman, inner_params: { a_diag: 0.99, q_mu: 1.0e-6, q_C: 1.0e-8, r_scale: 1.0, df: 3.0, frequency: daily }, alpha: 0.98, adaptation_gain: 0.1, sigma_max: 0.15, burn_in: 26, rebalance_freq: 2, cov_correction: true, cov_correction_scale: 3.0, adaptive_ra: true } }
+      backtest: { risk_aversion: 2.0 }
+    "AF GE1.25 RA3":
+      returns: { method: adaptive_filter, params: { inner_method: robust_dual_kalman, inner_params: { a_diag: 0.99, q_mu: 1.0e-6, q_C: 1.0e-8, r_scale: 1.0, df: 3.0, frequency: daily }, alpha: 0.98, adaptation_gain: 0.1, sigma_max: 0.15, burn_in: 26, rebalance_freq: 2, cov_correction: true, cov_correction_scale: 3.0, adaptive_ra: true } }
+      backtest: { risk_aversion: 3.0 }
+    "AF GE1.25 RA5":
+      returns: { method: adaptive_filter, params: { inner_method: robust_dual_kalman, inner_params: { a_diag: 0.99, q_mu: 1.0e-6, q_C: 1.0e-8, r_scale: 1.0, df: 3.0, frequency: daily }, alpha: 0.98, adaptation_gain: 0.1, sigma_max: 0.15, burn_in: 26, rebalance_freq: 2, cov_correction: true, cov_correction_scale: 3.0, adaptive_ra: true } }
+      backtest: { risk_aversion: 5.0 }
+
+    "AF GE1.5 RA2":
+      returns: { method: adaptive_filter, params: { inner_method: robust_dual_kalman, inner_params: { a_diag: 0.99, q_mu: 1.0e-6, q_C: 1.0e-8, r_scale: 1.0, df: 3.0, frequency: daily }, alpha: 0.98, adaptation_gain: 0.1, sigma_max: 0.15, burn_in: 26, rebalance_freq: 2, cov_correction: true, cov_correction_scale: 3.0, adaptive_ra: true } }
+      backtest: { risk_aversion: 2.0, constraints: { gross_exposure: 1.5 } }
+    "AF GE1.5 RA3":
+      returns: { method: adaptive_filter, params: { inner_method: robust_dual_kalman, inner_params: { a_diag: 0.99, q_mu: 1.0e-6, q_C: 1.0e-8, r_scale: 1.0, df: 3.0, frequency: daily }, alpha: 0.98, adaptation_gain: 0.1, sigma_max: 0.15, burn_in: 26, rebalance_freq: 2, cov_correction: true, cov_correction_scale: 3.0, adaptive_ra: true } }
+      backtest: { risk_aversion: 3.0, constraints: { gross_exposure: 1.5 } }
+    "AF GE1.5 RA5":
+      returns: { method: adaptive_filter, params: { inner_method: robust_dual_kalman, inner_params: { a_diag: 0.99, q_mu: 1.0e-6, q_C: 1.0e-8, r_scale: 1.0, df: 3.0, frequency: daily }, alpha: 0.98, adaptation_gain: 0.1, sigma_max: 0.15, burn_in: 26, rebalance_freq: 2, cov_correction: true, cov_correction_scale: 3.0, adaptive_ra: true } }
       backtest: { risk_aversion: 5.0, constraints: { gross_exposure: 1.5 } }
 
     # --- controls: the same 3 x 3 grid, different alpha ----------------------
