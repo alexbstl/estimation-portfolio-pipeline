@@ -1,15 +1,20 @@
 # `specs/champions.yaml` with the VIX-scaled factor covariance made explicit.
 #
-# `covariance.factor_cov: { method: vix, gamma_named: 1.25, gamma_pca: 0.75 }`
-# is now the schema default (`FactorCovSpec` in pipeline/specs/schema.py, since
-# 2026-09-18 — it was a uniform `gamma: 1.0` for the first half of that day), and
-# `specs/champions.yaml` sets no `factor_cov:` block at all, so this spec's
-# defaults block is now byte-identical to that default and this file's runs
-# reproduce `specs/champions.yaml`'s exactly. It predates the default change —
-# it was the side-by-side that decided `vix` belonged in the champion family —
-# and is kept, pinned explicitly, as a standing regression check: if
-# `champions.yaml`'s numbers ever drift from this file's, the default stopped
-# being what this file says it is.
+# The whole of the default risk model is now the schema default (`FactorCovSpec`
+# and `FactorModelSpec` in pipeline/specs/schema.py): `vix` with
+# `gamma_named: 1.25` / `gamma_pca: 0.75` since 2026-09-18 (a uniform
+# `gamma: 1.0` for the first half of that day), and since 2026-09-20 the
+# "simple model" on top of it — `corr_shrink: 0.15`, `gamma_calm_named: 2.5`
+# over the named block only, `eig_shrink: nonlinear` and
+# `factor_model.pca_variance: debiased`. `specs/champions.yaml` sets none of
+# them, so this spec's defaults block is byte-identical to that default and
+# this file's runs reproduce `specs/champions.yaml`'s exactly. It predates the
+# first of those changes — it was the side-by-side that decided `vix` belonged
+# in the champion family — and is kept, pinned explicitly, as a standing
+# regression check: if `champions.yaml`'s numbers ever drift from this file's,
+# the default stopped being what this file says it is. Which also means this
+# file has to be updated in step with the default; it is the one spec under
+# `specs/` that follows it by restating it rather than by staying silent.
 #
 # Why `vix` at all, and why the exponents are what they are. `specs/timing_compare.yaml`
 # scored nine `factor_cov` variants on three base rows and found `vix` the only
@@ -78,19 +83,49 @@ experiment:
         # whose `ind+rate` rows are what these rows now reproduce; the
         # rationale is in `FactorModelSpec` and in the README.
         n_factors: 5
+        # The fourth of the 2026-09-20 "simple model" fields, pinned to the
+        # value the schema default now carries: the residual PCA block's
+        # in-sample eigenvalues are replaced by what each direction is worth
+        # out of sample, and the difference is handed back to D so each
+        # name's total residual variance is unchanged.
+        pca_variance: debiased
       idiosyncratic:
         refit_freq: 13
-      # The line this spec exists for, pinned explicitly even though it now
-      # matches the schema default: F is the block-aware sample covariance of
+      # The lines this spec exists for, pinned explicitly even though they now
+      # match the schema default. F is the block-aware sample covariance of
       # the window's weekly factor returns, rescaled by (VIX_t / median(VIX
       # over the window)) raised to 1.25 on the named characteristic block and
       # 0.75 on the residual PCA block. It is a diagonal rescaling
       # `F -> S F S`, so the correlations and the block structure are
       # untouched; D is not scaled at all.
+      #
+      # The 2026-09-20 "simple model" fields are pinned here too, for the same
+      # reason and to the same values the default now carries — this file only
+      # earns its keep if it stays behaviourally identical to
+      # specs/champions.yaml, so it has to move whenever that default moves:
+      #
+      #   corr_shrink 0.15       the named block's correlations, pulled that
+      #                          fraction toward the identity with every
+      #                          variance left exactly as it was.
+      #   gamma_calm_named 2.5   a steeper exponent below the calm knot
+      #                          (r = 1), on the NAMED block only.
+      #   eig_shrink nonlinear   Ledoit-Wolf (2020) on the same block's
+      #                          eigenvalues, the leading one kept exactly.
+      #
+      # `gamma_calm_industry` and `gamma_calm_pca` are deliberately NOT set:
+      # null is the default and null means no calm term at all, so the
+      # sub-industry block (under-forecast in calm weeks where the market is
+      # over-forecast) and the residual PCA block keep one straight line on
+      # both sides of the knot. `half_life` is not set either — null on `vix`
+      # means no decay, a plain sample base F — and it never has been fitted;
+      # the EWMA alternative was scored and rejected (see `FactorCovSpec`).
       factor_cov:
         method: vix
         gamma_named: 1.25
         gamma_pca: 0.75
+        corr_shrink: 0.15
+        gamma_calm_named: 2.5
+        eig_shrink: nonlinear
       # No `frame:` block: this spec follows the schema default, which is
       # OFF since 2026-09-17 (the k-frame presentation is an option) — see
       # `FrameSpec` in pipeline/specs/schema.py and "The k-frame presentation"

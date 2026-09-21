@@ -933,7 +933,9 @@ class VixScaledFactorCov(SampleFactorCov):
     ``FactorCovSpec`` defaults the two to ``gamma_named: 1.25`` and
     ``gamma_pca: 0.75`` (since 2026-09-18) and leaves ``gamma`` at 1.0 for the
     blockless models that fall back to it; see the spec's docstring and the
-    README for what those numbers were fitted on.
+    README for what those numbers were fitted on. There is no
+    ``gamma_industry``: the sub-industry block takes ``gamma_named`` on the
+    body of the curve, and only the calm side below tells the two apart.
 
     **A convex response in the tail, as an option.** A constant exponent is a
     *linear* response in log space: with ``x = log r``, the log multiplier on
@@ -969,8 +971,9 @@ class VixScaledFactorCov(SampleFactorCov):
     one width below it, while well above the knot the term is simply
     ``(g_tail_k - g_k)(x - x0)`` — the extra elasticity the tail asked for.
 
-    ``gamma_tail`` sets the tail exponent for both blocks; ``gamma_tail_named``
-    and ``gamma_tail_pca`` set it per block. Each falls back to ``gamma_tail``
+    ``gamma_tail`` sets the tail exponent for every block; ``gamma_tail_named``,
+    ``gamma_tail_industry`` and ``gamma_tail_pca`` set it per block. Each falls
+    back to ``gamma_tail``
     and then to that block's own ``g_k``, which makes the extra term identically
     zero — so the default, and any setting with ``g_tail == g``, is the linear
     estimator above *term by term*: the code keeps the power-of-r path rather
@@ -1006,13 +1009,24 @@ class VixScaledFactorCov(SampleFactorCov):
 
     Everything the tail option is, this is too: applied as the same diagonal
     rescaling (correlations, zeros and blocks survive), spelled per block
-    (``gamma_calm_named`` / ``gamma_calm_pca``, each falling back to
-    ``gamma_calm`` and then to that block's own ``g_k``), off by default, and
-    identically zero when it is off — the estimator then keeps the power-of-r
+    (``gamma_calm_named`` / ``gamma_calm_industry`` / ``gamma_calm_pca``, each
+    falling back to ``gamma_calm`` and then to that block's own ``g_k``), and
+    identically zero where it is off — the estimator then keeps the power-of-r
     path and is the linear one bit for bit. The two compose: both on is a
     genuine three-slope response, and because each hinge has died away where
     the other lives, turning the calm side on leaves the calibrated tail where
     it was.
+
+    **The calm side is on by default since 2026-09-20, and on one block of the
+    three.** ``FactorCovSpec`` defaults ``gamma_calm_named: 2.5`` — twice the
+    body exponent, which is what the calm-window fit asks for on the market +
+    sector + style core — and leaves ``gamma_calm_industry`` and
+    ``gamma_calm_pca`` None, which is no calm term at all: those two blocks
+    keep one straight line on both sides of the knot. The sub-industry dummies
+    are excluded because their calm error runs the *other* way — pooled calm
+    bias 1.10 against the market's 0.62 — and the residual PCA block because
+    its own fitted calm slope (0.85 against a body of 0.95) asks for no
+    steepening. See ``calm_exponents`` and the README.
     """
 
     def __init__(self, gamma: float = 1.0, half_life: Optional[int] = None,
@@ -1022,10 +1036,12 @@ class VixScaledFactorCov(SampleFactorCov):
                  gamma_pca: Optional[float] = None,
                  gamma_tail: Optional[float] = None,
                  gamma_tail_named: Optional[float] = None,
+                 gamma_tail_industry: Optional[float] = None,
                  gamma_tail_pca: Optional[float] = None,
                  knot: float = 1.4, width: float = 0.1,
                  gamma_calm: Optional[float] = None,
                  gamma_calm_named: Optional[float] = None,
+                 gamma_calm_industry: Optional[float] = None,
                  gamma_calm_pca: Optional[float] = None,
                  knot_calm: float = 1.0, width_calm: Optional[float] = None):
         super().__init__(ledoit_wolf=ledoit_wolf, lw_alpha=lw_alpha,
@@ -1036,11 +1052,15 @@ class VixScaledFactorCov(SampleFactorCov):
         self.gamma_tail = None if gamma_tail is None else float(gamma_tail)
         self.gamma_tail_named = (None if gamma_tail_named is None
                                  else float(gamma_tail_named))
+        self.gamma_tail_industry = (None if gamma_tail_industry is None
+                                    else float(gamma_tail_industry))
         self.gamma_tail_pca = (None if gamma_tail_pca is None
                                else float(gamma_tail_pca))
         self.gamma_calm = None if gamma_calm is None else float(gamma_calm)
         self.gamma_calm_named = (None if gamma_calm_named is None
                                  else float(gamma_calm_named))
+        self.gamma_calm_industry = (None if gamma_calm_industry is None
+                                    else float(gamma_calm_industry))
         self.gamma_calm_pca = (None if gamma_calm_pca is None
                                else float(gamma_calm_pca))
         self.knot = float(knot)
@@ -1145,52 +1165,74 @@ class VixScaledFactorCov(SampleFactorCov):
                                           self.width, g_calm, self.x0_calm,
                                           self.width_calm)))
 
-    def _by_block(self, fit: FactorFit, named: float, pca: float,
-                  default: float) -> np.ndarray:
+    def _by_block(self, fit: FactorFit, named: float, industry: float,
+                  pca: float, default: float) -> np.ndarray:
         """(K,) laid out by the factor model's blocks.
 
         Keyed on each block's *label* rather than its position
-        (``FactorFit.labeled_blocks``): ``named`` over every block of named
-        factors and ``pca`` over the residual PCA one, with ``default``
-        anywhere the blocks do not reach. A fit reporting no blocks — plain PCA
-        — has no named/residual-PCA split to make, so it takes ``default``
-        (which is ``gamma``) throughout rather than either block's exponent.
+        (``FactorFit.labeled_blocks``): ``named`` over the named block,
+        ``industry`` over the characteristic model's sub-industry block,
+        ``pca`` over the residual PCA one, and ``default`` anywhere the blocks
+        do not reach. A fit reporting no blocks — plain PCA — has no such split
+        to make, so it takes ``default`` (which is ``gamma``) throughout rather
+        than any block's exponent.
 
         Labels matter because the characteristic model can report *three*
         blocks, the third being its sub-industry columns. Those are named
-        factors with observable exposures, so they take ``gamma_named``; only
-        their covariance is restricted, which is a separate statement carried
-        by the block's ``diagonal_only`` flag. A fit that reports no labels is
-        labelled by position — first block named, the rest PCA — so every
-        two-block fit keeps exactly the treatment the index-keyed version gave
-        it.
+        factors with observable exposures, so on the *body* exponent they take
+        ``gamma_named`` along with the market, the sectors and the styles —
+        ``exponents`` passes the same number for both — and only their
+        covariance is restricted, which is a separate statement carried by the
+        block's ``diagonal_only`` flag. They get their own argument here
+        because the *calm-side* exponent has to tell them apart: the
+        sub-industries are under-forecast in calm weeks (pooled bias 1.10)
+        where the market is over-forecast (0.62), so the steepening that fixes
+        the one makes the other worse. See ``calm_exponents``.
+
+        A fit that reports no labels is labelled by position — first block
+        named, the rest PCA — so every two-block fit keeps exactly the
+        treatment the index-keyed version gave it, and no fit is ever labelled
+        ``industry`` by accident.
         """
         K = fit.factor_returns.shape[1]
         out = np.full(K, default)
         if not fit.blocks:
             return out
+        for_label = {"pca": pca, "industry": industry}
         for sl, _diagonal_only, label in fit.labeled_blocks:
-            out[sl] = pca if label == "pca" else named
+            out[sl] = for_label.get(label, named)
         return out
 
     def exponents(self, fit: FactorFit) -> np.ndarray:
         """(K,) per-factor exponent ``g_k`` on the VIX ratio.
 
-        ``gamma_named`` over the first block's columns and ``gamma_pca`` over
-        the rest, each falling back to ``gamma`` when unset — as does every
-        column of a fit that reports no blocks.
+        ``gamma_named`` over every block of named factors — the market /
+        sector / style block *and* the sub-industry block, which is why the
+        same number is passed twice — and ``gamma_pca`` over the residual PCA
+        one, each falling back to ``gamma`` when unset, as does every column of
+        a fit that reports no blocks. There is no ``gamma_industry``: the body
+        exponent was fitted on the named block as a whole and the diagnosis
+        that split the calm side (``calm_exponents``) is about the calm side
+        only.
         """
         g_named = self.gamma if self.gamma_named is None else self.gamma_named
         g_pca = self.gamma if self.gamma_pca is None else self.gamma_pca
-        return self._by_block(fit, g_named, g_pca, self.gamma)
+        return self._by_block(fit, g_named, g_named, g_pca, self.gamma)
 
     def tail_exponents(self, fit: FactorFit) -> np.ndarray:
         """(K,) per-factor tail exponent ``g_tail_k``, laid out like ``exponents``.
 
-        ``gamma_tail_named`` / ``gamma_tail_pca`` per block, each falling back
-        to ``gamma_tail`` and then to that block's own ``g_k`` — the last of
-        which is what makes the convex term vanish, so an unset tail returns
-        exactly ``exponents(fit)`` and asks for no convexity at all.
+        ``gamma_tail_named`` / ``gamma_tail_industry`` / ``gamma_tail_pca`` per
+        block, each falling back to ``gamma_tail`` and then to that block's own
+        ``g_k`` — the last of which is what makes the convex term vanish, so an
+        unset tail returns exactly ``exponents(fit)`` and asks for no convexity
+        at all. ``gamma_tail_industry`` exists for symmetry with
+        ``gamma_calm_industry`` rather than because anything has been measured
+        on it: the two hinges are the same construction mirrored, and one of
+        them resolving over three blocks while the other resolved over two
+        would be a difference with no reason behind it. Its default is None,
+        which with ``gamma_tail`` also None is no tail term on the
+        sub-industries either.
         """
         def tail(g: float, block_tail: Optional[float]) -> float:
             if block_tail is not None:
@@ -1200,18 +1242,35 @@ class VixScaledFactorCov(SampleFactorCov):
         g_named = self.gamma if self.gamma_named is None else self.gamma_named
         g_pca = self.gamma if self.gamma_pca is None else self.gamma_pca
         return self._by_block(fit, tail(g_named, self.gamma_tail_named),
+                              tail(g_named, self.gamma_tail_industry),
                               tail(g_pca, self.gamma_tail_pca),
                               tail(self.gamma, None))
 
     def calm_exponents(self, fit: FactorFit) -> np.ndarray:
         """(K,) per-factor calm exponent ``g_calm_k``, laid out like ``exponents``.
 
-        ``gamma_calm_named`` / ``gamma_calm_pca`` per block, each falling back
-        to ``gamma_calm`` and then to that block's own ``g_k`` — the last of
-        which makes the calm term vanish, so an unset calm side returns exactly
-        ``exponents(fit)`` and asks for no extra response below the knot. The
-        same three-step fallback ``tail_exponents`` uses, for the same reason:
-        "unset" has to mean "no correction", not "zero exponent".
+        ``gamma_calm_named`` / ``gamma_calm_industry`` / ``gamma_calm_pca`` per
+        block, each falling back to ``gamma_calm`` and then to that block's own
+        ``g_k`` — the last of which makes the calm term vanish, so an unset
+        calm side returns exactly ``exponents(fit)`` and asks for no extra
+        response below the knot. The same three-step fallback
+        ``tail_exponents`` uses, for the same reason: "unset" has to mean "no
+        correction", not "zero exponent".
+
+        **Why the sub-industries have their own dial, and why its default is
+        "off".** ``gamma_calm_named`` steepens the response below the calm knot
+        because the market factor is over-forecast in calm weeks (bias 0.62
+        pooled, 0.52 in the calmest quintile). The 38 sub-industry dummies have
+        the opposite error — pooled calm bias 1.10, i.e. *under*-forecast — so
+        the same steepening pushes them further wrong, which is what moved
+        ``Factor Bias Median`` 1.226 -> 1.331 on every row of
+        ``specs/simple_model_compare.yaml`` that had the calm exponent on
+        (``scripts/vix_gamma_fit.py``, 2026-09-20; the fit over all 56 named
+        columns asks for *less* calm response, not more). Since 2026-09-20 the
+        default is therefore ``gamma_calm_named: 2.5`` with
+        ``gamma_calm_industry`` left None: the sub-industry block keeps its
+        plain ``gamma_named`` exponent below r = 1, the same straight line it
+        has above.
         """
         def calm(g: float, block_calm: Optional[float]) -> float:
             if block_calm is not None:
@@ -1221,6 +1280,7 @@ class VixScaledFactorCov(SampleFactorCov):
         g_named = self.gamma if self.gamma_named is None else self.gamma_named
         g_pca = self.gamma if self.gamma_pca is None else self.gamma_pca
         return self._by_block(fit, calm(g_named, self.gamma_calm_named),
+                              calm(g_named, self.gamma_calm_industry),
                               calm(g_pca, self.gamma_calm_pca),
                               calm(self.gamma, None))
 
@@ -1243,41 +1303,38 @@ class VixScaledFactorCov(SampleFactorCov):
 
         ``vix_ratio`` is ``VIX_t / median(VIX over the window)`` — the one input
         this estimator has that the return panel does not — and the scales are
-        the *log* multipliers on the factor variances above. One number when
-        every factor gets the same one (the scalar path, and any setting whose
-        exponents happen to agree), otherwise one per block: ``vix_scale_named``
-        for the factor model's named block and ``vix_scale_pca`` for its
-        residual PCA block, which is all the resolution there is, the exponents
-        being constant within a block by construction.
+        the *log* multipliers on the factor variances above. One number,
+        ``vix_scale``, when every factor gets the same one (the scalar path,
+        and any setting whose exponents happen to agree); otherwise one per
+        *labelled block* — ``vix_scale_named``, ``vix_scale_industry``,
+        ``vix_scale_pca`` — which is all the resolution there is, the exponents
+        being constant within a block by construction. A block the fit does not
+        report gets no column, so a two-block fit has exactly the two columns
+        it always had and ``vix_scale_industry`` appears only for the
+        characteristic model with its sub-industry block on *and* an exponent
+        that tells it apart from the named one (the default
+        ``gamma_calm_industry: null`` against ``gamma_calm_named: 2.5`` does,
+        below the calm knot).
 
         The base estimator's own keys come along — the ``eig_*`` ratios when
-        ``eig_shrink`` is on, nothing otherwise — because the eigenvalue
-        shrinkage happens inside ``_base`` and is as much a part of what
-        produced this F as the VIX multiplier is.
+        ``eig_shrink`` is on, the ``corr_shrink`` delta when that is — because
+        both happen inside ``_base`` and are as much a part of what produced
+        this F as the VIX multiplier is.
         """
         phi = self.log_scales(fit, date)
         meta = {**super().meta(fit, date),
                 "vix_ratio": float(self.ratio(fit, date))}
-        blocks = fit.labeled_blocks
 
-        def _pool(wanted_pca: bool) -> np.ndarray:
-            """The log scales of every block on one side of the named/pca split.
-
-            Each side can be empty, and both cases are real: a fit with no
-            blocks at all (plain PCA) has neither, and the characteristic model
-            at ``n_factors: 0`` with the sub-industry block on has a *named*
-            and an *industry* block but no ``pca`` one. So the parts are
-            collected first and only concatenated if there are any — an empty
-            list is not something ``np.concatenate`` will take.
-            """
-            parts = [phi[sl] for sl, _d, label in blocks
-                     if (label == "pca") is wanted_pca]
-            return np.concatenate(parts) if parts else phi[:0]
-
-        named, pca = _pool(False), _pool(True)
-        if len(named) and len(pca) and not np.allclose(phi, phi[0]):
-            meta["vix_scale_named"] = float(named[0])
-            meta["vix_scale_pca"] = float(pca[0])
+        # One entry per labelled block, in the fit's own order. A label can
+        # cover more than one block in principle, so the first column of the
+        # first block carrying it is what is reported; within a block the
+        # exponents are equal by construction.
+        per_block = {}
+        for sl, _diagonal_only, label in fit.labeled_blocks:
+            per_block.setdefault(label, float(phi[sl][0]))
+        if len(per_block) > 1 and not np.allclose(phi, phi[0]):
+            meta.update({f"vix_scale_{label}": value
+                         for label, value in per_block.items()})
         else:
             meta["vix_scale"] = float(phi[0])
         return meta

@@ -53,6 +53,22 @@
 # the characteristic model's market column is all-ones, so `||B'w||_inf` always
 # contains `sum(w) = 1` and any finite limit is infeasible. It is left off on
 # the pca rows too so the four cells differ in the covariance only.
+
+# PINNED TO THE PRE-2026-09-20 RISK MODEL. On 2026-09-20 the schema default
+# became the "simple model": `factor_cov.corr_shrink: 0.15`,
+# `gamma_calm_named: 2.5` over the named block only, `eig_shrink: nonlinear`
+# and `factor_model.pca_variance: debiased` (see `FactorCovSpec` and the
+# README). Every row in this file was scored against the model of the day, one
+# variable at a time, so it states the old values explicitly rather than
+# following the new default. In the defaults block: `factor_cov.corr_shrink:
+# 0.0` and `factor_cov.eig_shrink: none`. Pinned on individual rows instead,
+# where only some of them build an estimator that reads the field:
+# `factor_model.pca_variance: sample` on 8 row(s). Not pinned anywhere here,
+# because nothing in this file reads it: the calm-side exponents (`vix` only,
+# and only for a factor model that reports blocks — a plain PCA model has no
+# named / residual-PCA split for them to land on). Delete the pins to re-run
+# this comparison against the current default.
+
 experiment:
   name: jse_model_compare
   output_subdir: jse_model_compare
@@ -84,7 +100,7 @@ experiment:
       # Pinned explicitly: FactorCovSpec.method now defaults to "vix". This
       # spec compares where JSE shrinkage belongs, not factor_cov, so every
       # row here stays "sample" to keep reproducing what it produced.
-      factor_cov: { method: sample }
+      factor_cov: { method: sample, corr_shrink: 0.0, eig_shrink: none }
 
     returns:
       method: macro_kalman
@@ -117,10 +133,11 @@ experiment:
 
   strategies:
     # --- Mean-variance, gross exposure 1.5, RA 2 ---
-    "GE 1.5 RA2 char": {}
+    "GE 1.5 RA2 char":
+      covariance: { factor_model: { pca_variance: sample },}
 
     "GE 1.5 RA2 char jse":
-      covariance: { factor_model: { jse_pc1: true } }
+      covariance: { factor_model: { jse_pc1: true, pca_variance: sample } }
 
     "GE 1.5 RA2 pca":
       covariance: { method: pca, factor_model: { n_factors: 10 } }
@@ -130,11 +147,12 @@ experiment:
 
     # --- Mean-variance, long only, RA 2 ---
     "LO RA2 char":
+      covariance: { factor_model: { pca_variance: sample },}
       backtest:
         constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
 
     "LO RA2 char jse":
-      covariance: { factor_model: { jse_pc1: true } }
+      covariance: { factor_model: { jse_pc1: true, pca_variance: sample } }
       backtest:
         constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
 
@@ -150,13 +168,14 @@ experiment:
 
     # --- Tradable long-only minvar (pure covariance model, no return signal) ---
     "LO minvar char":
+      covariance: { factor_model: { pca_variance: sample },}
       returns: { method: risk_only, basis: null, params: {} }
       backtest:
         strategy: minvar
         constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
 
     "LO minvar char jse":
-      covariance: { factor_model: { jse_pc1: true } }
+      covariance: { factor_model: { jse_pc1: true, pca_variance: sample } }
       returns: { method: risk_only, basis: null, params: {} }
       backtest:
         strategy: minvar
@@ -178,13 +197,14 @@ experiment:
 
     # --- Tradable long-short minvar, gross exposure 1.25 ---
     "LS minvar GE1.25 char":
+      covariance: { factor_model: { pca_variance: sample },}
       returns: { method: risk_only, basis: null, params: {} }
       backtest:
         strategy: minvar
         constraints: { gross_exposure: 1.25 }
 
     "LS minvar GE1.25 char jse":
-      covariance: { factor_model: { jse_pc1: true } }
+      covariance: { factor_model: { jse_pc1: true, pca_variance: sample } }
       returns: { method: risk_only, basis: null, params: {} }
       backtest:
         strategy: minvar

@@ -34,10 +34,12 @@ from pipeline.estimation.characteristics import (
     winsorize_and_standardize,
 )
 from pipeline.estimation import characteristic_panel, factor_cov, factor_models
+from pipeline.estimation.base import build_covariance_estimator
 from pipeline.estimation.factor_cov import (
-    EwmaFactorCov, SampleFactorCov, VixScaledFactorCov,
+    EwmaFactorCov, SampleFactorCov, VixScaledFactorCov, build_factor_cov,
 )
 from pipeline.estimation.factor_models import CharacteristicFactorModel
+from pipeline.specs.schema import CovarianceSpec, FactorCovSpec, FactorModelSpec
 
 N_TICKERS = 36
 T_HISTORY = 200          # weeks of history in the panel
@@ -1059,6 +1061,101 @@ class TestIndustryBlockOfF:
         vix = VixScaledFactorCov(gamma=1.0, gamma_named=1.25, gamma_pca=0.75)
         g = vix.exponents(fit)
         assert np.all(g[:K_CHAR] == 1.25) and np.all(g[K_CHAR:] == 0.75)
+
+
+class TestCalmExponentByBlock:
+    """The calm-side exponent is the one dial that tells the three blocks apart.
+
+    The body exponent is ``gamma_named`` over both blocks of named factors
+    (above). The calm side is not: the sub-industry dummies are *under*-
+    forecast in calm weeks where the market is over-forecast, so the
+    steepening that fixes the one makes the other worse. Since 2026-09-20 the
+    schema default is therefore ``gamma_calm_named: 2.5`` with
+    ``gamma_calm_industry`` and ``gamma_calm_pca`` left None — no calm term at
+    all on those two, which keep one straight line on both sides of the knot.
+    """
+
+    @staticmethod
+    def _slices():
+        K_char = K_CHAR + N_INDUSTRY_COLS
+        return slice(0, K_CHAR), slice(K_CHAR, K_char), slice(K_char, None)
+
+    def test_the_default_spec_steepens_the_named_block_and_nothing_else(self, data):
+        _, fit, _ = _fit_industries(data, n_factors=4)
+        est = build_factor_cov("vix", FactorCovSpec())
+        named, industry, pca = self._slices()
+        g, g_calm = est.exponents(fit), est.calm_exponents(fit)
+
+        assert np.all(g_calm[named] == 2.5)
+        # "No calm term" is the calm exponent resolving to the block's own g_k,
+        # which makes the hinge identically zero — not a zero exponent.
+        assert np.array_equal(g_calm[industry], g[industry])
+        assert np.array_equal(g_calm[pca], g[pca])
+        assert np.all(g_calm[industry] == 1.25) and np.all(g_calm[pca] == 0.75)
+
+    def test_composing_the_default_covariance_spec_gives_the_same_split(self, data):
+        """Not just the estimator: what `presets.compose` builds from the spec."""
+        _, fit, _ = _fit_industries(data, n_factors=4)
+        est = build_covariance_estimator(CovarianceSpec(
+            method="characteristic",
+            factor_model=FactorModelSpec(n_factors=4))).factor_cov
+        named, industry, pca = self._slices()
+        assert np.all(est.calm_exponents(fit)[named] == 2.5)
+        assert np.array_equal(est.calm_exponents(fit)[industry],
+                              est.exponents(fit)[industry])
+        assert np.array_equal(est.calm_exponents(fit)[pca],
+                              est.exponents(fit)[pca])
+
+    def test_a_calm_window_discounts_the_named_block_only(self, data):
+        """r < 1: the named variances fall further than the linear response."""
+        _, fit, _ = _fit_industries(data, n_factors=4)
+        named, industry, pca = self._slices()
+        date = fit.factor_returns.index[-1]
+
+        def build(**kw):
+            est = VixScaledFactorCov(gamma=1.0, gamma_named=1.25,
+                                     gamma_pca=0.75, **kw)
+            est.prepare(data)
+            return est
+
+        linear, calm = build(), build(gamma_calm_named=2.5)
+        assert linear.ratio(fit, date) < 1.0, "fixture VIX must end below its median"
+        F_lin, F_calm = linear.estimate(fit, date), calm.estimate(fit, date)
+        assert np.all(np.diag(F_calm)[named] < np.diag(F_lin)[named])
+        assert np.allclose(np.diag(F_calm)[industry], np.diag(F_lin)[industry])
+        assert np.allclose(np.diag(F_calm)[pca], np.diag(F_lin)[pca])
+
+    def test_gamma_calm_industry_reaches_the_industry_block_when_set(self, data):
+        """The dial exists; it is only its *default* that is off."""
+        _, fit, _ = _fit_industries(data, n_factors=4)
+        est = VixScaledFactorCov(gamma=1.0, gamma_named=1.25, gamma_pca=0.75,
+                                 gamma_calm_named=2.5, gamma_calm_industry=0.5)
+        named, industry, _pca = self._slices()
+        assert np.all(est.calm_exponents(fit)[named] == 2.5)
+        assert np.all(est.calm_exponents(fit)[industry] == 0.5)
+
+    def test_the_tail_resolves_over_the_same_three_blocks(self, data):
+        """``gamma_tail_*`` mirrors ``gamma_calm_*``, block for block."""
+        _, fit, _ = _fit_industries(data, n_factors=4)
+        est = VixScaledFactorCov(gamma=1.0, gamma_named=1.25, gamma_pca=0.75,
+                                 gamma_tail=3.0, gamma_tail_industry=1.25)
+        named, industry, pca = self._slices()
+        tail = est.tail_exponents(fit)
+        assert np.all(tail[named] == 3.0) and np.all(tail[pca] == 3.0)
+        assert np.all(tail[industry] == 1.25)      # its own, back to its g_k
+
+    def test_meta_reports_a_scale_per_labelled_block(self, data):
+        """Three blocks with three different exponents, three diagnostics columns."""
+        _, fit, _ = _fit_industries(data, n_factors=4)
+        est = build_factor_cov("vix", FactorCovSpec())
+        est.prepare(data)
+        meta = est.meta(fit, fit.factor_returns.index[-1])
+        assert {"vix_scale_named", "vix_scale_industry",
+                "vix_scale_pca"} <= set(meta)
+        assert "vix_scale" not in meta
+        # industry and pca are on their plain lines; named is steeper, so in a
+        # calm window its log scale is the most negative of the three.
+        assert meta["vix_scale_named"] < meta["vix_scale_industry"]
 
 
 class TestIndustryPanelCache:

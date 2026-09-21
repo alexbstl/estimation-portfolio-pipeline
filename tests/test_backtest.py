@@ -131,11 +131,20 @@ class TestWalkForward:
         k = cov_estimator.n_factors
         # ``factor_cov`` defaults to ``vix``, which records where the VIX stood
         # and what it did to F at every step (see TestVixDiagnostics below).
+        # Since 2026-09-20 the default also carries `corr_shrink` and
+        # `eig_shrink: nonlinear`, which report the delta and the per-direction
+        # ratios `lam_tilde / lam` of the one full block this (block-less PCA)
+        # model has — the whole of F, so k of them, `eig_ratio_1` being the
+        # leading direction and 1.0 by construction.
         expected = ({"step", "n_active", "pred_var_port", "pred_var_ew",
-                     "vix_ratio", "vix_scale"}
+                     "vix_ratio", "vix_scale", "corr_shrink",
+                     "eig_shrink_min_ratio", "eig_shrink_max_ratio"}
+                    | {f"eig_ratio_{i}" for i in range(1, k + 1)}
                     | {f"pred_var_factor_{i}" for i in range(1, k + 1)}
                     | {f"realized_var_factor_{i}" for i in range(1, k + 1)})
         assert set(risk.columns) == expected
+        assert (risk["corr_shrink"] == 0.15).all()
+        assert (risk["eig_ratio_1"] == 1.0).all()
 
         assert (risk["pred_var_port"] > 0).all()
         assert (risk["pred_var_ew"] > 0).all()

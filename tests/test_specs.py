@@ -162,13 +162,27 @@ class TestLegacyPriceSource:
         assert c.factor_cov.gamma == 1.0
         assert (c.factor_cov.gamma_named, c.factor_cov.gamma_pca) == (1.25, 0.75)
         assert c.factor_cov.gamma_tail is None       # the convex option is off
-        assert (c.factor_cov.gamma_tail_named, c.factor_cov.gamma_tail_pca) == (None, None)
-        # The calm-side exponent and the correlation shrinkage are both off,
-        # and off means "no correction" rather than "zero exponent".
-        assert c.factor_cov.gamma_calm is None
-        assert (c.factor_cov.gamma_calm_named, c.factor_cov.gamma_calm_pca) == (None, None)
+        assert (c.factor_cov.gamma_tail_named, c.factor_cov.gamma_tail_industry,
+                c.factor_cov.gamma_tail_pca) == (None, None, None)
+        # The "simple model", the default since 2026-09-20: a steeper VIX
+        # response below the calm knot over the NAMED block only, the named
+        # block's correlations pulled 0.15 toward the identity, its
+        # eigenvalues nonlinearly shrunk, and the residual PCA block's
+        # variances debiased. `gamma_calm_industry` and `gamma_calm_pca` stay
+        # None, which means no calm term at all on those two blocks — the
+        # sub-industries are under-forecast in calm weeks where the market is
+        # over-forecast, and the residual PCA block asks for no steepening.
+        assert c.factor_cov.gamma_calm is None       # the per-block ones carry it
+        assert c.factor_cov.gamma_calm_named == 2.5
+        assert (c.factor_cov.gamma_calm_industry, c.factor_cov.gamma_calm_pca) == (None, None)
         assert (c.factor_cov.knot_calm, c.factor_cov.width_calm) == (1.0, None)
-        assert c.factor_cov.corr_shrink == 0.0
+        assert c.factor_cov.corr_shrink == 0.15
+        assert c.factor_cov.eig_shrink == "nonlinear"
+        assert c.factor_model.pca_variance == "debiased"
+        # `half_life: None` above is no decay at all for `vix` — a plain
+        # sample base F. It is a hand-set constant wherever it is set and has
+        # never been fitted; the EWMA base was scored and rejected.
+        assert c.factor_cov.half_life is None
         assert (c.factor_cov.p, c.factor_cov.o, c.factor_cov.q) == (1, 1, 1)
         assert c.factor_cov.refit_freq == 13
         assert c.idiosyncratic.method == "garch"
@@ -545,26 +559,40 @@ class TestComponentParams:
         assert cov.factor_cov.ledoit_wolf is True
         assert cov.factor_cov.params == {}
 
-    def test_eig_shrink_is_a_declared_field_defaulting_off(self):
-        assert _cov_from({}).factor_cov.eig_shrink == "none"
-        cov = _cov_from({"factor_cov": {"method": "vix", "eig_shrink": "nonlinear"}})
-        assert cov.factor_cov.eig_shrink == "nonlinear"
+    def test_eig_shrink_is_a_declared_field_defaulting_on(self):
+        """On since 2026-09-20, and a spec can still pin it back off."""
+        assert _cov_from({}).factor_cov.eig_shrink == "nonlinear"
+        cov = _cov_from({"factor_cov": {"method": "vix", "eig_shrink": "none"}})
+        assert cov.factor_cov.eig_shrink == "none"
         assert cov.factor_cov.params == {}
 
-    def test_corr_shrink_is_a_declared_field_defaulting_off(self):
-        assert _cov_from({}).factor_cov.corr_shrink == 0.0
-        cov = _cov_from({"factor_cov": {"method": "vix", "corr_shrink": 0.25}})
-        assert cov.factor_cov.corr_shrink == 0.25
+    def test_corr_shrink_is_a_declared_field_defaulting_on(self):
+        assert _cov_from({}).factor_cov.corr_shrink == 0.15
+        cov = _cov_from({"factor_cov": {"method": "vix", "corr_shrink": 0.0}})
+        assert cov.factor_cov.corr_shrink == 0.0
         assert cov.factor_cov.params == {}
 
-    def test_calm_exponents_are_declared_fields_defaulting_off(self):
-        cov = _cov_from({"factor_cov": {"method": "vix", "gamma_calm_named": 2.5,
+    def test_pca_variance_is_a_declared_field_defaulting_on(self):
+        assert _cov_from({}).factor_model.pca_variance == "debiased"
+        cov = _cov_from({"factor_model": {"pca_variance": "sample"}})
+        assert cov.factor_model.pca_variance == "sample"
+        assert cov.factor_model.params == {}
+
+    def test_calm_exponents_are_declared_fields(self):
+        """Per block, and the named block is the only one on by default."""
+        cov = _cov_from({"factor_cov": {"method": "vix", "gamma_calm_named": 2.0,
+                                        "gamma_calm_industry": 1.5,
                                         "gamma_calm_pca": 1.0, "knot_calm": 0.9,
                                         "width_calm": 0.05}})
         fc = cov.factor_cov
-        assert (fc.gamma_calm_named, fc.gamma_calm_pca) == (2.5, 1.0)
+        assert (fc.gamma_calm_named, fc.gamma_calm_industry,
+                fc.gamma_calm_pca) == (2.0, 1.5, 1.0)
         assert (fc.knot_calm, fc.width_calm) == (0.9, 0.05)
         assert fc.params == {}
+
+        off = _cov_from({"factor_cov": {"method": "vix",
+                                        "gamma_calm_named": None}}).factor_cov
+        assert off.gamma_calm_named is None          # a spec can pin it back off
 
     def test_every_component_block_passes_params_through(self):
         cov = _cov_from({

@@ -13,6 +13,21 @@
 # compares kalman vs ols vs raw exposures on both the tradable mean-variance
 # strategies and the tradable minvar strategies (the latter also against
 # POET-on-raw) to decide the default exposure method going forward.
+
+# PINNED TO THE PRE-2026-09-20 RISK MODEL. On 2026-09-20 the schema default
+# became the "simple model": `factor_cov.corr_shrink: 0.15`,
+# `gamma_calm_named: 2.5` over the named block only, `eig_shrink: nonlinear`
+# and `factor_model.pca_variance: debiased` (see `FactorCovSpec` and the
+# README). Every row in this file was scored against the model of the day, one
+# variable at a time, so it states the old values explicitly rather than
+# following the new default. In the defaults block: `factor_cov.corr_shrink:
+# 0.0` and `factor_cov.eig_shrink: none`. Not pinned anywhere here, because
+# nothing in this file reads it: the calm-side exponents (`vix` only, and only
+# for a factor model that reports blocks — a plain PCA model has no named /
+# residual-PCA split for them to land on); `pca_variance` (read only by the
+# characteristic factor model). Delete the pins to re-run this comparison
+# against the current default.
+
 experiment:
   name: exposure_compare
   output_subdir: exposure_compare
@@ -42,7 +57,7 @@ experiment:
       # a historical comparison baseline (exposure methods) whose rows all
       # mean sample F, so it stays "sample" here to keep reproducing what it
       # produced.
-      factor_cov: { method: sample }
+      factor_cov: { method: sample, corr_shrink: 0.0, eig_shrink: none }
 
     returns:
       method: macro_kalman

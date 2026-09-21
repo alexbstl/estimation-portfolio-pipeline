@@ -132,7 +132,12 @@ since 2026-09-19), blocks also carry an optional **label** each: `block_labels`,
 `pca`. An estimator that only imposes the *shape* of F ignores them and keeps unpacking
 `(slice, diagonal_only)`; one that treats blocks differently reads `FactorFit.labeled_blocks`, which
 yields `(slice, diagonal_only, label)` — `VixScaledFactorCov` does, to give each block its own VIX
-exponent. **A fit that reports no labels is labelled by position**: first block `named`, the rest
+exponent. All three labels are now live there: since 2026-09-20 the calm-side exponent (and, for
+symmetry, the tail one) resolves `named`, `industry` and `pca` separately, so a model that reports
+an `industry` block gets a different calm response from the one the `named` block gets, and the
+`vix_*` diagnostics carry one `vix_scale_<label>` per labelled block instead of a fixed
+named/pca pair. The *body* exponent still gives `industry` whatever `named` gets.
+**A fit that reports no labels is labelled by position**: first block `named`, the rest
 `pca`. That is exactly the rule the VIX estimator applied when it keyed on the block index, so a
 model written before labels existed needs no change. Set `block_labels` only when the positional rule
 would say the wrong thing — for instance a named block that is not first, or (as here) two blocks

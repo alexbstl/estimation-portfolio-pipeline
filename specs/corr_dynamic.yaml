@@ -45,6 +45,20 @@
 # Base rows and defaults are copied verbatim from specs/eig_shrink_compare.yaml
 # so `default` and `eig` reproduce its rows and the two experiments can be read
 # side by side.
+
+# PINNED TO THE PRE-2026-09-20 RISK MODEL. On 2026-09-20 the schema default
+# became the "simple model": `factor_cov.corr_shrink: 0.15`,
+# `gamma_calm_named: 2.5` over the named block only, `eig_shrink: nonlinear`
+# and `factor_model.pca_variance: debiased` (see `FactorCovSpec` and the
+# README). Every row in this file was scored against the model of the day, one
+# variable at a time, so it states the old values explicitly rather than
+# following the new default. In the defaults block:
+# `factor_model.pca_variance: sample`. Pinned on individual rows instead,
+# where only some of them build an estimator that reads the field:
+# `factor_cov.corr_shrink: 0.0`, `factor_cov.gamma_calm_named: null`,
+# `factor_cov.eig_shrink: none` on 12 row(s). Delete the pins to re-run this
+# comparison against the current default.
+
 experiment:
   name: corr_dynamic
   output_subdir: corr_dynamic
@@ -64,6 +78,8 @@ experiment:
       method: characteristic
       factor_model:
         n_factors: 5
+        # Pinned: see the note at the top of this file.
+        pca_variance: sample
       idiosyncratic:
         refit_freq: 13
 
@@ -99,6 +115,7 @@ experiment:
 
     # --- Tradable long-only minvar (the row the diagnosis is about) ----------
     "LO minvar tradable":
+      covariance: { factor_cov: { corr_shrink: 0.0, gamma_calm_named: null, eig_shrink: none },}
       returns: { method: risk_only, basis: null, params: {} }
       backtest:
         strategy: minvar
@@ -133,14 +150,14 @@ experiment:
         constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
 
     "LO minvar eig":
-      covariance: { factor_cov: { method: vix, gamma_named: 1.25, gamma_pca: 0.75, eig_shrink: nonlinear } }
+      covariance: { factor_cov: { method: vix, gamma_named: 1.25, gamma_pca: 0.75, eig_shrink: nonlinear, corr_shrink: 0.0, gamma_calm_named: null, eig_shrink: none } }
       returns: { method: risk_only, basis: null, params: {} }
       backtest:
         strategy: minvar
         constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
 
     "LO minvar ewma26 vix":
-      covariance: { factor_cov: { method: vix, half_life: 26, gamma_named: 1.25, gamma_pca: 0.75 } }
+      covariance: { factor_cov: { method: vix, half_life: 26, gamma_named: 1.25, gamma_pca: 0.75, corr_shrink: 0.0, gamma_calm_named: null, eig_shrink: none } }
       returns: { method: risk_only, basis: null, params: {} }
       backtest:
         strategy: minvar
@@ -149,6 +166,7 @@ experiment:
 
     # --- Unconstrained long-short minvar ------------------------------------
     "LS minvar unconstrained":
+      covariance: { factor_cov: { corr_shrink: 0.0, gamma_calm_named: null, eig_shrink: none },}
       returns: { method: risk_only, basis: null, params: {} }
       backtest: &ls_unc
         strategy: minvar
@@ -181,18 +199,19 @@ experiment:
       backtest: *ls_unc
 
     "LS minvar unc eig":
-      covariance: { factor_cov: { method: vix, gamma_named: 1.25, gamma_pca: 0.75, eig_shrink: nonlinear } }
+      covariance: { factor_cov: { method: vix, gamma_named: 1.25, gamma_pca: 0.75, eig_shrink: nonlinear, corr_shrink: 0.0, gamma_calm_named: null, eig_shrink: none } }
       returns: { method: risk_only, basis: null, params: {} }
       backtest: *ls_unc
 
     "LS minvar unc ewma26 vix":
-      covariance: { factor_cov: { method: vix, half_life: 26, gamma_named: 1.25, gamma_pca: 0.75 } }
+      covariance: { factor_cov: { method: vix, half_life: 26, gamma_named: 1.25, gamma_pca: 0.75, corr_shrink: 0.0, gamma_calm_named: null, eig_shrink: none } }
       returns: { method: risk_only, basis: null, params: {} }
       backtest: *ls_unc
 
 
     # --- GE 1.25 RA3 (the deployed champion) --------------------------------
     "GE 1.25 RA3":
+      covariance: { factor_cov: { corr_shrink: 0.0, gamma_calm_named: null, eig_shrink: none },}
       backtest: { risk_aversion: 3.0 }
 
     "GE 1.25 RA3 ewma26":
@@ -212,16 +231,17 @@ experiment:
       backtest: { risk_aversion: 3.0 }
 
     "GE 1.25 RA3 eig":
-      covariance: { factor_cov: { method: vix, gamma_named: 1.25, gamma_pca: 0.75, eig_shrink: nonlinear } }
+      covariance: { factor_cov: { method: vix, gamma_named: 1.25, gamma_pca: 0.75, eig_shrink: nonlinear, corr_shrink: 0.0, gamma_calm_named: null, eig_shrink: none } }
       backtest: { risk_aversion: 3.0 }
 
     "GE 1.25 RA3 ewma26 vix":
-      covariance: { factor_cov: { method: vix, half_life: 26, gamma_named: 1.25, gamma_pca: 0.75 } }
+      covariance: { factor_cov: { method: vix, half_life: 26, gamma_named: 1.25, gamma_pca: 0.75, corr_shrink: 0.0, gamma_calm_named: null, eig_shrink: none } }
       backtest: { risk_aversion: 3.0 }
 
 
     # --- GE 1.5 RA2 ---------------------------------------------------------
     "GE 1.5 RA2":
+      covariance: { factor_cov: { corr_shrink: 0.0, gamma_calm_named: null, eig_shrink: none },}
       backtest:
         constraints: { gross_exposure: 1.5 }
 
@@ -246,11 +266,11 @@ experiment:
         constraints: { gross_exposure: 1.5 }
 
     "GE 1.5 RA2 eig":
-      covariance: { factor_cov: { method: vix, gamma_named: 1.25, gamma_pca: 0.75, eig_shrink: nonlinear } }
+      covariance: { factor_cov: { method: vix, gamma_named: 1.25, gamma_pca: 0.75, eig_shrink: nonlinear, corr_shrink: 0.0, gamma_calm_named: null, eig_shrink: none } }
       backtest:
         constraints: { gross_exposure: 1.5 }
 
     "GE 1.5 RA2 ewma26 vix":
-      covariance: { factor_cov: { method: vix, half_life: 26, gamma_named: 1.25, gamma_pca: 0.75 } }
+      covariance: { factor_cov: { method: vix, half_life: 26, gamma_named: 1.25, gamma_pca: 0.75, corr_shrink: 0.0, gamma_calm_named: null, eig_shrink: none } }
       backtest:
         constraints: { gross_exposure: 1.5 }

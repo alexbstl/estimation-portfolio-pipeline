@@ -64,6 +64,20 @@
 # each half of the rebalance dates — a setting fitted on the first half and
 # still winning on the second is the only kind of evidence this comparison can
 # produce.
+
+# PINNED TO THE PRE-2026-09-20 RISK MODEL. On 2026-09-20 the schema default
+# became the "simple model": `factor_cov.corr_shrink: 0.15`,
+# `gamma_calm_named: 2.5` over the named block only, `eig_shrink: nonlinear`
+# and `factor_model.pca_variance: debiased` (see `FactorCovSpec` and the
+# README). Every row in this file was scored against the model of the day, one
+# variable at a time, so it states the old values explicitly rather than
+# following the new default. In the defaults block: `factor_cov.corr_shrink:
+# 0.0`, `factor_cov.eig_shrink: none` and `factor_model.pca_variance: sample`.
+# Pinned on individual rows instead, where only some of them build an
+# estimator that reads the field: `factor_cov.gamma_calm_named: null` on 18
+# row(s). Delete the pins to re-run this comparison against the current
+# default.
+
 experiment:
   name: vix_gamma_compare
   output_subdir: vix_gamma_compare
@@ -89,9 +103,15 @@ experiment:
         # model it was run with.
         industries: false
         styles: [beta, momentum, reversal, volatility]
+        # Pinned: see the note at the top of this file.
+        pca_variance: sample
       idiosyncratic:
         refit_freq: 13
       frame: { enabled: false }
+      # Pinned: see the note at the top of this file.
+      factor_cov:
+        corr_shrink: 0.0
+        eig_shrink: none
 
     returns:
       method: macro_kalman
@@ -128,22 +148,22 @@ experiment:
       covariance: { factor_cov: { method: sample } }
 
     "GE 1.5 RA2 g0.5":
-      covariance: { factor_cov: { method: vix, gamma: 0.5, gamma_named: 0.5, gamma_pca: 0.5 } }
+      covariance: { factor_cov: { method: vix, gamma: 0.5, gamma_named: 0.5, gamma_pca: 0.5, gamma_calm_named: null } }
 
     "GE 1.5 RA2 named0.5-resid0":
-      covariance: { factor_cov: { method: vix, gamma_named: 0.5, gamma_pca: 0.0 } }
+      covariance: { factor_cov: { method: vix, gamma_named: 0.5, gamma_pca: 0.0, gamma_calm_named: null } }
 
     "GE 1.5 RA2 named0.75-resid0":
-      covariance: { factor_cov: { method: vix, gamma_named: 0.75, gamma_pca: 0.0 } }
+      covariance: { factor_cov: { method: vix, gamma_named: 0.75, gamma_pca: 0.0, gamma_calm_named: null } }
 
     "GE 1.5 RA2 named0.5-resid0.5":
-      covariance: { factor_cov: { method: vix, gamma_named: 0.5, gamma_pca: 0.5 } }
+      covariance: { factor_cov: { method: vix, gamma_named: 0.5, gamma_pca: 0.5, gamma_calm_named: null } }
 
     "GE 1.5 RA2 named1-resid0":
-      covariance: { factor_cov: { method: vix, gamma_named: 1.0, gamma_pca: 0.0 } }
+      covariance: { factor_cov: { method: vix, gamma_named: 1.0, gamma_pca: 0.0, gamma_calm_named: null } }
 
     "GE 1.5 RA2 fitted":
-      covariance: { factor_cov: { method: vix, gamma_named: 2.12, gamma_pca: 1.04 } }
+      covariance: { factor_cov: { method: vix, gamma_named: 2.12, gamma_pca: 1.04, gamma_calm_named: null } }
 
     # --- Mean-variance, long only, RA 2 ---
     "LO RA2 sample":
@@ -152,32 +172,32 @@ experiment:
         constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
 
     "LO RA2 g0.5":
-      covariance: { factor_cov: { method: vix, gamma: 0.5, gamma_named: 0.5, gamma_pca: 0.5 } }
+      covariance: { factor_cov: { method: vix, gamma: 0.5, gamma_named: 0.5, gamma_pca: 0.5, gamma_calm_named: null } }
       backtest:
         constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
 
     "LO RA2 named0.5-resid0":
-      covariance: { factor_cov: { method: vix, gamma_named: 0.5, gamma_pca: 0.0 } }
+      covariance: { factor_cov: { method: vix, gamma_named: 0.5, gamma_pca: 0.0, gamma_calm_named: null } }
       backtest:
         constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
 
     "LO RA2 named0.75-resid0":
-      covariance: { factor_cov: { method: vix, gamma_named: 0.75, gamma_pca: 0.0 } }
+      covariance: { factor_cov: { method: vix, gamma_named: 0.75, gamma_pca: 0.0, gamma_calm_named: null } }
       backtest:
         constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
 
     "LO RA2 named0.5-resid0.5":
-      covariance: { factor_cov: { method: vix, gamma_named: 0.5, gamma_pca: 0.5 } }
+      covariance: { factor_cov: { method: vix, gamma_named: 0.5, gamma_pca: 0.5, gamma_calm_named: null } }
       backtest:
         constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
 
     "LO RA2 named1-resid0":
-      covariance: { factor_cov: { method: vix, gamma_named: 1.0, gamma_pca: 0.0 } }
+      covariance: { factor_cov: { method: vix, gamma_named: 1.0, gamma_pca: 0.0, gamma_calm_named: null } }
       backtest:
         constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
 
     "LO RA2 fitted":
-      covariance: { factor_cov: { method: vix, gamma_named: 2.12, gamma_pca: 1.04 } }
+      covariance: { factor_cov: { method: vix, gamma_named: 2.12, gamma_pca: 1.04, gamma_calm_named: null } }
       backtest:
         constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
 
@@ -190,42 +210,42 @@ experiment:
         constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
 
     "LO minvar g0.5":
-      covariance: { factor_cov: { method: vix, gamma: 0.5, gamma_named: 0.5, gamma_pca: 0.5 } }
+      covariance: { factor_cov: { method: vix, gamma: 0.5, gamma_named: 0.5, gamma_pca: 0.5, gamma_calm_named: null } }
       returns: { method: risk_only, basis: null, params: {} }
       backtest:
         strategy: minvar
         constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
 
     "LO minvar named0.5-resid0":
-      covariance: { factor_cov: { method: vix, gamma_named: 0.5, gamma_pca: 0.0 } }
+      covariance: { factor_cov: { method: vix, gamma_named: 0.5, gamma_pca: 0.0, gamma_calm_named: null } }
       returns: { method: risk_only, basis: null, params: {} }
       backtest:
         strategy: minvar
         constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
 
     "LO minvar named0.75-resid0":
-      covariance: { factor_cov: { method: vix, gamma_named: 0.75, gamma_pca: 0.0 } }
+      covariance: { factor_cov: { method: vix, gamma_named: 0.75, gamma_pca: 0.0, gamma_calm_named: null } }
       returns: { method: risk_only, basis: null, params: {} }
       backtest:
         strategy: minvar
         constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
 
     "LO minvar named0.5-resid0.5":
-      covariance: { factor_cov: { method: vix, gamma_named: 0.5, gamma_pca: 0.5 } }
+      covariance: { factor_cov: { method: vix, gamma_named: 0.5, gamma_pca: 0.5, gamma_calm_named: null } }
       returns: { method: risk_only, basis: null, params: {} }
       backtest:
         strategy: minvar
         constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
 
     "LO minvar named1-resid0":
-      covariance: { factor_cov: { method: vix, gamma_named: 1.0, gamma_pca: 0.0 } }
+      covariance: { factor_cov: { method: vix, gamma_named: 1.0, gamma_pca: 0.0, gamma_calm_named: null } }
       returns: { method: risk_only, basis: null, params: {} }
       backtest:
         strategy: minvar
         constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
 
     "LO minvar fitted":
-      covariance: { factor_cov: { method: vix, gamma_named: 2.12, gamma_pca: 1.04 } }
+      covariance: { factor_cov: { method: vix, gamma_named: 2.12, gamma_pca: 1.04, gamma_calm_named: null } }
       returns: { method: risk_only, basis: null, params: {} }
       backtest:
         strategy: minvar

@@ -7,6 +7,20 @@
 # optimizer is infeasible. The limit never binds for the PCA default either
 # (max |B' w| = 0.023 on a real window), so the two runs stay comparable. See
 # specs/characteristic_compare.yaml for the longer note.
+
+# PINNED TO THE PRE-2026-09-20 RISK MODEL. On 2026-09-20 the schema default
+# became the "simple model": `factor_cov.corr_shrink: 0.15`,
+# `gamma_calm_named: 2.5` over the named block only, `eig_shrink: nonlinear`
+# and `factor_model.pca_variance: debiased` (see `FactorCovSpec` and the
+# README). Every row in this file was scored against the model of the day, one
+# variable at a time, so it states the old values explicitly rather than
+# following the new default. In the defaults block: `factor_cov.corr_shrink:
+# 0.0`, `factor_cov.eig_shrink: none` and `factor_model.pca_variance: sample`.
+# Not pinned anywhere here, because nothing in this file reads it: the calm-
+# side exponents (`vix` only, and only for a factor model that reports blocks
+# — a plain PCA model has no named / residual-PCA split for them to land on).
+# Delete the pins to re-run this comparison against the current default.
+
 experiment:
   name: champions_characteristic
   output_subdir: champions_characteristic
@@ -28,6 +42,8 @@ experiment:
         # model, so it keeps the 17-column model it was run with.
         industries: false
         styles: [beta, momentum, reversal, volatility]
+        # Pinned: see the note at the top of this file.
+        pca_variance: sample
       idiosyncratic:
         refit_freq: 13
       # Pinned explicitly: FrameSpec.enabled now defaults to true. This is a
@@ -38,7 +54,7 @@ experiment:
       # a comparison baseline against specs/champions.yaml meant to isolate
       # the characteristic-vs-pca risk model, so it stays "sample" here to
       # keep reproducing what it produced.
-      factor_cov: { method: sample }
+      factor_cov: { method: sample, corr_shrink: 0.0, eig_shrink: none }
 
     returns:
       method: macro_kalman

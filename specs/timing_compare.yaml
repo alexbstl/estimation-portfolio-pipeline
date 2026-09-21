@@ -64,6 +64,21 @@
 # cost, and the half-sample split (first half vs second half of the rebalance
 # dates) is the only evidence that a winning half-life is not simply the one that
 # fitted this sample.
+
+# PINNED TO THE PRE-2026-09-20 RISK MODEL. On 2026-09-20 the schema default
+# became the "simple model": `factor_cov.corr_shrink: 0.15`,
+# `gamma_calm_named: 2.5` over the named block only, `eig_shrink: nonlinear`
+# and `factor_model.pca_variance: debiased` (see `FactorCovSpec` and the
+# README). Every row in this file was scored against the model of the day, one
+# variable at a time, so it states the old values explicitly rather than
+# following the new default. In the defaults block:
+# `factor_model.pca_variance: sample`. Pinned on individual rows instead,
+# where only some of them build an estimator that reads the field:
+# `factor_cov.corr_shrink: 0.0`, `factor_cov.gamma_calm_named: null`,
+# `factor_cov.eig_shrink: none` on 6 row(s); `factor_cov.corr_shrink: 0.0`,
+# `factor_cov.eig_shrink: none` on 3 row(s). Delete the pins to re-run this
+# comparison against the current default.
+
 experiment:
   name: timing_compare
   output_subdir: timing_compare
@@ -89,6 +104,8 @@ experiment:
         # model it was run with.
         industries: false
         styles: [beta, momentum, reversal, volatility]
+        # Pinned: see the note at the top of this file.
+        pca_variance: sample
       idiosyncratic:
         refit_freq: 13
       frame: { enabled: false }
@@ -125,7 +142,7 @@ experiment:
   strategies:
     # --- Mean-variance, gross exposure 1.5, RA 2 (the champion family's shape) ---
     "GE 1.5 RA2 sample":
-      covariance: { factor_cov: { method: sample } }
+      covariance: { factor_cov: { method: sample, corr_shrink: 0.0, eig_shrink: none } }
 
     "GE 1.5 RA2 ewma8":
       covariance: { factor_cov: { method: ewma, half_life: 8 } }
@@ -146,14 +163,14 @@ experiment:
       covariance: { factor_cov: { method: dcc } }
 
     "GE 1.5 RA2 vixg1":
-      covariance: { factor_cov: { method: vix, gamma: 1.0, gamma_named: 1.0, gamma_pca: 1.0 } }
+      covariance: { factor_cov: { method: vix, gamma: 1.0, gamma_named: 1.0, gamma_pca: 1.0, corr_shrink: 0.0, gamma_calm_named: null, eig_shrink: none } }
 
     "GE 1.5 RA2 vixg05":
-      covariance: { factor_cov: { method: vix, gamma: 0.5, gamma_named: 0.5, gamma_pca: 0.5 } }
+      covariance: { factor_cov: { method: vix, gamma: 0.5, gamma_named: 0.5, gamma_pca: 0.5, corr_shrink: 0.0, gamma_calm_named: null, eig_shrink: none } }
 
     # --- Mean-variance, long only, RA 2 ---
     "LO RA2 sample":
-      covariance: { factor_cov: { method: sample } }
+      covariance: { factor_cov: { method: sample, corr_shrink: 0.0, eig_shrink: none } }
       backtest:
         constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
 
@@ -188,18 +205,18 @@ experiment:
         constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
 
     "LO RA2 vixg1":
-      covariance: { factor_cov: { method: vix, gamma: 1.0, gamma_named: 1.0, gamma_pca: 1.0 } }
+      covariance: { factor_cov: { method: vix, gamma: 1.0, gamma_named: 1.0, gamma_pca: 1.0, corr_shrink: 0.0, gamma_calm_named: null, eig_shrink: none } }
       backtest:
         constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
 
     "LO RA2 vixg05":
-      covariance: { factor_cov: { method: vix, gamma: 0.5, gamma_named: 0.5, gamma_pca: 0.5 } }
+      covariance: { factor_cov: { method: vix, gamma: 0.5, gamma_named: 0.5, gamma_pca: 0.5, corr_shrink: 0.0, gamma_calm_named: null, eig_shrink: none } }
       backtest:
         constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
 
     # --- Tradable long-only minvar: the covariance on its own, no return signal ---
     "LO minvar sample":
-      covariance: { factor_cov: { method: sample } }
+      covariance: { factor_cov: { method: sample, corr_shrink: 0.0, eig_shrink: none } }
       returns: { method: risk_only, basis: null, params: {} }
       backtest:
         strategy: minvar
@@ -248,14 +265,14 @@ experiment:
         constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
 
     "LO minvar vixg1":
-      covariance: { factor_cov: { method: vix, gamma: 1.0, gamma_named: 1.0, gamma_pca: 1.0 } }
+      covariance: { factor_cov: { method: vix, gamma: 1.0, gamma_named: 1.0, gamma_pca: 1.0, corr_shrink: 0.0, gamma_calm_named: null, eig_shrink: none } }
       returns: { method: risk_only, basis: null, params: {} }
       backtest:
         strategy: minvar
         constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
 
     "LO minvar vixg05":
-      covariance: { factor_cov: { method: vix, gamma: 0.5, gamma_named: 0.5, gamma_pca: 0.5 } }
+      covariance: { factor_cov: { method: vix, gamma: 0.5, gamma_named: 0.5, gamma_pca: 0.5, corr_shrink: 0.0, gamma_calm_named: null, eig_shrink: none } }
       returns: { method: risk_only, basis: null, params: {} }
       backtest:
         strategy: minvar

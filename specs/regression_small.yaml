@@ -25,9 +25,20 @@ experiment:
       # Pinned explicitly: FactorCovSpec.method now defaults to "vix" (one
       # exponent per block of F: gamma_named 1.25, gamma_pca 0.75), so every
       # pre-existing row here pins it back to "sample" to keep its numbers from
-      # moving. "char macro" below sets no factor_cov at all, so it follows the
-      # default and covers that path.
-      factor_cov: { method: sample }
+      # moving.
+      #
+      # `corr_shrink` and `eig_shrink` are pinned for the same reason and on
+      # the same day the "simple model" became the default (2026-09-20): every
+      # row below is a legacy model whose weights the regression gate diffs
+      # bit for bit, and both shrinkages act on the one full block a
+      # block-less PCA model has, which is the whole of F. The calm exponents
+      # need no pin here — a block-less model has no named / residual-PCA
+      # split for them to land on, so they are inert on every row but
+      # "char macro", which states them itself.
+      # `factor_model.pca_variance` needs no pin here: it is read only by the
+      # characteristic model, which is "char macro" and nothing else, and that
+      # row sets its own.
+      factor_cov: { method: sample, corr_shrink: 0.0, eig_shrink: none }
 
     returns:
       method: macro_kalman
@@ -78,14 +89,26 @@ experiment:
     "char macro":
       covariance:
         method: characteristic
-        factor_model: { n_factors: 5 }
+        # `pca_variance: debiased` is the schema default since 2026-09-20 and
+        # is restated here because the defaults block above pins the legacy
+        # "sample" for every other row; this row is the one that runs the
+        # current model, so it has to say so. Same pattern as `frame:` below.
+        factor_model: { n_factors: 5, pca_variance: debiased }
         frame: { enabled: true, rank: mp, shrink: jse_pc1 }
-        # `method: vix` only (the defaults block above pins "sample", so the
-        # method has to be overridden); every exponent is left at the schema
-        # default, so this row covers whatever that default is — currently
-        # gamma_named 1.25 over the named block of F and gamma_pca 0.75 over
-        # the residual PCA block.
-        factor_cov: { method: vix }
+        # The current schema default, restated for the same reason: the
+        # defaults block pins the pre-2026-09-20 factor_cov for the legacy
+        # rows, so this row spells out the "simple model" it is meant to
+        # cover — `vix` at gamma_named 1.25 / gamma_pca 0.75 (left implicit,
+        # they are not pinned above), corr_shrink 0.15, the calm-side
+        # exponent 2.5 on the NAMED block only (gamma_calm_industry and
+        # gamma_calm_pca stay null, which is the default), and the nonlinear
+        # eigenvalue shrinkage. Keep it in step with `FactorCovSpec`: if that
+        # changes, this row is what makes the change visible in the gate.
+        factor_cov:
+          method: vix
+          corr_shrink: 0.15
+          gamma_calm_named: 2.5
+          eig_shrink: nonlinear
       returns: { basis: { method: pca, n_factors: 10 } }
       backtest:
         constraints: { factor_exp_limit: null }

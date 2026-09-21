@@ -419,11 +419,16 @@ def risk_diagnostics_row(date, step, n_active, est, Sigma_t, w_opt_active,
                                 to F, when the factor covariance is the ``vix``
                                 estimator: ``vix_ratio`` and the log multiplier
                                 on the factor variances — ``vix_scale`` when
-                                every factor gets the same one, else
-                                ``vix_scale_named`` / ``vix_scale_pca`` per
-                                block of F (the named characteristic block and
-                                the residual PCA block — D is never scaled).
-                                Absent for every other ``factor_cov``.
+                                every factor gets the same one, else one
+                                ``vix_scale_<label>`` per labelled block of F
+                                (``vix_scale_named``, ``vix_scale_industry``,
+                                ``vix_scale_pca``; D is never scaled). The
+                                industry column appears only for a model that
+                                reports that block *and* an exponent that tells
+                                it apart from the named one — which the default
+                                ``gamma_calm_named: 2.5`` against
+                                ``gamma_calm_industry: null`` does, below the
+                                calm knot. Absent for every other ``factor_cov``.
       * ``eig_*``               what ``factor_cov.eig_shrink: nonlinear`` did to
                                 the full (named) block of F at this step:
                                 ``eig_shrink_min_ratio`` and
@@ -432,12 +437,14 @@ def risk_diagnostics_row(date, step, n_active, est, Sigma_t, w_opt_active,
                                 each direction counting from the largest — so
                                 ``eig_ratio_1`` is 1.0, the leading eigenvalue
                                 being kept exactly. Absent when the option is
-                                off, which is the default.
+                                off; ``nonlinear`` is the default since
+                                2026-09-20.
       * ``corr_shrink``         the constant fraction
                                 ``factor_cov.corr_shrink`` pulled each full
                                 block's correlation matrix toward the identity
-                                at this step, variances untouched. Absent when
-                                it is 0.0, which is the default.
+                                at this step, variances untouched. Absent only
+                                when it is 0.0; the default is 0.15 since
+                                2026-09-20.
 
     ``Sigma_t`` and ``est.F`` are the *corrected* ones (after
     ``apply_cov_corrections``), so the row scores what the optimizer actually

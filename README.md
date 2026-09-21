@@ -279,9 +279,22 @@ experiment:
       method: characteristic
       # `industries` and `styles` unset = the defaults: the GICS sub-industry
       # block on and all five styles, so K_char = 56 (2026-09-19).
-      factor_model:  { method: characteristic, n_factors: 5 }
+      # `pca_variance: debiased` is the default since 2026-09-20 (the residual
+      # PCA block's variances calibrated out of sample, the difference handed
+      # back to D).
+      factor_model:  { method: characteristic, n_factors: 5, pca_variance: debiased }
       exposure:      { method: raw }
-      factor_cov:    { method: vix, gamma_named: 1.25, gamma_pca: 0.75 }  # the default
+      # All of this is the schema default; champions.yaml sets no `factor_cov`
+      # block at all. `gamma_calm_named` is the calm-side exponent and it is on
+      # the NAMED block only — `gamma_calm_industry` and `gamma_calm_pca` stay
+      # null, which means no calm term there (2026-09-20, the "simple model").
+      factor_cov:
+        method: vix
+        gamma_named: 1.25
+        gamma_pca: 0.75
+        corr_shrink: 0.15
+        gamma_calm_named: 2.5
+        eig_shrink: nonlinear
       idiosyncratic: { method: garch, refit_freq: 13 }
       residual:      { method: none }
 
@@ -353,9 +366,9 @@ only what differs.
 | --- | --- |
 | `data` | `source: "sp500"`, `path: null`, `start_date: "2010-01-01"`, `use_historical_constituents: false`, `min_price: 1.0`, `max_weekly_return: 1.0`, `price_source: "yfinance"`, `alpaca_paper: true`, `fred_api_key: null`, `fred_series: null` |
 | `covariance` | `method: "characteristic"`, `params: {}` |
-| `covariance.factor_model` | `method: "pca"`, `n_factors: 5`, `jse_pc1: false`, `shrink_all_pcs: false`, `half_life: null`, `q_scale: 0.0001`, `a_diag: 1.0`, `styles: null`, `beta_shrink: 0.5`, `industries: true`, `industry_min_members: 5`, `pca_variance: "sample"`, `params: {}` — `n_factors` is K (the total factor count) for `pca`-family models and k (the residual PCA count) for `characteristic`; specs that want a 10-factor PCA model set it explicitly. `styles: null` is the default **five** (`beta`, `momentum`, `reversal`, `volatility`, `rate_beta`) and `industries: true` adds the GICS sub-industry dummy block, both **since 2026-09-19** — that is `K_char = 1 + 12 + 5 + 38 = 56` on the real universe, against 17 before. A spec that wants the older, narrower model — every historical comparison under `specs/` does — pins `industries: false` and `styles: [beta, momentum, reversal, volatility]`, which is also what a run with no macro panel needs, since `rate_beta` is the one style that reads one. See [the characteristic model](#the-characteristic-small-barra-model) for why both are defaults and what the standing survivorship caveat is. `pca_variance: debiased` replaces the residual PCA block's in-sample eigenvalues by what each direction is worth out of sample and hands the difference back to `D` — **off by default, decision pending**, see [where the residual variance goes](#where-the-residual-variance-goes-d-or-the-residual-pca-block-measured-2026-09-20) |
+| `covariance.factor_model` | `method: "pca"`, `n_factors: 5`, `jse_pc1: false`, `shrink_all_pcs: false`, `half_life: null`, `q_scale: 0.0001`, `a_diag: 1.0`, `styles: null`, `beta_shrink: 0.5`, `industries: true`, `industry_min_members: 5`, `pca_variance: "debiased"`, `params: {}` — `n_factors` is K (the total factor count) for `pca`-family models and k (the residual PCA count) for `characteristic`; specs that want a 10-factor PCA model set it explicitly. `styles: null` is the default **five** (`beta`, `momentum`, `reversal`, `volatility`, `rate_beta`) and `industries: true` adds the GICS sub-industry dummy block, both **since 2026-09-19** — that is `K_char = 1 + 12 + 5 + 38 = 56` on the real universe, against 17 before. A spec that wants the older, narrower model — every historical comparison under `specs/` does — pins `industries: false` and `styles: [beta, momentum, reversal, volatility]`, which is also what a run with no macro panel needs, since `rate_beta` is the one style that reads one. See [the characteristic model](#the-characteristic-small-barra-model) for why both are defaults and what the standing survivorship caveat is. `pca_variance: debiased` replaces the residual PCA block's in-sample eigenvalues by what each direction is worth out of sample and hands the difference back to `D` — **on by default since 2026-09-20**, as one of the four fields of the "simple model" (see [*The two constant errors of the named block*](#the-two-constant-errors-of-the-named-block-corr_shrink-and-gamma_calm-measured-2026-09-20) and [where the residual variance goes](#where-the-residual-variance-goes-d-or-the-residual-pca-block-measured-2026-09-20)). It is read only by the `characteristic` model; `pca_variance: sample` restores the pre-2026-09-20 split, which every historical comparison spec under `specs/` pins |
 | `covariance.exposure` | `method: "raw"`, `q_scale: 0.0001`, `a_diag: 1.0`, `params: {}` |
-| `covariance.factor_cov` | `method: "vix"`, `ledoit_wolf: false`, `lw_alpha: null`, `eig_shrink: "none"`, `corr_shrink: 0.0`, `window: 63`, `n_factors: null`, `ridge_alpha: 0.0`, `half_life: null`, `p: 1`, `o: 1`, `q: 1`, `refit_freq: 13`, `weekly_scale: null`, `gamma: 1.0`, `gamma_named: 1.25`, `gamma_pca: 0.75`, `gamma_tail: null`, `gamma_tail_named: null`, `gamma_tail_pca: null`, `knot: 1.4`, `width: 0.1`, `gamma_calm: null`, `gamma_calm_named: null`, `gamma_calm_pca: null`, `knot_calm: 1.0`, `width_calm: null`, `industry_cov: "diagonal"`, `params: {}` — `half_life: null` means each estimator's own default: 26 weeks for `ewma`/`ogarch`/`dcc`, and no decay at all (a plain sample `F`) for `vix`. `vix`'s exponents on the VIX ratio are one per *block of F*: `gamma_named` over the named characteristic factors and `gamma_pca` over the residual PCA factors (they were called `gamma_named`/`gamma_resid` until 2026-09-18, which read as the idiosyncratic `D` — the loader still accepts the old names with a warning). Neither touches `D`, which the VIX never scales. `gamma` is what a factor model with no blocks (plain PCA) uses, and what either block exponent falls back to when set to `null`. `gamma_tail` (with `gamma_tail_named`/`gamma_tail_pca`, `knot` and `width`) optionally bends the response convex above a knot and is **off by default**. `gamma_calm` (with `gamma_calm_named`/`gamma_calm_pca`, `knot_calm` and `width_calm`, the last falling back to `width`) is its mirror image below a calm knot — a *steeper* exponent when the VIX sits under its window median, which is a concave bend — and is also **off by default, decision pending**; see [*The two constant errors of the named block*](#the-two-constant-errors-of-the-named-block-corr_shrink-and-gamma_calm-measured-2026-09-20). Unset, either term is identically zero and the estimator is the linear one term by term. `industry_cov` is the shape of `F` over the characteristic model's sub-industry block (on by default since 2026-09-19), and nothing at all without it: `diagonal` gives the sub-industries their own diagonal-only block — variances kept, every covariance with the market, the sectors, the styles, the residual PCs and each other set to zero — and `full` folds them into the named block and estimates the whole 56 x 56 from 104 weekly observations, which was priced on 2026-09-19 and rejected (`Factor Bias Max` 21.6 against 2.0). Every factor-cov estimator honours it, because every one of them imposes `fit.blocks`. `ledoit_wolf` and `eig_shrink` are the two shrinkages of a *full* block of F's **eigenvalues** and are mutually exclusive (asking for both raises): linear toward a scaled identity, or Ledoit-Wolf (2020) nonlinear on the eigenvalues with the leading one kept — see "Shrinking a full block of F" below. `corr_shrink: delta` is the third and the only one that is not about the spectrum: it pulls the same block's *correlation* matrix a constant fraction of the way toward the identity with every variance left exactly as it was, composes with `eig_shrink` (which runs first) and is mutually exclusive with `ledoit_wolf` (which weakens the same correlations by adding a multiple of the identity). All three are off by default, and with `eig_shrink: "none"` and `corr_shrink: 0.0` the estimator is what it was bit for bit. **`vix` at `gamma_named: 1.25` / `gamma_pca: 0.75` is the default since 2026-09-18** — see "Factor covariance (F_t)" below; `method: "sample"` restores the plain sample covariance |
+| `covariance.factor_cov` | `method: "vix"`, `ledoit_wolf: false`, `lw_alpha: null`, `eig_shrink: "nonlinear"`, `corr_shrink: 0.15`, `window: 63`, `n_factors: null`, `ridge_alpha: 0.0`, `half_life: null`, `p: 1`, `o: 1`, `q: 1`, `refit_freq: 13`, `weekly_scale: null`, `gamma: 1.0`, `gamma_named: 1.25`, `gamma_pca: 0.75`, `gamma_tail: null`, `gamma_tail_named: null`, `gamma_tail_industry: null`, `gamma_tail_pca: null`, `knot: 1.4`, `width: 0.1`, `gamma_calm: null`, `gamma_calm_named: 2.5`, `gamma_calm_industry: null`, `gamma_calm_pca: null`, `knot_calm: 1.0`, `width_calm: null`, `industry_cov: "diagonal"`, `params: {}` — `half_life: null` means each estimator's own default: 26 weeks for `ewma`/`ogarch`/`dcc`, and no decay at all (a plain sample `F`) for `vix`. `vix`'s exponents on the VIX ratio are one per *block of F*: `gamma_named` over the named characteristic factors and `gamma_pca` over the residual PCA factors (they were called `gamma_named`/`gamma_resid` until 2026-09-18, which read as the idiosyncratic `D` — the loader still accepts the old names with a warning). Neither touches `D`, which the VIX never scales. `gamma` is what a factor model with no blocks (plain PCA) uses, and what either block exponent falls back to when set to `null`. `gamma_tail` (with `gamma_tail_named`/`gamma_tail_pca`, `knot` and `width`) optionally bends the response convex above a knot and is **off by default**. `gamma_calm` (with `gamma_calm_named`/`gamma_calm_industry`/`gamma_calm_pca`, `knot_calm` and `width_calm`, the last falling back to `width`) is its mirror image below a calm knot — a *steeper* exponent when the VIX sits under its window median, which is a concave bend — and is **on by default since 2026-09-20 at `gamma_calm_named: 2.5`, over the named block only**: `gamma_calm_industry` and `gamma_calm_pca` stay `null`, which means no calm term at all, so the sub-industry block and the residual PCA block keep one straight line on both sides of the knot. Unset, either term is identically zero and the estimator is the linear one term by term. Both hinges resolve over the same three block labels (`named`, `industry`, `pca`), each falling back to the scalar and then to that block's own `g_k`; the *body* exponent has no `gamma_industry` — the sub-industries take `gamma_named` there, and the calm side is the only place the two are told apart. See [*The two constant errors of the named block*](#the-two-constant-errors-of-the-named-block-corr_shrink-and-gamma_calm-measured-2026-09-20). `industry_cov` is the shape of `F` over the characteristic model's sub-industry block (on by default since 2026-09-19), and nothing at all without it: `diagonal` gives the sub-industries their own diagonal-only block — variances kept, every covariance with the market, the sectors, the styles, the residual PCs and each other set to zero — and `full` folds them into the named block and estimates the whole 56 x 56 from 104 weekly observations, which was priced on 2026-09-19 and rejected (`Factor Bias Max` 21.6 against 2.0). Every factor-cov estimator honours it, because every one of them imposes `fit.blocks`. `ledoit_wolf` and `eig_shrink` are the two shrinkages of a *full* block of F's **eigenvalues** and are mutually exclusive (asking for both raises): linear toward a scaled identity, or Ledoit-Wolf (2020) nonlinear on the eigenvalues with the leading one kept — see "Shrinking a full block of F" below. `corr_shrink: delta` is the third and the only one that is not about the spectrum: it pulls the same block's *correlation* matrix a constant fraction of the way toward the identity with every variance left exactly as it was, composes with `eig_shrink` (which runs first) and is mutually exclusive with `ledoit_wolf` (which weakens the same correlations by adding a multiple of the identity). `ledoit_wolf` stays off; `eig_shrink: nonlinear` and `corr_shrink: 0.15` are **on by default since 2026-09-20**, and `eig_shrink: "none"` with `corr_shrink: 0.0` is the pre-2026-09-20 estimator bit for bit. Which estimators read them matters, because a constructor that does not take a field drops it: `corr_shrink` reaches `sample` and `vix`, `eig_shrink` reaches `sample`, `macro` and `vix`, and the calm/tail exponents are `vix`-only — `ewma`, `ogarch` and `dcc` take none of them and are unaffected by the default change. **`vix` at `gamma_named: 1.25` / `gamma_pca: 0.75` is the default since 2026-09-18** — see "Factor covariance (F_t)" below; `method: "sample"` restores the plain sample covariance. `half_life: null` on `vix` means no decay at all, and `half_life` is a hand-set constant wherever it is set — it has never been fitted |
 | `covariance.idiosyncratic` | `method: "garch"`, `p: 1`, `o: 1`, `q: 1`, `refit_freq: 13`, `weekly_scale: null`, `scale_shrink: 0.5`, `n_jobs: -1`, `shrink: "none"`, `shrink_q: 0.1`, `shrink_groups: "sector_vol"`, `params: {}` — `shrink: group` turns on the cross-sectional shrinkage of D described below; `none` (the default) leaves D exactly as the estimator produced it. `scale_shrink` is how much of the measured daily -> weekly variance scale is the stock's own ratio rather than the panel's median (a declared field since 2026-09-20; it was reachable as `params.scale_shrink` before, at the same default) |
 | `covariance.residual` | `method: "none"`, `C: 0.5`, `n_factors: null`, `params: {}` |
 | `covariance.calibration` | `method: "none"`, `window: 26`, `mode: "total"`, `floor: 0.5`, `cap: 2.0`, `params: {}` |
@@ -475,8 +488,10 @@ Each has its own registry and its own block in `CovarianceSpec`.
   optional shrinkages of a full block — `ledoit_wolf` (linear, toward a scaled identity) and
   `eig_shrink: nonlinear` (Ledoit-Wolf 2020, on the eigenvalues), described together in
   [*Shrinking a full block of F*](#shrinking-a-full-block-of-f-linear-vs-nonlinear-measured-2026-09-20)
-  below. Either is applied *inside* each full block, never to a diagonal-only block (which is
-  diagonal by construction) and never across blocks, and both are off by default. **`macro`** starts
+  below, plus `corr_shrink` (the correlations, variances untouched). Each is applied *inside* each
+  full block, never to a diagonal-only block (which is diagonal by construction) and never across
+  blocks. `ledoit_wolf` is off by default; `eig_shrink: nonlinear` and `corr_shrink: 0.15` are on
+  (2026-09-20). **`macro`** starts
   there and rescales the leading factor *variances* by a rolling regression of factor variances on
   weekly macro first differences, keeping the correlations fixed.
 - The other three make `F` time-varying, because an equal-weighted `sample` over 104 weeks gets the
@@ -600,7 +615,7 @@ Each has its own registry and its own block in `CovarianceSpec`.
   one shape the option forbids. The straight line it wants is steeper than 1 on the named block,
   which is what the block exponents above took instead; `gamma_tail` stays unset by default.
 
-  **A steeper response below a calm knot, as a second option (2026-09-20, off by default).** The
+  **A steeper response below a calm knot, on by default over the named block (2026-09-20).** The
   tail hinge was aimed at stress weeks. The calm end has its own, opposite error. With the named
   block's correlation error corrected the market factor's forecast bias is **0.52 in the calmest
   quintile of `r` against 0.99 in the stressed one**, and the alpha rows sit at 0.77-0.81 in Q1:
@@ -625,11 +640,15 @@ Each has its own registry and its own block in `CovarianceSpec`.
   above its knot), so turning the calm side on leaves the calibrated tail where it was; the two
   compose into a genuine three-slope response. Like the tail term it is not zero at its own knot —
   `-(g_calm - g) wc log 2`, which at `wc = 0.1` and an excess of 1.25 is a 0.92x on the variance
-  at `r = 1`, decaying to 0.99x by `r = 1.35`. `gamma_calm` covers both blocks and
-  `gamma_calm_named` / `gamma_calm_pca` one each, every one falling back to `gamma_calm` and then
-  to that block's own `g_k` — which is no correction, the default, and reproduces the linear
-  estimator *term by term*. `scripts/vix_gamma_fit.py` reports the fitted calm-side slope per block
-  and `specs/simple_model_compare.yaml` scores it; see
+  at `r = 1`, decaying to 0.99x by `r = 1.35`. `gamma_calm` covers every block and
+  `gamma_calm_named` / `gamma_calm_industry` / `gamma_calm_pca` one each, every one falling back to
+  `gamma_calm` and then to that block's own `g_k` — which is no correction at all and reproduces
+  the linear estimator *term by term* on that block. The default is `gamma_calm_named: 2.5` with
+  the other two left unset, so only the market + sector + style block is steepened: the
+  sub-industry dummies are *under*-forecast in calm weeks (pooled bias 1.10) where the market is
+  over-forecast (0.62), and the residual PCA block's own fitted calm slope asks for no steepening.
+  `scripts/vix_gamma_fit.py` reports the fitted calm-side slope per block and
+  `specs/simple_model_compare.yaml` scores it; see
   [*The two constant errors of the named block*](#the-two-constant-errors-of-the-named-block-corr_shrink-and-gamma_calm-measured-2026-09-20).
 - **`garch`** fits a per-asset (GJR-)GARCH — `sigma^2_t = omega + alpha e^2_{t-1} +
   gamma e^2_{t-1} I[e<0] + beta sigma^2_{t-1}`, with `o: 1` enabling the leverage term — on the
@@ -693,7 +712,8 @@ about its **correlations** and composes with the nonlinear one:
 | nonlinear | keep the sample eigenvectors; replace each sample *eigenvalue* by its own asymptotically optimal value (Ledoit-Wolf 2020), with `lam_1` kept exactly | `eig_shrink: nonlinear` |
 | correlations | `diag(sd) [ (1 - d) R + d I ] diag(sd)` — every *variance* exactly as it was, every off-diagonal times `1 - d`. The same matrix as `(1 - d) S + d diag(diag(S))`, which is how it is computed: PSD for free (a convex combination of the block and its own diagonal), no division by a standard deviation, and `d = 1` leaves a diagonal block | `corr_shrink: d` |
 
-All three are **off by default and the decision is pending.** `corr_shrink` is priced in
+`ledoit_wolf` is **off by default and stays off** — this section is why. `eig_shrink: nonlinear`
+and `corr_shrink: 0.15` are **on by default since 2026-09-20**. `corr_shrink` is priced in
 [*The two constant errors of the named block*](#the-two-constant-errors-of-the-named-block-corr_shrink-and-gamma_calm-measured-2026-09-20)
 rather than here, because the error it corrects is inseparable from the calm-variance one.
 
@@ -788,9 +808,13 @@ factor, and it *raises* `QLIKE` on two of the four rows including tradable minva
 that lands the portfolio number by breaking the factor numbers is the kind that does not survive a
 regime it was not fitted on.
 
-**Neither is adopted.** `eig_shrink: nonlinear` is the better-behaved of the two and the one worth
-carrying forward, but on the deployed champion (`GE 1.25 RA3`) it is indistinguishable from doing
-nothing, and on tradable minvar it leaves 80% of the stress under-forecast in place. The
+**Linear shrinkage is rejected; the nonlinear one was adopted later, alongside `corr_shrink`.**
+On the evidence in this section alone `eig_shrink: nonlinear` is the better-behaved of the two but
+barely earns its place: on the deployed champion (`GE 1.25 RA3`) it is indistinguishable from doing
+nothing, and on tradable minvar it leaves 80% of the stress under-forecast in place. What put it in
+the default on 2026-09-20 is the company it keeps — with `corr_shrink: 0.15` and the calm exponent
+in front of it, it is the piece that keeps the block's rank gradient flat rather than inverted (see
+the next section), and it improves `QLIKE` on every row it has been scored on. The
 attribution says why: in the stress bucket the bottom-10 directions carry 0.34 of `LO minvar`'s
 4.59 predicted characteristic variance, so even correcting them completely cannot close a gap of
 5.0, and ~70% of that gap is the cross-direction remainder. **The next move is the eigenvectors,
@@ -798,10 +822,50 @@ not the eigenvalues** — see [*The k-frame presentation*](#the-k-frame-presenta
 
 #### The two constant errors of the named block: `corr_shrink` and `gamma_calm` (measured 2026-09-20)
 
-Two settings, both **off by default and the decision is pending**, correct two errors the VIX-regime
-diagnosis found in the 18 x 18 named block. Both errors are *constants* — the same in every VIX
-bucket and in both calendar halves — which is why the corrections are constants too, and both are
-measured on `specs/simple_model_compare.yaml` (four base rows x nine settings).
+Two settings correct two errors the VIX-regime diagnosis found in the 18 x 18 named block. Both
+errors are *constants* — the same in every VIX bucket and in both calendar halves — which is why
+the corrections are constants too, and both were measured on `specs/simple_model_compare.yaml`
+(four base rows x nine settings).
+
+**Both are now defaults**, together with the two other corrections measured the same day. The
+schema default is what the rest of this section calls the "simple model":
+
+| field | default | what it does |
+| --- | --- | --- |
+| `factor_cov.corr_shrink` | **0.15** | pulls the named block's correlation matrix 15% of the way toward the identity, every variance untouched |
+| `factor_cov.gamma_calm_named` | **2.5** | a steeper VIX exponent below `knot_calm: 1.0`, on the **named block only** |
+| `factor_cov.gamma_calm_industry` | `null` | **no calm term** — the sub-industry block keeps its plain `gamma_named` line below `r = 1` as well as above it |
+| `factor_cov.gamma_calm_pca` | `null` | no calm term either: the residual PCA block stays linear at `gamma_pca: 0.75` |
+| `factor_cov.eig_shrink` | **`nonlinear`** | Ledoit-Wolf (2020) on the named block's eigenvalues, the leading one kept exactly |
+| `factor_model.pca_variance` | **`debiased`** | the residual PCA block's variances calibrated out of sample, the difference handed back to `D` |
+| `factor_cov.ledoit_wolf` | `false` | unchanged — the linear shrinkage is the rejected alternative to `eig_shrink` |
+| `factor_cov.half_life` | `null` | unchanged — no decay, a plain sample base F |
+
+Everything else is unchanged: `gamma_named: 1.25`, `gamma_pca: 0.75`, `gamma_tail` off, `frame`
+off, `industries: true`, `rate_beta` in the default style set. `specs/champions.yaml` and
+`specs/regression_small.yaml`'s `char macro` row follow the default; `specs/champions_vix.yaml`
+pins the whole of it explicitly and has to be kept in step; **every other spec under `specs/` pins
+the pre-2026-09-20 values**, because each is a historical comparison whose rows were scored against
+the model of the day. Each of those files carries a header note saying which fields it pins and
+which it does not (a field is pinned only where the estimator that row builds actually reads it —
+`ewma`/`ogarch`/`dcc` take neither shrinkage, `macro` takes no `corr_shrink`, the calm exponents
+are `vix`-only and need a factor model with blocks, and `pca_variance` is read only by the
+characteristic model).
+
+**Two deliberate differences from the rows below**, so the numbers here are close to but not equal
+to row `F`'s:
+
+1. **The sub-industry block is excluded from the calm exponent** (`gamma_calm_industry: null`).
+   Every row in `simple_model_compare.yaml` put the calm steepening on the sub-industries as well,
+   because there was no way not to — `gamma_calm_named` covered both blocks of named factors and
+   `gamma_calm_industry` did not exist. That is the open "granularity" piece the first version of
+   this section ended on, and the fix is one field: `_by_block` now resolves `named`, `industry`
+   and `pca` separately, for the calm hinge and (for symmetry) the tail hinge, while the *body*
+   exponent still gives the sub-industries `gamma_named` along with the market, sectors and styles.
+2. **The residual PCA block is left linear** (`gamma_calm_pca: null` rather than the rows' `1.0`).
+   `1.0` against a body of `0.75` is a mild steepening; the block's own fitted calm slope (0.85
+   against a body of 0.95) asks for none at all, and the block is immaterial on every portfolio
+   metric either way.
 
 | the error | what it looks like | the setting |
 | --- | --- | --- |
@@ -972,12 +1036,93 @@ the calm exponent leaves it at 0.98-1.01, and its Mincer-Zarnowitz slope on the 
 0.19-0.20 against 0.30 for the default. It buys the level by making the *timing* worse, which is
 the opposite of what the VIX estimator is there for.
 
-**Neither is adopted yet, and the recommendation is `F`/`I` rather than `D`/`H`** — the delta the
-pairwise fit supports (0.10-0.15) with the calm exponent at 2.5 — because `d = 0.25` is fitted to a
-portfolio statistic that the correlation evidence does not support on its own, and it shows as an
-over-forecast through minvar's middle buckets. The open piece is the granularity: the calm exponent
-is right for the market and the sector/style core and wrong for the sub-industry dummies, and
-`gamma_calm_named` covers both. See `TODO.md`.
+**What was adopted, and why it is `F` rather than `D`/`H`/`I`.** The default is `corr_shrink:
+0.15` with the calm exponent at 2.5 and both of `eig_shrink: nonlinear` and `pca_variance:
+debiased` — row `F` plus the two shrinkages of `H`, at `F`'s delta. Three reasons for 0.15 over
+0.25:
+
+* the pairwise fit supports `delta ~ 0.10`, and the 0.25 the portfolio family wants is that plus a
+  variance error wearing a correlation's clothes;
+* at 0.25 the side effect on the spectrum **inverts** the block's eigen-rank gradient (bottom-10
+  directions 1.355 under-forecast to 0.754 over-forecast), which is the failure mode linear
+  Ledoit-Wolf was rejected for;
+* at 0.25 minimum-variance's middle buckets go to a systematic over-forecast (0.77-0.93) where
+  there was none. 0.15 keeps them near 1 and still takes about two-thirds of the stress gain.
+
+The one open piece this section used to end on — *the calm exponent is right for the market and the
+sector/style core and wrong for the sub-industry dummies, and `gamma_calm_named` covers both* — is
+what `gamma_calm_industry` closes, and it is why the default excludes that block. What stays open
+is one level up: whether the *right* granularity is per block at all, or per factor (the market
+column alone wants a calm exponent of ~5.0 where the core wants 1.74), and the regime layer below.
+See `TODO.md`.
+
+**What the default actually runs, on the deployed rows.** `specs/champions.yaml` under the new
+default, against row `A` of `specs/simple_model_compare.yaml`, which is the same four rows under
+the pre-flip model (identical in every other respect — the minvar rows differ only in
+`returns.basis`, which `risk_only` never reads):
+
+| row | | Vol Bias | QLIKE | MZ Slope | `Factor Bias` min / med / max | Sharpe | Max DD |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `GE 1.25 RA3` | before | 0.912 | 1.529 | 0.299 | 0.584 / 1.226 / 2.014 | 0.769 | -43.9 |
+| | **after** | **0.952** | **1.416** | **0.347** | 0.566 / **1.226** / 2.014 | 0.759 | -45.0 |
+| `LO minvar tradable` | before | 1.136 | 1.607 | 2.329 | 0.584 / 1.226 / 2.014 | 0.697 | -33.0 |
+| | **after** | **1.011** | **1.487** | **1.256** | 0.566 / **1.226** / 2.014 | 0.738 | -31.9 |
+| `LS minvar unconstrained` | before | 1.436 | 1.953 | 3.884 | 0.584 / 1.226 / 2.014 | 0.850 | -24.4 |
+| | **after** | **1.031** | **1.549** | **1.197** | 0.566 / **1.226** / 2.014 | 0.953 | -23.7 |
+
+`Factor Bias Median` is the line to read twice: it is **1.226, unchanged**, where every row of
+`simple_model_compare.yaml` with the calm exponent on had it at 1.331. That difference is
+`gamma_calm_industry: null` — the sub-industry columns are no longer steepened — and it is the one
+factor-level cost the comparison could not avoid. `Factor Bias Min` 0.584 -> 0.566 is the known
+`eig_shrink` cost, on the same single style factor as before.
+
+Per VIX bucket (`vix_regime_champions.py`, the same statistic as the table above):
+
+| row | | Q1 (calm) | Q2 | Q3 | Q4 | Q5 (stress) | Top decile | All |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `GE 1.25 RA3` | before | 0.771 | 0.934 | 0.887 | 0.915 | 0.973 | 0.971 | 0.912 |
+| | **after** | **0.901** | 1.011 | 0.900 | 0.899 | **0.982** | 0.981 | 0.952 |
+| `GE 1.5 RA3` | after | 0.958 | 1.013 | 0.897 | 0.894 | 1.000 | 0.976 | 0.963 |
+| `LO minvar tradable` | before | 1.024 | 1.047 | 0.937 | 1.079 | 1.476 | 1.337 | 1.136 |
+| | **after** | 1.023 | 0.987 | 0.826 | 0.906 | **1.225** | **1.101** | **1.011** |
+| `LS minvar unconstrained` | before | 1.410 | 1.152 | 1.222 | 1.358 | 1.879 | 1.758 | 1.436 |
+| | **after** | 1.099 | 0.913 | 0.881 | 0.919 | **1.239** | **1.102** | **1.031** |
+
+Row `F` of the table further up is the nearest thing in `simple_model_compare.yaml` and the
+adopted default lands within 0.02 of it on every bucket of every row — `LO minvar tradable` `All`
+1.011 against `F`'s 1.017, `GE 1.25 RA3` Q1 0.901 against 0.899. The two blocks taken out of the
+calm exponent and the two shrinkages added on top very nearly cancel at the portfolio level; what
+they do *not* cancel is `Factor Bias Median`, which is the whole point of taking them out.
+
+And the market factor, the hedge and the spectrum on the same book (`champ_side_gap.py`,
+`LO minvar tradable`, variances x 1e4), against rows `A` and `D` of the earlier table:
+
+| | | Q1 (calm) | Q4 | Q5 (stress) | Top decile | All |
+| --- | --- | --- | --- | --- | --- | --- |
+| market factor bias | A (before) | 0.520 | 0.756 | 0.990 | 1.007 | 0.833 |
+| | **after** | **0.640** | 0.769 | **0.995** | 1.011 | 0.873 |
+| hedge cancellation, pred / real | A (before) | -0.800 / -0.311 | -0.813 / -0.668 | -0.798 / -0.479 | -0.778 / -0.443 | **-0.801 / -0.523** |
+| | D (`d = 0.25`) | -0.604 / -0.328 | -0.618 / -0.654 | -0.609 / -0.502 | -0.595 / -0.488 | -0.608 / -0.534 |
+| | **after (`d = 0.15`)** | -0.676 / -0.328 | -0.691 / -0.661 | -0.682 / -0.497 | -0.667 / -0.478 | **-0.681 / -0.533** |
+| bias, bottom-10 / top-10 of F_char | A (before) | 1.455 / 0.885 | 1.360 / 0.797 | 1.433 / 1.137 | 1.434 / 1.213 | **1.355 / 0.999** |
+| | D (`d = 0.25`) | 0.920 / 1.033 | 0.646 / 0.836 | 0.794 / 1.088 | 0.693 / 1.179 | 0.754 / 1.004 |
+| | **after** | 0.945 / 1.053 | 0.830 / 0.824 | 0.939 / 1.115 | 0.923 / 1.191 | **0.861 / 1.022** |
+
+The first row is the calm exponent doing exactly what it was built for: the market factor's calm
+bias 0.520 -> 0.640 with its stress bias left at 0.99 and its top decile at 1.01. The second is
+`corr_shrink` at 0.15 closing about half the cancellation gap where 0.25 closed nearly all of it
+(-0.801 -> -0.681 against a realized -0.533). The third is the reason for stopping at 0.15: the
+rank gradient is flattened rather than inverted — bottom-10 0.861 against top-10 1.022, where at
+`d = 0.25` the bottom-10 falls to 0.754 and at `d = 0` it sat at 1.355. It has still crossed 1,
+which is the honest reading and the residual cost of the pair.
+
+**The regime layer is the next step**, and it is a different question from either of these: both
+corrections here are *constants*, fitted because the errors they answer are constants, and what
+they leave behind is the part that is not — state-conditional variances on the named block, with
+the correlations pooled across states and shrunk (the pairwise evidence is that the correlation
+error is a level error in every bucket, so there is nothing there for a regime to explain). Note
+also that `half_life` is a hand-set constant everywhere it appears in this pipeline and has never
+been fitted; row `G` is the only place an EWMA base was priced at all.
 
 #### Where the residual variance goes: `D` or the residual PCA block (measured 2026-09-20)
 

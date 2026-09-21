@@ -37,6 +37,22 @@
 # the two tradable minvar blocks) = 25 strategies. Data, returns, backtest
 # defaults and evaluation are copied from specs/vra_compare.yaml, so the `pca`
 # rows reproduce its `none` rows exactly.
+
+# PINNED TO THE PRE-2026-09-20 RISK MODEL. On 2026-09-20 the schema default
+# became the "simple model": `factor_cov.corr_shrink: 0.15`,
+# `gamma_calm_named: 2.5` over the named block only, `eig_shrink: nonlinear`
+# and `factor_model.pca_variance: debiased` (see `FactorCovSpec` and the
+# README). Every row in this file was scored against the model of the day, one
+# variable at a time, so it states the old values explicitly rather than
+# following the new default. In the defaults block: `factor_cov.corr_shrink:
+# 0.0` and `factor_cov.eig_shrink: none`. Pinned on individual rows instead,
+# where only some of them build an estimator that reads the field:
+# `factor_model.pca_variance: sample` on 20 row(s). Not pinned anywhere here,
+# because nothing in this file reads it: the calm-side exponents (`vix` only,
+# and only for a factor model that reports blocks — a plain PCA model has no
+# named / residual-PCA split for them to land on). Delete the pins to re-run
+# this comparison against the current default.
+
 experiment:
   name: characteristic_compare
   output_subdir: characteristic_compare
@@ -73,7 +89,7 @@ experiment:
       # a historical comparison baseline (pca vs characteristic) whose rows
       # all mean sample F, so it stays "sample" here to keep reproducing what
       # it produced.
-      factor_cov: { method: sample }
+      factor_cov: { method: sample, corr_shrink: 0.0, eig_shrink: none }
 
     returns:
       method: macro_kalman
@@ -107,28 +123,28 @@ experiment:
     "GE 1.25 char k0":
       covariance:
         method: characteristic
-        factor_model: { n_factors: 0 }
+        factor_model: { n_factors: 0, pca_variance: sample }
       backtest:
         constraints: { factor_exp_limit: null }
 
     "GE 1.25 char k3":
       covariance:
         method: characteristic
-        factor_model: { n_factors: 3 }
+        factor_model: { n_factors: 3, pca_variance: sample }
       backtest:
         constraints: { factor_exp_limit: null }
 
     "GE 1.25 char k5":
       covariance:
         method: characteristic
-        factor_model: { n_factors: 5 }
+        factor_model: { n_factors: 5, pca_variance: sample }
       backtest:
         constraints: { factor_exp_limit: null }
 
     "GE 1.25 char k10":
       covariance:
         method: characteristic
-        factor_model: { n_factors: 10 }
+        factor_model: { n_factors: 10, pca_variance: sample }
       backtest:
         constraints: { factor_exp_limit: null }
 
@@ -140,28 +156,28 @@ experiment:
     "GE 1.5 char k0":
       covariance:
         method: characteristic
-        factor_model: { n_factors: 0 }
+        factor_model: { n_factors: 0, pca_variance: sample }
       backtest:
         constraints: { gross_exposure: 1.5, factor_exp_limit: null }
 
     "GE 1.5 char k3":
       covariance:
         method: characteristic
-        factor_model: { n_factors: 3 }
+        factor_model: { n_factors: 3, pca_variance: sample }
       backtest:
         constraints: { gross_exposure: 1.5, factor_exp_limit: null }
 
     "GE 1.5 char k5":
       covariance:
         method: characteristic
-        factor_model: { n_factors: 5 }
+        factor_model: { n_factors: 5, pca_variance: sample }
       backtest:
         constraints: { gross_exposure: 1.5, factor_exp_limit: null }
 
     "GE 1.5 char k10":
       covariance:
         method: characteristic
-        factor_model: { n_factors: 10 }
+        factor_model: { n_factors: 10, pca_variance: sample }
       backtest:
         constraints: { gross_exposure: 1.5, factor_exp_limit: null }
 
@@ -173,28 +189,28 @@ experiment:
     "LO char k0":
       covariance:
         method: characteristic
-        factor_model: { n_factors: 0 }
+        factor_model: { n_factors: 0, pca_variance: sample }
       backtest:
         constraints: { long_only: true, max_position: 0.02, gross_exposure: null, factor_exp_limit: null }
 
     "LO char k3":
       covariance:
         method: characteristic
-        factor_model: { n_factors: 3 }
+        factor_model: { n_factors: 3, pca_variance: sample }
       backtest:
         constraints: { long_only: true, max_position: 0.02, gross_exposure: null, factor_exp_limit: null }
 
     "LO char k5":
       covariance:
         method: characteristic
-        factor_model: { n_factors: 5 }
+        factor_model: { n_factors: 5, pca_variance: sample }
       backtest:
         constraints: { long_only: true, max_position: 0.02, gross_exposure: null, factor_exp_limit: null }
 
     "LO char k10":
       covariance:
         method: characteristic
-        factor_model: { n_factors: 10 }
+        factor_model: { n_factors: 10, pca_variance: sample }
       backtest:
         constraints: { long_only: true, max_position: 0.02, gross_exposure: null, factor_exp_limit: null }
 
@@ -208,7 +224,7 @@ experiment:
     "LO minvar char k0":
       covariance:
         method: characteristic
-        factor_model: { n_factors: 0 }
+        factor_model: { n_factors: 0, pca_variance: sample }
       returns: { method: risk_only, params: {} }
       backtest:
         strategy: minvar
@@ -217,7 +233,7 @@ experiment:
     "LO minvar char k3":
       covariance:
         method: characteristic
-        factor_model: { n_factors: 3 }
+        factor_model: { n_factors: 3, pca_variance: sample }
       returns: { method: risk_only, params: {} }
       backtest:
         strategy: minvar
@@ -226,7 +242,7 @@ experiment:
     "LO minvar char k5":
       covariance:
         method: characteristic
-        factor_model: { n_factors: 5 }
+        factor_model: { n_factors: 5, pca_variance: sample }
       returns: { method: risk_only, params: {} }
       backtest:
         strategy: minvar
@@ -235,7 +251,7 @@ experiment:
     "LO minvar char k10":
       covariance:
         method: characteristic
-        factor_model: { n_factors: 10 }
+        factor_model: { n_factors: 10, pca_variance: sample }
       returns: { method: risk_only, params: {} }
       backtest:
         strategy: minvar
@@ -250,7 +266,7 @@ experiment:
     "LS minvar char k0":
       covariance:
         method: characteristic
-        factor_model: { n_factors: 0 }
+        factor_model: { n_factors: 0, pca_variance: sample }
       returns: { method: risk_only, params: {} }
       backtest:
         strategy: minvar
@@ -259,7 +275,7 @@ experiment:
     "LS minvar char k3":
       covariance:
         method: characteristic
-        factor_model: { n_factors: 3 }
+        factor_model: { n_factors: 3, pca_variance: sample }
       returns: { method: risk_only, params: {} }
       backtest:
         strategy: minvar
@@ -268,7 +284,7 @@ experiment:
     "LS minvar char k5":
       covariance:
         method: characteristic
-        factor_model: { n_factors: 5 }
+        factor_model: { n_factors: 5, pca_variance: sample }
       returns: { method: risk_only, params: {} }
       backtest:
         strategy: minvar
@@ -277,7 +293,7 @@ experiment:
     "LS minvar char k10":
       covariance:
         method: characteristic
-        factor_model: { n_factors: 10 }
+        factor_model: { n_factors: 10, pca_variance: sample }
       returns: { method: risk_only, params: {} }
       backtest:
         strategy: minvar

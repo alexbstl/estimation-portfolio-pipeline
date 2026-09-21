@@ -53,6 +53,18 @@
 # historical baseline. "LO minvar tradable" is the extra benchmark: it is the
 # same risk model with no return signal, which is the floor the industry block
 # has to improve on to be worth 38 columns.
+
+# PINNED TO THE PRE-2026-09-20 RISK MODEL. On 2026-09-20 the schema default
+# became the "simple model": `factor_cov.corr_shrink: 0.15`,
+# `gamma_calm_named: 2.5` over the named block only, `eig_shrink: nonlinear`
+# and `factor_model.pca_variance: debiased` (see `FactorCovSpec` and the
+# README). Every row in this file was scored against the model of the day, one
+# variable at a time, so it states the old values explicitly rather than
+# following the new default. In the defaults block: `factor_cov.corr_shrink:
+# 0.0`, `factor_cov.gamma_calm_named: null`, `factor_cov.eig_shrink: none` and
+# `factor_model.pca_variance: sample`. Delete the pins to re-run this
+# comparison against the current default.
+
 experiment:
   name: industry_compare
   output_subdir: industry_compare
@@ -77,8 +89,15 @@ experiment:
         # the pin is what keeps every row's name true.
         industries: false
         styles: [beta, momentum, reversal, volatility]
+        # Pinned: see the note at the top of this file.
+        pca_variance: sample
       idiosyncratic:
         refit_freq: 13
+      # Pinned: see the note at the top of this file.
+      factor_cov:
+        corr_shrink: 0.0
+        gamma_calm_named: null
+        eig_shrink: none
 
     returns:
       method: macro_kalman

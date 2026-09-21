@@ -1,3 +1,17 @@
+# PINNED TO THE PRE-2026-09-20 RISK MODEL. On 2026-09-20 the schema default
+# became the "simple model": `factor_cov.corr_shrink: 0.15`,
+# `gamma_calm_named: 2.5` over the named block only, `eig_shrink: nonlinear`
+# and `factor_model.pca_variance: debiased` (see `FactorCovSpec` and the
+# README). Every row in this file was scored against the model of the day, one
+# variable at a time, so it states the old values explicitly rather than
+# following the new default. In the defaults block: `factor_cov.corr_shrink:
+# 0.0` and `factor_cov.eig_shrink: none`. Not pinned anywhere here, because
+# nothing in this file reads it: the calm-side exponents (`vix` only, and only
+# for a factor model that reports blocks — a plain PCA model has no named /
+# residual-PCA split for them to land on); `pca_variance` (read only by the
+# characteristic factor model). Delete the pins to re-run this comparison
+# against the current default.
+
 experiment:
   name: adaptive_filter_comparison
   output_subdir: adaptive_filter
@@ -12,6 +26,10 @@ experiment:
       method: data_factor_model
       factors:
         n_factors: 10
+      # Pinned: see the note at the top of this file.
+      factor_cov:
+        corr_shrink: 0.0
+        eig_shrink: none
 
     returns:
       method: adaptive_filter

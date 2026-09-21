@@ -1,5 +1,19 @@
 # The "simple model": two constant corrections to the named block of F.
 #
+# STATUS (2026-09-20): this comparison is settled and its answer is now the
+# schema default — `factor_cov.corr_shrink: 0.15`, `gamma_calm_named: 2.5`,
+# `eig_shrink: nonlinear` and `factor_model.pca_variance: debiased`. So the
+# row called `A default` below is NO LONGER the default: it is the *pre-flip*
+# model, the one everything here was measured against, and the defaults block
+# pins it explicitly so that every label in this file keeps meaning what it
+# meant when the numbers were produced. Two further differences from the
+# adopted default, both deliberate and both described in the README: the rows
+# here put the calm exponent on the sub-industry block as well (there was no
+# way to exclude it when they were run — `gamma_calm_industry` did not exist),
+# and they set `gamma_calm_pca: 1.0` where the default leaves the residual PCA
+# block linear. The adopted model is therefore closest to row `F`, not equal
+# to it.
+#
 # The diagnosis this spec is priced against (scratchpad corr_regime.py /
 # corr_legs.py / corr_blend.py / eig_side_gap.py, 2026-09-20). Under the
 # deployed default — characteristic model, F = VIX-scaled sample, gamma_named
@@ -91,8 +105,20 @@ experiment:
       method: characteristic
       factor_model:
         n_factors: 5
+        # Pinned: the schema default became "debiased" on 2026-09-20, when
+        # this comparison's own conclusions were adopted. Row `A` has to stay
+        # the model everything else here is measured *against*, so the
+        # defaults block states the pre-flip values and rows `H` / `I` turn
+        # this one back on by hand, exactly as they did when they were run.
+        pca_variance: sample
       idiosyncratic:
         refit_freq: 13
+      # Pinned for the same reason, and the same three fields the flip moved.
+      # Every row below spells out whatever it changes relative to these.
+      factor_cov:
+        corr_shrink: 0.0
+        gamma_calm_named: null
+        eig_shrink: none
 
     returns:
       method: macro_kalman

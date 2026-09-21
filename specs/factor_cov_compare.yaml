@@ -10,6 +10,22 @@
 #
 # Data and walk-forward settings match specs/regression_small.yaml so the runs
 # are comparable with the regression suite.
+
+# PINNED TO THE PRE-2026-09-20 RISK MODEL. On 2026-09-20 the schema default
+# became the "simple model": `factor_cov.corr_shrink: 0.15`,
+# `gamma_calm_named: 2.5` over the named block only, `eig_shrink: nonlinear`
+# and `factor_model.pca_variance: debiased` (see `FactorCovSpec` and the
+# README). Every row in this file was scored against the model of the day, one
+# variable at a time, so it states the old values explicitly rather than
+# following the new default. Pinned on individual rows instead, where only
+# some of them build an estimator that reads the field:
+# `factor_cov.corr_shrink: 0.0`, `factor_cov.eig_shrink: none` on 2 row(s).
+# Not pinned anywhere here, because nothing in this file reads it: the calm-
+# side exponents (`vix` only, and only for a factor model that reports blocks
+# — a plain PCA model has no named / residual-PCA split for them to land on);
+# `pca_variance` (read only by the characteristic factor model). Delete the
+# pins to re-run this comparison against the current default.
+
 experiment:
   name: factor_cov_compare
   output_subdir: factor_cov_compare
@@ -56,7 +72,7 @@ experiment:
 
   strategies:
     "minvar sample":
-      covariance: { factor_cov: { method: sample } }
+      covariance: { factor_cov: { method: sample, corr_shrink: 0.0, eig_shrink: none } }
       returns: { method: risk_only, params: {} }
       backtest:
         strategy: minvar
@@ -84,7 +100,7 @@ experiment:
         constraints: { long_only: true, min_position: null, max_position: 0.05, gross_exposure: null }
 
     "macro sample":
-      covariance: { factor_cov: { method: sample } }
+      covariance: { factor_cov: { method: sample, corr_shrink: 0.0, eig_shrink: none } }
 
     "macro ewma":
       covariance: { factor_cov: { method: ewma } }

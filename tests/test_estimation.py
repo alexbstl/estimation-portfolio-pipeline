@@ -184,6 +184,36 @@ def _window(data):
     return train_weekly, train_daily, date
 
 
+def _plain_fc(**kwargs):
+    """A ``FactorCovSpec`` with the three full-block corrections turned off.
+
+    Since 2026-09-20 the schema default is the "simple model" —
+    ``corr_shrink: 0.15``, ``eig_shrink: nonlinear`` and
+    ``gamma_calm_named: 2.5`` over the named block. So a bare
+    ``FactorCovSpec()`` is no longer a neutral baseline, and almost every test
+    in this module isolates *one* thing (an exponent, a half-life, a block
+    structure, one of the shrinkages itself) and wants everything else out of
+    the way. This is the pre-2026-09-20 estimator, with any keyword overriding
+    it; the tests that are about the defaults themselves say ``FactorCovSpec``
+    and are named for it.
+
+    Each field is turned off only for the estimators that *read* it — the
+    same split the specs under ``specs/`` pin on, and for the same reason:
+    ``ewma``, ``ogarch`` and ``dcc`` take neither shrinkage and ``macro``
+    takes no ``corr_shrink``, so setting one on them would be a constructor
+    argument dropped with a warning rather than a setting.
+    """
+    method = kwargs.get("method", FactorCovSpec().method)
+    neutral = {}
+    if method in ("sample", "vix"):
+        neutral["corr_shrink"] = 0.0
+    if method in ("sample", "macro", "vix"):
+        neutral["eig_shrink"] = "none"
+    if method == "vix":
+        neutral["gamma_calm_named"] = None
+    return FactorCovSpec(**{**neutral, **kwargs})
+
+
 def _spec(method, **kw):
     """CovarianceSpec with the fast (non-GARCH) idiosyncratic estimator.
 
@@ -572,11 +602,17 @@ def _characteristic(k=3, **factor_model):
     of the reallocation are measured on scales that differ by that ratio. The
     debiasing is a statement about the factor model's own sample variances,
     and this is the estimator that uses them unaltered.
+
+    ``pca_variance`` defaults to ``"sample"`` here for the same reason
+    ``_plain_fc`` turns the full-block shrinkages off: the schema default
+    became ``"debiased"`` on 2026-09-20, and a test that measures what the
+    debiasing does needs an undebiased baseline to measure it against.
     """
+    factor_model.setdefault("pca_variance", "sample")
     return build_covariance_estimator(CovarianceSpec(
         method="characteristic",
         factor_model=FactorModelSpec(n_factors=k, **factor_model),
-        factor_cov=FactorCovSpec(method="sample"),
+        factor_cov=_plain_fc(method="sample"),
         idiosyncratic=IdiosyncraticSpec(method="sample"),
         frame=FrameSpec(enabled=False)))
 
@@ -664,21 +700,29 @@ class TestSpikedOosVariance:
 
 
 class TestPcaVarianceDebias:
-    def test_off_is_bit_identical(self, data):
-        """The default reports no scale and no shift, and nothing moves."""
+    def test_sample_reports_no_scale_and_no_shift(self, data):
+        """``pca_variance: sample`` leaves the factor model nothing to hand back.
+
+        That is the pre-2026-09-20 model, and the option is off exactly when
+        the fit reports neither half of the reallocation — so F and D are
+        whatever their own estimators made them, bit for bit. ``debiased``,
+        the schema default since 2026-09-20, reports both and moves both.
+        """
         tw, td, date = _window(data)
-        base = _characteristic()
-        base.prepare_walk_forward(data)
-        out = base.fit_window(tw, td, date, 0)
-
-        pinned = _characteristic(pca_variance="sample")
+        pinned = _characteristic()               # the helper pins "sample"
         pinned.prepare_walk_forward(data)
-        same = pinned.fit_window(tw, td, date, 0)
-
-        fit = base.factor_model.fit(tw)
+        out = pinned.fit_window(tw, td, date, 0)
+        fit = pinned.factor_model.fit(tw)
         assert fit.factor_var_scale is None and fit.residual_var_shift is None
-        assert np.array_equal(out.F, same.F)
-        assert np.array_equal(out.D_diag, same.D_diag)
+
+        default = _characteristic(pca_variance=FactorModelSpec().pca_variance)
+        default.prepare_walk_forward(data)
+        moved = default.fit_window(tw, td, date, 0)
+        default_fit = default.factor_model.fit(tw)
+        assert default_fit.factor_var_scale is not None
+        assert default_fit.residual_var_shift is not None
+        assert not np.array_equal(out.F, moved.F)
+        assert not np.array_equal(out.D_diag, moved.D_diag)
 
     def test_rejects_an_unknown_setting(self):
         with pytest.raises(ValueError, match="pca_variance"):
@@ -825,7 +869,7 @@ class TestMacroFactorCov:
     def test_runs(self, data):
         est = build_covariance_estimator(
             _spec("pca_kalman", factor_model=FactorModelSpec(n_factors=K_DEFAULT),
-                  factor_cov=FactorCovSpec(method="macro", window=26)))
+                  factor_cov=_plain_fc(method="macro", window=26)))
         est.prepare_walk_forward(data)
         tw, td, date = _window(data)
         out = est.fit_window(tw, td, date, 0)
@@ -833,7 +877,7 @@ class TestMacroFactorCov:
 
     def test_requires_macro(self, data):
         est = build_covariance_estimator(
-            _spec("pca_kalman", factor_cov=FactorCovSpec(method="macro")))
+            _spec("pca_kalman", factor_cov=_plain_fc(method="macro")))
         with pytest.raises(ValueError, match="requires macro data"):
             est.prepare_walk_forward({k: v for k, v in data.items() if k != "macro"})
 
@@ -875,13 +919,13 @@ class TestSectorStress:
         # macro is stripped below to test the no-macro path; pin factor_cov
         # explicitly since the schema default (vix) also requires macro data.
         spec = _spec("pca_kalman", sector_stress=SectorStressSpec(enabled=True),
-                     factor_cov=FactorCovSpec(method="sample"))
+                     factor_cov=_plain_fc(method="sample"))
         est = build_covariance_estimator(spec)
         est.prepare_walk_forward({k: v for k, v in data.items() if k != "macro"})
         D_stress = est.fit_window(tw, td, date, 0).D_diag
 
         base = build_covariance_estimator(
-            _spec("pca_kalman", factor_cov=FactorCovSpec(method="sample")))
+            _spec("pca_kalman", factor_cov=_plain_fc(method="sample")))
         base.prepare_walk_forward(data)
         assert np.allclose(D_stress, base.fit_window(tw, td, date, 0).D_diag)
 
@@ -1453,7 +1497,7 @@ def _no_warnings(fn):
 class TestComponentParams:
     def test_params_reach_a_custom_component(self):
         est = build_covariance_estimator(_spec(
-            "factor_model", factor_cov=FactorCovSpec(method="toy_ewma",
+            "factor_model", factor_cov=_plain_fc(method="toy_ewma",
                                                      params={"lam": 0.9})))
         assert est.factor_cov.lam == 0.9
 
@@ -1474,12 +1518,12 @@ class TestComponentParams:
     def test_unaccepted_params_key_warns(self):
         with pytest.warns(UserWarning, match="lam"):
             build_covariance_estimator(_spec(
-                "factor_model", factor_cov=FactorCovSpec(method="sample",
+                "factor_model", factor_cov=_plain_fc(method="sample",
                                                          params={"lam": 0.9})))
 
     def test_warning_names_the_class_and_the_accepted_arguments(self):
         msgs = _no_warnings(lambda: build_covariance_estimator(_spec(
-            "factor_model", factor_cov=FactorCovSpec(method="sample",
+            "factor_model", factor_cov=_plain_fc(method="sample",
                                                      params={"lam": 0.9}))))
         assert len(msgs) == 1
         assert "SampleFactorCov" in msgs[0]
@@ -1487,7 +1531,7 @@ class TestComponentParams:
 
     def test_several_dropped_keys_warn_once(self):
         msgs = _no_warnings(lambda: build_covariance_estimator(_spec(
-            "factor_model", factor_cov=FactorCovSpec(method="sample",
+            "factor_model", factor_cov=_plain_fc(method="sample",
                                                      params={"lam": 0.9, "halflife": 3}))))
         assert len(msgs) == 1
         assert "lam" in msgs[0] and "halflife" in msgs[0]
@@ -1545,8 +1589,8 @@ class TestEwmaFactorCov:
         fr = np.vstack([rng.randn(half, 3) * 1.0, rng.randn(half, 3) * 2.0])
         fit = _toy_fit(fr)
 
-        F_ewma = build_factor_cov("ewma", FactorCovSpec(method="ewma", half_life=13))
-        F_sample = build_factor_cov("sample", FactorCovSpec(method="sample"))
+        F_ewma = build_factor_cov("ewma", _plain_fc(method="ewma", half_life=13))
+        F_sample = build_factor_cov("sample", _plain_fc(method="sample"))
         ewma_var = np.diag(F_ewma.estimate(fit, None))
         sample_var = np.diag(F_sample.estimate(fit, None))
 
@@ -1556,7 +1600,7 @@ class TestEwmaFactorCov:
 
     def test_needs_no_daily_data(self):
         fit = _toy_fit(np.random.RandomState(1).randn(60, 3))
-        est = build_factor_cov("ewma", FactorCovSpec(method="ewma"))
+        est = build_factor_cov("ewma", _plain_fc(method="ewma"))
         assert est.estimate(fit, None, None).shape == (3, 3)
 
 
@@ -1580,7 +1624,7 @@ class TestVixScaledFactorCov:
                              freq="D")
 
     def _build(self, **kwargs):
-        return build_factor_cov("vix", FactorCovSpec(method="vix", **kwargs))
+        return build_factor_cov("vix", _plain_fc(method="vix", **kwargs))
 
     def test_scale_is_one_when_vix_sits_at_the_window_median(self):
         """A VIX ending exactly on its own window median leaves F untouched."""
@@ -1599,7 +1643,7 @@ class TestVixScaledFactorCov:
         date = index[-1]
         assert est.scale(fit, date) == pytest.approx(1.0)
         assert np.allclose(est.estimate(fit, date),
-                           build_factor_cov("sample", FactorCovSpec()).estimate(fit, date))
+                           build_factor_cov("sample", _plain_fc(method="sample")).estimate(fit, date))
 
     @pytest.mark.parametrize("gamma", [1.0, 0.5, 2.0])
     def test_scale_is_the_ratio_to_the_power_gamma(self, gamma):
@@ -1612,7 +1656,7 @@ class TestVixScaledFactorCov:
 
         date = index[-1]
         assert est.scale(fit, date) == pytest.approx(2.0 ** gamma)
-        F_sample = build_factor_cov("sample", FactorCovSpec()).estimate(fit, date)
+        F_sample = build_factor_cov("sample", _plain_fc(method="sample")).estimate(fit, date)
         assert np.allclose(est.estimate(fit, date), (2.0 ** gamma) * F_sample)
 
     def test_the_median_is_taken_over_the_window_only(self):
@@ -1650,7 +1694,7 @@ class TestVixScaledFactorCov:
         est.prepare(_vix_data(index, values))
         date = index[-1]
 
-        F_ewma = build_factor_cov("ewma", FactorCovSpec(method="ewma",
+        F_ewma = build_factor_cov("ewma", _plain_fc(method="ewma",
                                                         half_life=8)).estimate(fit, date)
         assert est.scale(fit, date) == pytest.approx(1.0)
         assert np.allclose(est.estimate(fit, date), F_ewma)
@@ -1684,7 +1728,7 @@ class TestVixScaledFactorCov:
         est, date = self._prepared(fit, 2.0, gamma=0.5,
                                    gamma_named=None, gamma_pca=None)
         assert np.array_equal(est.exponents(fit), np.full(6, 0.5))
-        base = build_factor_cov("sample", FactorCovSpec()).estimate(fit, None)
+        base = build_factor_cov("sample", _plain_fc(method="sample")).estimate(fit, None)
         assert np.allclose(est.estimate(fit, date), 2.0 ** 0.5 * base)
 
     def test_the_spec_defaults_split_the_two_blocks_of_f(self):
@@ -1693,7 +1737,7 @@ class TestVixScaledFactorCov:
         est, date = self._prepared(fit, 2.0)
         assert np.array_equal(est.exponents(fit),
                               np.array([1.25] * 3 + [0.75] * 3))
-        base = build_factor_cov("sample", FactorCovSpec()).estimate(fit, None)
+        base = build_factor_cov("sample", _plain_fc(method="sample")).estimate(fit, None)
         assert np.allclose(np.diag(est.estimate(fit, date))[:3],
                            np.diag(base)[:3] * 2.0 ** 1.25)
         assert np.allclose(np.diag(est.estimate(fit, date))[3:],
@@ -1709,7 +1753,7 @@ class TestVixScaledFactorCov:
 
     def test_block_variances_scale_by_the_ratio_to_their_own_gamma(self):
         fit = self._blocked_fit()
-        base = build_factor_cov("sample", FactorCovSpec()).estimate(fit, None)
+        base = build_factor_cov("sample", _plain_fc(method="sample")).estimate(fit, None)
         ratio = 2.0
         est, date = self._prepared(fit, ratio, gamma_named=0.75, gamma_pca=0.0)
         F = est.estimate(fit, date)
@@ -1721,7 +1765,7 @@ class TestVixScaledFactorCov:
 
     def test_correlations_are_preserved_by_unequal_block_gammas(self):
         fit = self._blocked_fit()
-        base = build_factor_cov("sample", FactorCovSpec()).estimate(fit, None)
+        base = build_factor_cov("sample", _plain_fc(method="sample")).estimate(fit, None)
         est, date = self._prepared(fit, 1.8, gamma_named=1.0, gamma_pca=0.25)
         F = est.estimate(fit, date)
         assert np.allclose(correlation_from_cov(F), correlation_from_cov(base))
@@ -1746,7 +1790,7 @@ class TestVixScaledFactorCov:
         assert meta["vix_scale"] == pytest.approx(0.5 * np.log(2.0))
         assert "vix_scale_named" not in meta
         # ...and it is the log of what F was actually multiplied by.
-        base = build_factor_cov("sample", FactorCovSpec()).estimate(fit, None)
+        base = build_factor_cov("sample", _plain_fc(method="sample")).estimate(fit, None)
         assert np.exp(meta["vix_scale"]) == pytest.approx(
             np.diag(est.estimate(fit, date))[0] / np.diag(base)[0])
 
@@ -1760,13 +1804,13 @@ class TestVixScaledFactorCov:
 
     def test_meta_is_empty_for_the_estimators_that_have_nothing_to_report(self):
         fit = self._blocked_fit()
-        assert build_factor_cov("sample", FactorCovSpec()).meta(fit, None) == {}
+        assert build_factor_cov("sample", _plain_fc(method="sample")).meta(fit, None) == {}
 
     def test_a_fit_with_no_blocks_falls_back_to_gamma(self):
         """A plain PCA fit has no named / residual-PCA split, so it takes gamma."""
         fit = self._fit(K=3)
         assert not fit.blocks
-        base = build_factor_cov("sample", FactorCovSpec()).estimate(fit, None)
+        base = build_factor_cov("sample", _plain_fc(method="sample")).estimate(fit, None)
         est, date = self._prepared(fit, 4.0, gamma=0.5,
                                    gamma_named=1.25, gamma_pca=0.75)
         assert np.array_equal(est.exponents(fit), np.full(3, 0.5))
@@ -1775,13 +1819,13 @@ class TestVixScaledFactorCov:
     def test_the_default_spec_leaves_a_blockless_fit_at_gamma(self):
         """The 1.25 / 0.75 defaults do not reach a model that reports no blocks."""
         fit = self._fit(K=3)
-        base = build_factor_cov("sample", FactorCovSpec()).estimate(fit, None)
+        base = build_factor_cov("sample", _plain_fc(method="sample")).estimate(fit, None)
         est, date = self._prepared(fit, 3.0)
         assert np.array_equal(est.exponents(fit), np.full(3, 1.0))
         assert np.allclose(est.estimate(fit, date), 3.0 * base)
 
     def test_the_spec_carries_the_block_gammas_through(self):
-        spec = FactorCovSpec(method="vix", gamma=1.0, gamma_named=0.5, gamma_pca=0.0)
+        spec = _plain_fc(method="vix", gamma=1.0, gamma_named=0.5, gamma_pca=0.0)
         est = build_factor_cov("vix", spec)
         assert (est.gamma_named, est.gamma_pca) == (0.5, 0.0)
 
@@ -1890,7 +1934,7 @@ class TestVixScaledFactorCov:
 
     def test_the_convex_scale_is_the_curve_applied_to_the_sample_f(self):
         fit = self._fit()
-        base = build_factor_cov("sample", FactorCovSpec()).estimate(fit, None)
+        base = build_factor_cov("sample", _plain_fc(method="sample")).estimate(fit, None)
         est, date = self._prepared(fit, 2.0, gamma=1.0, gamma_tail=2.0,
                                    knot=1.4, width=0.1)
         expected = np.exp(convex_log_scale(np.log(2.0), 1.0, 2.0, np.log(1.4), 0.1))
@@ -1898,7 +1942,7 @@ class TestVixScaledFactorCov:
 
     def test_blocks_and_correlations_survive_the_convex_path(self):
         fit = self._blocked_fit()
-        base = build_factor_cov("sample", FactorCovSpec()).estimate(fit, None)
+        base = build_factor_cov("sample", _plain_fc(method="sample")).estimate(fit, None)
         est, date = self._prepared(fit, 2.4, gamma_named=1.0, gamma_pca=0.5,
                                    gamma_tail_named=2.0, gamma_tail_pca=0.5)
         F = est.estimate(fit, date)
@@ -1914,7 +1958,7 @@ class TestVixScaledFactorCov:
             self._build(**bad)
 
     def test_the_spec_carries_the_convex_settings_through(self):
-        spec = FactorCovSpec(method="vix", gamma=1.0, gamma_tail=1.25,
+        spec = _plain_fc(method="vix", gamma=1.0, gamma_tail=1.25,
                              gamma_tail_named=2.0, gamma_tail_pca=0.5,
                              knot=1.5, width=0.2)
         est = build_factor_cov("vix", spec)
@@ -1948,7 +1992,7 @@ class TestFactorGarchCov:
         return CovarianceSpec(
             method="factor_model",
             factor_model=FactorModelSpec(method="pca", n_factors=3),
-            factor_cov=FactorCovSpec(method=method),
+            factor_cov=_plain_fc(method=method),
             idiosyncratic=IdiosyncraticSpec(method="sample"),
             frame=FrameSpec(enabled=False))
 
@@ -1968,7 +2012,7 @@ class TestFactorGarchCov:
         """The FWL model's two blocks stay uncorrelated; the PCA block stays diagonal."""
         est = build_covariance_estimator(_spec(
             "hybrid_fwl", factor_model=FactorModelSpec(n_factors=3),
-            factor_cov=FactorCovSpec(method=method)))
+            factor_cov=_plain_fc(method=method)))
         est.prepare_walk_forward(data)
         tw, td, date = _window(data)
         F = est.fit_window(tw, td, date, 0).F
@@ -2284,7 +2328,7 @@ class TestLedoitWolfPlacement:
         def F_for(ledoit_wolf):
             est = build_covariance_estimator(_spec(
                 "hybrid_fwl", factor_model=FactorModelSpec(n_factors=3),
-                factor_cov=FactorCovSpec(method="sample", ledoit_wolf=ledoit_wolf)))
+                factor_cov=_plain_fc(method="sample", ledoit_wolf=ledoit_wolf)))
             est.prepare_walk_forward(data)
             return est.fit_window(tw, td, date, 0).F
 
@@ -2302,7 +2346,7 @@ class TestLedoitWolfPlacement:
 
         est = build_covariance_estimator(_spec(
             "pca_kalman", factor_model=FactorModelSpec(n_factors=4),
-            factor_cov=FactorCovSpec(method="sample", ledoit_wolf=True)))
+            factor_cov=_plain_fc(method="sample", ledoit_wolf=True)))
         est.prepare_walk_forward(data)
         tw, td, date = _window(data)
         out = est.fit_window(tw, td, date, 0)
@@ -2387,7 +2431,7 @@ class TestNonlinearEigenvalueShrinkage:
         def F_for(**factor_cov):
             est = build_covariance_estimator(_spec(
                 "hybrid_fwl", factor_model=FactorModelSpec(n_factors=3),
-                factor_cov=FactorCovSpec(method="sample", **factor_cov)))
+                factor_cov=_plain_fc(method="sample", **factor_cov)))
             est.prepare_walk_forward(data)
             return est.fit_window(tw, td, date, 0).F
 
@@ -2401,7 +2445,7 @@ class TestNonlinearEigenvalueShrinkage:
         def F_for(eig_shrink):
             est = build_covariance_estimator(_spec(
                 "hybrid_fwl", factor_model=FactorModelSpec(n_factors=3),
-                factor_cov=FactorCovSpec(method="sample", eig_shrink=eig_shrink)))
+                factor_cov=_plain_fc(method="sample", eig_shrink=eig_shrink)))
             est.prepare_walk_forward(data)
             return est.fit_window(tw, td, date, 0).F
 
@@ -2412,12 +2456,12 @@ class TestNonlinearEigenvalueShrinkage:
 
     def test_mutually_exclusive_with_ledoit_wolf(self):
         with pytest.raises(ValueError, match="two different"):
-            build_factor_cov("sample", FactorCovSpec(
+            build_factor_cov("sample", _plain_fc(
                 method="sample", ledoit_wolf=True, eig_shrink="nonlinear"))
 
     def test_unknown_method_is_refused(self):
         with pytest.raises(ValueError, match="eig_shrink"):
-            build_factor_cov("sample", FactorCovSpec(method="sample",
+            build_factor_cov("sample", _plain_fc(method="sample",
                                                      eig_shrink="linear_bulk"))
 
     def test_meta_reports_the_ratios(self, data):
@@ -2427,7 +2471,7 @@ class TestNonlinearEigenvalueShrinkage:
         def meta_for(eig_shrink):
             est = build_covariance_estimator(_spec(
                 "hybrid_fwl", factor_model=FactorModelSpec(n_factors=3),
-                factor_cov=FactorCovSpec(method="sample", eig_shrink=eig_shrink)))
+                factor_cov=_plain_fc(method="sample", eig_shrink=eig_shrink)))
             est.prepare_walk_forward(data)
             return est.fit_window(tw, td, date, 0).meta
 
@@ -2448,7 +2492,7 @@ class TestCorrelationShrinkage:
         def F_for(**factor_cov):
             est = build_covariance_estimator(_spec(
                 "hybrid_fwl", factor_model=FactorModelSpec(n_factors=3),
-                factor_cov=FactorCovSpec(method="sample", **factor_cov)))
+                factor_cov=_plain_fc(method="sample", **factor_cov)))
             est.prepare_walk_forward(data)
             return est.fit_window(tw, td, date, 0).F
 
@@ -2482,7 +2526,7 @@ class TestCorrelationShrinkage:
         def F_for(corr_shrink):
             est = build_covariance_estimator(_spec(
                 "hybrid_fwl", factor_model=FactorModelSpec(n_factors=3),
-                factor_cov=FactorCovSpec(method="sample", corr_shrink=corr_shrink)))
+                factor_cov=_plain_fc(method="sample", corr_shrink=corr_shrink)))
             est.prepare_walk_forward(data)
             return est.fit_window(tw, td, date, 0).F
 
@@ -2502,7 +2546,7 @@ class TestCorrelationShrinkage:
         def F_for(corr_shrink):
             est = build_covariance_estimator(_spec(
                 "hybrid_fwl", factor_model=FactorModelSpec(n_factors=3),
-                factor_cov=FactorCovSpec(method="sample", corr_shrink=corr_shrink)))
+                factor_cov=_plain_fc(method="sample", corr_shrink=corr_shrink)))
             est.prepare_walk_forward(data)
             return est.fit_window(tw, td, date, 0).F
 
@@ -2517,7 +2561,7 @@ class TestCorrelationShrinkage:
         def F_for(**factor_cov):
             est = build_covariance_estimator(_spec(
                 "hybrid_fwl", factor_model=FactorModelSpec(n_factors=3),
-                factor_cov=FactorCovSpec(method="sample", **factor_cov)))
+                factor_cov=_plain_fc(method="sample", **factor_cov)))
             est.prepare_walk_forward(data)
             return est.fit_window(tw, td, date, 0).F
 
@@ -2528,13 +2572,13 @@ class TestCorrelationShrinkage:
 
     def test_mutually_exclusive_with_ledoit_wolf(self):
         with pytest.raises(ValueError, match="corr_shrink"):
-            build_factor_cov("sample", FactorCovSpec(
+            build_factor_cov("sample", _plain_fc(
                 method="sample", ledoit_wolf=True, corr_shrink=0.25))
 
     @pytest.mark.parametrize("delta", [-0.1, 1.5])
     def test_out_of_range_is_refused(self, delta):
         with pytest.raises(ValueError, match=r"\[0, 1\]"):
-            build_factor_cov("sample", FactorCovSpec(method="sample",
+            build_factor_cov("sample", _plain_fc(method="sample",
                                                      corr_shrink=delta))
 
     def test_reaches_the_ewma_base_of_the_vix_estimator(self):
@@ -2551,7 +2595,7 @@ class TestCorrelationShrinkage:
         values = np.linspace(30.0, 12.0, len(index))
 
         def F_for(**kw):
-            est = build_factor_cov("vix", FactorCovSpec(method="vix", half_life=26, **kw))
+            est = build_factor_cov("vix", _plain_fc(method="vix", half_life=26, **kw))
             est.prepare({"macro": pd.DataFrame({"vix": values}, index=index)})
             return est.estimate(fit, index[-1])
 
@@ -2565,7 +2609,7 @@ class TestCorrelationShrinkage:
         """LW has no exponentially weighted form, so the pair is an error."""
         fit = TestVixScaledFactorCov._fit()
         index = TestVixScaledFactorCov._daily_index(fit)
-        est = build_factor_cov("vix", FactorCovSpec(
+        est = build_factor_cov("vix", _plain_fc(
             method="vix", half_life=26, ledoit_wolf=True))
         est.prepare({"macro": pd.DataFrame(
             {"vix": np.linspace(12.0, 30.0, len(index))}, index=index)})
@@ -2578,7 +2622,7 @@ class TestCorrelationShrinkage:
         def meta_for(**factor_cov):
             est = build_covariance_estimator(_spec(
                 "hybrid_fwl", factor_model=FactorModelSpec(n_factors=3),
-                factor_cov=FactorCovSpec(method="sample", **factor_cov)))
+                factor_cov=_plain_fc(method="sample", **factor_cov)))
             est.prepare_walk_forward(data)
             return est.fit_window(tw, td, date, 0).meta
 
@@ -2637,7 +2681,7 @@ class TestCalmSideExponent:
         date = index[-1]
 
         def F_for(**kw):
-            est = build_factor_cov("vix", FactorCovSpec(
+            est = build_factor_cov("vix", _plain_fc(
                 method="vix", gamma_named=1.25, gamma_pca=0.75, **kw))
             est.prepare({"macro": pd.DataFrame({"vix": values}, index=index)})
             return est.estimate(fit, date)
@@ -2654,7 +2698,7 @@ class TestCalmSideExponent:
         date = index[-1]
 
         def build(**kw):
-            est = build_factor_cov("vix", FactorCovSpec(
+            est = build_factor_cov("vix", _plain_fc(
                 method="vix", gamma_named=1.25, gamma_pca=0.75, **kw))
             est.prepare({"macro": pd.DataFrame({"vix": values}, index=index)})
             return est
@@ -2672,24 +2716,24 @@ class TestCalmSideExponent:
         """``gamma_calm_*`` -> ``gamma_calm`` -> that block's own ``g_k``."""
         fit = TestVixScaledFactorCov._fit(blocks=[(slice(0, 2), False),
                                                   (slice(2, 3), True)])
-        est = build_factor_cov("vix", FactorCovSpec(
+        est = build_factor_cov("vix", _plain_fc(
             method="vix", gamma_named=1.25, gamma_pca=0.75, gamma_calm=2.0,
             gamma_calm_pca=0.9))
         assert np.allclose(est.calm_exponents(fit), [2.0, 2.0, 0.9])
 
-        unset = build_factor_cov("vix", FactorCovSpec(
+        unset = build_factor_cov("vix", _plain_fc(
             method="vix", gamma_named=1.25, gamma_pca=0.75))
         assert np.array_equal(unset.calm_exponents(fit), unset.exponents(fit))
 
     @pytest.mark.parametrize("field", ["knot_calm", "width_calm"])
     def test_non_positive_knot_or_width_is_refused(self, field):
         with pytest.raises(ValueError, match=field):
-            build_factor_cov("vix", FactorCovSpec(method="vix", **{field: 0.0}))
+            build_factor_cov("vix", _plain_fc(method="vix", **{field: 0.0}))
 
     def test_width_calm_defaults_to_width(self):
-        est = build_factor_cov("vix", FactorCovSpec(method="vix", width=0.2))
+        est = build_factor_cov("vix", _plain_fc(method="vix", width=0.2))
         assert est.width_calm == 0.2
-        assert build_factor_cov("vix", FactorCovSpec(
+        assert build_factor_cov("vix", _plain_fc(
             method="vix", width=0.2, width_calm=0.05)).width_calm == 0.05
 
 
@@ -2894,7 +2938,7 @@ class TestEigenFrame:
         est, train_weekly = self._fitted(
             data, "pca",
             factor_model=FactorModelSpec(method="pca", n_factors=6),
-            factor_cov=FactorCovSpec(method="sample"))
+            factor_cov=_plain_fc(method="sample"))
         EigenFrame().apply(est, train_weekly)
         cov = np.cov(est.factor_returns, rowvar=False, ddof=1)
         assert cov == pytest.approx(est.F, abs=1e-12)

@@ -98,7 +98,10 @@ Usage::
 
 The walk-forward is driven off ``specs/champions.yaml``: the covariance settings
 of "LO minvar tradable" (which are the spec's defaults — characteristic model,
-k = 5, ``factor_cov`` at its own default) and the rebalance calendar of the
+k = 5, ``factor_cov`` and ``pca_variance`` at their own defaults, which since
+2026-09-20 is the "simple model": ``corr_shrink: 0.15``, ``gamma_calm_named:
+2.5`` over the named block only, ``eig_shrink: nonlinear`` and
+``pca_variance: debiased``) and the rebalance calendar of the
 champion runs, so the dates line up one-for-one with
 ``output/backtest_compare/champions/*/backtest/risk_diagnostics.parquet``. The
 weights come from each strategy's saved ``oos_weights.parquet``. Fits are read
@@ -478,7 +481,9 @@ def add_model_options(parser) -> None:
                              "default: the spec's, which is 5)")
     parser.add_argument("--pca-variance", choices=["sample", "debiased"], default=None,
                         help="how the residual PCA block's variances are estimated "
-                             "(default: the spec's, which is 'sample')")
+                             "(default: the spec's, which is 'debiased' since "
+                             "2026-09-20; '--pca-variance sample' measures the "
+                             "residual of the model before that flip)")
     parser.add_argument("--scale-shrink", type=float, default=None,
                         help="weight on each stock's own daily->weekly variance "
                              "ratio in D, the rest going to the panel median "
