@@ -1046,6 +1046,14 @@ def vix_log_scale(x, g, g_tail, x0: float, width: float,
             + calm_excess_log_scale(x, g, g_calm, x0_calm, width_calm))
 
 
+# The characteristic model's intercept column, and the only factor name any
+# estimator in this module looks for. ``characteristics.exposure_panel`` builds
+# the named block as ``["market"] + sectors + styles + industries``;
+# ``VixScaledFactorCov.market_column`` finds it here by name so that the split
+# below is a statement about that column rather than about position 0.
+MARKET_COLUMN = "market"
+
+
 @register_factor_cov("vix")
 class VixScaledFactorCov(SampleFactorCov):
     """Sample (or EWMA) F scaled by where the VIX stands in the window.
@@ -1114,6 +1122,45 @@ class VixScaledFactorCov(SampleFactorCov):
     README for what those numbers were fitted on. There is no
     ``gamma_industry``: the sub-industry block takes ``gamma_named`` on the
     body of the curve, and only the calm side below tells the two apart.
+
+    **The market column apart from the tilts, as an option (2026-09-21, off by
+    default).** ``gamma_named`` is one number for eighteen columns that are not
+    one thing: the market factor, and the sector and style *tilts* a
+    minimum-variance book hedges it with. The fit says they are not one thing
+    either — pooled over the calendar the market column's body elasticity is
+    about 1.2 and the tilts' about 0.85 — and the portfolio diagnostics say the
+    difference is what is left of tradable minvar's stress under-forecast: in
+    the top VIX quintile the market factor's own bias is 0.99 (calibrated) and
+    the sector + style leg's is 0.65 (over-forecast), so the model holds the
+    hedge's two legs at the wrong *relative* size and predicts more
+    cancellation between them than the market delivers (scratchpad
+    ``corr_legs.py`` / ``champ_side_gap.py``, 2026-09-20/21).
+
+    ``gamma_market`` (with ``gamma_calm_market`` and ``gamma_tail_market``)
+    gives that one column its own exponents; the rest of the named block keeps
+    ``gamma_named`` / ``gamma_calm_named`` / ``gamma_tail_named``. All three
+    default to None, which is "inherit the named block" and leaves every
+    exponent vector exactly what it was — the estimator is then the pre-split
+    one bit for bit, the guard being ``splits_market``.
+
+    It is nothing new mechanically: the exponent vector is already per-column
+    (``exponents`` returns a (K,) vector), so this only sets one entry of it and
+    ``S = diag(r ** (g_k / 2))`` does the rest. Correlations are preserved
+    exactly, as they are for any diagonal rescaling; every zero survives.
+    **What it buys is the cross term.** The market/tilt covariance picks up
+    ``r ** ((g_m + g_t) / 2)`` — the geometric mean of what the two variances
+    picked up — so with ``g_t < g_m`` the hedge's cancellation grows *more
+    slowly* in stress than the market leg it is hedging: the predicted
+    cancellation falls relative to the market term, which is the direction the
+    realized numbers ask for. One exponent cannot express that, because
+    ``r ** g`` multiplies the market term, the tilt term and the cross term by
+    the same number and so leaves the predicted cancellation *ratio* constant
+    in r by construction.
+
+    The column is found **by name** (``market_column``, ``MARKET_COLUMN``), not
+    by position: the characteristic model happens to put its intercept first,
+    but a model that does not — or has no market column at all — should be told
+    apart rather than given another column's exponent, and is.
 
     **A convex response in the tail, as an option.** A constant exponent is a
     *linear* response in log space: with ``x = log r``, the log multiplier on
@@ -1242,14 +1289,17 @@ class VixScaledFactorCov(SampleFactorCov):
                  corr_eig_shrink: str = "none",
                  corr_eig_exempt_leading: bool = True,
                  gamma_named: Optional[float] = None,
+                 gamma_market: Optional[float] = None,
                  gamma_pca: Optional[float] = None,
                  gamma_tail: Optional[float] = None,
                  gamma_tail_named: Optional[float] = None,
+                 gamma_tail_market: Optional[float] = None,
                  gamma_tail_industry: Optional[float] = None,
                  gamma_tail_pca: Optional[float] = None,
                  knot: float = 1.4, width: float = 0.1,
                  gamma_calm: Optional[float] = None,
                  gamma_calm_named: Optional[float] = None,
+                 gamma_calm_market: Optional[float] = None,
                  gamma_calm_industry: Optional[float] = None,
                  gamma_calm_pca: Optional[float] = None,
                  knot_calm: float = 1.0, width_calm: Optional[float] = None,
@@ -1272,10 +1322,13 @@ class VixScaledFactorCov(SampleFactorCov):
             replace_exponent=regime_replace_exponent)
         self.gamma = float(gamma)
         self.gamma_named = None if gamma_named is None else float(gamma_named)
+        self.gamma_market = None if gamma_market is None else float(gamma_market)
         self.gamma_pca = None if gamma_pca is None else float(gamma_pca)
         self.gamma_tail = None if gamma_tail is None else float(gamma_tail)
         self.gamma_tail_named = (None if gamma_tail_named is None
                                  else float(gamma_tail_named))
+        self.gamma_tail_market = (None if gamma_tail_market is None
+                                  else float(gamma_tail_market))
         self.gamma_tail_industry = (None if gamma_tail_industry is None
                                     else float(gamma_tail_industry))
         self.gamma_tail_pca = (None if gamma_tail_pca is None
@@ -1283,6 +1336,8 @@ class VixScaledFactorCov(SampleFactorCov):
         self.gamma_calm = None if gamma_calm is None else float(gamma_calm)
         self.gamma_calm_named = (None if gamma_calm_named is None
                                  else float(gamma_calm_named))
+        self.gamma_calm_market = (None if gamma_calm_market is None
+                                  else float(gamma_calm_market))
         self.gamma_calm_industry = (None if gamma_calm_industry is None
                                     else float(gamma_calm_industry))
         self.gamma_calm_pca = (None if gamma_calm_pca is None
@@ -1427,6 +1482,72 @@ class VixScaledFactorCov(SampleFactorCov):
             out[sl] = for_label.get(label, named)
         return out
 
+    @property
+    def splits_market(self) -> bool:
+        """Whether the market column is told apart from the rest of its block.
+
+        False unless at least one of ``gamma_market``, ``gamma_tail_market``
+        and ``gamma_calm_market`` is set, which is the default — and then every
+        exponent vector below is exactly what ``_by_block`` produced, so the
+        estimator is the pre-split one bit for bit.
+        """
+        return (self.gamma_market is not None
+                or self.gamma_tail_market is not None
+                or self.gamma_calm_market is not None)
+
+    def market_column(self, fit: FactorFit) -> int:
+        """The index of the market column of ``fit``, **found by name**.
+
+        The characteristic model builds its named block as
+        ``[market | sectors | styles]`` and calls the intercept column
+        ``"market"`` (``characteristics.exposure_panel``), so position 0 of the
+        named block is the market today. Reading it off the name rather than
+        off the position is what keeps that a fact about the model instead of a
+        fact this estimator asserts: a model that reorders its columns, or one
+        that has no market column at all (plain PCA, the FWL ETF model), is
+        then told apart rather than quietly given the wrong column's exponent.
+
+        Raises when there is no such column, which can only happen with the
+        split asked for — the only caller is guarded by ``splits_market``.
+        """
+        names = list(fit.names)
+        if MARKET_COLUMN not in names:
+            raise ValueError(
+                f"factor_cov 'vix': gamma_market (or its calm / tail variants) "
+                f"names the market column of the factor model, and this fit has "
+                f"no {MARKET_COLUMN!r} column — its factors are "
+                f"{names[:4]}{'...' if len(names) > 4 else ''}. The split is "
+                f"specific to the characteristic model; leave the three "
+                f"gamma_*market fields unset for any other factor model.")
+        return names.index(MARKET_COLUMN)
+
+    def _at_market(self, g: np.ndarray, fit: FactorFit, value: float) -> np.ndarray:
+        """``g`` with the market column's entry set to ``value``."""
+        g = np.array(g, dtype=float, copy=True)
+        g[self.market_column(fit)] = float(value)
+        return g
+
+    def _market_body(self, g_named: float) -> float:
+        """The market column's body exponent: ``gamma_market``, else the block's."""
+        return g_named if self.gamma_market is None else self.gamma_market
+
+    def _market_hinge(self, g_named: float, market: Optional[float],
+                      block: Optional[float], scalar: Optional[float]) -> float:
+        """The market column's tail or calm exponent.
+
+        Its own field, then the named block's, then the scalar, then — when
+        none of the three is set, which is "no hinge" — the market's *own* body
+        exponent rather than the block's. That last step is what keeps an unset
+        hinge from becoming a hinge: with ``gamma_market: 1.5`` and no calm
+        exponent anywhere, falling back to ``gamma_named`` would make the
+        market's calm slope differ from its body slope and bend a curve nobody
+        asked to bend.
+        """
+        for value in (market, block, scalar):
+            if value is not None:
+                return float(value)
+        return self._market_body(g_named)
+
     def _without_replaced_blocks(self, g: np.ndarray, fit: FactorFit) -> np.ndarray:
         """``g`` with a zero wherever the regime layer has taken the response over.
 
@@ -1463,8 +1584,10 @@ class VixScaledFactorCov(SampleFactorCov):
         """
         g_named = self.gamma if self.gamma_named is None else self.gamma_named
         g_pca = self.gamma if self.gamma_pca is None else self.gamma_pca
-        return self._without_replaced_blocks(
-            self._by_block(fit, g_named, g_named, g_pca, self.gamma), fit)
+        g = self._by_block(fit, g_named, g_named, g_pca, self.gamma)
+        if self.splits_market:
+            g = self._at_market(g, fit, self._market_body(g_named))
+        return self._without_replaced_blocks(g, fit)
 
     def tail_exponents(self, fit: FactorFit) -> np.ndarray:
         """(K,) per-factor tail exponent ``g_tail_k``, laid out like ``exponents``.
@@ -1488,11 +1611,15 @@ class VixScaledFactorCov(SampleFactorCov):
 
         g_named = self.gamma if self.gamma_named is None else self.gamma_named
         g_pca = self.gamma if self.gamma_pca is None else self.gamma_pca
-        return self._without_replaced_blocks(
-            self._by_block(fit, tail(g_named, self.gamma_tail_named),
+        g = self._by_block(fit, tail(g_named, self.gamma_tail_named),
                            tail(g_named, self.gamma_tail_industry),
                            tail(g_pca, self.gamma_tail_pca),
-                           tail(self.gamma, None)), fit)
+                           tail(self.gamma, None))
+        if self.splits_market:
+            g = self._at_market(g, fit, self._market_hinge(
+                g_named, self.gamma_tail_market, self.gamma_tail_named,
+                self.gamma_tail))
+        return self._without_replaced_blocks(g, fit)
 
     def calm_exponents(self, fit: FactorFit) -> np.ndarray:
         """(K,) per-factor calm exponent ``g_calm_k``, laid out like ``exponents``.
@@ -1527,11 +1654,15 @@ class VixScaledFactorCov(SampleFactorCov):
 
         g_named = self.gamma if self.gamma_named is None else self.gamma_named
         g_pca = self.gamma if self.gamma_pca is None else self.gamma_pca
-        return self._without_replaced_blocks(
-            self._by_block(fit, calm(g_named, self.gamma_calm_named),
+        g = self._by_block(fit, calm(g_named, self.gamma_calm_named),
                            calm(g_named, self.gamma_calm_industry),
                            calm(g_pca, self.gamma_calm_pca),
-                           calm(self.gamma, None)), fit)
+                           calm(self.gamma, None))
+        if self.splits_market:
+            g = self._at_market(g, fit, self._market_hinge(
+                g_named, self.gamma_calm_market, self.gamma_calm_named,
+                self.gamma_calm))
+        return self._without_replaced_blocks(g, fit)
 
     def log_scales(self, fit: FactorFit, date) -> np.ndarray:
         """(K,) log multiplier ``phi_k`` on each factor's *variance* at this step.
@@ -1561,6 +1692,13 @@ class VixScaledFactorCov(SampleFactorCov):
         so the block's first column gives all three, and ``x`` may be a scalar
         or a (T,) array, the result having its shape.
 
+        ``gamma_market`` is the one setting that breaks "constant within a
+        block": it gives the named block's market column three exponents of its
+        own. There is then no single curve for that block, so the result is one
+        per *column* — shape ``x.shape + (k,)`` — which is the other form
+        ``regime.net_of_exponent`` already accepts, it dividing column by
+        column either way.
+
         Under ``regime_replace_exponent`` the three are zero on exactly the
         blocks the layer prices, so this is identically zero there and the
         layer measures the raw ratio — which is right: with no exponent left on
@@ -1569,7 +1707,11 @@ class VixScaledFactorCov(SampleFactorCov):
         """
         g, g_tail = self.exponents(fit)[sl], self.tail_exponents(fit)[sl]
         g_calm = self.calm_exponents(fit)[sl]
-        return vix_log_scale(np.asarray(x, dtype=float), g[0], g_tail[0],
+        x = np.asarray(x, dtype=float)
+        if not all(np.all(v == v[0]) for v in (g, g_tail, g_calm)):
+            return vix_log_scale(x[..., None], g, g_tail, self.x0, self.width,
+                                 g_calm, self.x0_calm, self.width_calm)
+        return vix_log_scale(x, g[0], g_tail[0],
                              self.x0, self.width, g_calm[0], self.x0_calm,
                              self.width_calm)
 
@@ -1591,6 +1733,14 @@ class VixScaledFactorCov(SampleFactorCov):
         ``gamma_calm_industry: null`` against ``gamma_calm_named: 2.5`` does,
         below the calm knot).
 
+        With ``gamma_market`` (or one of its hinge variants) set, the market
+        column is a block of its own for this purpose: ``vix_scale_market``
+        carries its log multiplier and ``vix_scale_named`` is then the *tilts*
+        — the sectors and styles, which is what the named block is once the
+        market has been taken out of it. Reported that way so that a reader of
+        `risk_diagnostics.parquet` gets the number that was actually applied to
+        each column rather than the market's standing in for the block's.
+
         The base estimator's own keys come along — the ``eig_*`` ratios when
         ``eig_shrink`` is on, the ``corr_eig_*`` ratios when
         ``corr_eig_shrink`` is, the ``corr_shrink`` delta when that is —
@@ -1604,10 +1754,18 @@ class VixScaledFactorCov(SampleFactorCov):
         # One entry per labelled block, in the fit's own order. A label can
         # cover more than one block in principle, so the first column of the
         # first block carrying it is what is reported; within a block the
-        # exponents are equal by construction.
+        # exponents are equal by construction — unless ``gamma_market`` has
+        # taken the market column out of its block, which is then reported as
+        # ``market`` and left out of its block's own entry.
+        market = self.market_column(fit) if self.splits_market else None
         per_block = {}
         for sl, _diagonal_only, label in fit.labeled_blocks:
-            per_block.setdefault(label, float(phi[sl][0]))
+            columns = np.arange(len(phi))[sl]
+            if market is not None and market in columns:
+                per_block.setdefault("market", float(phi[market]))
+                columns = columns[columns != market]
+            if len(columns):
+                per_block.setdefault(label, float(phi[columns[0]]))
         if len(per_block) > 1 and not np.allclose(phi, phi[0]):
             meta.update({f"vix_scale_{label}": value
                          for label, value in per_block.items()})

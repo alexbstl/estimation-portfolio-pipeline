@@ -294,6 +294,13 @@ class FactorCovSpec:
     correlations still pooled across states and shrunk. See the field comments
     below and ``pipeline/estimation/regime.py``.
 
+    **``gamma_market`` splits the named exponent in two, and is off by
+    default** (2026-09-21). One exponent over the market factor and the sector
+    and style tilts holds their two variances — and the covariance between
+    them, which is the hedge minimum-variance actually runs — at a fixed
+    relative size in every VIX state, and the measurement says that is the
+    error left in stress. See the field comment below.
+
     See the field comments below, the README, and ``TODO.md`` for what is
     still open (the granularity of the calm exponent across blocks).
     """
@@ -398,6 +405,24 @@ class FactorCovSpec:
     # either falls back to ``gamma``, which is the old single-gamma estimator.
     gamma_named: Optional[float] = 1.25
     gamma_pca: Optional[float] = 0.75
+    # vix: the market column of the named block, told apart from the sector and
+    # style *tilts*. `gamma_named` is one number for eighteen columns that are
+    # not one thing — the market factor and the tilts a minimum-variance book
+    # hedges it with — and the fit says so: the market column's body elasticity
+    # is about 1.2 against the tilts' 0.85, and in the top VIX quintile the
+    # market factor's forecast bias is 0.99 where the sector + style leg's is
+    # 0.65. The cross term between them picks up r ** ((g_m + g_t) / 2), so
+    # g_t < g_m is the one way a diagonal rescaling can predict LESS hedge
+    # cancellation in stress; one exponent scales the market leg, the tilt leg
+    # and their covariance together and leaves the cancellation ratio constant
+    # in r by construction.
+    #
+    # `null` (the default) means "inherit the named block", which is the
+    # estimator above bit for bit. Set, it applies to the column NAMED "market"
+    # — `factor_cov.MARKET_COLUMN`, asserted by name and not by position — and
+    # a factor model with no such column (plain PCA, the FWL ETF model) raises
+    # rather than having some other column singled out.
+    gamma_market: Optional[float] = None
     # vix: bend the response convex above a knot in the VIX ratio. The log
     # multiplier on factor k's variance becomes
     #   phi_k(x) = g_k x + (g_tail_k - g_k) * width * softplus((x - x0) / width)
@@ -413,8 +438,14 @@ class FactorCovSpec:
     # been measured on it, but the two hinges are the same construction
     # mirrored and one of them resolving over three blocks while the other
     # resolved over two would be a difference with no reason behind it.
+    # `gamma_tail_market` is the market column's own tail exponent, matching
+    # `gamma_market` above; unset it falls back to `gamma_tail_named`, then to
+    # `gamma_tail`, then to the market's OWN body exponent — that last step is
+    # what keeps "no tail term" meaning no tail term on a column whose body
+    # exponent `gamma_market` has moved.
     gamma_tail: Optional[float] = None
     gamma_tail_named: Optional[float] = None
+    gamma_tail_market: Optional[float] = None
     gamma_tail_industry: Optional[float] = None
     gamma_tail_pca: Optional[float] = None
     knot: float = 1.4
@@ -461,8 +492,15 @@ class FactorCovSpec:
     #                              0.75), so this default is not bit-identical
     #                              to any row there; the difference is small
     #                              and is reported in the README.
+    #   gamma_calm_market   null — the market column takes `gamma_calm_named`
+    #                              like the rest of its block. Set, it is the
+    #                              market's own calm exponent; unset with
+    #                              `gamma_calm_named` and `gamma_calm` both
+    #                              null it is the market's OWN body exponent,
+    #                              i.e. no calm term, and not `gamma_named`.
     gamma_calm: Optional[float] = None
     gamma_calm_named: Optional[float] = 2.5
+    gamma_calm_market: Optional[float] = None
     gamma_calm_industry: Optional[float] = None
     gamma_calm_pca: Optional[float] = None
     knot_calm: float = 1.0

@@ -1,0 +1,310 @@
+# Splitting the named block's VIX exponent in two: the market factor against
+# the sector and style TILTS, `factor_cov.gamma_market`. An INSTRUMENT: default
+# off, scored here to decide whether it earns default-on.
+#
+# The motivation (scratchpad corr_legs.py / champ_side_gap.py, 2026-09-20/21).
+# `gamma_named: 1.25` is one number for eighteen columns that are not one
+# thing. A minimum-variance book holds one unit of market against a basket of
+# sector and style tilts, and the diagnosis of what is left of its stress
+# under-forecast says the two legs are held at the wrong RELATIVE size:
+#
+#   * the MARKET leg is calibrated — per-bucket forecast bias 0.99 in the top
+#     VIX quintile, and the factor-level bias-calibrated exponent g* for that
+#     column is 1.24 against the 1.25 deployed;
+#   * the TILT leg is over-forecast — bias 0.65 in the same bucket, g* 0.70;
+#   * so the realized variance ratio V_tilt / V_market collapses to 0.19 in
+#     stress where the model predicts 0.45 in every bucket, and the hedge
+#     cancellation the model expects (-0.68 of the two gross legs) is not the
+#     one the market delivers (-0.53).
+#
+# One exponent cannot express that. `r ** g` multiplies the market term, the
+# tilt term and the covariance between them by the same number, so the
+# predicted cancellation *ratio* is constant in r by construction. Two
+# exponents can: the cross term picks up `r ** ((g_m + g_t) / 2)`, the
+# geometric mean of what the two variances picked up, so `g_t < g_m` makes the
+# hedge grow more slowly than the market leg it is hedging — exactly the shape
+# the realized numbers ask for — while every correlation of F_base is still
+# preserved exactly, the rescaling being diagonal.
+#
+# What this spec is really asking. The remaining stress gap on tradable minvar
+# splits into two pieces: LEG SIZE (the two legs' relative variance, which is
+# what two exponents can move) and the CROSS-DIRECTION remainder (covariance
+# between eigen-directions F calls uncorrelated, which is an EIGENVECTOR error
+# and which no diagonal rescaling can touch). Whatever B and C close is the
+# first; what is left is the second, and that is the number to read off.
+#
+# Five settings on each of four base rows:
+#
+#   A default       the deployed model, unchanged: characteristic (market + 12
+#                   sectors + 5 styles + 38 sub-industries, industry block
+#                   diagonal-only) + k = 5 residual PCA, F = VIX-scaled sample
+#                   at `gamma_named: 1.25` / `gamma_pca: 0.75` with
+#                   `gamma_calm_named: 2.5`, `eig_shrink: nonlinear`,
+#                   `corr_shrink: 0.15`, GJR-GARCH D.
+#   B split 0.85    `gamma_market: 1.25` (the market left exactly where it is)
+#                   with `gamma_named: 0.85` — the tilts lowered. The minimal
+#                   form of the change: nothing about the market moves, and the
+#                   only thing that can shift is the relative size of the two
+#                   legs and therefore the predicted cancellation.
+#   C fitted pair   `gamma_market: 1.25` / `gamma_named: 0.70`, the
+#                   pooled-bias-calibrated pair over the whole run
+#                   (`scripts/vix_gamma_fit.py`: g* 1.24 on the market column
+#                   and 0.70 on the tilts, body-and-tail side). B rounds the
+#                   tilts up to the first-half estimate (0.87); this is the
+#                   full-sample one.
+#   D B + corr_eig  B plus `corr_eig_shrink: nonlinear`. The two instruments
+#                   together: the split moves the legs' relative SIZE, the
+#                   per-direction correlation shrinkage moves the
+#                   near-arbitrage DIRECTION between them. They are aimed at
+#                   the two halves of the same gap and compose, so the question
+#                   is whether the second still buys anything once the first
+#                   has run.
+#   E market 1.5    `gamma_market: 1.5` / `gamma_named: 0.85` — the market
+#                   raised as well as the tilts lowered, which is what the
+#                   first calendar half's own fit asks for (g* 1.48 / 0.87) and
+#                   what the regime layer's netted per-factor ratios suggested.
+#                   The check on whether the gain in B is the market's level or
+#                   the legs' ratio.
+#
+# NOTE, for reading the rows: `gamma_named` also covers the SUB-INDUSTRY block
+# on the body of the curve (there is no `gamma_industry`), so B, C, D and E
+# lower those 38 columns' body exponent along with the 17 tilts. The
+# sub-industries are a diagonal-only block with no covariance with the market,
+# so they cannot enter the hedge cancellation the spec is about; but they do
+# enter the portfolio's total predicted variance, and the factor-level tables
+# separate them.
+#
+# Base rows are the four the covariance decisions are always taken on: the
+# tradable long-only minvar book the diagnosis is about, the unconstrained
+# long-short one where the covariance is the whole story, the deployed champion
+# and its higher-gross sibling. `evaluation.extra_benchmarks` puts the tradable
+# minvar row in the relative tables so the alpha rows can be read against it.
+experiment:
+  name: split_gamma_compare
+  output_subdir: split_gamma_compare
+
+  data:
+    source: sp500
+    start_date: "2010-01-01"
+    use_historical_constituents: true
+
+  evaluation:
+    benchmark: spy
+    rank_by: "Info Ratio"
+    extra_benchmarks: ["LO minvar tradable"]
+
+  defaults:
+    # Nothing pinned: `A` IS the schema default, and every other row says
+    # exactly what it changes relative to it.
+    covariance:
+      method: characteristic
+      factor_model:
+        n_factors: 5
+      idiosyncratic:
+        refit_freq: 13
+
+    returns:
+      method: macro_kalman
+      frequency: daily
+      basis:
+        method: pca
+        n_factors: 10
+      params:
+        q_scale: 1.0e-6
+        burn_in: 26
+        robust: true
+        df: 3.0
+        fit_a: true
+        lasso_alpha: 0.02
+        phi_window: 26
+        phi_decay: 0.05
+        refit_freq: 4
+
+    backtest:
+      strategy: meanvar
+      window_weeks: 104
+      rebalance_freq: 2
+      risk_aversion: 2.0
+      constraints:
+        long_only: false
+        min_position: -0.01
+        max_position: 0.02
+        gross_exposure: 1.25
+
+  strategies:
+
+    # --- Tradable long-only minvar (the row the diagnosis is about) --------
+    "LO minvar tradable":
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar B split 0.85":
+      covariance:
+        factor_cov: { gamma_market: 1.25, gamma_named: 0.85 }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar C fitted pair":
+      covariance:
+        factor_cov: { gamma_market: 1.25, gamma_named: 0.70 }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar D split corr_eig":
+      covariance:
+        factor_cov:
+          gamma_market: 1.25
+          gamma_named: 0.85
+          corr_eig_shrink: nonlinear
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar E market 1.5":
+      covariance:
+        factor_cov: { gamma_market: 1.5, gamma_named: 0.85 }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+
+    # --- Unconstrained long-short minvar: the covariance is the whole story ----
+    "LS minvar unconstrained":
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "LS minvar unc B split 0.85":
+      covariance:
+        factor_cov: { gamma_market: 1.25, gamma_named: 0.85 }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "LS minvar unc C fitted pair":
+      covariance:
+        factor_cov: { gamma_market: 1.25, gamma_named: 0.70 }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "LS minvar unc D split corr_eig":
+      covariance:
+        factor_cov:
+          gamma_market: 1.25
+          gamma_named: 0.85
+          corr_eig_shrink: nonlinear
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "LS minvar unc E market 1.5":
+      covariance:
+        factor_cov: { gamma_market: 1.5, gamma_named: 0.85 }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+
+    # --- GE 1.25 RA3 (the deployed champion) -------------------------------
+    "GE 1.25 RA3":
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA3 B split 0.85":
+      covariance:
+        factor_cov: { gamma_market: 1.25, gamma_named: 0.85 }
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA3 C fitted pair":
+      covariance:
+        factor_cov: { gamma_market: 1.25, gamma_named: 0.70 }
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA3 D split corr_eig":
+      covariance:
+        factor_cov:
+          gamma_market: 1.25
+          gamma_named: 0.85
+          corr_eig_shrink: nonlinear
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA3 E market 1.5":
+      covariance:
+        factor_cov: { gamma_market: 1.5, gamma_named: 0.85 }
+      backtest: { risk_aversion: 3.0 }
+
+
+    # --- GE 1.5 RA2: the second alpha row, whose tail a fix must not break ----
+    "GE 1.5 RA2":
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 RA2 B split 0.85":
+      covariance:
+        factor_cov: { gamma_market: 1.25, gamma_named: 0.85 }
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 RA2 C fitted pair":
+      covariance:
+        factor_cov: { gamma_market: 1.25, gamma_named: 0.70 }
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 RA2 D split corr_eig":
+      covariance:
+        factor_cov:
+          gamma_market: 1.25
+          gamma_named: 0.85
+          corr_eig_shrink: nonlinear
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 RA2 E market 1.5":
+      covariance:
+        factor_cov: { gamma_market: 1.5, gamma_named: 0.85 }
+      backtest:
+        constraints: { gross_exposure: 1.5 }

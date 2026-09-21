@@ -39,12 +39,48 @@ Part A's stationarity/lag/transform findings apply directly here — the return 
 
 ## Estimator Evaluation (measure signal quality directly)
 
-- [ ] **Information Coefficient (IC)**: rank correlation of predicted mu vs realized returns each period. Track rolling IC over time to see regime dependence.
-- [ ] **Hit rate**: fraction of stocks where sign(mu) matches sign(realized return)
-- [ ] **IC decay**: how quickly does the signal lose predictive power? Measure IC at 1w, 2w, 4w horizons
+Built 2026-09-21: `pipeline/alpha_diagnostics.py` + `scripts/alpha_signal.py`, the mu-side
+counterpart of `risk_metrics.parquet`. The walk-forward loop now writes `mu.parquet`,
+`sigma.parquet` and `factor_forecast.parquet` per strategy; the diagnostics score the factor
+forecast against the realized factor returns of the next eight weeks, the IC of mu across the
+active universe, and the transfer coefficient of the book the optimizer returned, each by horizon,
+VIX bucket, calendar half and evaluation window. See the README's *Alpha-signal diagnostics*.
+
+- [x] **Information Coefficient (IC)**: `ic_series` / `ic_summary`, Spearman and Pearson, with a Newey-West (lag 4) t-statistic and per-regime / per-window cuts.
+- [x] **Hit rate**: reported for the factor forecast (`Hit`, sign agreement excluding zero forecasts) and for the IC (`Hit %`, share of rebalances with a positive IC).
+- [x] **IC decay**: `by_horizon`, h = 1..8 weeks, forecast held fixed against a lengthening realization.
+- [x] **Compare return estimators head-to-head**: `specs/alpha_signal_rows.yaml` does it for macro_kalman (two parameterisations), l1_adaptive, factor_kalman and bl on the reselection grid's own rows and split.
+
+**What the first run said (2026-09-21, eight rows, see the run log).** Nobody has a signal. Over
+331 biweekly rebalances the pooled factor-forecast correlation is within one bootstrap standard
+error of zero for every row (macro_kalman -0.002 +/- 0.030, MKL05 +0.036 +/- 0.028, l1 +0.010 +/-
+0.019, factor_kalman -0.030 +/- 0.029), and the asset-level IC is 0.012 or less with a t-statistic
+under 1.1 in every case. The only per-factor correlation that clears two standard errors is **PC3**
+(+0.229 +/- 0.116 for macro_kalman, +0.263 +/- 0.108 for MKL05) — one factor out of ten, on the
+sample its hyperparameters were tuned on. The transfer coefficients are healthy by comparison
+(0.35-0.57), so the implementation is *not* the binding constraint: there is very little to
+transfer. That is the answer to why the re-selection's selection/holdout rank correlation was zero.
+
+Follow-ups this opens:
+
+- [ ] **PC3 on its own**: the one factor with a real-looking forecast. Ask what it is (sector
+      composition of the eigenvector over time), whether the correlation survives the holdout
+      window alone, and whether a mu built from PC3 only beats the ten-factor mu. If the answer is
+      yes, the other nine factors are noise being added to a signal.
+- [ ] **Why the pooled correlation is *negative* for factor_kalman** (-0.030, and -0.163 on PC10):
+      a plain AR(1) filter on factor returns forecasting the wrong sign systematically is weekly
+      mean reversion, not noise. Worth a direct test of the sign.
 - [ ] **Signal-to-noise decomposition**: what fraction of mu variation is persistent vs noise?
-- [ ] **Compare return estimators head-to-head**: robust_kalman vs dual_kalman vs bl vs luenberger on IC/hit rate, independent of any portfolio
-- The risk side already has its own yardstick: `risk_metrics.parquet` (`pipeline/risk_diagnostics.py`) scores Sigma_t alone — bias statistic, log variance ratio, Mincer-Zarnowitz slope, per-factor bias. The IC work above is the mu-side counterpart.
+- [ ] **A breadth that is not a guess**: the Grinold-Kahn table reports both `BR = N x 26` and
+      `BR = K x 26` because neither is right. The honest number is the effective rank of the
+      forecast series — ten PCA factors driven by one filter and a handful of macro columns are not
+      ten independent bets. An eigenvalue count on the `f_hat` panel would give it.
+- [ ] **Score the loadings separately**: mu is `L f_hat` exactly, so the asset-level IC and the
+      factor correlation are the same statement seen through L. What the current files cannot
+      separate is *L's* contribution — a good factor forecast can still be destroyed by loadings
+      that mis-assign it across names. Saving L per step (N x K per rebalance, ~16 MB per
+      strategy) would let the IC of `L f_true` be compared against the IC of `L f_hat`.
+- The risk side has the same yardstick on its own half: `risk_metrics.parquet` (`pipeline/risk_diagnostics.py`) scores Sigma_t alone — bias statistic, log variance ratio, Mincer-Zarnowitz slope, per-factor bias.
 
 ## Estimator Improvements
 
@@ -150,6 +186,34 @@ Part A's stationarity/lag/transform findings apply directly here — the return 
       predicted off-diagonal correlations; `specs/simple_model_compare.yaml` prices it against and
       alongside the calm exponent below. See the README, "The two constant errors of the named
       block".
+- [x] **Per-direction correlation shrinkage** — `covariance.factor_cov.corr_eig_shrink:
+      "nonlinear"` (with `corr_eig_exempt_leading: true`) applies the same Ledoit-Wolf (2020)
+      nonlinear shrinkage to a full block's **correlation** spectrum instead of its covariance one,
+      renormalises `R` to the unit diagonal and puts the block's standard deviations back, so every
+      variance survives exactly. The per-direction version of `corr_shrink` above, aimed at the one
+      thing the simple model leaves behind on tradable minvar: the market-vs-tilt *cross term*
+      (predicted cancellation -0.68 against a realized -0.53), which is a near-arbitrage direction
+      and therefore a small eigenvalue of `R` rather than of `F`. **Built and scored 2026-09-21 as
+      an INSTRUMENT; default `"none"`, not adopted.** Scored on
+      `specs/corr_eig_compare.yaml` (four base rows x five settings: default, the instrument on
+      top of `d = 0.15`, the instrument instead of it, the instrument without the leading
+      exemption, and `d = 0.25` as the uniform alternative). **What it proved.** It works as the
+      theory says — `LO minvar tradable` stress bias 1.317 -> 1.250, top decile 1.158 -> 1.115,
+      QLIKE 1.521 -> 1.472, MZ slope 1.272 -> 1.155 (toward 1, where `d = 0.25` overshoots to
+      0.948), and the lowest `% Out` of the twenty rows (19.6 -> 17.1). It costs *nothing* at the
+      factor level (`Factor Bias Min/Median/Max` identical on all twenty rows, since no member of
+      this family moves a variance) and adds *no* week-to-week variation to the forecast
+      (`std(log pred_var)` 0.755 -> 0.752, mean weekly change unchanged at 0.260). No ratio in any
+      of 332 windows leaves `[0.5, 2]` (extremes 1.885 / 0.659) and the per-direction profile is
+      nearly constant across windows (std 0.03-0.09) — so it is not fitting window noise.
+      **Why it is off.** The gain is confined to a diagnostic row. On the deployed champion it is
+      0.019 of QLIKE against 0.007 of Sharpe and 0.7 points of `% Out` — noise — and the alpha
+      rows prefer the plain `d = 0.25` if they are to pay for the stress bucket at all. It also
+      cannot replace the constant delta (row `C`, `corr_shrink: 0.0`, is worse than the default on
+      every metric on every row), and the leading exemption turns out not to be load-bearing
+      (row `D` moves everything by less than its own noise). And the value of it is concentrated
+      pre-2020: in the 2020+ half tradable minvar was already at 0.954, so the extra lift moves it
+      further from 1. See the README, "Per-direction correlation shrinkage".
 - [x] **A steeper VIX response below a calm knot** — `covariance.factor_cov.gamma_calm`
       (`gamma_calm_named` / `gamma_calm_industry` / `gamma_calm_pca`, `knot_calm`, `width_calm`)
       mirrors `gamma_tail`, which resolves over the same three block labels: the

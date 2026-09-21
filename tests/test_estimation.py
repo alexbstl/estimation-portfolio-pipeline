@@ -1600,15 +1600,20 @@ class TestComponentParams:
 # (h) Time-varying factor covariance: ewma, ogarch, dcc
 # ---------------------------------------------------------------------------
 
-def _toy_fit(factor_returns: np.ndarray, blocks=None) -> FactorFit:
-    """A FactorFit carrying nothing but the factor returns a ``factor_cov`` reads."""
+def _toy_fit(factor_returns: np.ndarray, blocks=None, names=None,
+              block_labels=None) -> FactorFit:
+    """A FactorFit carrying nothing but the factor returns a ``factor_cov`` reads.
+
+    ``names`` defaults to ``PC1..PCK`` — no ``market`` column, which is what a
+    plain PCA fit looks like and what ``gamma_market`` is meant to refuse.
+    """
     T, K = factor_returns.shape
     index = pd.date_range("2018-01-05", periods=T, freq="W-FRI")
-    names = [f"PC{k+1}" for k in range(K)]
+    names = list(names) if names is not None else [f"PC{k+1}" for k in range(K)]
     return FactorFit(
         factor_returns=pd.DataFrame(factor_returns, index=index, columns=names),
         loadings=np.eye(K), residuals=np.zeros((T, K)),
-        K_primary=K, names=names, blocks=blocks,
+        K_primary=K, names=names, blocks=blocks, block_labels=block_labels,
     )
 
 
@@ -1877,6 +1882,183 @@ class TestVixScaledFactorCov:
         fc = spec.covariance.factor_cov
         assert (fc.gamma_named, fc.gamma_pca, fc.gamma_tail_pca) == (1.0, 0.25, 0.5)
         assert fc.params == {}          # mapped onto declared fields, not passed through
+
+    # -- the market column apart from the tilts (gamma_market) ---------------
+
+    @staticmethod
+    def _named_fit(seed=13):
+        """A 6-factor characteristic-shaped fit: market, 2 tilts, 1 industry, 2 PCs."""
+        fr = np.random.RandomState(seed).randn(104, 6)
+        return _toy_fit(
+            fr,
+            blocks=[(slice(0, 3), False), (slice(3, 4), True), (slice(4, 6), True)],
+            block_labels=["named", "industry", "pca"],
+            names=["market", "sector_A", "style_beta", "ind_X",
+                   "ResidPC1", "ResidPC2"],
+        )
+
+    def _named_prepared(self, fit, ratio, **kwargs):
+        est, date = self._prepared(fit, ratio, **kwargs)
+        return est, date
+
+    def test_the_market_split_is_off_by_default(self):
+        """All three ``gamma_*market`` fields default to None: nothing is split."""
+        est = self._build()
+        assert (est.gamma_market, est.gamma_calm_market,
+                est.gamma_tail_market) == (None, None, None)
+        assert est.splits_market is False
+
+    def test_an_unset_gamma_market_is_the_estimator_bit_for_bit(self):
+        """Every exponent vector, and F itself, is exactly what it was."""
+        fit = self._named_fit()
+        plain, date = self._named_prepared(fit, 1.9)
+        # Setting gamma_market to the value it would have inherited is the same
+        # estimator too -- the split is a statement about which entry of a
+        # vector is written, not about how it is written.
+        same, _ = self._named_prepared(fit, 1.9, gamma_market=1.25)
+        for exps in ("exponents", "tail_exponents", "calm_exponents"):
+            assert np.array_equal(getattr(plain, exps)(fit),
+                                  getattr(same, exps)(fit))
+        assert np.array_equal(plain.estimate(fit, date), same.estimate(fit, date))
+
+    def test_only_the_market_column_moves_when_gamma_market_is_set(self):
+        """The sectors, styles, sub-industries and PCs keep their own exponents."""
+        fit = self._named_fit()
+        plain, _ = self._named_prepared(fit, 1.9)
+        split, _ = self._named_prepared(fit, 1.9, gamma_market=1.5)
+        g0, g1 = plain.exponents(fit), split.exponents(fit)
+        assert g1[0] == 1.5 and g0[0] == 1.25
+        assert np.array_equal(g0[1:], g1[1:])
+        # ...and the tilts keep gamma_named when it moves, the market does not.
+        tilts, _ = self._named_prepared(fit, 1.9, gamma_market=1.25,
+                                        gamma_named=0.85)
+        assert np.array_equal(tilts.exponents(fit),
+                              np.array([1.25, 0.85, 0.85, 0.85, 0.75, 0.75]))
+
+    def test_the_market_column_is_found_by_name_not_by_position(self):
+        """A fit whose market column is not first still has *it* rescaled."""
+        fr = np.random.RandomState(5).randn(104, 3)
+        fit = _toy_fit(fr, blocks=[(slice(0, 3), False)],
+                       names=["style_beta", "market", "sector_A"])
+        est, _ = self._named_prepared(fit, 2.0, gamma_market=1.5)
+        assert est.market_column(fit) == 1
+        assert np.array_equal(est.exponents(fit), np.array([1.25, 1.5, 1.25]))
+
+    def test_a_fit_with_no_market_column_is_refused(self):
+        """Plain PCA has no intercept column, so the split has nothing to name."""
+        fit = self._fit(K=3)                      # PC1..PC3
+        est, _ = self._named_prepared(fit, 2.0, gamma_market=1.5)
+        with pytest.raises(ValueError, match="no 'market' column"):
+            est.exponents(fit)
+
+    def test_the_cross_term_picks_up_the_geometric_mean_of_the_two_powers(self):
+        """``F[market, tilt] * r ** ((g_m + g_t) / 2)`` -- and correlations kept."""
+        fit = self._named_fit()
+        ratio = 2.0
+        # The calm hinge is off here, so the response is the pure power of r and
+        # the formula is exact rather than approximate.
+        est, date = self._named_prepared(fit, ratio, gamma_market=1.5,
+                                         gamma_named=0.85, gamma_calm_named=None)
+        base = build_factor_cov("sample", _plain_fc(method="sample")).estimate(fit, None)
+        F = est.estimate(fit, date)
+        assert F[0, 1] == pytest.approx(base[0, 1] * ratio ** ((1.5 + 0.85) / 2))
+        assert F[0, 0] == pytest.approx(base[0, 0] * ratio ** 1.5)
+        assert F[1, 1] == pytest.approx(base[1, 1] * ratio ** 0.85)
+        assert np.allclose(correlation_from_cov(F), correlation_from_cov(base))
+
+    def test_a_lower_tilt_exponent_lowers_the_predicted_cancellation(self):
+        """Why the split exists: the hedge's cross term grows more slowly than
+        the market leg it hedges, which one exponent cannot express."""
+        fit = self._named_fit()
+        # A book like minimum-variance's: one unit of market held against
+        # sector and style tilts that move *with* it, so the cross term is
+        # negative and the prediction is a cancellation.
+        a = np.array([1.0, -0.6, -0.4, 0.0, 0.0, 0.0])
+
+        def pieces(est, date):
+            F = est.estimate(fit, date)
+            market = a[0] ** 2 * F[0, 0]
+            tilt = a[1:3] @ F[1:3, 1:3] @ a[1:3]
+            return market, tilt, a @ F @ a - market - tilt
+
+        def cancellation(est, date):
+            market, tilt, cross = pieces(est, date)
+            return cross / (market + tilt)
+
+        stress, stress_date = self._named_prepared(fit, 2.0, gamma_calm_named=None)
+        calm, calm_date = self._named_prepared(fit, 1.0, gamma_calm_named=None)
+        # One exponent multiplies the market leg, the tilt leg and the cross
+        # term by the same power of r, so the ratio cannot move with r at all.
+        assert cancellation(stress, stress_date) == pytest.approx(
+            cancellation(calm, calm_date))
+
+        split_kwargs = dict(gamma_market=1.5, gamma_named=0.85,
+                            gamma_calm_named=None)
+        split_stress, _ = self._named_prepared(fit, 2.0, **split_kwargs)
+        split_calm, _ = self._named_prepared(fit, 1.0, **split_kwargs)
+        # Two exponents: the cross term is r ** ((g_m + g_t) / 2) against the
+        # market leg's r ** g_m, so it falls away relative to it as r rises.
+        def cross_over_market(est, date):
+            market, _tilt, cross = pieces(est, date)
+            return abs(cross) / market
+
+        assert (cross_over_market(split_stress, stress_date)
+                < cross_over_market(split_calm, calm_date))
+        assert cross_over_market(split_stress, stress_date) == pytest.approx(
+            cross_over_market(split_calm, calm_date) * 2.0 ** ((0.85 - 1.5) / 2))
+        # ...and with one exponent that same ratio is flat in r.
+        assert cross_over_market(stress, stress_date) == pytest.approx(
+            cross_over_market(calm, calm_date))
+
+    def test_an_unset_market_hinge_is_no_hinge_on_the_market_column(self):
+        """With no calm or tail exponent anywhere, moving the body exponent must
+        not bend the market's curve: the fallback is its OWN body exponent."""
+        fit = self._named_fit()
+        est, _ = self._named_prepared(fit, 1.9, gamma_market=1.5,
+                                      gamma_named=0.85, gamma_calm_named=None)
+        assert np.array_equal(est.calm_exponents(fit), est.exponents(fit))
+        assert np.array_equal(est.tail_exponents(fit), est.exponents(fit))
+
+    def test_the_market_takes_the_named_calm_exponent_unless_given_its_own(self):
+        fit = self._named_fit()
+        est, _ = self._named_prepared(fit, 1.9, gamma_market=1.5, gamma_named=0.85,
+                                      gamma_calm_named=2.5)
+        assert est.calm_exponents(fit)[0] == 2.5          # gamma_calm_named
+        own, _ = self._named_prepared(fit, 1.9, gamma_market=1.5, gamma_named=0.85,
+                                      gamma_calm_named=2.5, gamma_calm_market=3.0)
+        assert own.calm_exponents(fit)[0] == 3.0
+        assert own.calm_exponents(fit)[1] == 2.5          # the tilts keep theirs
+
+    def test_meta_reports_the_market_scale_apart_from_the_tilts(self):
+        fit = self._named_fit()
+        est, date = self._named_prepared(fit, 2.0, gamma_market=1.5,
+                                         gamma_named=0.85, gamma_calm_named=None)
+        meta = est.meta(fit, date)
+        assert meta["vix_scale_market"] == pytest.approx(1.5 * np.log(2.0))
+        assert meta["vix_scale_named"] == pytest.approx(0.85 * np.log(2.0))
+        assert meta["vix_scale_industry"] == pytest.approx(0.85 * np.log(2.0))
+        assert meta["vix_scale_pca"] == pytest.approx(0.75 * np.log(2.0))
+        assert "vix_scale" not in meta
+
+    def test_meta_has_no_market_key_with_the_split_off(self):
+        fit = self._named_fit()
+        est, date = self._named_prepared(fit, 2.0)
+        assert "vix_scale_market" not in est.meta(fit, date)
+
+    def test_block_log_scale_is_per_column_when_the_market_is_split(self):
+        """The regime layer's netting curve: one per column once the block's
+        exponents differ, which ``regime.net_of_exponent`` already accepts."""
+        fit = self._named_fit()
+        est, _ = self._named_prepared(fit, 1.9, gamma_market=1.5,
+                                      gamma_named=0.85, gamma_calm_named=None)
+        x = np.log(np.array([0.8, 1.0, 1.6]))
+        phi = est.block_log_scale(fit, slice(0, 3), x)
+        assert phi.shape == (3, 3)
+        assert np.allclose(phi[:, 0], 1.5 * x)
+        assert np.allclose(phi[:, 1], 0.85 * x)
+        # Off, the block has one curve and the shape is the one it always had.
+        plain, _ = self._named_prepared(fit, 1.9)
+        assert plain.block_log_scale(fit, slice(0, 3), x).shape == (3,)
 
     # -- the convex tail -----------------------------------------------------
 

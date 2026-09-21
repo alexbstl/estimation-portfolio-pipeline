@@ -53,6 +53,16 @@ leaving it in lets a single column decide a pooled slope meant to describe
 every other named column. It is still printed as its own row, and
 ``--keep-market`` puts it back into the pool.
 
+**The named block is reported in its parts** (``gamma_blocks``), because since
+2026-09-21 the estimator can treat them apart: ``market only`` (the intercept
+column), ``tilts (sec/sty)`` (the sector and style columns — the leg a
+minimum-variance book hedges the market with), ``industries`` (the sub-industry
+dummies), ``named (all)`` and ``residual PCA``. The pair to read off for
+``factor_cov.gamma_market`` / ``gamma_named`` is ``market only`` against
+``tilts (sec/sty)``, in the pooled table and again, calibrated on the bias
+rather than the log slope, in the ``g*`` table at the end — which is now
+reported per calendar half, so that a number chosen on H1 can be checked on H2.
+
 Honesty about the sample: everything is fitted on the FIRST HALF of the
 rebalance dates, and the second half is then reported with the same code as an
 out-of-sample check. A gamma pair chosen on the first half and confirmed on the
@@ -109,7 +119,9 @@ sys.path.insert(0, str(REPO_ROOT))
 from pipeline.estimation.characteristics import (  # noqa: E402
     DEFAULT_STYLES, SECTOR_COLUMNS, industry_column_names,
 )
-from pipeline.estimation.factor_cov import convex_log_scale, softplus  # noqa: E402
+from pipeline.estimation.factor_cov import (  # noqa: E402
+    MARKET_COLUMN, convex_log_scale, softplus,
+)
 
 DEFAULT_RUN = "output/backtest_compare/timing_compare/LO_minvar_sample"
 
@@ -491,6 +503,46 @@ def gamma_for_unit_bias(real: np.ndarray, pred: np.ndarray, x: np.ndarray,
     return 0.5 * (lo + hi)
 
 
+def gamma_blocks(columns, k_char: int, keep_market: bool) -> dict:
+    """``{label: columns}`` — the groups every fit in this script is pooled over.
+
+    The named block is not one thing, and since 2026-09-21 the estimator can
+    say so (``factor_cov.gamma_market``). So the groups are spelled out:
+
+      ``market``   the intercept column alone. Its "factor return" is the
+                   cross-sectional mean of ~500 stock returns, so its realized
+                   variance is far better measured than any other row's and its
+                   relationship to the VIX is the one the VIX is built to
+                   describe. It decides its own exponent and nobody else's.
+      ``tilts``    the sector and style columns — the named block minus the
+                   market and minus the sub-industry dummies. These are the leg
+                   a minimum-variance book hedges its market exposure with, and
+                   ``gamma_named`` is their number once the market has its own.
+      ``industry`` the sub-industry dummies, 38 of the 56 named columns and by
+                   far the noisiest — many are live for only part of the
+                   calendar. Reported apart rather than allowed to decide a
+                   pooled slope on their weight of numbers.
+      ``named``    all of the above bar the market (or with it, under
+                   ``--keep-market``): what ``gamma_named`` covers today.
+      ``pca``      the residual PCA block, ``gamma_pca``.
+
+    Empty groups are dropped, so a run without the sub-industry block simply
+    has no ``industry`` row and a model with no market column no ``market`` one.
+    """
+    columns = list(columns)
+    named_all = columns[:k_char]
+    named = [c for c in named_all if keep_market or c != MARKET_COLUMN]
+    groups = {
+        "market only": [c for c in named_all if c == MARKET_COLUMN],
+        "tilts (sec/sty)": [c for c in named
+                            if c != MARKET_COLUMN and not c.startswith("ind_")],
+        "industries": [c for c in named if c.startswith("ind_")],
+        "named (all)": named,
+        "residual PCA": columns[k_char:],
+    }
+    return {label: cols for label, cols in groups.items() if cols}
+
+
 def run_calm(panel: pd.DataFrame, log_r: pd.Series, k_char: int,
              keep_market: bool, cut: int, knot_calm: float,
              real: pd.DataFrame = None, pred: pd.DataFrame = None) -> None:
@@ -501,10 +553,14 @@ def run_calm(panel: pd.DataFrame, log_r: pd.Series, k_char: int,
     median. If it is materially larger than the body slope ``g``, one constant
     exponent is under-reacting on the calm side and ``gamma_calm`` is what the
     data is asking for; if the two agree, the straight line is enough.
+
+    The groups are ``gamma_blocks``: the market column and the sector/style
+    tilts apart, because ``gamma_market`` / ``gamma_named`` are now two
+    separate exponents over what used to be one block, and the pair
+    ``(g_market, g_tilt)`` this prints is what that option is set from.
     """
-    named = [c for c in panel.columns[:k_char] if keep_market or c != "market"]
-    pca = list(panel.columns[k_char:])
     x0_calm = float(np.log(knot_calm))
+    blocks = gamma_blocks(panel.columns, k_char, keep_market)
 
     print(f"\n=== Calm-side fit: the slope below and above knot_calm = {knot_calm} "
           f"(x0 = {x0_calm:.3f}) ===")
@@ -515,21 +571,9 @@ def run_calm(panel: pd.DataFrame, log_r: pd.Series, k_char: int,
     rows = {}
     halves = {"H1 (fit)": slice(0, cut), "H2 (check)": slice(cut, None),
               "All": slice(None)}
-    # The sub-industry dummies are named factors, but 38 of the 56 named
-    # columns and by far the noisiest — many are live for only part of the
-    # calendar. They are reported apart from the market / sector / style core
-    # the diagnosis is about, rather than allowed to decide a pooled slope on
-    # their own weight of numbers.
-    core = [c for c in named if not c.startswith("ind_")]
-    blocks = {"named (all)": named, "named core (mkt/sec/sty)": core,
-              "residual PCA": pca}
-    if "market" in panel.columns and not keep_market:
-        blocks["market only"] = ["market"]
     for tag, sl in halves.items():
         sub, xs = panel.iloc[sl], log_r.iloc[sl]
         for block, cols in blocks.items():
-            if not cols:
-                continue
             rows[(block, tag)] = pd.Series(side_slopes(sub, xs, cols, x0_calm))
     table = pd.DataFrame(rows).T
     table.index.names = ["block", "sample"]
@@ -537,24 +581,34 @@ def run_calm(panel: pd.DataFrame, log_r: pd.Series, k_char: int,
 
     if real is None:
         return
-    print("\n--- the same two sides, calibrated on the BIAS instead of the log slope ---")
+    print("\n--- the same two sides, calibrated on the BIAS instead of the log "
+          "slope, PER CALENDAR HALF ---")
     print("`bias` is sqrt(mean(realized / predicted)) on that side's weeks as the run\n"
-          "forecast them; `g* ` the exponent that would have made it exactly 1.\n")
+          "forecast them; `g* ` the exponent that would have made it exactly 1. The\n"
+          "`market only` and `tilts (sec/sty)` rows are the pair "
+          "(gamma_market, gamma_named)\nthat `factor_cov.gamma_market` is set from; "
+          "a g* that holds across H1 and H2\nis evidence, one that does not is the "
+          "calendar.\n")
     x = log_r.values
     below, above = x < x0_calm, x >= x0_calm
     rows = {}
     for block, cols in blocks.items():
-        if not cols:
-            continue
         R, P = real[cols].values, pred[cols].values
-        entry = {}
-        for tag, mask in (("calm", below), ("body+tail", above)):
-            u = R[mask] / P[mask]
-            u = u[np.isfinite(u) & (u >= 0)]
-            entry[f"bias {tag}"] = float(np.sqrt(u.mean())) if len(u) else np.nan
-            entry[f"g* {tag}"] = gamma_for_unit_bias(R[mask], P[mask], x[mask])
-        rows[block] = pd.Series(entry)
-    print(pd.DataFrame(rows).T.to_string(float_format=lambda v: f"{v:0.3f}"))
+        for half, sl in halves.items():
+            half_mask = np.zeros(len(x), dtype=bool)
+            half_mask[sl] = True
+            entry = {}
+            for tag, side in (("calm", below), ("body+tail", above)):
+                mask = side & half_mask
+                u = R[mask] / P[mask]
+                u = u[np.isfinite(u) & (u >= 0)]
+                entry[f"bias {tag}"] = float(np.sqrt(u.mean())) if len(u) else np.nan
+                entry[f"g* {tag}"] = gamma_for_unit_bias(R[mask], P[mask], x[mask])
+            entry["n weeks"] = int(half_mask.sum())
+            rows[(block, half)] = pd.Series(entry)
+    bias_table = pd.DataFrame(rows).T
+    bias_table.index.names = ["block", "sample"]
+    print(bias_table.to_string(float_format=lambda v: f"{v:0.3f}"))
 
 
 # ---------------------------------------------------------------------------
@@ -562,7 +616,8 @@ def run_calm(panel: pd.DataFrame, log_r: pd.Series, k_char: int,
 # ---------------------------------------------------------------------------
 
 
-def unscale_vix(risk_diag: pd.DataFrame, k_char: int) -> pd.DataFrame:
+def unscale_vix(risk_diag: pd.DataFrame, k_char: int,
+                names: list = None) -> pd.DataFrame:
     """Undo the VIX multiplier a ``vix`` run already applied to ``pred_var_factor_k``.
 
     Everything in this script regresses ``log(realized_k / pred_k)`` on
@@ -573,6 +628,16 @@ def unscale_vix(risk_diag: pd.DataFrame, k_char: int) -> pd.DataFrame:
     the two blocks differ), so dividing ``pred_k`` by ``exp`` of that recovers
     ``diag(F_base)`` exactly and the fit means the same thing it means on a
     ``sample`` run. Returns the frame unchanged when there is nothing to undo.
+
+    ``vix_scale_industry`` and ``vix_scale_market`` are the two columns of the
+    named block that can carry a multiplier of their own — the sub-industry
+    dummies (``gamma_calm_industry``, which is null by default and so *does*
+    differ from the named block below the calm knot) and the market column
+    (``gamma_market``, off by default). Both are applied to exactly their own
+    columns, which ``names`` locates: the market by name, as the estimator
+    does, and the sub-industries by the ``ind_`` prefix the column set uses.
+    Without those columns everything in the named block takes
+    ``vix_scale_named``, which is what every run before they existed did.
     """
     if "vix_scale" in risk_diag.columns:
         blocks = {slice(None): risk_diag["vix_scale"]}
@@ -584,9 +649,19 @@ def unscale_vix(risk_diag: pd.DataFrame, k_char: int) -> pd.DataFrame:
 
     out = risk_diag.copy()
     n_factors = sum(c.startswith("pred_var_factor_") for c in risk_diag.columns)
+    per_factor = {}
     for block, phi in blocks.items():
         for k in range(1, n_factors + 1)[block]:
-            out[f"pred_var_factor_{k}"] = risk_diag[f"pred_var_factor_{k}"] / np.exp(phi)
+            per_factor[k] = phi
+    for column, prefix in (("vix_scale_industry", "ind_"),
+                           ("vix_scale_market", MARKET_COLUMN)):
+        if column not in risk_diag.columns or names is None:
+            continue
+        for i, name in enumerate(names[:k_char]):
+            if name == prefix or (prefix.endswith("_") and name.startswith(prefix)):
+                per_factor[i + 1] = risk_diag[column]
+    for k, phi in per_factor.items():
+        out[f"pred_var_factor_{k}"] = risk_diag[f"pred_var_factor_{k}"] / np.exp(phi)
     return out
 
 
@@ -618,7 +693,13 @@ def log_ratio_panel(risk_diag: pd.DataFrame, names: list) -> pd.DataFrame:
 
 def fit_half(panel: pd.DataFrame, log_r: pd.Series, names: list, k_char: int,
              keep_market: bool) -> tuple:
-    """Per-factor slopes and the two pooled slopes on one slice of the dates."""
+    """Per-factor slopes and the pooled slope per group on one slice of the dates.
+
+    The groups are ``gamma_blocks``: ``named (all)`` and ``residual PCA`` are
+    the two ``gamma_named`` / ``gamma_pca`` describe, and ``market only`` /
+    ``tilts (sec/sty)`` / ``industries`` are the split inside the first of them
+    that ``factor_cov.gamma_market`` can now act on.
+    """
     x = log_r.values
     rows = {}
     for k, name in enumerate(panel.columns):
@@ -629,13 +710,8 @@ def fit_half(panel: pd.DataFrame, log_r: pd.Series, names: list, k_char: int,
                       "gamma": slope, "se": se, "n": n}
     table = pd.DataFrame(rows).T
 
-    named_cols = list(panel.columns[:k_char])
-    if not keep_market and "market" in named_cols:
-        named_cols.remove("market")
-    pca_cols = list(panel.columns[k_char:])
-
     pooled = {}
-    for tag, cols in (("named", named_cols), ("pca", pca_cols)):
+    for tag, cols in gamma_blocks(panel.columns, k_char, keep_market).items():
         slope, se, T, K = pooled_slope(panel[cols].values, x)
         pooled[tag] = {"gamma": slope, "se": se, "T": T, "K": K}
     return table, pooled
@@ -685,7 +761,7 @@ def main() -> int:
     scaled = not args.keep_vix_scale and any(c.startswith("vix_scale")
                                              for c in risk_diag.columns)
     if scaled:
-        risk_diag = unscale_vix(risk_diag, k_char)
+        risk_diag = unscale_vix(risk_diag, k_char, names)
 
     vix = pd.to_numeric(pd.read_parquet(args.macro)["vix"], errors="coerce").dropna()
     vix = vix[vix > 0]
@@ -739,27 +815,32 @@ def main() -> int:
     print("\n=== Per-factor slope of log(realized/predicted) on log(VIX ratio) ===\n")
     print(out.to_string())
 
-    print("\n=== Pooled (factor fixed effect, se clustered by rebalance date) ===\n")
+    print("\n=== Pooled (factor fixed effect, se clustered by rebalance date) ===")
+    print("One row per group; `market only` and `tilts (sec/sty)` are the pair "
+          "gamma_market /\ngamma_named splits `named (all)` into.\n")
+    groups = list(pools["H1"])
     pooled_table = pd.DataFrame({
-        tag: {f"gamma_{block}_hat": round(pools[tag][block]["gamma"], 3)
-              for block in ("named", "pca")}
-        | {f"se_{block}": round(pools[tag][block]["se"], 3)
-           for block in ("named", "pca")}
-        | {f"K_{block}": pools[tag][block]["K"] for block in ("named", "pca")}
-        | {"T": pools[tag]["named"]["T"]}
+        (tag, field): {block: round(pools[tag][block][key], 3)
+                       for block in groups}
         for tag in halves
+        for field, key in (("gamma", "gamma"), ("se", "se"), ("K", "K"))
     })
     print(pooled_table.to_string())
+    print(f"T = {pools['H1'][groups[0]]['T']} (H1), "
+          f"{pools['H2'][groups[0]]['T']} (H2)")
 
     real_panel, pred_panel = var_panels(risk_diag, names)
     run_calm(panel, log_r, k_char, args.keep_market, cut, args.knot_calm,
              real_panel.loc[panel.index], pred_panel.loc[panel.index])
 
-    print(f"\nFIRST-HALF ESTIMATES:  gamma_named_hat = "
-          f"{pools['H1']['named']['gamma']:.3f}  "
-          f"(rounded {round(pools['H1']['named']['gamma'], 2)}),  "
-          f"gamma_pca_hat = {pools['H1']['pca']['gamma']:.3f}  "
-          f"(rounded {round(pools['H1']['pca']['gamma'], 2)})")
+    def first_half(block: str) -> str:
+        g = pools["H1"].get(block, {}).get("gamma", np.nan)
+        return f"{g:.3f} (rounded {round(g, 2)})"
+
+    print(f"\nFIRST-HALF ESTIMATES:  gamma_named_hat = {first_half('named (all)')},  "
+          f"gamma_pca_hat = {first_half('residual PCA')}")
+    print(f"  split in two:        gamma_market_hat = {first_half('market only')},  "
+          f"gamma_named_hat (tilts) = {first_half('tilts (sec/sty)')}")
 
     if args.save:
         args.save.parent.mkdir(parents=True, exist_ok=True)

@@ -163,6 +163,11 @@ class TestLegacyPriceSource:
         # model with no blocks (plain PCA) falls back to.
         assert c.factor_cov.gamma == 1.0
         assert (c.factor_cov.gamma_named, c.factor_cov.gamma_pca) == (1.25, 0.75)
+        # Telling the market column apart from the sector / style tilts is an
+        # instrument and is NOT part of the default: all three `*_market`
+        # fields are None, which is "inherit the named block".
+        assert (c.factor_cov.gamma_market, c.factor_cov.gamma_calm_market,
+                c.factor_cov.gamma_tail_market) == (None, None, None)
         assert c.factor_cov.gamma_tail is None       # the convex option is off
         assert (c.factor_cov.gamma_tail_named, c.factor_cov.gamma_tail_industry,
                 c.factor_cov.gamma_tail_pca) == (None, None, None)
@@ -611,6 +616,28 @@ class TestComponentParams:
         off = _cov_from({"factor_cov": {"method": "vix",
                                         "gamma_calm_named": None}}).factor_cov
         assert off.gamma_calm_named is None          # a spec can pin it back off
+
+    def test_market_exponents_are_declared_fields_and_reach_the_estimator(self):
+        """`gamma_market` and its two hinge variants round-trip and are off by default."""
+        from pipeline.estimation.factor_cov import build_factor_cov
+
+        assert _cov_from({}).factor_cov.gamma_market is None
+        cov = _cov_from({"factor_cov": {"method": "vix", "gamma_market": 1.5,
+                                        "gamma_named": 0.85,
+                                        "gamma_calm_market": 3.0,
+                                        "gamma_tail_market": 2.0}})
+        fc = cov.factor_cov
+        assert (fc.gamma_market, fc.gamma_named) == (1.5, 0.85)
+        assert (fc.gamma_calm_market, fc.gamma_tail_market) == (3.0, 2.0)
+        assert fc.params == {}       # declared fields, not passed through params
+
+        # And the constructor takes them: a dropped keyword would be a setting
+        # that silently did not apply.
+        est = build_factor_cov("vix", fc)
+        assert (est.gamma_market, est.gamma_calm_market,
+                est.gamma_tail_market) == (1.5, 3.0, 2.0)
+        assert est.splits_market is True
+        assert build_factor_cov("vix", _cov_from({}).factor_cov).splits_market is False
 
     def test_regime_fields_are_declared_and_off_by_default(self):
         """The regime layer: flat ``regime_*`` fields, like every other dial."""
