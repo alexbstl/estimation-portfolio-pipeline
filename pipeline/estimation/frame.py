@@ -539,6 +539,12 @@ class EigenFrame:
         # has no members here — and a frame direction is a mixture of all of
         # them, so there is nothing left for it to describe.
         est.factor_live = None
+        # Same for the names, and for the same reason: "momentum" names a
+        # column of the named model, and a frame direction is a mixture of all
+        # of them. The named model's own names survive in ``meta["named"]``;
+        # what the estimate now carries is unnamed, so its basis falls back to
+        # ``f0..fk``.
+        est.factor_names = None
         if est.exposures is not None:
             # B_t in frame coordinates: the *loading* rotation (not the factor
             # return one), which satisfies B @ loading_map == Q exactly before

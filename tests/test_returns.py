@@ -375,12 +375,16 @@ FACTOR_BASIS_ESTIMATORS = [
 ]
 
 
-def _characteristic_cov_estimate(n_resid_pcs=3, n_tickers=36, t_window=60):
+def _characteristic_cov_estimate(n_resid_pcs=3, n_tickers=36, t_window=60,
+                                 frame=False):
     """A CovEstimate from the characteristic model — 1 + sectors + styles + k factors.
 
     The point of the fixture is that its factor space is nothing like a
     10-factor PCA: a different K, non-orthonormal loadings, a market column of
     ones, and its own daily projection.
+
+    ``frame=True`` turns the eigenframe presentation on, which is the one way a
+    composed estimate comes back *without* factor names.
     """
     from pipeline.estimation import build_covariance_estimator
     from pipeline.specs.schema import (
@@ -393,10 +397,10 @@ def _characteristic_cov_estimate(n_resid_pcs=3, n_tickers=36, t_window=60):
         method="characteristic",
         factor_model=FactorModelSpec(method="characteristic", n_factors=n_resid_pcs),
         idiosyncratic=IdiosyncraticSpec(method="sample"),
-        # Pinned off: the point of this fixture is the named characteristic
-        # model's own (non-orthonormal) loadings, and FrameSpec.enabled now
-        # defaults to true.
-        frame=FrameSpec(enabled=False),
+        # Pinned off by default: the point of this fixture is the named
+        # characteristic model's own (non-orthonormal) loadings, and
+        # FrameSpec.enabled now defaults to true.
+        frame=FrameSpec(enabled=frame),
         # _make_data carries no macro/vix data; pin explicitly since the
         # schema default (vix) requires it.
         factor_cov=FactorCovSpec(method="sample"),
@@ -428,6 +432,38 @@ class TestAlphaBasis:
         assert np.array_equal(basis.factor_returns, cov_est.factor_returns)
         assert np.array_equal(basis.daily_factor_returns(daily),
                               cov_est.get_daily_factor_returns(daily))
+
+    def test_default_basis_carries_the_factor_models_names(self):
+        """A composed estimate names its columns, and the basis reports them."""
+        from pipeline.estimation.characteristics import SECTOR_COLUMNS, STYLE_ORDER
+
+        cov_est, weekly, _ = _characteristic_cov_estimate(n_resid_pcs=3)
+        names = AlphaBasis.from_cov_estimate(cov_est).primary_factor_names()
+
+        assert names == list(cov_est.factor_names[:cov_est.K_primary])
+        # The convention ``factor_premia`` reads: market, the twelve sector
+        # dummies, the styles, the sub-industries, then the residual PCs — and
+        # the residual block is *inside* K_primary, which is why it has to be
+        # found by name rather than by position.
+        assert names[0] == "market"
+        assert names[1:1 + len(SECTOR_COLUMNS)] == [f"sector_{s}" for s in SECTOR_COLUMNS]
+        assert set(STYLE_ORDER) & set(names)
+        assert names[-3:] == ["ResidPC1", "ResidPC2", "ResidPC3"]
+
+    def test_a_framed_estimate_has_no_names(self):
+        """The eigenframe's directions are mixtures, so they fall back to f0.."""
+        cov_est, _, _ = _characteristic_cov_estimate(frame=True)
+        assert cov_est.factor_names is None
+        names = AlphaBasis.from_cov_estimate(cov_est).primary_factor_names()
+        assert names == [f"f{i}" for i in range(cov_est.K_primary)]
+        # The named model itself is not lost, only its claim on these columns.
+        assert cov_est.meta["named"]["names"][0] == "market"
+
+    def test_a_nameless_estimate_falls_back_to_positions(self, setup):
+        cov_est, weekly, daily, N, K = setup
+        assert cov_est.factor_names is None
+        assert (AlphaBasis.from_cov_estimate(cov_est).primary_factor_names()
+                == [f"f{i}" for i in range(K)])
 
     @pytest.mark.parametrize("method,params", FACTOR_BASIS_ESTIMATORS)
     @pytest.mark.parametrize("frequency", ["weekly", "daily"])

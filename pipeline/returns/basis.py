@@ -112,11 +112,19 @@ class AlphaBasis:
         gains and loses some as names come and go. Aligning on the names keeps
         each factor's state with that factor instead of with its old position.
 
-        A basis from a ``FactorFit`` has the model's own names. A basis taken
-        from a ``CovEstimate`` has none — the estimate does not carry them, and
-        a rotation into the eigenframe would have invalidated them anyway — so
-        its columns are labelled by position, which is exactly the identity they
-        had before this method existed.
+        A basis from a ``FactorFit`` has the model's own names, and so does one
+        from a ``CovEstimate`` a composed estimator produced: that estimate
+        carries ``factor_names`` through from the fit. Two cases have none and
+        fall back to positional labels ``f0..fk`` — an eigenframe estimate,
+        whose directions are mixtures of the named columns and so cannot
+        inherit their names, and an estimate assembled by hand (a test, a
+        whole-estimator plug-in that sets no names).
+
+        The names matter to three readers: the column labels of
+        ``backtest/factor_forecast.parquet``, the keys an adaptive controller
+        carries its per-factor state on, and ``factor_premia``, which has to
+        know which column is a style, which a sector and which a residual PC —
+        and refuses to run on positional labels rather than guess.
         """
         if self.factor_names is not None:
             return list(self.factor_names[:self.K_primary])
@@ -170,6 +178,7 @@ class AlphaBasis:
             universe=est.universe,
             exposures=est.exposures,
             name=RISK_MODEL_BASIS,
+            factor_names=est.factor_names,
             daily_factor_fn=est.get_daily_factor_returns,
             realized_factor_fn=est.realize_factor_returns,
         )

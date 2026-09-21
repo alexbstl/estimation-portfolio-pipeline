@@ -99,6 +99,7 @@ class FactorCovarianceEstimator(CovarianceEstimator):
             B=B_t, F=F, D_diag=D_diag,
             factor_returns=factor_returns, loadings=loadings, exposures=exposures,
             universe=universe, K_primary=fit.K_primary, factor_live=fit.live_now,
+            factor_names=list(fit.names),
             meta={**fit.meta, **factor_cov_meta, **shrink_meta},
             _daily_factor_fn=fit.daily_factor_fn,
             _realized_factor_fn=fit.realize_factor_returns,

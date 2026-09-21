@@ -62,6 +62,18 @@ class CovEstimate:
     # zero-pad to K_total, and project through the full B.
     K_primary: int = None
 
+    # The factor model's own names for the K columns of B, or None when the
+    # estimate has no names to give. A composed estimator passes
+    # ``FactorFit.names`` through; the eigenframe presentation clears it again,
+    # because its directions are mixtures of the named columns and none of them
+    # is any one of them. What reads the names: ``AlphaBasis.from_cov_estimate``
+    # and, through it, ``AlphaBasis.primary_factor_names`` — the column labels
+    # of ``backtest/factor_forecast.parquet``, the keys an adaptive
+    # controller's per-factor state is carried on, and the identities
+    # ``factor_premia`` needs to know which column is a style and which is a
+    # residual PC.
+    factor_names: list = None
+
     # (K,) bool: which factors the window-end cross-section actually supports,
     # or None for "all of them". Only a model with dummy exposures that switch
     # on and off reports it (``FactorFit.live_now``): a sub-industry below its
