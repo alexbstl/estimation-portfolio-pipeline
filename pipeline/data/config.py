@@ -90,6 +90,15 @@ class DataConfig:
     min_weeks: int = 156          # 3 * 52
     max_missing: float = 0.20
     min_price: float = 1.0        # exclude tickers with median price below this (penny stock filter)
+    # Price-health filter. A close more than ``5x`` away from the median of
+    # the surrounding 21 trading days is a recycled listing, an unadjusted
+    # corporate action or a bad print, never a market move; ``max_discontinuities``
+    # is how many such closes a ticker may have and stay in the clean universe.
+    # 0 admits none; ``None`` turns the check off (the pre-2026-09 behaviour).
+    # ``discontinuity_action`` picks the remedy — see ``universe.get_clean_universe``.
+    max_discontinuities: int | None = 0
+    discontinuity_action: Literal["drop_ticker", "mask_days"] = "drop_ticker"
+    discontinuity_repair_max_fraction: float = 0.05  # mask_days only
     max_weekly_return: float = 1.0  # clip weekly returns to [-x, +x] (1.0 = ±100%)
     use_historical_constituents: bool = False  # point-in-time S&P 500 membership
     # Pull the SEC EDGAR fundamentals slice (shares outstanding, book equity and

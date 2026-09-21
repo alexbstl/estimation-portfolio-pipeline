@@ -37,7 +37,7 @@ from .prices import (
     download_prices_alpaca,
     merge_price_sources,
 )
-from .universe import compute_returns, get_clean_universe
+from .universe import apply_universe_config, compute_returns
 
 
 # Files written for a group of tickers downloaded together: prices, daily
@@ -158,18 +158,23 @@ def _load_group(data_dir: Path, files):
 
 def _data_bundle(constituents, prices, daily_ret, weekly_ret, macro, universe,
                  hist_constituents, etf_prices, etf_daily_ret, etf_weekly_ret,
-                 benchmarks=None, fundamentals=None):
+                 benchmarks=None, fundamentals=None, price_health=None):
     """The dict every public entry point returns.
 
     ``benchmarks`` is the ``(prices, daily_ret, weekly_ret)`` triple for the
     benchmark ETFs; empty frames when they have not been downloaded.
     ``fundamentals`` is the long EDGAR frame, empty when the slice is off or
     has never been pulled — every reader of it checks ``.empty`` rather than
-    the key's presence.
+    the key's presence. ``price_health`` is the price-discontinuity report
+    (``flag_price_discontinuities``), one row per flagged ticker plus a
+    ``dropped`` column saying which the universe filter removed; empty when
+    nothing flagged or ``max_discontinuities`` is off.
     """
     bench_prices, bench_daily_ret, bench_weekly_ret = benchmarks or _empty_triple()
     if fundamentals is None:
         fundamentals = pd.DataFrame(columns=FUNDAMENTAL_COLUMNS)
+    if price_health is None:
+        price_health = pd.DataFrame()
     return {
         "constituents": constituents,
         "prices": prices,
@@ -178,6 +183,7 @@ def _data_bundle(constituents, prices, daily_ret, weekly_ret, macro, universe,
         "macro": macro,
         "fundamentals": fundamentals,
         "universe": universe,
+        "price_health": price_health,
         "hist_constituents": hist_constituents,
         "etf_prices": etf_prices,
         "etf_daily_ret": etf_daily_ret,
@@ -316,14 +322,15 @@ def collect_data(cfg: DataConfig, output_dir: Path, verbose=True):
         verbose=verbose, what="benchmark")
 
     # 6. Universe
-    universe = get_clean_universe(prices, weekly_ret, cfg.min_weeks, cfg.max_missing, cfg.min_price)
+    prices, daily_ret, weekly_ret, universe, price_health = apply_universe_config(
+        prices, daily_ret, weekly_ret, cfg, verbose=verbose)
     if verbose:
         print(f"  Clean universe: {len(universe)} tickers")
 
     return _data_bundle(constituents, prices, daily_ret, weekly_ret, macro,
                         universe, hist_constituents, etf_prices,
                         etf_daily_ret, etf_weekly_ret, benchmarks,
-                        fundamentals=fundamentals)
+                        fundamentals=fundamentals, price_health=price_health)
 
 
 # ---------------------------------------------------------------------------
@@ -565,14 +572,15 @@ def update_data(cfg: DataConfig, output_dir: Path, verbose=True):
         cfg.benchmark_tickers, cfg.start_date, data_dir, BENCHMARK_FILES,
         verbose=verbose, what="benchmark")
 
-    universe = get_clean_universe(prices, weekly_ret, cfg.min_weeks, cfg.max_missing, cfg.min_price)
+    prices, daily_ret, weekly_ret, universe, price_health = apply_universe_config(
+        prices, daily_ret, weekly_ret, cfg, verbose=verbose)
     if verbose:
         print(f"  Clean universe: {len(universe)} tickers")
 
     return _data_bundle(constituents, prices, daily_ret, weekly_ret, macro,
                         universe, hist_constituents, etf_prices,
                         etf_daily_ret, etf_weekly_ret, benchmarks,
-                        fundamentals=fundamentals)
+                        fundamentals=fundamentals, price_health=price_health)
 
 
 # ---------------------------------------------------------------------------
@@ -587,7 +595,8 @@ def load_data(output_dir: Path, cfg: DataConfig):
     daily_ret = pd.read_parquet(data_dir / "returns_daily.parquet")
     weekly_ret = pd.read_parquet(data_dir / "returns_weekly.parquet")
     macro = pd.read_parquet(data_dir / "macro.parquet")
-    universe = get_clean_universe(prices, weekly_ret, cfg.min_weeks, cfg.max_missing, cfg.min_price)
+    prices, daily_ret, weekly_ret, universe, price_health = apply_universe_config(
+        prices, daily_ret, weekly_ret, cfg)
 
     # Load historical constituents if available
     hist_path = data_dir / "sp500_historical_constituents.parquet"
@@ -608,4 +617,4 @@ def load_data(output_dir: Path, cfg: DataConfig):
     return _data_bundle(constituents, prices, daily_ret, weekly_ret, macro,
                         universe, hist_constituents, etf_prices,
                         etf_daily_ret, etf_weekly_ret, benchmarks,
-                        fundamentals=fundamentals)
+                        fundamentals=fundamentals, price_health=price_health)

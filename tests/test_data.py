@@ -20,6 +20,11 @@ from pipeline.data import (
     merge_price_sources,
     update_data,
 )
+from pipeline.data.prices import (
+    flag_price_discontinuities,
+    mask_price_discontinuities,
+    price_discontinuity_mask,
+)
 from pipeline.data import constituents as constituents_mod
 from pipeline.data import fundamentals as fundamentals_module
 from pipeline.data import macro as macro_mod
@@ -165,6 +170,244 @@ class TestGetCleanUniverse:
         universe = get_clean_universe(prices, weekly, min_weeks=10,
                                       max_missing=1.0, min_price=1.0)
         assert list(universe) == ["GAPPY", "WORSE"]
+
+
+# ---------------------------------------------------------------------------
+# flag_price_discontinuities
+# ---------------------------------------------------------------------------
+
+def _daily_index(n):
+    return pd.bdate_range("2015-01-01", periods=n)
+
+
+def _clean_series(n, start=50.0, drift=0.0005):
+    """A well-behaved price path: no jumps, but not a constant either."""
+    rng = np.random.default_rng(0)
+    steps = 1.0 + drift + 0.01 * rng.standard_normal(n)
+    return start * np.cumprod(steps)
+
+
+class TestFlagPriceDiscontinuities:
+    def test_clean_panel_is_unflagged(self):
+        idx = _daily_index(250)
+        prices = pd.DataFrame({"AAA": _clean_series(250),
+                               "BBB": _clean_series(250, start=8.0)}, index=idx)
+        report = flag_price_discontinuities(prices)
+        assert report.empty
+
+    def test_trending_series_is_unflagged(self):
+        """A name that quadruples over a year is a market move, not a splice."""
+        idx = _daily_index(250)
+        prices = pd.DataFrame({"RUNUP": 10.0 * np.linspace(1.0, 4.0, 250)}, index=idx)
+        assert flag_price_discontinuities(prices).empty
+
+    def test_single_bad_print_is_a_spike(self):
+        idx = _daily_index(120)
+        values = _clean_series(120)
+        values[60] = values[60] * 100.0      # one close from nowhere
+        prices = pd.DataFrame({"PRINT": values}, index=idx)
+        report = flag_price_discontinuities(prices)
+        assert list(report.index) == ["PRINT"]
+        row = report.loc["PRINT"]
+        assert row["n_flags"] == 1
+        assert row["kind"] == "spike"
+        assert row["n_spike"] == 1 and row["n_shift"] == 0
+        assert row["first_flag"] == idx[60] == row["last_flag"]
+        assert row["max_ratio"] > 50
+
+    def test_level_shift_is_a_shift(self):
+        """A 10x split that the vendor never applied to the old bars."""
+        idx = _daily_index(200)
+        values = _clean_series(200)
+        values[100:] = values[100:] / 10.0
+        prices = pd.DataFrame({"SPLIT": values}, index=idx)
+        report = flag_price_discontinuities(prices)
+        assert list(report.index) == ["SPLIT"]
+        row = report.loc["SPLIT"]
+        assert row["kind"] == "shift"
+        assert row["n_shift"] == row["n_flags"] >= 1
+        # A shift of factor r registers as (r + 1) / 2, not r: the window
+        # straddles the boundary, so the reference median sits halfway between
+        # the two levels. 10x -> 5.5x, which is why ratio=5 is the practical
+        # limit for catching unadjusted splits (9:1 and up).
+        assert 5.0 < row["max_ratio"] < 6.0
+
+    def test_shift_detection_limit(self):
+        """Below ~9:1 a level shift stops clearing the default threshold."""
+        idx = _daily_index(200)
+        for factor, caught in [(4.0, False), (20.0, True)]:
+            values = _clean_series(200)
+            values[100:] /= factor
+            prices = pd.DataFrame({"SPLIT": values}, index=idx)
+            assert flag_price_discontinuities(prices).empty is not caught
+
+    def test_interleaved_listings_are_flagged_many_times(self):
+        """Two companies in one column: a $3 stock with $16,000 closes in it."""
+        idx = _daily_index(400)
+        values = _clean_series(400, start=3.0)
+        other = np.arange(0, 400, 7)            # ~14% of the closes
+        values[other] = 16_000.0
+        prices = pd.DataFrame({"RECYCLED": values,
+                               "CLEAN": _clean_series(400)}, index=idx)
+        report = flag_price_discontinuities(prices)
+        assert list(report.index) == ["RECYCLED"]
+        row = report.loc["RECYCLED"]
+        assert row["n_flags"] >= len(other) - 2
+        assert row["max_ratio"] > 1000
+        assert row["flag_fraction"] > 0.10
+
+    def test_gaps_shift_the_window_rather_than_emptying_it(self):
+        """A halt is missing days, not a discontinuity."""
+        idx = _daily_index(120)
+        values = _clean_series(120)
+        series = pd.Series(values, index=idx)
+        series.iloc[40:70] = np.nan
+        assert flag_price_discontinuities(series.to_frame("HALTED")).empty
+
+    def test_ratio_threshold_is_respected(self):
+        idx = _daily_index(120)
+        values = _clean_series(120)
+        values[60] *= 4.0
+        prices = pd.DataFrame({"JUMPY": values}, index=idx)
+        assert flag_price_discontinuities(prices, ratio=5.0).empty
+        assert not flag_price_discontinuities(prices, ratio=3.0).empty
+
+    def test_short_series_are_skipped(self):
+        idx = _daily_index(4)
+        prices = pd.DataFrame({"NEW": [1.0, 1.0, 1000.0, 1.0]}, index=idx)
+        assert flag_price_discontinuities(prices).empty
+
+    def test_mask_marks_the_same_days(self):
+        idx = _daily_index(120)
+        values = _clean_series(120)
+        values[60] *= 100.0
+        prices = pd.DataFrame({"PRINT": values}, index=idx)
+        mask = price_discontinuity_mask(prices)
+        assert mask["PRINT"].sum() == 1
+        assert mask.loc[idx[60], "PRINT"]
+
+
+class TestMaskPriceDiscontinuities:
+    def test_spikes_are_blanked(self):
+        idx = _daily_index(200)
+        values = _clean_series(200)
+        for i in (40, 90, 150):
+            values[i] *= 100.0
+        prices = pd.DataFrame({"PRINT": values}, index=idx)
+        cleaned = mask_price_discontinuities(prices)
+        assert cleaned["PRINT"].isna().sum() == 3
+        assert flag_price_discontinuities(cleaned).empty
+        assert prices["PRINT"].notna().all()      # input untouched
+
+    def test_level_shift_is_left_alone(self):
+        """Blanking the boundary day would only move the boundary."""
+        idx = _daily_index(200)
+        values = _clean_series(200)
+        values[100:] /= 10.0
+        prices = pd.DataFrame({"SPLIT": values}, index=idx)
+        cleaned = mask_price_discontinuities(prices)
+        pd.testing.assert_frame_equal(cleaned, prices)
+
+    def test_wholesale_interleaving_is_left_alone(self):
+        """Past ``max_fraction`` there is no majority listing left to keep."""
+        idx = _daily_index(400)
+        values = _clean_series(400, start=3.0)
+        values[np.arange(0, 400, 4)] = 16_000.0     # 25% of the closes
+        prices = pd.DataFrame({"RECYCLED": values}, index=idx)
+        cleaned = mask_price_discontinuities(prices, max_fraction=0.05)
+        pd.testing.assert_frame_equal(cleaned, prices)
+
+
+# ---------------------------------------------------------------------------
+# get_clean_universe: the discontinuity filter
+# ---------------------------------------------------------------------------
+
+def _panel_with_defects():
+    """Four tickers: clean, one bad print, a splice, and two listings in one."""
+    idx = _daily_index(400)
+    clean = _clean_series(400)
+    print_ = _clean_series(400, start=30.0)
+    print_[200] *= 100.0
+    splice = _clean_series(400, start=20.0)
+    splice[200:] /= 10.0
+    recycled = _clean_series(400, start=3.0)
+    recycled[np.arange(0, 400, 7)] = 16_000.0
+    return pd.DataFrame({"CLEAN": clean, "PRINT": print_,
+                         "SPLICE": splice, "RECYCLED": recycled}, index=idx)
+
+
+class TestCleanUniverseDiscontinuities:
+    def _weekly(self, prices):
+        _, weekly = compute_returns(prices)
+        return weekly
+
+    def test_default_drops_every_flagged_ticker(self):
+        prices = _panel_with_defects()
+        universe = get_clean_universe(prices, self._weekly(prices), min_weeks=10,
+                                      max_missing=0.2, min_price=1.0)
+        assert list(universe) == ["CLEAN"]
+
+    def test_none_turns_the_check_off(self):
+        prices = _panel_with_defects()
+        universe = get_clean_universe(prices, self._weekly(prices), min_weeks=10,
+                                      max_missing=0.2, min_price=1.0,
+                                      max_discontinuities=None)
+        assert list(universe) == ["CLEAN", "PRINT", "RECYCLED", "SPLICE"]
+
+    def test_threshold_tolerates_a_lone_flag(self):
+        prices = _panel_with_defects()
+        universe = get_clean_universe(prices, self._weekly(prices), min_weeks=10,
+                                      max_missing=0.2, min_price=1.0,
+                                      max_discontinuities=1)
+        assert "PRINT" in universe          # one flagged close, allowed
+        assert "RECYCLED" not in universe   # dozens
+
+    def test_mask_days_repairs_the_bad_print_and_still_drops_the_rest(self):
+        prices = _panel_with_defects()
+        universe = get_clean_universe(prices, self._weekly(prices), min_weeks=10,
+                                      max_missing=0.2, min_price=1.0,
+                                      discontinuity_action="mask_days")
+        assert list(universe) == ["CLEAN", "PRINT"]
+
+    def test_mask_days_still_drops_a_splice(self):
+        """A shift is not repairable by blanking, whatever the fraction."""
+        prices = _panel_with_defects()
+        universe = get_clean_universe(prices, self._weekly(prices), min_weeks=10,
+                                      max_missing=0.2, min_price=1.0,
+                                      discontinuity_action="mask_days",
+                                      discontinuity_repair_max_fraction=1.0)
+        assert "SPLICE" not in universe
+
+    def test_report_says_what_was_dropped(self):
+        prices = _panel_with_defects()
+        universe, report = get_clean_universe(
+            prices, self._weekly(prices), min_weeks=10, max_missing=0.2,
+            min_price=1.0, return_report=True)
+        assert set(report.index) == {"PRINT", "SPLICE", "RECYCLED"}
+        assert report["dropped"].all()
+        assert set(universe) == {"CLEAN"}
+
+    def test_report_is_empty_when_the_check_is_off(self):
+        prices = _panel_with_defects()
+        _, report = get_clean_universe(
+            prices, self._weekly(prices), min_weeks=10, max_missing=0.2,
+            min_price=1.0, max_discontinuities=None, return_report=True)
+        assert report.empty
+
+    def test_unknown_action_is_rejected(self):
+        prices = _panel_with_defects()
+        with pytest.raises(ValueError, match="discontinuity_action"):
+            get_clean_universe(prices, self._weekly(prices), min_weeks=10,
+                               max_missing=0.2, min_price=1.0,
+                               discontinuity_action="repair_somehow")
+
+    def test_verbose_prints_the_report(self, capsys):
+        prices = _panel_with_defects()
+        get_clean_universe(prices, self._weekly(prices), min_weeks=10,
+                           max_missing=0.2, min_price=1.0, verbose=True)
+        out = capsys.readouterr().out
+        assert "Price discontinuities" in out
+        assert "RECYCLED" in out
 
 
 # ---------------------------------------------------------------------------
