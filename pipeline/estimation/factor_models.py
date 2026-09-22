@@ -20,8 +20,9 @@ from sklearn.decomposition import PCA
 
 from .base import make_registry, project_daily
 from .characteristic_panel import (
-    MAX_RETURN, classification_digest, compute_panel,
-    cross_section_factor_returns, fundamentals_digest, panel_cache_key,
+    CONTEMPORANEOUS, EXPOSURE_TIMINGS, LAGGED_STYLES, MAX_RETURN,
+    classification_digest, compute_panel, cross_section_factor_returns,
+    fundamentals_digest, lagged_panel, pair_digest, panel_cache_key,
     panel_data_digest, valid_cross_section,
 )
 from .characteristics import (
@@ -63,6 +64,14 @@ class FactorFit:
     # ``backtest.risk_diagnostics_row`` so that a dead factor's predicted and
     # realized variance are NaN rather than a ratio of two artefacts.
     factor_live: Optional[np.ndarray] = None
+    # Optional (K,) boolean mask overriding ``live_now``: which factors the
+    # *forecast* exposures support, when those are not the last row of
+    # ``factor_live``. Only the characteristic model under
+    # ``exposure_timing: lagged`` reports it — there the window's last
+    # regression ran on X_{T-1} while the forecast is made on X_T, and a dummy
+    # column can be live in one and dead in the other. None means "the last row
+    # of ``factor_live``", which is every other model and every other timing.
+    factor_live_now: Optional[np.ndarray] = None
     # Optional custom daily projection (T_d, K); default is daily @ loadings.
     daily_factor_fn: Optional[Callable] = None
     # Optional custom realization of one week's factor returns (K,), taking a
@@ -181,7 +190,16 @@ class FactorFit:
         ``realize_factor_returns`` scores it by re-running the window-end
         regression on the following week. A column dead at T is dead in both
         halves of that comparison, and the risk diagnostics report NaN for it.
+
+        Normally that is the last row of ``factor_live``, the window's last
+        regression. A model whose last regression did not run on the forecast
+        exposures — the characteristic model under ``exposure_timing:
+        lagged``, whose week T is regressed on X_{T-1} — says so by reporting
+        ``factor_live_now`` as well, and that wins: what matters here is which
+        columns *the forecast* has, not which the last estimate had.
         """
+        if self.factor_live_now is not None:
+            return np.asarray(self.factor_live_now, dtype=bool)
         return None if self.factor_live is None else np.asarray(
             self.factor_live, dtype=bool)[-1]
 
@@ -803,6 +821,40 @@ class CharacteristicFactorModel(FactorModel):
     restriction per sector over its sub-industries
     (``characteristic_panel.restriction_matrix``).
 
+    **Exposure timing** (``exposure_timing``, 2026-09-21). Which week's
+    exposures the weekly regression reads, and the one place this model has a
+    look-ahead in it. The default ``contemporaneous`` regresses ``r_t`` on
+    ``X_t``: ``reversal`` at t is the cumulative return of weeks t-3..t, so
+    the response sits inside its own regressor, and ``volatility``, ``beta``
+    and ``rate_beta`` each contain week t as one of their 26 or 52
+    observations. What that does, measured over 663 weeks of the real panel:
+    ``reversal``'s "factor return" is +1.44% a week with a t of 56 and its own
+    AR(1) is +0.25, the cross-sectional R^2 is 0.60 against 0.44, and the
+    residual panel E — which the stage-2 PCA and every residual diagnostic run
+    on — is 32% smaller than the same regression run honestly, which is a
+    ``D`` understated by a factor of 1.47.
+
+    ``lagged`` is standard practice (Barra USE4): ``r_t`` on ``X_{t-1}``, the
+    previous weekly date's exposures *and* weights, on the names that have
+    both a return at t and an exposure row at t-1. ``lagged_styles`` lags only
+    the five style columns and keeps the dummies, the weights and the
+    cross-section at t. Both are built by pairing two per-date panels
+    (``characteristic_panel.lagged_panel``), so neither recomputes an
+    exposure and neither invalidates a cached panel.
+
+    What does *not* move is the forecast. ``loadings`` is ``X_T`` in every
+    timing, because X_T is known at T and the object being forecast is week
+    T+1; ``realize_factor_returns`` regresses ``r_{T+1}`` on X_T for the same
+    reason, which under ``lagged`` is precisely the model's own convention
+    one step forward. ``exposure_path[t]`` records what the *regression* at t
+    used, which is X_{t-1} under ``lagged`` — so under that timing
+    ``exposure_path[-1]`` and ``loadings`` are one week apart, deliberately:
+    the first is what the factor returns are coefficients of, the second is
+    what the covariance is applied to. (``RawExposures`` passes the path
+    through to the Luenberger observer and to ``AlphaBasis.exposures``, both
+    of which pair it with the factor returns of the same week, which is the
+    reading that stays correct.)
+
     **The sub-industry block** (``industries``, on by default since
     2026-09-19) adds one dummy per GICS sub-industry with at least
     ``industry_min_members`` names, nested inside the sectors: a sub-industry
@@ -926,7 +978,9 @@ class CharacteristicFactorModel(FactorModel):
     included; ``industries`` and ``industry_min_members`` configure the
     sub-industry block above, ``industry_cov`` its block of F (it reaches
     here from ``FactorCovSpec`` -- see ``presets._factor_model``), and
-    ``sector_fallback`` is ``"none"`` or ``"sic"`` as above.
+    ``sector_fallback`` is ``"none"`` or ``"sic"`` as above; and
+    ``exposure_timing`` is ``"contemporaneous"``, ``"lagged"`` or
+    ``"lagged_styles"`` as above.
 
     **What a bare ``CharacteristicFactorModel()`` is**, on the real universe:
     K_char = 1 market + 12 sectors + 5 styles + 38 sub-industries = 56, plus
@@ -942,11 +996,16 @@ class CharacteristicFactorModel(FactorModel):
                  industry_min_members: int = DEFAULT_INDUSTRY_MIN_MEMBERS,
                  industry_cov: str = "diagonal",
                  pca_variance: str = "sample",
-                 sector_fallback: str = "none"):
+                 sector_fallback: str = "none",
+                 exposure_timing: str = CONTEMPORANEOUS):
         self._K_pca = int(n_factors)
         self.beta_shrink = beta_shrink
         self.styles = resolve_styles(styles)
         self.industries = bool(industries)
+        if exposure_timing not in EXPOSURE_TIMINGS:
+            raise ValueError(f"factor_model.exposure_timing must be one of "
+                             f"{list(EXPOSURE_TIMINGS)}, got {exposure_timing!r}")
+        self.exposure_timing = exposure_timing
         if sector_fallback not in SECTOR_FALLBACKS:
             raise ValueError(f"factor_model.sector_fallback must be one of "
                              f"{list(SECTOR_FALLBACKS)}, got {sector_fallback!r}")
@@ -977,6 +1036,8 @@ class CharacteristicFactorModel(FactorModel):
         self._n_industries = 0
         self._cache = None
         self._panels = {}
+        self._regression_panels = {}
+        self._data_digests = {}
 
     @property
     def n_factors(self) -> int:
@@ -1080,10 +1141,12 @@ class CharacteristicFactorModel(FactorModel):
 
         self._cache = cache
         self._panels = {}
+        self._regression_panels = {}
+        self._data_digests = {}
 
     # -- per-date panels ----------------------------------------------------
 
-    def panel_key(self, date, tickers=None) -> tuple:
+    def panel_key(self, date, tickers=None, timing=CONTEMPORANEOUS) -> tuple:
         """The shared-cache key for this date's panel, this model's settings.
 
         Public because it is the only way to ask, from outside a run, *which*
@@ -1091,21 +1154,66 @@ class CharacteristicFactorModel(FactorModel):
         ``scripts/cache_health.py`` rebuilds the champion calendar's keys with
         it to tell live entries from orphans. Everything it needs was resolved
         in ``prepare``.
+
+        ``timing`` defaults to ``contemporaneous``, which is the key of the
+        *exposure* panel at ``date`` — the entry every timing is built from,
+        and the only kind of entry that existed before 2026-09-21. Asked for a
+        lagged timing it returns the key of the derived panel instead, whose
+        return digest covers both dates because that is what the panel is a
+        function of: the exposures at t-1 and the returns at t.
         """
         if tickers is None:
             tickers = valid_cross_section(self._weekly_ret, date,
                                           self._hist_constituents)
+        returns = panel_data_digest(date, self._weekly_ret, self._daily_ret,
+                                    self._benchmark_weekly, tickers)
+        if timing != CONTEMPORANEOUS:
+            previous = self._previous_date(date)
+            if previous is None:
+                raise ValueError(
+                    f"{date} is the first weekly date of the panel, so there "
+                    f"is no {timing!r} panel at it to key — the regression "
+                    f"there falls back to the contemporaneous one (see "
+                    f"``_panel``).")
+            returns = pair_digest(returns, self._data_digest(previous))
         return panel_cache_key(
             date, tickers, self.styles, self.beta_shrink, self._max_return,
             self._classification_digest, self.industries,
             self.industry_min_members, self._rate_digest,
-            self._fundamentals_digest,
-            panel_data_digest(date, self._weekly_ret, self._daily_ret,
-                              self._benchmark_weekly, tickers),
+            self._fundamentals_digest, returns, timing,
         )
 
-    def _panel(self, date):
-        """This date's panel: the model's own dict, then the shared cache, then computed."""
+    def _data_digest(self, date) -> str:
+        """``panel_data_digest`` at ``date``, on that date's own cross-section.
+
+        Memoised, because a lagged key needs the digest of the date *before*
+        it as well as its own, and consecutive dates ask for the same one
+        twice. The slicing is the expensive half, not the hash (see
+        ``panel_data_digest``), so the dict is worth its size: one short string
+        per date of the history.
+        """
+        if date not in self._data_digests:
+            tickers = valid_cross_section(self._weekly_ret, date,
+                                          self._hist_constituents)
+            self._data_digests[date] = panel_data_digest(
+                date, self._weekly_ret, self._daily_ret,
+                self._benchmark_weekly, tickers)
+        return self._data_digests[date]
+
+    def _previous_date(self, date):
+        """The weekly date before ``date``, or None at the start of the panel."""
+        loc = self._weekly_ret.index.get_loc(date)
+        return self._weekly_ret.index[loc - 1] if loc > 0 else None
+
+    def _exposure_panel(self, date):
+        """The contemporaneous panel at ``date``: memo, then shared cache, then computed.
+
+        Always the exposures *at* ``date`` regressed on that week's returns,
+        whatever ``exposure_timing`` is, because it is both the panel the
+        default timing uses and the ingredient the other two are built from
+        (``characteristic_panel.lagged_panel``) — and it is what the forecast
+        needs at the window end in every timing (``fit``).
+        """
         if date in self._panels:
             return self._panels[date]
 
@@ -1127,17 +1235,66 @@ class CharacteristicFactorModel(FactorModel):
         self._panels[date] = panel
         return panel
 
+    def _panel(self, date):
+        """The panel the regression at ``date`` uses, under this model's timing.
+
+        ``contemporaneous`` is ``_exposure_panel`` itself and the same object,
+        so the default path is the one it always was. Either lagged timing
+        pairs the previous date's exposures with this week's returns, built
+        from two contemporaneous panels that the shared cache already has.
+
+        **The first weekly date of the panel has no t-1** and so falls back to
+        its contemporaneous panel. It is a real fallback rather than a dropped
+        row because ``fit`` is handed a window of dates and must return a
+        factor return for each: dropping one would desynchronise the window
+        from ``train_weekly``. In a run it never arrives — the styles need
+        ``LOOKBACK_WEEKS`` of history behind them, so the first date any
+        window can contain is a year and a bit into the return panel — and it
+        exists for the tests and for a caller that hands the model a panel
+        starting exactly where its window does.
+        """
+        if self.exposure_timing == CONTEMPORANEOUS:
+            return self._exposure_panel(date)
+        if date in self._regression_panels:
+            return self._regression_panels[date]
+
+        previous = self._previous_date(date)
+        if previous is None:
+            panel = self._exposure_panel(date)
+        else:
+            key = self.panel_key(date, timing=self.exposure_timing)
+            panel = self._cache.get(key) if self._cache is not None else None
+            if panel is None:
+                panel = lagged_panel(
+                    date, self._exposure_panel(previous),
+                    self._exposure_panel(date), self._weekly_ret,
+                    self._daily_ret, self._max_return,
+                    styles_only=self.exposure_timing == LAGGED_STYLES,
+                )
+                if self._cache is not None:
+                    self._cache[key] = panel
+        self._regression_panels[date] = panel
+        return panel
+
     def _window_panels(self, dates) -> list:
         """The window's panels, each date computed or loaded at most once.
 
-        The dict is pruned to the window first. The walk-forward only ever
+        Both dicts are pruned to the window first. The walk-forward only ever
         moves forward, so a date that has left the window never comes back, and
         pruning keeps what the model holds one window wide (~13 MB) instead of
         growing to the whole history. Fitting an *earlier* window than the last
         one is therefore correct but not free -- it recomputes.
+
+        Under a lagged timing the contemporaneous panel of the date *before*
+        the window is held too, since the window's first regression reads it;
+        it is pruned on the next window like any other.
         """
         wanted = set(dates)
+        if self.exposure_timing != CONTEMPORANEOUS and len(dates):
+            wanted.add(self._previous_date(dates[0]))
         self._panels = {d: p for d, p in self._panels.items() if d in wanted}
+        self._regression_panels = {d: p for d, p in self._regression_panels.items()
+                                   if d in wanted}
         return [self._panel(d) for d in dates]
 
     # -- the window ---------------------------------------------------------
@@ -1203,9 +1360,18 @@ class CharacteristicFactorModel(FactorModel):
         char_names = list(panels[-1].f.index)
         K_char = len(char_names)
 
+        # The exposures the *forecast* is made on: always the window end's own,
+        # X_T, whatever timing the regressions used. They are known at T and
+        # the object being forecast is week T+1, so under ``lagged`` — whose
+        # convention is r_t on X_{t-1} — this is that same convention applied
+        # one step forward, not an exception to it. Under ``contemporaneous``
+        # it is ``panels[-1]`` and the same object, so nothing moves.
+        forecast = self._exposure_panel(dates[-1])
+
         f_char = np.array([p.f.to_numpy() for p in panels])              # (T, K_char)
         X = np.stack([p.X.reindex(universe).fillna(0.0).to_numpy()
                       for p in panels])                                  # (T, N, K_char)
+        X_T = forecast.X.reindex(universe).fillna(0.0).to_numpy()        # (N, K_char)
         E = np.array([p.e.reindex(universe).to_numpy() for p in panels])  # (T, N), NaN = absent
         n_absent = int(np.isnan(E).sum())
         E = np.nan_to_num(E)
@@ -1236,13 +1402,13 @@ class CharacteristicFactorModel(FactorModel):
             f_pca = E @ L                                  # (T, k)
             residuals = E - f_pca @ L.T
             pca_debias = self._debias(L, f_pca, residuals, E, K_char)
-            loadings = np.hstack([X[-1], L])
+            loadings = np.hstack([X_T, L])
             factor_values = np.hstack([f_char, f_pca])
             names = char_names + [f"ResidPC{i+1}" for i in range(k)]
         else:
             L = np.zeros((N, 0))
             residuals = E
-            loadings = X[-1]
+            loadings = X_T
             factor_values = f_char
             names = char_names
             pca_debias = {}
@@ -1255,6 +1421,13 @@ class CharacteristicFactorModel(FactorModel):
         # to move; see ``DatePanel.live``. The residual PCA columns are fitted
         # on the whole window and are live in all of it by construction.
         factor_live = np.array([p.live for p in panels])              # (T, K_char)
+        # Which columns the *forecast* has, which is the window-end exposure
+        # panel's own answer rather than the last regression's. The two differ
+        # only under a lagged timing, and then only for a dummy column that
+        # crossed its member threshold between the two weeks; ``None`` under
+        # the default timing leaves ``live_now`` exactly as it was.
+        live_now = None if forecast is panels[-1] else np.concatenate(
+            [forecast.live, np.ones(k, dtype=bool)])
         if k > 0:
             factor_live = np.hstack([factor_live, np.ones((T, k), dtype=bool)])
 
@@ -1306,8 +1479,8 @@ class CharacteristicFactorModel(FactorModel):
                     pca_block[rows] = resid.fillna(0.0).to_numpy() @ L
             return np.hstack([f_daily, pca_block]) if k > 0 else f_daily
 
-        last_panel, max_return = panels[-1], self._max_return
-        in_last_panel = np.isin(universe, last_panel.tickers)
+        max_return = self._max_return
+        in_last_panel = np.isin(universe, forecast.tickers)
 
         def realized_factor_fn(r_next: pd.Series) -> np.ndarray:
             """Next week's factor returns through the window-end panel.
@@ -1315,13 +1488,19 @@ class CharacteristicFactorModel(FactorModel):
             The characteristic block is the panel's own constrained weighted
             cross-sectional regression (``cross_section_factor_returns``) run on
             next week's returns with the window-end exposures X_T held fixed —
-            the same solve, on the same cross-section, that produced ``f`` at
-            this date and ``f_daily`` for each day of its week. It is exact in
+            the same solve, on the same cross-section, that produced the
+            window-end date's own ``f`` and ``f_daily``. It is exact in
             the sense that matters here: it is the number the model itself would
             report for that week, which is what ``diag(F)`` is a forecast of.
             What it is not is the *next* date's factor return, which the model
             would compute on the next date's exposures and its own
             cross-section.
+
+            Under ``exposure_timing: lagged`` this stops being an
+            approximation of the model's convention and becomes it: the model
+            regresses week t on the exposures of t-1, so week T+1 on X_T is
+            exactly what its own next fit would do, bar the one week of
+            cross-section drift.
 
             The residual block is then that week's characteristic residual
             projected onto the orthonormal L, ``(r - X_T f) @ L``, as in the
@@ -1330,11 +1509,11 @@ class CharacteristicFactorModel(FactorModel):
             the window is assembled), and neither does one with no return that
             week.
             """
-            f = cross_section_factor_returns(last_panel, r_next, max_return)
+            f = cross_section_factor_returns(forecast, r_next, max_return)
             if k == 0:
                 return f
             r = np.clip(r_next.to_numpy(dtype=float), -max_return, max_return)
-            e = np.where(in_last_panel & np.isfinite(r), r - X[-1] @ f, 0.0)
+            e = np.where(in_last_panel & np.isfinite(r), r - X_T @ f, 0.0)
             return np.concatenate([f, e @ L])
 
         return FactorFit(
@@ -1342,6 +1521,7 @@ class CharacteristicFactorModel(FactorModel):
             loadings=loadings, residuals=residuals, K_primary=K_char + k,
             names=names, universe=universe, blocks=blocks,
             block_labels=block_labels, factor_live=factor_live,
+            factor_live_now=live_now,
             daily_factor_fn=daily_factor_fn, realized_factor_fn=realized_factor_fn,
             exposure_path=exposure_path, meta=meta,
             factor_var_scale=pca_debias.get("factor_var_scale"),

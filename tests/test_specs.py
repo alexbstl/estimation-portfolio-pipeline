@@ -605,6 +605,23 @@ class TestComponentParams:
         assert cov.factor_model.pca_variance == "sample"
         assert cov.factor_model.params == {}
 
+    def test_exposure_timing_is_a_declared_field_defaulting_off(self):
+        """The default is the pre-2026-09-21 behaviour; the fixes are opt-in."""
+        assert _cov_from({}).factor_model.exposure_timing == "contemporaneous"
+        for timing in ("lagged", "lagged_styles"):
+            cov = _cov_from({"factor_model": {"exposure_timing": timing}})
+            assert cov.factor_model.exposure_timing == timing
+            assert cov.factor_model.params == {}     # declared, not a params key
+
+    def test_exposure_timing_reaches_the_characteristic_model(self):
+        """The spec field and the constructor argument are the same setting."""
+        from pipeline.estimation.base import build_covariance_estimator
+
+        cov = _cov_from({"method": "characteristic",
+                         "factor_model": {"exposure_timing": "lagged"}})
+        est = build_covariance_estimator(cov)
+        assert est.factor_model.exposure_timing == "lagged"
+
     def test_calm_exponents_are_declared_fields(self):
         """Per block, and the named block is the only one on by default."""
         cov = _cov_from({"factor_cov": {"method": "vix", "gamma_calm_named": 2.0,

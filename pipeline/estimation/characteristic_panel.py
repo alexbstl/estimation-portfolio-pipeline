@@ -38,6 +38,27 @@ the response of a cross-sectional regression would move every factor return
 that week. The styles are protected differently, by winsorizing each
 cross-section at +/- 3 standard deviations (see ``characteristics.py``).
 
+**Exposure timing** (``exposure_timing``, 2026-09-21). Which week's
+exposures the regression reads. ``contemporaneous`` — the default while the
+choice is being priced, and every panel written before this existed —
+regresses ``r_t`` on ``X_t``, the exposures computed *at* t. That is a
+look-ahead inside the fit: ``reversal`` is the cumulative return of weeks
+t-3..t, so the response is part of its own regressor, and ``volatility``,
+``beta`` and ``rate_beta`` each embed week t as one of their 26 or 52
+observations. Measured on the real panel, it gives ``reversal`` a "factor
+return" of +1.44% a week with a t of 56 and leaves 32% less residual than the
+same regression run honestly. ``lagged`` is the standard practice (Barra
+USE4): ``r_t`` on ``X_{t-1}``, the exposures of the *previous* weekly date,
+so nothing on the right-hand side has seen the left. ``lagged_styles`` lags
+only the five style columns and keeps the market, sector and sub-industry
+dummies — and the cross-section — at t.
+
+Nothing above changes for the *forecast*: the model still reports ``X_T``,
+the window-end exposures, as its loadings, because those are known at T and
+the thing being forecast is week T+1. Under ``lagged`` that is the model's
+own convention applied one step forward rather than an exception to it. See
+``lagged_panel`` below and ``factor_models.CharacteristicFactorModel``.
+
 **Identification.** The market column is the sum of the twelve sector dummies,
 so the regression needs the constraint ``sum_s n_s f_s = 0`` to be identified
 (``restriction_matrix``, below). Sectors with nobody in them on a date
@@ -83,6 +104,13 @@ LOOKBACK_WEEKS = BETA_WEEKS + MOMENTUM_SKIP_WEEKS + 1
 # ``layout``, which arrived with the sub-industry block.
 PANEL_VERSION = 3
 
+# Which week's exposures the cross-sectional regression reads (see the module
+# docstring, and ``FactorModelSpec.exposure_timing`` for the spec field).
+CONTEMPORANEOUS = "contemporaneous"    # r_t on X_t   -- the default, and the bug
+LAGGED = "lagged"                      # r_t on X_{t-1}
+LAGGED_STYLES = "lagged_styles"        # r_t on X_t with the style columns from t-1
+EXPOSURE_TIMINGS = (CONTEMPORANEOUS, LAGGED, LAGGED_STYLES)
+
 
 @dataclass
 class DatePanel:
@@ -90,9 +118,20 @@ class DatePanel:
 
     ``X``, ``f`` and ``f_daily`` share the same K_char column labels; ``X``,
     ``e``, ``weights`` and ``e_daily`` share the same ``tickers``.
+
+    ``date`` is always the week the *returns* come from. ``X`` is the matrix
+    that week was regressed on, which under ``exposure_timing: lagged`` is the
+    previous weekly date's exposures rather than this one's — the panel is a
+    pairing of a response with a design matrix, and only the response is tied
+    to ``date``. Nothing downstream needs to know which: a panel is used for
+    its ``f``, ``e`` and daily block, and for ``X`` as "what these factor
+    returns are the coefficients of", all of which stay true either way. The
+    one place the distinction matters is the *forecast*, where the model asks
+    for the exposures at T rather than for the panel at T
+    (``factor_models.CharacteristicFactorModel.fit``).
     """
     date: pd.Timestamp
-    tickers: list                # the valid cross-section at this date, N_t names
+    tickers: list                # the cross-section this week was regressed on
     X: pd.DataFrame              # (N_t, K_char) exposures, indexed by ticker
     layout: ColumnLayout         # which columns are sectors / styles / industries
     weights: pd.Series           # (N_t,) regression weights 1 / sigma_i, by ticker
@@ -142,6 +181,16 @@ def valid_cross_section(weekly_ret: pd.DataFrame, date, hist_constituents=None) 
 def _digest(*parts) -> str:
     """Short, process-stable hash of a list of strings (``hash()`` is not)."""
     return hashlib.sha1("|".join(str(p) for p in parts).encode("utf-8")).hexdigest()[:16]
+
+
+def pair_digest(*digests: str) -> str:
+    """One digest standing for several, so a key covering two dates stays short.
+
+    A lagged panel is a function of two dates' return data, and
+    ``panel_cache_key`` has one slot for that (``returns``); this is what goes
+    in it (``CharacteristicFactorModel.panel_key``).
+    """
+    return _digest(*digests)
 
 
 def classification_digest(constituents: pd.DataFrame, industries: bool = False) -> str:
@@ -208,7 +257,8 @@ def panel_cache_key(date, tickers, styles, beta_shrink, max_return,
                     classification: str, industries: bool = False,
                     industry_min_members: int = DEFAULT_INDUSTRY_MIN_MEMBERS,
                     rates: str = "", fundamentals: str = "",
-                    returns: str = "") -> tuple:
+                    returns: str = "",
+                    timing: str = CONTEMPORANEOUS) -> tuple:
     """Cache key for one date's panel — every part stable across processes.
 
     ``"characteristic"`` also names the subdirectory the entry is filed under
@@ -244,13 +294,24 @@ def panel_cache_key(date, tickers, styles, beta_shrink, max_return,
     what a key *covers*: the digest already re-keys every entry whose data
     moved and leaves the rest readable, so bumping the version on top of it
     would throw away panels that are still perfectly good.
+
+    ``timing`` is appended last, and only when it is not
+    ``contemporaneous`` (2026-09-21), for exactly the same reason: a lagged
+    panel at a date and a contemporaneous one are different objects and must
+    never collide, but every entry already on disk is a contemporaneous one
+    and stays readable, its key unchanged to the character. The model builds
+    the lagged key out of *both* dates' return digests, since a lagged panel
+    is a function of two of them (``CharacteristicFactorModel.panel_key``).
     """
     key = ("characteristic", f"panel{PANEL_VERSION}", str(date), _digest(*tickers),
            _digest(*styles, beta_shrink, max_return), classification,
            _digest(industries, industry_min_members, rates))
     if fundamentals:
         key += (fundamentals,)
-    return key + (returns,)
+    key += (returns,)
+    if timing != CONTEMPORANEOUS:
+        key += (timing,)
+    return key
 
 
 # ---------------------------------------------------------------------------
@@ -289,6 +350,12 @@ def compute_panel(date, weekly_ret: pd.DataFrame, daily_ret: pd.DataFrame,
     where ``factor_model.sector_fallback`` lands: the model applies
     ``characteristics.apply_sector_fallback`` once in ``prepare`` and hands the
     result in, so nothing below this line knows the fallback exists.
+
+    This is the ``contemporaneous`` panel: the exposures at ``date`` and the
+    regression of that same week's returns on them. It is also the ingredient
+    the other two timings are built from — ``lagged_panel`` pairs two of these
+    — so there is one exposure computation per date whatever the timing, and
+    the entries on disk are the same entries either way.
     """
     styles = DEFAULT_STYLES if styles is None else styles
     tickers = valid_cross_section(weekly_ret, date, hist_constituents)
@@ -299,9 +366,32 @@ def compute_panel(date, weekly_ret: pd.DataFrame, daily_ret: pd.DataFrame,
         industry_min_members=industry_min_members, rate_changes=rate_changes,
         fundamental_values=fundamental_values,
     )
-    names = list(layout.names)
     X, weights = X3[0], 1.0 / vol[0]                    # (N_t, K_char), (N_t,)
+    return regress_week(date, tickers, X, layout, weights,
+                        weekly_ret, daily_ret, max_return)
 
+
+def regress_week(date, tickers: list, X: np.ndarray, layout: ColumnLayout,
+                 weights: np.ndarray, weekly_ret: pd.DataFrame,
+                 daily_ret: pd.DataFrame,
+                 max_return: float = MAX_RETURN) -> DatePanel:
+    """The week's constrained WLS on the exposures it is handed, and its days.
+
+    The half of ``compute_panel`` that does not care where ``X`` came from.
+    One solver ``M`` is built from ``(X, weights)`` and the sum-to-zero
+    restrictions (``_date_solver``) and then used three times: on the week's
+    own returns for ``f``, on each of its trading days for ``f_daily``, and —
+    later, elsewhere — on a *following* week's returns for the risk
+    diagnostics (``cross_section_factor_returns``). Residuals are formed
+    against the same X in each case, so ``r = X f + e`` holds week by week and
+    day by day.
+
+    Splitting it out is what makes ``exposure_timing`` a choice of ``X``
+    rather than a second copy of the regression: ``compute_panel`` passes the
+    exposures at ``date`` and ``lagged_panel`` passes the previous week's, and
+    every line below this one is the same for both.
+    """
+    names = list(layout.names)
     solver, kept = _date_solver(X, weights, layout)
 
     y = weekly_ret.loc[date, tickers].to_numpy(dtype=float)
@@ -328,6 +418,64 @@ def compute_panel(date, weekly_ret: pd.DataFrame, daily_ret: pd.DataFrame,
         e_daily=pd.DataFrame(e_daily, index=days, columns=tickers),
         r2=1.0 - float(e @ e) / total if total > 0 else np.nan,
     )
+
+
+def lagged_panel(date, previous: DatePanel, current: DatePanel,
+                 weekly_ret: pd.DataFrame, daily_ret: pd.DataFrame,
+                 max_return: float = MAX_RETURN,
+                 styles_only: bool = False) -> DatePanel:
+    """Week ``date``'s returns regressed on exposures known before the week.
+
+    ``previous`` is the contemporaneous panel at the previous weekly date and
+    ``current`` the one at ``date``; what comes back is the panel the model
+    uses at ``date`` under ``exposure_timing: lagged`` (or
+    ``lagged_styles``). Both inputs are ordinary panels off the shared cache,
+    so turning the timing on recomputes no exposures at all — it re-runs one
+    cross-sectional solve per date on matrices that already exist.
+
+    **``lagged`` (``styles_only=False``): r_t on X_{t-1}, exactly.** Exposures
+    *and* the 1/sigma weights are the previous date's, and the cross-section
+    is the names in both — point-in-time members with a return at t that also
+    had an exposure row at t-1. A name that entered the index at t is dropped
+    for that one week: it has no exposure known before the week, and giving it
+    the cross-sectional mean (0 in every style, which is what a name short of
+    history gets) would be a third timing rather than this one. The dummies
+    are lagged with the rest even though a ticker's sector and sub-industry
+    are the same 0/1 row at both dates — a static classification table is the
+    only thing that makes it so, and the regression is then literally
+    ``r_t on X_{t-1}`` rather than "on X_{t-1} except where it does not
+    matter".
+
+    **``lagged_styles`` (``styles_only=True``): only the styles move back.**
+    The market, sector and sub-industry columns, the weights and the
+    cross-section are all this date's, and only the five style columns are
+    read off ``previous``; a name with no row there keeps the 0 it would have
+    had for want of history. So the entrants ``lagged`` drops are kept, with
+    mean exposures. It is the cheap half of the contrast: the dummies are
+    identical for a name present at both dates, so the two timings differ only
+    in those entrants and in the handful of dates where a sub-industry's
+    member count crosses ``industry_min_members`` between the two weeks.
+
+    What is *not* lagged in either is the response, the clip, or the daily
+    block's day membership: those belong to week ``date``. The styles under
+    ``lagged_styles`` also keep the standardization and sector
+    orthogonalization they were given at t-1, over the t-1 cross-section,
+    which is no longer exactly mean-zero on this one.
+    """
+    style_names = list(current.X.columns[current.layout.styles])
+    if styles_only:
+        tickers = list(current.tickers)
+        X = current.X.copy()
+        X[style_names] = previous.X.reindex(
+            index=tickers, columns=style_names).fillna(0.0)
+        weights = current.weights
+    else:
+        tickers = [t for t in current.tickers if t in previous.X.index]
+        X = previous.X.loc[tickers]
+        weights = previous.weights.loc[tickers]
+    return regress_week(date, tickers, X.to_numpy(dtype=float), current.layout,
+                        weights.to_numpy(dtype=float),
+                        weekly_ret, daily_ret, max_return)
 
 
 def live_columns(X: np.ndarray, layout) -> np.ndarray:

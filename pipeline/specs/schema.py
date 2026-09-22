@@ -172,6 +172,40 @@ class FactorModelSpec:
     # See `factor_models.CharacteristicFactorModel` and the README's
     # idiosyncratic-variance section.
     pca_variance: str = "debiased"     # sample | debiased
+    # characteristic only: which week's exposures the weekly cross-sectional
+    # regression reads. This is a correctness switch, not a tuning knob.
+    #
+    #   "contemporaneous" (the default, and what the model did before
+    #       2026-09-21) regresses r_t on X_t — the exposures computed AT t.
+    #       Three of the five styles embed week t: `reversal` is the
+    #       cumulative return of weeks t-3..t, so the response is inside its
+    #       own regressor, and `volatility` / `beta` / `rate_beta` each carry
+    #       week t as one of their 26 or 52 observations. The result is not
+    #       subtle — over 663 weeks of the real panel `reversal`'s factor
+    #       return is +1.44%/wk at t = 56, the cross-sectional R^2 is 0.60
+    #       against 0.44, and the residual panel the model fits `D` and the
+    #       residual PCA on is understated by a factor of 1.47.
+    #   "lagged" is standard practice (Barra USE4): r_t on X_{t-1}, exposures
+    #       and 1/sigma weights both from the previous weekly date, on the
+    #       names with a return at t and an exposure row at t-1. A name that
+    #       entered the index at t has no exposure known before the week and
+    #       is dropped for that week.
+    #   "lagged_styles" lags only the five style columns; the market, sector
+    #       and sub-industry dummies, the weights and the cross-section stay
+    #       at t. The dummies are the same 0/1 row at both dates for a name
+    #       present in both, so this differs from "lagged" only in the
+    #       entrants it keeps and in the rare date where a sub-industry
+    #       crosses `industry_min_members` between the two weeks.
+    #
+    # The FORECAST is the same under all three: `loadings` is X_T, the
+    # window-end exposures, which are known at T and are what week T+1 is
+    # forecast with. See `factor_models.CharacteristicFactorModel` and the
+    # README's characteristic-model section. The default is still
+    # "contemporaneous" while the two fixes are being priced
+    # (`specs/exposure_timing_compare.yaml`); it is the one field here whose
+    # default is expected to change on the evidence rather than on taste.
+    exposure_timing: Literal["contemporaneous", "lagged",
+                             "lagged_styles"] = "contemporaneous"
 
     # Extra keyword arguments for custom implementations; built-in settings
     # have their own fields above.

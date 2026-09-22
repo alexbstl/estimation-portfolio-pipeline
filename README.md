@@ -370,7 +370,7 @@ only what differs.
 | --- | --- |
 | `data` | `source: "sp500"`, `path: null`, `start_date: "2010-01-01"`, `use_historical_constituents: false`, `min_price: 1.0`, `max_weekly_return: 1.0`, `price_source: "yfinance"`, `alpaca_paper: true`, `fred_api_key: null`, `fred_series: null` |
 | `covariance` | `method: "characteristic"`, `params: {}` |
-| `covariance.factor_model` | `method: "pca"`, `n_factors: 5`, `jse_pc1: false`, `shrink_all_pcs: false`, `half_life: null`, `q_scale: 0.0001`, `a_diag: 1.0`, `styles: null`, `beta_shrink: 0.5`, `sector_fallback: "none"`, `industries: true`, `industry_min_members: 5`, `pca_variance: "debiased"`, `params: {}` — `n_factors` is K (the total factor count) for `pca`-family models and k (the residual PCA count) for `characteristic`; specs that want a 10-factor PCA model set it explicitly. `styles: null` is the default **five** (`beta`, `momentum`, `reversal`, `volatility`, `rate_beta`) and `industries: true` adds the GICS sub-industry dummy block, both **since 2026-09-19** — that is `K_char = 1 + 12 + 5 + 38 = 56` on the real universe, against 17 before. A spec that wants the older, narrower model — every historical comparison under `specs/` does — pins `industries: false` and `styles: [beta, momentum, reversal, volatility]`, which is also what a run with no macro panel needs, since `rate_beta` is the one style that reads one. See [the characteristic model](#the-characteristic-small-barra-model) for why both are defaults and what the standing survivorship caveat is. `pca_variance: debiased` replaces the residual PCA block's in-sample eigenvalues by what each direction is worth out of sample and hands the difference back to `D` — **on by default since 2026-09-20**, as one of the four fields of the "simple model" (see [*The two constant errors of the named block*](#the-two-constant-errors-of-the-named-block-corr_shrink-and-gamma_calm-measured-2026-09-20) and [where the residual variance goes](#where-the-residual-variance-goes-d-or-the-residual-pca-block-measured-2026-09-20)). It is read only by the `characteristic` model; `pca_variance: sample` restores the pre-2026-09-20 split, which every historical comparison spec under `specs/` pins. Two further styles exist and are **off** by default — `size` (log market cap) and `value` (book-to-market), both from the SEC EDGAR slice `fundamentals.parquet` joined by *filing* date — and so is `sector_fallback`, which with `"sic"` gives the ~150 names in the `Unknown` sector dummy the sector their SEC filer SIC code maps to. All three are priced in `specs/fundamentals_compare.yaml`; see [the fundamental styles](#the-fundamental-styles-and-the-sic-sector-fallback-both-off-by-default) |
+| `covariance.factor_model` | `method: "pca"`, `n_factors: 5`, `jse_pc1: false`, `shrink_all_pcs: false`, `half_life: null`, `q_scale: 0.0001`, `a_diag: 1.0`, `styles: null`, `beta_shrink: 0.5`, `sector_fallback: "none"`, `industries: true`, `industry_min_members: 5`, `pca_variance: "debiased"`, `exposure_timing: "contemporaneous"`, `params: {}` — `n_factors` is K (the total factor count) for `pca`-family models and k (the residual PCA count) for `characteristic`; specs that want a 10-factor PCA model set it explicitly. `styles: null` is the default **five** (`beta`, `momentum`, `reversal`, `volatility`, `rate_beta`) and `industries: true` adds the GICS sub-industry dummy block, both **since 2026-09-19** — that is `K_char = 1 + 12 + 5 + 38 = 56` on the real universe, against 17 before. A spec that wants the older, narrower model — every historical comparison under `specs/` does — pins `industries: false` and `styles: [beta, momentum, reversal, volatility]`, which is also what a run with no macro panel needs, since `rate_beta` is the one style that reads one. See [the characteristic model](#the-characteristic-small-barra-model) for why both are defaults and what the standing survivorship caveat is. `pca_variance: debiased` replaces the residual PCA block's in-sample eigenvalues by what each direction is worth out of sample and hands the difference back to `D` — **on by default since 2026-09-20**, as one of the four fields of the "simple model" (see [*The two constant errors of the named block*](#the-two-constant-errors-of-the-named-block-corr_shrink-and-gamma_calm-measured-2026-09-20) and [where the residual variance goes](#where-the-residual-variance-goes-d-or-the-residual-pca-block-measured-2026-09-20)). It is read only by the `characteristic` model; `pca_variance: sample` restores the pre-2026-09-20 split, which every historical comparison spec under `specs/` pins. `exposure_timing` (**2026-09-21**) is which week's exposures the weekly cross-sectional regression reads: `contemporaneous` (the default, and what the model did before that date) regresses `r_t` on `X_t`, which lets `reversal` — a trailing four-week return *including* week t — sit inside its own regressor; `lagged` is the Barra/Fama-MacBeth convention `r_t` on `X_{t-1}`, exposures and weights both; `lagged_styles` lags only the five style columns. It is a correctness switch rather than a knob, the forecast (`loadings = X_T`) is the same under all three, and the default is expected to change on the evidence — see [exposure timing](#exposure-timing-exposure_timing-2026-09-21) below and `specs/exposure_timing_compare.yaml`. Two further styles exist and are **off** by default — `size` (log market cap) and `value` (book-to-market), both from the SEC EDGAR slice `fundamentals.parquet` joined by *filing* date — and so is `sector_fallback`, which with `"sic"` gives the ~150 names in the `Unknown` sector dummy the sector their SEC filer SIC code maps to. All three are priced in `specs/fundamentals_compare.yaml`; see [the fundamental styles](#the-fundamental-styles-and-the-sic-sector-fallback-both-off-by-default) |
 | `covariance.exposure` | `method: "raw"`, `q_scale: 0.0001`, `a_diag: 1.0`, `params: {}` |
 | `covariance.factor_cov` | `method: "vix"`, `ledoit_wolf: false`, `lw_alpha: null`, `eig_shrink: "nonlinear"`, `corr_shrink: 0.15`, `corr_eig_shrink: "none"`, `corr_eig_exempt_leading: true`, `window: 63`, `n_factors: null`, `ridge_alpha: 0.0`, `half_life: null`, `p: 1`, `o: 1`, `q: 1`, `refit_freq: 13`, `weekly_scale: null`, `gamma: 1.0`, `gamma_named: 1.25`, `gamma_market: null`, `gamma_industry: null`, `gamma_pca: 0.75`, `gamma_tail: null`, `gamma_tail_named: null`, `gamma_tail_market: null`, `gamma_tail_industry: null`, `gamma_tail_pca: null`, `knot: 1.4`, `width: 0.1`, `gamma_calm: null`, `gamma_calm_named: 2.5`, `gamma_calm_market: null`, `gamma_calm_industry: null`, `gamma_calm_pca: null`, `knot_calm: 1.0`, `width_calm: null`, `regime_method: "none"`, `regime_threshold: 1.4`, `regime_hysteresis: 0.15`, `regime_width: 0.15`, `regime_replace_exponent: false`, `industry_cov: "diagonal"`, `params: {}` — `half_life: null` means each estimator's own default: 26 weeks for `ewma`/`ogarch`/`dcc`, and no decay at all (a plain sample `F`) for `vix`. `vix`'s exponents on the VIX ratio are one per *block of F*: `gamma_named` over the named characteristic factors and `gamma_pca` over the residual PCA factors (they were called `gamma_named`/`gamma_resid` until 2026-09-18, which read as the idiosyncratic `D` — the loader still accepts the old names with a warning). Neither touches `D`, which the VIX never scales. `gamma` is what a factor model with no blocks (plain PCA) uses, and what either block exponent falls back to when set to `null`. `gamma_tail` (with `gamma_tail_named`/`gamma_tail_pca`, `knot` and `width`) optionally bends the response convex above a knot and is **off by default**. `gamma_calm` (with `gamma_calm_named`/`gamma_calm_industry`/`gamma_calm_pca`, `knot_calm` and `width_calm`, the last falling back to `width`) is its mirror image below a calm knot — a *steeper* exponent when the VIX sits under its window median, which is a concave bend — and is **on by default since 2026-09-20 at `gamma_calm_named: 2.5`, over the named block only**: `gamma_calm_industry` and `gamma_calm_pca` stay `null`, which means no calm term at all, so the sub-industry block and the residual PCA block keep one straight line on both sides of the knot. Unset, either term is identically zero and the estimator is the linear one term by term. Both hinges resolve over the same three block labels (`named`, `industry`, `pca`), each falling back to the scalar and then to that block's own `g_k` — and since 2026-09-21 the *body* exponent does too: `gamma_industry` is the sub-industry block's own, `null` meaning "inherit `gamma_named`", which is the estimator bit for bit and what those 38 columns took before it existed. It is the third of the named block's body exponents (`gamma_market` the market's, `gamma_named` the tilts'), it is an **instrument that stays off**, and each block's hinges fall back to *it* rather than to `gamma_named`, so moving one block's body cannot bend a curve nobody asked to bend; see [*The named exponent in three*](#the-named-exponent-in-three-market-tilts-industries-gamma_industry-measured-2026-09-21-instruments-off-by-default). `gamma_market` (with `gamma_calm_market` / `gamma_tail_market`) is the one field that cuts *across* those labels: it gives the column named `market` its own three exponents and leaves the sectors and styles on `gamma_named`, and is an **instrument that stays off** — `null` means "inherit the named block", which is the estimator bit for bit; see [*Splitting the named exponent*](#splitting-the-named-exponent-the-market-against-the-tilts-gamma_market-measured-2026-09-21-an-instrument-off-by-default). See [*The two constant errors of the named block*](#the-two-constant-errors-of-the-named-block-corr_shrink-and-gamma_calm-measured-2026-09-20). `industry_cov` is the shape of `F` over the characteristic model's sub-industry block (on by default since 2026-09-19), and nothing at all without it: `diagonal` gives the sub-industries their own diagonal-only block — variances kept, every covariance with the market, the sectors, the styles, the residual PCs and each other set to zero — and `full` folds them into the named block and estimates the whole 56 x 56 from 104 weekly observations, which was priced on 2026-09-19 and rejected (`Factor Bias Max` 21.6 against 2.0). Every factor-cov estimator honours it, because every one of them imposes `fit.blocks`. `ledoit_wolf` and `eig_shrink` are the two shrinkages of a *full* block of F's **eigenvalues** and are mutually exclusive (asking for both raises): linear toward a scaled identity, or Ledoit-Wolf (2020) nonlinear on the eigenvalues with the leading one kept — see "Shrinking a full block of F" below. `corr_shrink: delta` is the third and the only one that is not about the spectrum: it pulls the same block's *correlation* matrix a constant fraction of the way toward the identity with every variance left exactly as it was, composes with `eig_shrink` (which runs first) and is mutually exclusive with `ledoit_wolf` (which weakens the same correlations by adding a multiple of the identity). `corr_eig_shrink: "nonlinear"` is the fourth and the per-direction version of the third: the same Ledoit-Wolf (2020) nonlinear shrinkage applied to that block's *correlation* spectrum rather than its covariance one, with `R` renormalised to the unit diagonal afterwards so the variances still do not move and `corr_eig_exempt_leading: true` keeping `R`'s leading eigenvalue. It composes with both (eigenvalues of F, then of R, then the constant delta) and is refused with `ledoit_wolf` for the same reason `corr_shrink` is. It is an **instrument and stays off**: built and scored on 2026-09-21, it closes about a fifth of tradable minvar's stress excess at no cost in forecast variation and nothing worth having on the alpha rows — see "Per-direction correlation shrinkage" below. `ledoit_wolf` stays off; `eig_shrink: nonlinear` and `corr_shrink: 0.15` are **on by default since 2026-09-20**, and `eig_shrink: "none"` with `corr_shrink: 0.0` is the pre-2026-09-20 estimator bit for bit. Which estimators read them matters, because a constructor that does not take a field drops it: `corr_shrink` and `corr_eig_shrink` reach `sample` and `vix`, `eig_shrink` reaches `sample`, `macro` and `vix`, and the calm/tail exponents are `vix`-only — `ewma`, `ogarch` and `dcc` take none of them and are unaffected by the default change. **`vix` at `gamma_named: 1.25` / `gamma_pca: 0.75` is the default since 2026-09-18** — see "Factor covariance (F_t)" below; `method: "sample"` restores the plain sample covariance. `half_life: null` on `vix` means no decay at all, and `half_life` is a hand-set constant wherever it is set — it has never been fitted. The `regime_*` fields are the **regime layer**, `vix`-only and **off by default**: `regime_method: vix_state` replaces the exponent's action on the named and sub-industry blocks' *variances* with state-conditional per-factor ones (the correlations pooled across states and left to `corr_shrink`), `vix_soft` does the same with a logistic weight, `regime_replace_exponent` zeroes those blocks' exponents so the states carry their whole response, and `none` is a no-op returning the same matrix. The per-factor stress/calm ratio is measured on the factor returns *net of the exponent's own response* (2026-09-21), so the two multipliers cannot both carry it. See [*The regime layer*](#the-regime-layer-state-conditional-variances-on-the-named-block-built-2026-09-20-re-measured-net-of-the-exponent-2026-09-21-off-by-default) |
 | `covariance.idiosyncratic` | `method: "garch"`, `p: 1`, `o: 1`, `q: 1`, `refit_freq: 13`, `weekly_scale: null`, `scale_shrink: 0.5`, `n_jobs: -1`, `shrink: "none"`, `shrink_q: 0.1`, `shrink_groups: "sector_vol"`, `params: {}` — `shrink: group` turns on the cross-sectional shrinkage of D described below; `none` (the default) leaves D exactly as the estimator produced it. `scale_shrink` is how much of the measured daily -> weekly variance scale is the stock's own ratio rather than the panel's median (a declared field since 2026-09-20; it was reachable as `params.scale_shrink` before, at the same default) |
@@ -584,6 +584,16 @@ Each has its own registry and its own block in `CovarianceSpec`.
   rather than an `F` exponent (see `TODO.md`); and the residual PCA exponent is immaterial on every
   metric measured (0.75 and 1.0 are indistinguishable), so it is simply set to the fitted value.
   The convex option below stays off.
+
+  **Both exponents are stale as of 2026-09-21, and that middle sentence turned out to be wrong.**
+  Every number here was fitted on factor returns from the *contemporaneous* cross-sectional
+  regression and scored against a `D` fitted on a residual panel 47% too small (see
+  [exposure timing](#exposure-timing-exposure_timing-2026-09-21)). Tradable `LO minvar`'s tail
+  under-forecast was not a `D` / cross-term problem to be chased with an exponent: under
+  `exposure_timing: lagged` its top-VIX-decile bias is 1.00 with no change to `F` at all. Refitting
+  `vix_gamma_fit.py` under the lagged timing is a prerequisite for reading the calm-side numbers
+  below, since the calm-side over-forecast the fix leaves behind is exactly what an exponent fitted
+  against a too-small `D` would have been absorbing.
 
   **A convex response above a knot, as an option (2026-09-18, off by default).** A constant exponent
   is a *linear* response in `x = log r`: the log multiplier on factor k's variance is `g_k x`, so one
@@ -2364,6 +2374,135 @@ factor return out (`restriction_matrix` in
 [`characteristic_panel.py`](pipeline/estimation/characteristic_panel.py)), which leaves the residual
 identical to the unconstrained fit and only picks which coefficient vector is reported.
 
+#### Exposure timing (`exposure_timing`, 2026-09-21)
+
+**Which week's exposures the regression above reads, and the one look-ahead this model had in it.**
+`r_t = X_t f_t + e_t` puts the response inside its own regressors. `reversal` at t is
+`prod(1 + r) - 1` over weeks t-3..t, so a name's own week-t return is about half of its own
+`reversal` exposure; `volatility` (26 weeks), `beta` and `rate_beta` (52 weeks each) each carry week
+t as one of their observations. The standard practice — Barra USE4, and the two-pass procedure of
+Fama-MacBeth before it — is `r_t = X_{t-1} f_t + e_t`, exposures known *before* the week whose
+returns they are being paid for. `exposure_timing` is that choice:
+
+| value | the regression at t | cross-section |
+| --- | --- | --- |
+| `contemporaneous` | `r_t` on `X_t` | members at t with a return at t |
+| `lagged` | `r_t` on `X_{t-1}`, weights `1/sigma_{t-1}` too | names with a return at t **and** an exposure row at t-1 — a name that entered the index this week is dropped for that week, because it has nothing known before it |
+| `lagged_styles` | the five styles from t-1, the market/sector/sub-industry dummies and the weights from t | members at t with a return at t — the entrant is kept, with the mean (zero) style exposures a name short of history gets |
+
+**The forecast is unchanged.** `loadings` is `X_T` under all three: `X_T` is known at T and the
+object being forecast is week T+1, so under `lagged` reporting it is the model's own convention one
+step forward, not an exception to it. `realize_factor_returns` regresses `r_{T+1}` on `X_T` for the
+same reason. What *does* move is `exposure_path[t]`, which records what the regression at t used and
+is therefore one week behind `loadings` under `lagged` — deliberately: the path is what the factor
+returns are coefficients of (`RawExposures` hands it to the Luenberger observer and to
+`AlphaBasis.exposures`, both of which pair it with the same week's factor returns), while `loadings`
+is what `Sigma` is applied to. The forecast panel also supplies `FactorFit.factor_live_now`, so
+"which columns exist now" is asked of `X_T` rather than of the last regression.
+
+**What the contamination was worth**, on the model's own panels over all 813 weekly dates it can
+build one for (2011-02 to 2026-09; the same table on the 2014-onward backtest window is within a
+few tenths):
+
+| | contemporaneous | lagged | lagged_styles |
+| --- | --- | --- | --- |
+| `reversal` factor return, annualised | **+73.6%** | -1.9% | -1.7% |
+| its t-statistic | **+64.4** | -2.57 | -2.34 |
+| its AR(1) | +0.26 | -0.02 | -0.02 |
+| its annualised factor vol | 4.52% | 2.94% | 2.82% |
+| `beta` / `rate_beta` factor vol | 7.57% / 3.72% | 5.66% / 3.19% | 5.52% / 2.55% |
+| corr(`reversal`, `market`) | -0.00 | **-0.37** | -0.37 |
+| corr(`reversal`, `beta`) | -0.00 | **-0.35** | -0.36 |
+| sub-industry mean \|annualised\| | 0.88% | 3.49% | 3.42% |
+| cross-sectional R^2, mean | 0.587 | 0.432 | 0.433 |
+| weekly residual variance, relative | 1.00 | **1.47** | 1.46 |
+| names dropped per week | 0 | 0.4 | 0 |
+
+A `reversal` premium of 74% a year at t = 64 is not a premium; it is the identity `r_t` appears on
+both sides of, and the +0.26 AR(1) is the four-week overlap of consecutive exposures showing
+through. Note the correlations: contemporaneously `reversal` is uncorrelated with everything, which
+looked like a clean extra direction and was in fact the mechanical term swamping the real one;
+lagged it is -0.37 against the market and -0.35 against `beta`, which is what a short-horizon
+reversal factor is supposed to look like. The residual line is the one that reaches `D`: the weekly
+residual panel `E` — what the residual PCA is fitted on, and what every weekly residual diagnostic
+scores — was 32% smaller than it should have been, and the week's *summed daily* residual, which is
+the quantity `D` is calibrated to, by the same 1.47. The daily panel alone moves only 1.08, because
+a single day is a much smaller part of a four-week reversal than a whole week is.
+
+**What it is worth in the risk model** (`specs/exposure_timing_compare.yaml`, four rows x three
+timings, full walk-forward, 331 scored rebalances). The headline is the per-factor calibration and
+the stress bucket:
+
+| | contemporaneous | lagged | lagged_styles |
+| --- | --- | --- | --- |
+| Factor Bias min / median / max | 0.56 / 1.23 / 2.15 | **0.81 / 1.03 / 1.72** | 0.81 / 1.06 / 1.77 |
+| `LO minvar tradable` Vol Bias | 1.026 | 0.918 | 0.937 |
+| ...predicted vs realized vol | 11.39 vs 12.80 | **12.60 vs 12.45** | 12.29 vs 12.47 |
+| ...VIX top-decile bias | 1.158 | **0.998** | 1.032 |
+| ...VIX Q5 (stress) bias | 1.317 | 1.158 | 1.185 |
+| ...VIX Q1 (calm) bias | 1.018 | 0.897 | 0.914 |
+| `LO minvar tradable` Sharpe | 0.733 | 0.790 | 0.784 |
+| `GE 1.25 RA3` Sharpe / IR vs SPY | 0.799 / 0.232 | 0.798 / 0.255 | 0.797 / 0.257 |
+
+The per-factor bias statistic is the direct reading: a median of 1.23 and a maximum of 2.15 says the
+named factors' variances were systematically under-forecast, which is what a factor return with an
+identity baked into it does to `F`. And the tail under-forecast the VIX exponents were introduced to
+chase — `LO minvar tradable` at 1.16 in the top VIX decile, which the notes in
+`specs/champions_vix.yaml` attributed to "a D / cross-term problem" — is 1.00 under `lagged`. It was
+the contaminated residual all along: `D` was fitted on a panel 47% too small, and the shortfall
+showed up exactly where the residual matters most.
+
+The cost is on the other side of the distribution. Every bucket moves down together, so the calm and
+middle buckets go from slightly-under to over-forecast (`Q4` 0.78 -> 0.74), the share of rolling
+52-step windows outside the [0.8, 1.25] calibration band rises on the long-only row (19.6% -> 24.3%)
+and `LO minvar tradable`'s QLIKE is a touch worse (1.52 -> 1.57) even as its Mincer-Zarnowitz slope
+improves (1.27 -> 0.87). That is what a level correction looks like when the level was wrong in one
+direction: it is not free, and the fix for the residue is a *shape* question (the VIX exponents,
+which were fitted against the contaminated factor returns and are now due a refit) rather than an
+argument against the correction.
+
+**What it does to the residual diagnostics** (`scripts/residual_structure.py
+--exposure-timing lagged`, 332 windows, *the same saved champion books under both timings* so only
+the model moves). Block D, the one out-of-sample number — the realized squared residual of the week
+after each window over what the model forecast, whose mean is a bias^2 statistic:
+
+| | contemporaneous | lagged |
+| --- | --- | --- |
+| `u^2 / D` minvar — mean (median) | 1.10 (0.37) | **0.76** (0.33) |
+| `u^2 / D` alpha — mean (median) | 1.41 (0.60) | **0.90** (0.39) |
+| `Lg^2 / F_pca` minvar / alpha, mean | 0.98 / 0.98 | 0.58 / 0.78 |
+| `e^2 / (D + pca)` minvar / alpha, mean | 1.02 / 1.48 | 0.62 / 0.94 |
+
+`D` was under-forecasting by exactly the shape the panel study predicts, and lagging fixes the
+level and then some: the alpha book's 1.41 goes to 0.90, the minvar book's 1.10 to 0.76. The
+residual-PCA block goes the other way, from calibrated to over-forecasting (0.98 -> 0.58), which is
+what should happen when the block's variance is estimated on a residual panel that just grew 47%
+while `pca_variance: debiased` keeps taking its out-of-sample haircut.
+
+Blocks A and B say the residual is *cleaner*, not dirtier, once the contamination is out: the
+number of residual correlation eigenvalues above the Marchenko-Pastur edge goes 11 -> 9 and the
+variance they carry 0.308 -> 0.259, while the diffuse mean |correlation| goes 0.0949 -> 0.0912
+against an unchanged 0.0786 noise floor. Block C is the one place it looks worse — the minvar
+book's `resid_full / pred_diag_e` goes 0.95 -> 1.76 — and that number should be read with its
+caveat: the weights are the *contemporaneous* champion's, so it is the old book measured against
+the new residual model, not the book the lagged model would have held.
+
+**`lagged` and `lagged_styles` are nearly the same thing**, as expected: the sector and sub-industry
+dummies are a static classification, so for a name present at both dates they are the same 0/1 row,
+and the two differ only in the entrants (`lagged` drops them, `lagged_styles` keeps them at mean
+style exposures), in the weights, and in the ~3% of dates where a sub-industry crosses
+`industry_min_members` between the weeks. `lagged_styles` lands consistently about 20% of the way
+back toward `contemporaneous` on every calibration number, for the mechanical reason that its
+weights and cross-section still see week t.
+
+**Caching.** Both lagged timings are built by *pairing* two per-date panels
+(`characteristic_panel.lagged_panel`), so turning the option on recomputes no exposures at all: a
+lagged run reads the same `output/cache/characteristic/` entries a default run wrote and adds one
+constrained solve per date. The timing is appended to `panel_cache_key` only when it is not
+`contemporaneous`, so every entry already on disk keeps its key to the character. The first weekly
+date of the panel has no t-1 and falls back to its contemporaneous panel; in a run it never arrives,
+since a window's first date is always `LOOKBACK_WEEKS` into the return panel.
+
 #### The sub-industry block (`industries`, on by default since 2026-09-19)
 
 `covariance.factor_model.industries` adds one 0/1 dummy per GICS sub-industry, nested inside
@@ -3107,6 +3246,32 @@ exactly that reason. `specs/alpha_stageA.yaml` is the pre-registered protocol.
 One limitation on the record: the warmup weeks before the first training window are never shown to
 the store, so a premium's first estimate rests on 104 weeks rather than on everything the panel
 holds. A pre-seed hook can come later.
+
+**Every Stage A number read before 2026-09-21 was a reading of the exposure-timing bug, not of the
+premia.** The history this estimator averages is the *realized factor returns* of the weekly
+cross-sectional regression, and under `exposure_timing: contemporaneous` `reversal`'s realized
+return is an identity worth +75% a year (see
+[exposure timing](#exposure-timing-exposure_timing-2026-09-21)). `FPz GE1.25 RA3`'s shrunk premium
+on `reversal` at the last rebalance was **+54.4%/yr**, against a realized `-0.08%/wk` with a
+Newey-West t of -3.1 — the model was buying, hard, the one factor whose sign it had backwards.
+`specs/alpha_stageA_lagged.yaml` re-reads the whole protocol under `lagged`, and the source-level
+answer inverts:
+
+| on the selection window | contemporaneous | lagged |
+| --- | --- | --- |
+| Cross-factor Corr (premium levels) | **-0.109 ± 0.042** | **+0.445 ± 0.069** |
+| Timing IR (its Newey-West t) | -0.80 (-2.34) | +0.72 (+2.08) |
+| asset-level IC at h = 2 (t) | -0.011 (-1.91, full sample) | +0.014 (+2.13, full sample) |
+| transfer coefficient | 0.312 | 0.427 |
+| `reversal` premium at the last date | +54.4%/yr | -1.59%/yr |
+| `mu_std / ra_term_scale` | 2.50 | 0.091 |
+
+The last row is the new binding constraint and the honest summary of what is left: with the fake
+premium gone, `mu` is about a tenth of the risk term at RA 3, so the book is a minimum-variance
+book with a tilt. The pre-registered bar is still **not cleared** — it wants IC t > 2 in *both*
+halves of the selection window and gets 0.28 / 1.88 — but the failure is now a small true signal
+rather than a large false one, which is a different problem and takes `horizon_weeks` rather than
+risk aversion. See TODO.
 
 ### Daily vs weekly
 

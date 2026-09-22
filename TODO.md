@@ -80,6 +80,33 @@ any stage; the Kalman family stays registered as the comparison.
       it: `CovEstimate.factor_names`, so the *default* basis carries the factor model's own names,
       and `alpha_diagnostics.premium_accuracy` + the `Window halves` cut, because the existing
       factor-accuracy table is ~0/0 on a forecast that does not move.
+      **Re-read under `exposure_timing: lagged`** (2026-09-21, `specs/alpha_stageA_lagged.yaml`).
+      Every Stage A number above was a reading of the exposure-timing bug: the premia are averages
+      of *realized factor returns*, and under the contemporaneous regression `reversal`'s realized
+      return is an identity worth +75%/yr. The primary cell's shrunk `reversal` premium at the last
+      rebalance was **+54.4%/yr** against a realized -0.08%/wk at Newey-West t -3.1. Re-run under
+      `lagged`, on the selection window:
+
+      | | contemporaneous | lagged |
+      | --- | --- | --- |
+      | Cross-factor Corr | -0.109 +/- 0.042 | **+0.445 +/- 0.069** |
+      | Timing IR (NW t) | -0.80 (-2.34) | **+0.72 (+2.08)** |
+      | IC at h = 2 (t, full sample) | -0.011 (-1.91) | **+0.014 (+2.13)** |
+      | IC t, selection halves | -2.93 / -1.29 (Timing) | 0.28 / 1.88 (IC) |
+      | transfer coefficient | 0.312 | 0.427 |
+      | IR vs `LO minvar tradable`, selection | -0.092 | **+0.385** |
+      | `reversal` premium, last date | +54.4%/yr | -1.59%/yr |
+      | `mu_std / ra_term_scale` | 2.50 | 0.091 |
+      | holdout Sharpe / IR-vs-floor | — | 0.585 / -0.073 |
+
+      The sign of the whole thing flips: the model was ranking the factors *backwards*, and the
+      backwardness was one column. **The bar is still not cleared** — it wants IC t > 2 in both
+      halves of the selection window and gets 0.28 / 1.88, and the holdout is negative against the
+      floor — but the binding constraint has changed. `mu` is now a tenth of the risk term instead
+      of 2.5x it, so the primary cell is a minimum-variance book with a tilt; the knob that
+      addresses that is `horizon_weeks` (the `h13` rows), not risk aversion. Next: re-run the
+      3 x 3 grid under `lagged`, and re-read the `h13` rows now that `reversal`'s `tau: 0` pin
+      protects against a *negative* premium rather than a fake positive one.
 - [ ] **Stage B — macro / VIX state as conditioning on those premia**, built only if A clears the
       bar. `conditional_premia.py`, a subclass of the Stage A estimator: per named factor
       `f_{k,s+1} - pi_k = beta_k' z_s + e` on a small standardised state (the `vix_ratio`
@@ -699,6 +726,47 @@ semantics to emit an F/D correction at all.
 - [x] **Shrunk sample covariance**: implemented in Tutorial notebook as demo.
 - [x] **Structural factor model**: named/economic factors loaded externally. → *`covariance: { method: characteristic }` — market + GICS sector dummies + beta/momentum/reversal/volatility styles, factor returns by constrained weighted cross-sectional regression. See the README's "characteristic (small Barra) model" and `pipeline/estimation/characteristics.py`; compared against the default in `specs/characteristic_compare.yaml`.*
 - [x] **Hybrid factor model**: structural factors + PCA on residuals. → *Two of them: `hybrid_fwl` (ETF block) and `characteristic` (known characteristic block), both `Sigma = X F_x X' + L F_pca L' + D` with the blocks orthogonal by construction.*
+
+#### Exposure timing (the cross-sectional regression's look-ahead)
+
+- [~] **`factor_model.exposure_timing`** (built 2026-09-21, **default still `contemporaneous`
+      pending the decision**). The weekly cross-sectional regression fitted `r_t = X_t f_t + e_t`,
+      exposures computed *at* t. `reversal` at t is the cumulative return of weeks t-3..t, so the
+      response was inside its own regressor, and `volatility` / `beta` / `rate_beta` each carried
+      week t as one of their 26 or 52 observations. Standard practice (Barra USE4, Fama-MacBeth) is
+      `r_t` on `X_{t-1}`.
+
+      **What it cost, measured** (663 weekly dates; `specs/exposure_timing_compare.yaml`,
+      `scripts/residual_structure.py --exposure-timing`): `reversal`'s factor return was
+      **+75.0%/yr at t = 56.3** and is **-1.7%/yr at t = -1.95** lagged; its factor variance was
+      2.3x too big and its correlation with the market moved by -0.37; the weekly residual panel
+      `E` — what the residual PCA and every residual diagnostic run on, and through the summed
+      daily path what `D` is calibrated to — was **1.47x too small**; the cross-sectional R^2 was
+      0.60 against an honest 0.44.
+
+      **What lagging buys on the risk model** (four champion rows, full walk-forward):
+      `Factor Bias` min/median/max **0.56 / 1.23 / 2.15 -> 0.81 / 1.03 / 1.72**; `LO minvar
+      tradable`'s predicted vs realized vol **11.39 vs 12.80 -> 12.60 vs 12.45**; and the tail
+      under-forecast the VIX exponents were introduced to chase — top-VIX-decile bias **1.16 ->
+      1.00** on that row — closes. It was the contaminated residual, not "a D / cross-term
+      problem" as `specs/champions_vix.yaml` guessed. Portfolio side: `LO minvar tradable` Sharpe
+      0.733 -> 0.790, the mean-variance rows +0.00 to +0.01 Sharpe and +0.02 IR.
+
+      **What it costs**: every VIX bucket moves down together, so the calm and middle ones go from
+      slightly-under to over-forecast (`Q4` 0.78 -> 0.74), `% Out [0.8, 1.25]` on the long-only row
+      19.6% -> 24.3%, and its QLIKE 1.52 -> 1.57. `lagged_styles` (styles only) lands ~20% of the
+      way back toward the contemporaneous fit and is otherwise the same thing.
+
+      **Open, and the reason the default has not moved yet**: (i) the decision itself — turning it
+      on re-baselines every saved comparison and rebuilds every cached panel under the new timing;
+      (ii) **the VIX exponents are now stale**. `gamma_named: 1.25` / `gamma_pca: 0.75` and
+      `gamma_calm_named: 2.5` were fitted on contaminated factor returns, against a `D` that was
+      47% too small — refit `scripts/vix_gamma_fit.py` under `lagged` before reading the residual
+      calm-side over-forecast as a fault of the fix; (iii) `pca_variance: debiased` and
+      `n_factors: 5` were both chosen against the too-small residual panel and the block now
+      over-forecasts, so the residual-PCA split is due a re-read; (iv) `specs/alpha_stageA.yaml`
+      had to be re-read under it, which `specs/alpha_stageA_lagged.yaml` does — see the Stage A
+      entry above.
 
 #### Characteristic model, v2
 

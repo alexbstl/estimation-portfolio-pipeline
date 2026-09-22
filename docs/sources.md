@@ -102,9 +102,22 @@ here. Add to this file rather than to the README or the math notes.
   regime adjustment (`calibration: vra`), Bayesian shrinkage of specific risk
   (`idiosyncratic: {shrink: group}` — the weight `v = 1/(1 + q |sigma - sigma_bar|/Delta)` on a
   stock's own estimate, over sector x volatility groups), and the factor list the characteristic
-  model follows.
+  model follows. Also the **timing convention of the cross-sectional regression**: exposures are
+  standardized and assigned as of the end of one period and the factor returns are estimated by
+  regressing the *next* period's excess returns on them, so no return enters its own regressor.
+  That is what `factor_model.exposure_timing: lagged` implements, and what the pipeline's original
+  `contemporaneous` fit did not do — `reversal` is a trailing four-week return including week t,
+  so regressing week t on it produced a factor return of +1.44% a week at t = 56 and a residual
+  panel 32% too small. The same convention goes back to the two-pass procedure of Fama and MacBeth
+  (below), where the first-pass betas are estimated on a window strictly before the cross-section
+  they price.
 - MSCI Barra (2007). *Barra Risk Model Handbook*. Origin of the bias statistic and of the
   factor-model testing chapter.
+- Fama, E. F. and MacBeth, J. D. (1973). "Risk, Return, and Equilibrium: Empirical Tests."
+  *Journal of Political Economy* 81(3). The two-pass cross-sectional procedure every model in this
+  family descends from, and the origin of the timing convention above: the exposures a period's
+  cross-sectional regression is run on are estimated on data strictly *before* that period, which
+  is the point of the two passes. `factor_model.exposure_timing`.
 - Connor, G., Goldberg, L. R. and Korajczyk, R. A. (2010). *Portfolio Risk Analysis*. Princeton
   University Press. Textbook treatment of factor-model estimation and risk-model evaluation,
   including the optimization bias of minimum-variance portfolios.

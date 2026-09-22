@@ -487,6 +487,14 @@ def add_model_options(parser) -> None:
                              "(default: the spec's, which is 'debiased' since "
                              "2026-09-20; '--pca-variance sample' measures the "
                              "residual of the model before that flip)")
+    parser.add_argument("--exposure-timing",
+                        choices=["contemporaneous", "lagged", "lagged_styles"],
+                        default=None,
+                        help="which week's exposures the weekly cross-sectional "
+                             "regression reads (default: the spec's, which is "
+                             "'contemporaneous'). 'lagged' is r_t on X_{t-1}, "
+                             "the fix for the styles that embed week t; this "
+                             "flag is how blocks C and D are read under it")
     parser.add_argument("--scale-shrink", type=float, default=None,
                         help="weight on each stock's own daily->weekly variance "
                              "ratio in D, the rest going to the panel median "
@@ -513,6 +521,8 @@ def apply_model_options(cov_spec, args):
             factor_model, styles=[s.strip() for s in args.styles.split(",") if s.strip()])
     if getattr(args, "sector_fallback", None) is not None:
         factor_model = replace(factor_model, sector_fallback=args.sector_fallback)
+    if getattr(args, "exposure_timing", None) is not None:
+        factor_model = replace(factor_model, exposure_timing=args.exposure_timing)
     if args.industry_cov is not None:
         factor_cov = replace(factor_cov, industry_cov=args.industry_cov)
     return replace(cov_spec, factor_model=factor_model, factor_cov=factor_cov)
@@ -534,6 +544,7 @@ def describe_model(cov_spec) -> str:
     bits.append(f"sector_fallback={factor_model.sector_fallback}")
     bits.append(f"k={factor_model.n_factors}")
     bits.append(f"pca_variance={factor_model.pca_variance}")
+    bits.append(f"exposure_timing={factor_model.exposure_timing}")
     bits.append(f"scale_shrink={cov_spec.idiosyncratic.scale_shrink}")
     return "  ".join(bits)
 

@@ -1,0 +1,203 @@
+# Exposure timing: does the weekly cross-sectional regression see its own response?
+#
+# THE BUG
+#
+# The characteristic model estimates its factor returns by regressing week t's
+# returns on the exposures computed AT t:
+#
+#     r_t = X_t f_t + e_t
+#
+# `reversal` at t is `prod(1 + r) - 1` over weeks t-3..t, so r_t is a *part of
+# its own regressor*, and `volatility` (26 weeks), `beta`, `rate_beta` (52
+# weeks each) all carry week t as one of their observations. Measured over 663
+# weeks of the real panel (`scratchpad/exposure_timing.py`):
+#
+#   * `reversal`'s "factor return" is +1.44% a week, t = 56, AR(1) +0.25 — an
+#     annualised 75% premium that is an identity rather than a risk premium;
+#   * the cross-sectional R^2 is 0.60 against 0.44 for the same regression run
+#     honestly, i.e. the residual panel E is 32% smaller than it should be, and
+#     E is what the residual PCA, every weekly residual diagnostic and (through
+#     the daily path) `D` are fitted on — the weekly residual variance is
+#     understated by 1.47x and the summed-daily one by 1.47x too;
+#   * `reversal`'s factor volatility is inflated 2.3x in variance and its
+#     correlation with the market moves by -0.37 once the contamination is
+#     removed, so F's reversal row is wrong in level *and* in shape.
+#
+# The standard practice (Barra USE4 and every commercial cross-sectional model
+# since Fama-MacBeth) is to regress r_t on X_{t-1}: exposures known before the
+# week whose returns they are being paid for. The FORECAST use of X_T — the
+# window-end exposures as `loadings`, forecasting week T+1 — is legitimate and
+# unchanged: X_T is known at T.
+#
+# WHAT THIS FILE PRICES
+#
+# `covariance.factor_model.exposure_timing`, over the four rows a risk-model
+# change has to be judged on:
+#
+#   contemporaneous   r_t on X_t                          the default, the bug
+#   lagged            r_t on X_{t-1}, weights and all     fix (A)
+#   lagged_styles     the five styles from t-1, dummies,  fix (B)
+#                     weights and cross-section from t
+#
+# (A) and (B) are expected to be nearly identical — the sector and sub-industry
+# dummies are the same 0/1 row at both dates for a name present in both, so the
+# two differ only in the names that entered the index this week (which (A)
+# drops and (B) keeps at mean style exposures) and in the rare date where a
+# sub-industry crosses `industry_min_members` between the weeks. (B) is here
+# so that "identical in practice" is a measurement rather than an assertion.
+#
+# HOW TO READ IT
+#
+# As a risk-model change, not a return one: `risk_metrics.parquet` first (Vol
+# Bias, QLIKE, MZ slope, Factor Bias min/median/max, % of steps outside the
+# calibration band), then the residual diagnostics
+# (`scripts/residual_structure.py --exposure-timing ...`, block C/D — whether
+# the out-of-sample `u^2 / D` bias of 1.16 (minvar) / 1.42 (alpha) comes down
+# toward 1), and only then the portfolio table. A fix that makes `D` honest
+# should *lower* every forecast-variance ratio and should cost something on the
+# rows whose Sharpe was partly paid for by an over-confident reversal factor.
+#
+# NOTHING IS PINNED. The defaults block is the schema default — the current
+# risk model, whatever it is when this runs — because the question is what the
+# timing does to *today's* champion, not to a 2026-09 reconstruction of it. The
+# alpha rows keep `returns.basis: pca(10)`, as the deployed champion does.
+
+experiment:
+  name: exposure_timing_compare
+  output_subdir: exposure_timing_compare
+
+  data:
+    source: sp500
+    start_date: "2010-01-01"
+    use_historical_constituents: true
+
+  evaluation:
+    benchmark: spy
+    rank_by: "Info Ratio"
+    # The row every alpha row is judged against, and itself one of the four
+    # base rows: the tradable minimum-variance book at the default timing.
+    extra_benchmarks: ["LO minvar tradable"]
+
+  defaults:
+    # No `covariance:` block: the schema default, exactly as `champions.yaml`
+    # and `reselection.yaml` do it. `exposure_timing` is set per row below and
+    # is the only thing that varies across the three columns of each block.
+
+    returns:
+      method: macro_kalman
+      frequency: daily
+      basis:
+        method: pca
+        n_factors: 10
+      params:
+        q_scale: 1.0e-6
+        burn_in: 26
+        robust: true
+        df: 3.0
+        fit_a: true
+        lasso_alpha: 0.02
+        phi_window: 26
+        phi_decay: 0.05
+        refit_freq: 4
+
+    backtest:
+      strategy: meanvar
+      window_weeks: 104
+      rebalance_freq: 2
+      risk_aversion: 2.0
+      constraints:
+        long_only: false
+        min_position: -0.01
+        max_position: 0.02
+        gross_exposure: 1.25
+        # The characteristic model's market column is 1 for every stock, so
+        # every entry of B'w contains sum(w) and any finite limit is
+        # infeasible. Off, as it is for every characteristic-model row.
+        factor_exp_limit: null
+
+  strategies:
+    # --- LO minvar tradable: the pure risk-model row, and the benchmark ------
+    "LO minvar tradable":
+      returns: { method: risk_only }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar tradable lagged":
+      covariance: { factor_model: { exposure_timing: lagged } }
+      returns: { method: risk_only }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar tradable lagged_styles":
+      covariance: { factor_model: { exposure_timing: lagged_styles } }
+      returns: { method: risk_only }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    # --- LS minvar unconstrained: the risk model with nothing to hide behind -
+    # No position, gross or turnover limits at all, so the optimizer takes
+    # Sigma entirely at its word. This is the row a mis-levelled D shows up on.
+    "LS minvar unconstrained":
+      returns: { method: risk_only }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "LS minvar unconstrained lagged":
+      covariance: { factor_model: { exposure_timing: lagged } }
+      returns: { method: risk_only }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "LS minvar unconstrained lagged_styles":
+      covariance: { factor_model: { exposure_timing: lagged_styles } }
+      returns: { method: risk_only }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    # --- GE 1.25 RA3: the deployed champion -----------------------------------
+    "GE 1.25 RA3":
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA3 lagged":
+      covariance: { factor_model: { exposure_timing: lagged } }
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA3 lagged_styles":
+      covariance: { factor_model: { exposure_timing: lagged_styles } }
+      backtest: { risk_aversion: 3.0 }
+
+    # --- GE 1.5 RA2: the other mean-variance champion -------------------------
+    "GE 1.5 RA2":
+      backtest: { constraints: { gross_exposure: 1.5 } }
+
+    "GE 1.5 RA2 lagged":
+      covariance: { factor_model: { exposure_timing: lagged } }
+      backtest: { constraints: { gross_exposure: 1.5 } }
+
+    "GE 1.5 RA2 lagged_styles":
+      covariance: { factor_model: { exposure_timing: lagged_styles } }
+      backtest: { constraints: { gross_exposure: 1.5 } }
