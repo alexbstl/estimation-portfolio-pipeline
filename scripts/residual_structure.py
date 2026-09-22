@@ -488,13 +488,14 @@ def add_model_options(parser) -> None:
                              "2026-09-20; '--pca-variance sample' measures the "
                              "residual of the model before that flip)")
     parser.add_argument("--exposure-timing",
-                        choices=["contemporaneous", "lagged", "lagged_styles"],
+                        choices=["contemporaneous", "lagged"],
                         default=None,
                         help="which week's exposures the weekly cross-sectional "
                              "regression reads (default: the spec's, which is "
-                             "'contemporaneous'). 'lagged' is r_t on X_{t-1}, "
-                             "the fix for the styles that embed week t; this "
-                             "flag is how blocks C and D are read under it")
+                             "'lagged' since 2026-09-21). 'contemporaneous' is "
+                             "r_t on X_t, the pre-flip model whose styles embed "
+                             "week t; this flag is how blocks C and D are read "
+                             "under either")
     parser.add_argument("--scale-shrink", type=float, default=None,
                         help="weight on each stock's own daily->weekly variance "
                              "ratio in D, the rest going to the panel median "

@@ -402,15 +402,20 @@ class TestPresets:
         tw, td, date = _window(data)
         first = est.fit_window(tw, td, date, 0)
         _assert_valid(first, N_TICKERS, K_char + 2, K_char + 2, T_WEEKLY)
-        # One entry per weekly date, all of them filed under "characteristic".
-        assert len(cache) == T_WEEKLY
+        # One exposure panel per weekly date plus, under the default
+        # ``exposure_timing: lagged``, one pairing per date that has a
+        # predecessor -- here the window is the whole panel, so its first date
+        # has none and falls back to its contemporaneous panel. All of them
+        # are filed under "characteristic".
+        n_entries = T_WEEKLY + (T_WEEKLY - 1)
+        assert len(cache) == n_entries
         assert {key[0] for key in cache} == {"characteristic"}
 
         # A second estimator over the same window reads them back and agrees.
         est_b = build_covariance_estimator(spec)
         est_b.prepare_walk_forward(data, cache=cache)
         second = est_b.fit_window(tw, td, date, 0)
-        assert len(cache) == T_WEEKLY               # nothing recomputed
+        assert len(cache) == n_entries              # nothing recomputed
         assert np.allclose(first.factor_returns, second.factor_returns)
         assert np.allclose(first.B, second.B)
 

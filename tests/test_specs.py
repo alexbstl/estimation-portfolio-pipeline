@@ -605,13 +605,32 @@ class TestComponentParams:
         assert cov.factor_model.pca_variance == "sample"
         assert cov.factor_model.params == {}
 
-    def test_exposure_timing_is_a_declared_field_defaulting_off(self):
-        """The default is the pre-2026-09-21 behaviour; the fixes are opt-in."""
-        assert _cov_from({}).factor_model.exposure_timing == "contemporaneous"
-        for timing in ("lagged", "lagged_styles"):
+    def test_exposure_timing_is_a_declared_field_defaulting_to_lagged(self):
+        """Since 2026-09-21 the default is the honest regression, r_t on X_{t-1}.
+
+        ``contemporaneous`` stays reachable because every comparison spec
+        scored before the flip pins it; ``lagged_styles``, the third value
+        that existed for the length of that comparison, does not.
+        """
+        assert _cov_from({}).factor_model.exposure_timing == "lagged"
+        for timing in ("lagged", "contemporaneous"):
             cov = _cov_from({"factor_model": {"exposure_timing": timing}})
             assert cov.factor_model.exposure_timing == timing
             assert cov.factor_model.params == {}     # declared, not a params key
+
+    def test_lagged_styles_is_no_longer_a_value(self):
+        """Removed with the flip; a spec that still names it fails loudly.
+
+        The loader does not police ``Literal`` annotations -- the estimator
+        does, when the spec reaches it -- so this asks the same question the
+        run would.
+        """
+        from pipeline.estimation.base import build_covariance_estimator
+
+        cov = _cov_from({"method": "characteristic",
+                         "factor_model": {"exposure_timing": "lagged_styles"}})
+        with pytest.raises(ValueError, match="exposure_timing"):
+            build_covariance_estimator(cov)
 
     def test_exposure_timing_reaches_the_characteristic_model(self):
         """The spec field and the constructor argument are the same setting."""

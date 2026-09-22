@@ -72,12 +72,27 @@
 #
 # WHAT IS PINNED AND WHAT IS NOT
 #
-# No `covariance:` block: the schema default, exactly as `reselection.yaml`
-# does, so the two are comparable row for row. That default is the
-# characteristic model with `frame.enabled: false`, which is what makes the
-# named factor premia possible — a frame-on estimate rotates into an
-# eigenframe whose directions are mixtures of the named columns, and
+# No `covariance:` block: the schema default, whatever it is when this runs.
+# That default is the characteristic model with `frame.enabled: false`, which
+# is what makes the named factor premia possible — a frame-on estimate rotates
+# into an eigenframe whose directions are mixtures of the named columns, and
 # `factor_premia` refuses to run on it rather than guess.
+#
+# THE TIMING, AND WHY THIS FILE IS NOT PINNED (2026-09-21). Every number this
+# file reported on 2026-09-21 was produced under
+# `factor_model.exposure_timing: contemporaneous`, where the weekly
+# cross-sectional regression read the same week's exposures. That is exactly
+# the wrong thing for a *premium* estimate: `reversal`'s "factor return" under
+# that timing is +74% a year at t = 64, an identity rather than a risk
+# premium, and Stage A's whole object is the expanding mean of those factor
+# returns. The default became `lagged` later that day and this file follows
+# it rather than pinning the old value — a Stage A run whose premia are
+# contaminated is not a historical comparison worth reproducing, it is a
+# result that has to be recomputed. `specs/alpha_stageA_lagged.yaml`, the
+# ten-row rerun that existed for one afternoon to read this file under the
+# fix, is deleted: re-running this file *is* that rerun, over all 26 rows.
+# It also means `reselection.yaml` is no longer row-for-row comparable —
+# that file pins the pre-flip timing, because its ranking was made under it.
 #
 # `returns.basis: null` is load-bearing and the reverse of `reselection.yaml`'s
 # PCA(10) pin. The whole point of Stage A is that the alpha lives in the risk
@@ -125,7 +140,11 @@ experiment:
     extra_benchmarks: ["LO minvar tradable"]
 
   defaults:
-    # No `covariance:` block — the schema default, as in reselection.yaml.
+    # No `covariance:` block — the schema default, including
+    # `factor_model.exposure_timing: lagged` since 2026-09-21. See the header:
+    # this file follows the default rather than pinning, because a factor
+    # premium estimated on a contaminated regression is not a result to
+    # preserve.
 
     returns:
       method: factor_premia

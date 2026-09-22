@@ -80,7 +80,10 @@ any stage; the Kalman family stays registered as the comparison.
       it: `CovEstimate.factor_names`, so the *default* basis carries the factor model's own names,
       and `alpha_diagnostics.premium_accuracy` + the `Window halves` cut, because the existing
       factor-accuracy table is ~0/0 on a forecast that does not move.
-      **Re-read under `exposure_timing: lagged`** (2026-09-21, `specs/alpha_stageA_lagged.yaml`).
+      **Re-read under `exposure_timing: lagged`** (2026-09-21; the ten-row
+      `specs/alpha_stageA_lagged.yaml` did this and was deleted when `lagged` became the default —
+      `specs/alpha_stageA.yaml` follows the default, so re-running it reproduces the table below
+      over all 26 rows).
       Every Stage A number above was a reading of the exposure-timing bug: the premia are averages
       of *realized factor returns*, and under the contemporaneous regression `reversal`'s realized
       return is an identity worth +75%/yr. The primary cell's shrunk `reversal` premium at the last
@@ -729,8 +732,8 @@ semantics to emit an F/D correction at all.
 
 #### Exposure timing (the cross-sectional regression's look-ahead)
 
-- [~] **`factor_model.exposure_timing`** (built 2026-09-21, **default still `contemporaneous`
-      pending the decision**). The weekly cross-sectional regression fitted `r_t = X_t f_t + e_t`,
+- [x] **`factor_model.exposure_timing`** (built 2026-09-21, **default `lagged` the same day**).
+      The weekly cross-sectional regression fitted `r_t = X_t f_t + e_t`,
       exposures computed *at* t. `reversal` at t is the cumulative return of weeks t-3..t, so the
       response was inside its own regressor, and `volatility` / `beta` / `rate_beta` each carried
       week t as one of their 26 or 52 observations. Standard practice (Barra USE4, Fama-MacBeth) is
@@ -754,19 +757,20 @@ semantics to emit an F/D correction at all.
 
       **What it costs**: every VIX bucket moves down together, so the calm and middle ones go from
       slightly-under to over-forecast (`Q4` 0.78 -> 0.74), `% Out [0.8, 1.25]` on the long-only row
-      19.6% -> 24.3%, and its QLIKE 1.52 -> 1.57. `lagged_styles` (styles only) lands ~20% of the
-      way back toward the contemporaneous fit and is otherwise the same thing.
+      19.6% -> 24.3%, and its QLIKE 1.52 -> 1.57. That is what a level correction looks like when
+      the level was wrong in one direction; the residue is a *shape* question for the VIX
+      exponents, which were fitted against the contaminated factor returns.
 
-      **Open, and the reason the default has not moved yet**: (i) the decision itself — turning it
-      on re-baselines every saved comparison and rebuilds every cached panel under the new timing;
-      (ii) **the VIX exponents are now stale**. `gamma_named: 1.25` / `gamma_pca: 0.75` and
-      `gamma_calm_named: 2.5` were fitted on contaminated factor returns, against a `D` that was
-      47% too small — refit `scripts/vix_gamma_fit.py` under `lagged` before reading the residual
-      calm-side over-forecast as a fault of the fix; (iii) `pca_variance: debiased` and
-      `n_factors: 5` were both chosen against the too-small residual panel and the block now
-      over-forecasts, so the residual-PCA split is due a re-read; (iv) `specs/alpha_stageA.yaml`
-      had to be re-read under it, which `specs/alpha_stageA_lagged.yaml` does — see the Stage A
-      entry above.
+      **The flip** (2026-09-21). `FactorModelSpec.exposure_timing` defaults to `lagged` and
+      `CharacteristicFactorModel` with it. `lagged_styles` is **removed** — not deprecated: it
+      landed consistently ~20% of the way back toward the contemporaneous fit, because its weights
+      and its cross-section still saw week t, so it was a residue of the bug rather than a third
+      convention, and keeping it would have left a partly-contaminated fit reachable from a spec
+      field. `specs/exposure_timing_compare.yaml` keeps the two-way comparison with both sides
+      pinned; 29 historical comparison specs pin `contemporaneous` with a header note;
+      `champions.yaml`, `champions_vix.yaml`, `regression_small.yaml`'s `char macro` row and
+      `alpha_stageA.yaml` follow the new default, and `specs/alpha_stageA_lagged.yaml` is deleted
+      because re-running `alpha_stageA.yaml` now *is* that rerun, over all 26 rows rather than 10.
 
 #### Characteristic model, v2
 

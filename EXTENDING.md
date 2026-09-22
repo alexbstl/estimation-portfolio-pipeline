@@ -121,6 +121,16 @@ own answer for one week's factor returns (see below), and `meta`, a dict copied
 onto `CovEstimate.meta` — the backtest writes its `r2_*` keys into the risk diagnostics
 (`characteristic` reports the explained variance of its cross-sectional regression there).
 
+`exposure_path` is **what each week's factor returns are the coefficients of**, which is not always
+what `loadings` is. The characteristic model under its default `exposure_timing: lagged` regresses
+week t on the exposures of t-1, so `exposure_path[-1]` is one week behind `loadings` on purpose:
+the path is paired with the factor returns (the Luenberger observer and `AlphaBasis.exposures`
+both do that), while `loadings` is the matrix `Sigma` is applied to and is always the window-end
+exposures, known at T and forecasting T+1. A model in that position also sets `factor_live_now`
+(below), because "which columns exist now" is then a question about `loadings`, not about the last
+regression. A model whose regression and forecast read the same matrix reports neither and nothing
+changes.
+
 A `FactorFit` may also carry `blocks`, a list of `(slice, diagonal_only)` pairs saying that factors
 in different blocks are uncorrelated by construction and that a `diagonal_only` block keeps only its
 variances. Every `FactorCovEstimator` imposes it through `factor_cov._apply_blocks`, so a model that
@@ -150,7 +160,9 @@ in a week the factor did not exist. `sample`, `ewma` and `vix` estimate a **diag
 variances over each column's live weeks (`factor_cov.apply_live_weeks`), and
 `backtest.risk_diagnostics_row` writes NaN for a factor dead at the window end
 (`FactorFit.live_now` -> `CovEstimate.factor_live`) so the per-factor bias is not a ratio of two
-artefacts. Report `None` — the default — if your columns are fixed; `FactorFit.live_block(sl)` also
+artefacts. `live_now` is the last row of `factor_live` unless the fit also sets `factor_live_now`,
+which is for the case above — the last regression ran on a different matrix from the forecast, and
+a dummy column can be live in one and dead in the other. Report `None` — the default — if your columns are fixed; `FactorFit.live_block(sl)` also
 returns `None` for a block with no dead week, so the correction is a no-op bit for bit rather than
 merely numerically. A *full* block's dead columns are left alone deliberately: its entries are
 covariances, and a pairwise-complete covariance need not be PSD.

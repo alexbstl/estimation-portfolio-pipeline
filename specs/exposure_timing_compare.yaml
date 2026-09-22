@@ -34,17 +34,25 @@
 # `covariance.factor_model.exposure_timing`, over the four rows a risk-model
 # change has to be judged on:
 #
-#   contemporaneous   r_t on X_t                          the default, the bug
-#   lagged            r_t on X_{t-1}, weights and all     fix (A)
-#   lagged_styles     the five styles from t-1, dummies,  fix (B)
-#                     weights and cross-section from t
+#   contemporaneous   r_t on X_t                          the old default, the bug
+#   lagged            r_t on X_{t-1}, weights and all     the fix
 #
-# (A) and (B) are expected to be nearly identical — the sector and sub-industry
-# dummies are the same 0/1 row at both dates for a name present in both, so the
-# two differ only in the names that entered the index this week (which (A)
-# drops and (B) keeps at mean style exposures) and in the rare date where a
-# sub-industry crosses `industry_min_members` between the weeks. (B) is here
-# so that "identical in practice" is a measurement rather than an assertion.
+# WHAT BECAME OF IT
+#
+# `lagged` is the schema default since 2026-09-21, on the evidence below, and
+# the `contemporaneous` rows are pinned here rather than left to the default
+# so that the side-by-side survives the flip. A third value, `lagged_styles`
+# — the five styles from t-1 with the dummies, the weights and the
+# cross-section still from t — was priced here too and removed with the flip:
+# it landed consistently about 20% of the way back toward `contemporaneous`
+# on every calibration number, which is a residue of the bug rather than a
+# third convention. Its rows are gone because the value is; what it measured
+# is in the README's exposure-timing section, and this file is now a two-way
+# comparison. (It was built to make "the dummies are a static classification,
+# so lagging them cannot matter" a measurement rather than an assertion. It
+# is: the difference is the entrants `lagged` drops, the weights, and the ~3%
+# of dates where a sub-industry crosses `industry_min_members` between the
+# weeks.)
 #
 # HOW TO READ IT
 #
@@ -57,10 +65,13 @@
 # should *lower* every forecast-variance ratio and should cost something on the
 # rows whose Sharpe was partly paid for by an over-confident reversal factor.
 #
-# NOTHING IS PINNED. The defaults block is the schema default — the current
-# risk model, whatever it is when this runs — because the question is what the
-# timing does to *today's* champion, not to a 2026-09 reconstruction of it. The
-# alpha rows keep `returns.basis: pca(10)`, as the deployed champion does.
+# NOTHING IS PINNED BUT THE TIMING ITSELF. The defaults block is the schema
+# default — the current risk model, whatever it is when this runs — because
+# the question is what the timing does to *today's* champion, not to a
+# 2026-09 reconstruction of it. Every row names its own `exposure_timing`,
+# the base rows included, so that the comparison is a comparison and not a
+# reading of whatever the default happens to be. The alpha rows keep
+# `returns.basis: pca(10)`, as the deployed champion does.
 
 experiment:
   name: exposure_timing_compare
@@ -75,13 +86,14 @@ experiment:
     benchmark: spy
     rank_by: "Info Ratio"
     # The row every alpha row is judged against, and itself one of the four
-    # base rows: the tradable minimum-variance book at the default timing.
+    # base rows: the tradable minimum-variance book at the pre-flip timing.
     extra_benchmarks: ["LO minvar tradable"]
 
   defaults:
     # No `covariance:` block: the schema default, exactly as `champions.yaml`
-    # and `reselection.yaml` do it. `exposure_timing` is set per row below and
-    # is the only thing that varies across the three columns of each block.
+    # does it. `exposure_timing` is set per row below — on both rows of each
+    # pair, so that neither leans on the default — and is the only thing that
+    # varies across the two columns of each block.
 
     returns:
       method: macro_kalman
@@ -118,6 +130,7 @@ experiment:
   strategies:
     # --- LO minvar tradable: the pure risk-model row, and the benchmark ------
     "LO minvar tradable":
+      covariance: { factor_model: { exposure_timing: contemporaneous } }
       returns: { method: risk_only }
       backtest:
         strategy: minvar
@@ -130,17 +143,11 @@ experiment:
         strategy: minvar
         constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
 
-    "LO minvar tradable lagged_styles":
-      covariance: { factor_model: { exposure_timing: lagged_styles } }
-      returns: { method: risk_only }
-      backtest:
-        strategy: minvar
-        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
-
     # --- LS minvar unconstrained: the risk model with nothing to hide behind -
     # No position, gross or turnover limits at all, so the optimizer takes
     # Sigma entirely at its word. This is the row a mis-levelled D shows up on.
     "LS minvar unconstrained":
+      covariance: { factor_model: { exposure_timing: contemporaneous } }
       returns: { method: risk_only }
       backtest:
         strategy: minvar
@@ -165,39 +172,20 @@ experiment:
           turnover_limit: null
           factor_exp_limit: null
 
-    "LS minvar unconstrained lagged_styles":
-      covariance: { factor_model: { exposure_timing: lagged_styles } }
-      returns: { method: risk_only }
-      backtest:
-        strategy: minvar
-        constraints:
-          long_only: false
-          min_position: null
-          max_position: null
-          gross_exposure: null
-          turnover_limit: null
-          factor_exp_limit: null
-
     # --- GE 1.25 RA3: the deployed champion -----------------------------------
     "GE 1.25 RA3":
+      covariance: { factor_model: { exposure_timing: contemporaneous } }
       backtest: { risk_aversion: 3.0 }
 
     "GE 1.25 RA3 lagged":
       covariance: { factor_model: { exposure_timing: lagged } }
       backtest: { risk_aversion: 3.0 }
 
-    "GE 1.25 RA3 lagged_styles":
-      covariance: { factor_model: { exposure_timing: lagged_styles } }
-      backtest: { risk_aversion: 3.0 }
-
     # --- GE 1.5 RA2: the other mean-variance champion -------------------------
     "GE 1.5 RA2":
+      covariance: { factor_model: { exposure_timing: contemporaneous } }
       backtest: { constraints: { gross_exposure: 1.5 } }
 
     "GE 1.5 RA2 lagged":
       covariance: { factor_model: { exposure_timing: lagged } }
-      backtest: { constraints: { gross_exposure: 1.5 } }
-
-    "GE 1.5 RA2 lagged_styles":
-      covariance: { factor_model: { exposure_timing: lagged_styles } }
       backtest: { constraints: { gross_exposure: 1.5 } }

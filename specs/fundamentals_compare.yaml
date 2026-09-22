@@ -40,6 +40,18 @@
 # "LO minvar tradable" is the extra benchmark: the same risk model with no
 # return signal, which is the floor a new style has to improve on.
 
+# PINNED TO THE PRE-2026-09-21 EXPOSURE TIMING. On 2026-09-21
+# `factor_model.exposure_timing` became `lagged` by default: the weekly
+# cross-sectional regression reads the exposures of the week *before* the
+# returns it is explaining (`r_t` on `X_{t-1}`, the Barra/Fama-MacBeth
+# convention), where until then it read week t's own — and `reversal`,
+# `volatility`, `beta` and `rate_beta` all carry week t, so the response was
+# inside its own regressors. Every row in this file was scored before that
+# fix, so the defaults block pins `factor_model.exposure_timing:
+# contemporaneous` and the file still reproduces what it reported. Delete the
+# pin to re-run this comparison honestly; `specs/exposure_timing_compare.yaml`
+# and the README's exposure-timing section say what it moves.
+
 experiment:
   name: fundamentals_compare
   output_subdir: fundamentals_compare
@@ -57,6 +69,9 @@ experiment:
       method: characteristic
       factor_model:
         n_factors: 5
+        # Pinned: `exposure_timing` defaults to `lagged` since 2026-09-21.
+        # See the note at the top of this file.
+        exposure_timing: contemporaneous
       idiosyncratic:
         refit_freq: 13
 

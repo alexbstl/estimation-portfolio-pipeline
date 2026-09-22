@@ -93,6 +93,12 @@ experiment:
         # is restated here because the defaults block above pins the legacy
         # "sample" for every other row; this row is the one that runs the
         # current model, so it has to say so. Same pattern as `frame:` below.
+        #
+        # `exposure_timing` is deliberately NOT restated: it is read only by
+        # the characteristic model, the defaults block pins nothing for it,
+        # and this row's job is to cover whatever the current default is —
+        # which since 2026-09-21 is `lagged`, and which is why this row is the
+        # one the regression baseline moved on when that flipped.
         factor_model: { n_factors: 5, pca_variance: debiased }
         frame: { enabled: true, rank: mp, shrink: jse_pc1 }
         # The current schema default, restated for the same reason: the

@@ -315,9 +315,19 @@ def _fit(data, **kw):
     keep asking one question each. ``_fit_industries`` and the ``rate_beta``
     tests turn them back on; ``TestTheDefaults`` checks the defaults
     themselves.
+
+    ``exposure_timing`` is pinned to ``contemporaneous`` for the same reason,
+    though it is the *default* that changed (2026-09-21, to ``lagged``). The
+    algebra below is identical under both timings — one solve, one design
+    matrix — but every test that names a design matrix names it as "this
+    date's", through ``_panel(data)``, and under ``lagged`` the regression at
+    t runs on t-1's. Pinning keeps those tests statements about the
+    regression rather than about which week it read. ``TestExposureTiming``
+    is where the pairing itself is tested, on both timings.
     """
     kw.setdefault("styles", BASE_STYLES)
     kw.setdefault("industries", False)
+    kw.setdefault("exposure_timing", "contemporaneous")
     model = CharacteristicFactorModel(**kw)
     model.prepare(data)
     train_weekly = data["weekly_ret"].iloc[-T_WINDOW:]
@@ -576,15 +586,22 @@ class TestDatePanel:
         pd.testing.assert_frame_equal(a.e_daily, b.e_daily)
 
     def test_a_date_is_computed_once_per_model(self, data, monkeypatch):
+        """T_WINDOW + 1 exposure panels: the default timing reads one date back.
+
+        Under ``exposure_timing: lagged`` the window's *first* regression runs
+        on the exposures of the date before the window, so a T_WINDOW-week fit
+        needs T_WINDOW + 1 contemporaneous panels. The point of the test is
+        the second half: asking for the same window again computes nothing.
+        """
         calls = _counting_compute(monkeypatch)
         model = CharacteristicFactorModel(n_factors=2)
         model.prepare(data)                      # no cache: the in-memory fallback
 
         train = data["weekly_ret"].iloc[-T_WINDOW:]
         model.fit(train)
-        assert len(calls) == T_WINDOW
+        assert len(calls) == T_WINDOW + 1
         model.fit(train)                         # the same window again
-        assert len(calls) == T_WINDOW
+        assert len(calls) == T_WINDOW + 1
 
     def test_overlapping_windows_share_their_dates(self, data, monkeypatch):
         calls = _counting_compute(monkeypatch)
@@ -595,8 +612,10 @@ class TestDatePanel:
         model.fit(weekly.iloc[-T_WINDOW - 4:-4])
         model.fit(weekly.iloc[-T_WINDOW - 2:-2])
         model.fit(weekly.iloc[-T_WINDOW:])
-        # Three 60-week windows, each shifted two weeks: 64 distinct dates.
-        assert len(calls) == T_WINDOW + 4
+        # Three 60-week windows, each shifted two weeks: 64 distinct dates,
+        # plus the one before the earliest of them that the default lagged
+        # timing reads (see ``_window_panels``).
+        assert len(calls) == T_WINDOW + 5
         assert len(set(calls)) == len(calls)
 
     def test_the_disk_cache_is_shared_across_models(self, data, tmp_path, monkeypatch):
@@ -608,15 +627,18 @@ class TestDatePanel:
         first = CharacteristicFactorModel(n_factors=2)
         first.prepare(data, DiskCache(tmp_path))
         fit_a = first.fit(train)
-        assert len(calls) == T_WINDOW
-        assert len(DiskCache(tmp_path)) == T_WINDOW
+        # T_WINDOW + 1 exposure panels (the default lagged timing reads the
+        # date before the window) and T_WINDOW lagged pairings on top, each
+        # under its own key.
+        assert len(calls) == T_WINDOW + 1
+        assert len(DiskCache(tmp_path)) == 2 * T_WINDOW + 1
         assert (tmp_path / "characteristic").is_dir()
 
         # A fresh model and a fresh handle, as a second worker process opens it.
         second = CharacteristicFactorModel(n_factors=2)
         second.prepare(data, DiskCache(tmp_path))
         fit_b = second.fit(train)
-        assert len(calls) == T_WINDOW                 # nothing recomputed
+        assert len(calls) == T_WINDOW + 1             # nothing recomputed
         pd.testing.assert_frame_equal(fit_a.factor_returns, fit_b.factor_returns)
 
     def test_assembled_factor_returns_are_the_per_date_rows(self, data):
@@ -642,6 +664,12 @@ class TestDatePanel:
             assert np.allclose(fit.exposure_path[t], panel.X.loc[active].values)
 
     def test_a_name_absent_from_a_date_is_zero_filled_and_counted(self, data):
+        """One missing return costs the name *two* weeks under the default timing.
+
+        It is out of week t's cross-section for want of a return, and out of
+        week t+1's for want of an exposure row at t — which is exactly what
+        ``lagged`` means. Both weeks are zero-filled and both are counted.
+        """
         weekly = data["weekly_ret"].copy()
         absent_date, absent_name = weekly.index[-3], weekly.columns[0]
         weekly.loc[absent_date, absent_name] = np.nan
@@ -653,9 +681,10 @@ class TestDatePanel:
         fit = model.fit(train)
 
         t = list(train.index).index(absent_date)
-        assert fit.meta["n_absent"] == 1
-        assert np.asarray(fit.residuals)[t, 0] == 0.0
-        assert np.all(fit.exposure_path[t, 0] == 0.0)
+        assert fit.meta["n_absent"] == 2
+        for row in (t, t + 1):
+            assert np.asarray(fit.residuals)[row, 0] == 0.0
+            assert np.all(fit.exposure_path[row, 0] == 0.0)
 
     def test_daily_factor_returns_come_from_the_weeks_panels(self, data):
         model, fit, train_weekly = _fit(data, n_factors=0)
@@ -757,10 +786,16 @@ class TestDatePanel:
 # ---------------------------------------------------------------------------
 
 def _timed(data, timing, cache=None, **kw):
-    """A prepared model at one ``exposure_timing``, on the base column set."""
+    """A prepared model at one ``exposure_timing``, on the base column set.
+
+    ``timing=None`` names nothing and takes the model's own default, which is
+    how the default is checked against an explicit spelling of itself.
+    """
     kw.setdefault("styles", BASE_STYLES)
     kw.setdefault("industries", False)
-    model = CharacteristicFactorModel(exposure_timing=timing, **kw)
+    if timing is not None:
+        kw["exposure_timing"] = timing
+    model = CharacteristicFactorModel(**kw)
     model.prepare(data, cache)
     return model
 
@@ -771,18 +806,22 @@ class TestExposureTiming:
     The contemporaneous regression ``r_t = X_t f_t + e_t`` has the response
     inside its own regressors: ``reversal`` at t is the cumulative return of
     weeks t-3..t, and three of the other styles carry week t as one of their
-    observations. ``lagged`` regresses on the previous week's exposures
-    instead, ``lagged_styles`` on this week's dummies with the previous week's
-    styles, and the tests below are about *which matrix the regression got* —
-    not about the regression, which is the same code either way
-    (``regress_week``).
+    observations. ``lagged`` — the default since 2026-09-21 — regresses on the
+    previous week's exposures instead, and the tests below are about *which
+    matrix the regression got*, not about the regression, which is the same
+    code either way (``regress_week``).
     """
 
-    def test_the_default_is_the_old_behaviour_bit_for_bit(self, data):
-        """Naming the default cannot move a number, which is what makes it safe."""
-        _, implicit, _ = _fit(data, n_factors=2)
-        _, explicit, _ = _fit(data, n_factors=2,
-                              exposure_timing="contemporaneous")
+    def test_the_default_is_lagged(self, data):
+        """Naming the default cannot move a number, which is what makes it safe.
+
+        Built here rather than through ``_fit``, which pins the timing off for
+        the algebra tests — see its docstring.
+        """
+        assert CharacteristicFactorModel().exposure_timing == "lagged"
+        train = data["weekly_ret"].iloc[-T_WINDOW:]
+        implicit = _timed(data, None, n_factors=2).fit(train)
+        explicit = _timed(data, "lagged", n_factors=2).fit(train)
         pd.testing.assert_frame_equal(implicit.factor_returns,
                                       explicit.factor_returns)
         assert np.array_equal(implicit.loadings, explicit.loadings)
@@ -792,6 +831,17 @@ class TestExposureTiming:
     def test_an_unknown_timing_is_refused(self):
         with pytest.raises(ValueError, match="exposure_timing"):
             CharacteristicFactorModel(exposure_timing="yesterday")
+
+    def test_lagged_styles_is_gone(self):
+        """Removed with the default flip: it was a residue of the bug.
+
+        It lagged only the five style columns and kept this week's dummies,
+        weights and cross-section, which left it about 20% of the way back
+        toward ``contemporaneous`` on every calibration number. A spec that
+        still names it should fail loudly rather than fall back to something.
+        """
+        with pytest.raises(ValueError, match="exposure_timing"):
+            CharacteristicFactorModel(exposure_timing="lagged_styles")
 
     def test_lagged_regresses_on_the_previous_dates_exposures(self, data):
         """``X`` at t is the t-1 matrix, and the exposures really do differ."""
@@ -853,28 +903,6 @@ class TestExposureTiming:
 
         assert entrant in _timed(patched, "contemporaneous")._panel(date).tickers
         assert entrant not in _timed(patched, "lagged")._panel(date).tickers
-        # ``lagged_styles`` keeps it, with the mean (zero) style exposures a
-        # name short of history would get.
-        kept = _timed(patched, "lagged_styles")._panel(date)
-        assert entrant in kept.tickers
-        styles = kept.X.columns[kept.layout.styles]
-        assert np.allclose(kept.X.loc[entrant, styles].to_numpy(), 0.0)
-        assert kept.X.loc[entrant, "market"] == 1.0
-
-    def test_lagged_styles_lags_the_styles_and_nothing_else(self, data):
-        weekly = data["weekly_ret"]
-        date, previous = weekly.index[-1], weekly.index[-2]
-        model = _timed(data, "lagged_styles")
-
-        used = model._panel(date).X
-        at_t = model._exposure_panel(date).X
-        at_t_minus_1 = model._exposure_panel(previous).X
-        styles = list(used.columns[model._panel(date).layout.styles])
-        dummies = [c for c in used.columns if c not in styles]
-
-        pd.testing.assert_frame_equal(used[styles],
-                                      at_t_minus_1.loc[used.index, styles])
-        pd.testing.assert_frame_equal(used[dummies], at_t.loc[used.index, dummies])
 
     def test_reversal_loses_its_mechanical_factor_return(self, data):
         """The headline symptom, on returns with no cross-sectional structure.
@@ -927,10 +955,10 @@ class TestExposureTiming:
     def test_live_now_is_the_forecast_panels_columns(self, data):
         """Which columns exist is asked of X_T, not of the last regression.
 
-        The two are the same matrix under the default timing and one week
-        apart under ``lagged``, and a dummy column can be live in one and dead
-        in the other — which would pair a forecast variance with a structural
-        zero in the risk diagnostics.
+        The two are one week apart under the default ``lagged`` timing and
+        the same matrix under ``contemporaneous``, and a dummy column can be
+        live in one and dead in the other — which would pair a forecast
+        variance with a structural zero in the risk diagnostics.
         """
         weekly = data["weekly_ret"]
         train = weekly.iloc[-T_WINDOW:]
@@ -1481,7 +1509,9 @@ class TestIndustryPanelCache:
         weekly = data["weekly_ret"]
         model.fit(weekly.iloc[-T_WINDOW:])
         model.fit(weekly.iloc[-T_WINDOW - 1:-1])
-        assert len(calls) == T_WINDOW + 1
+        # Two windows one week apart, T_WINDOW + 1 dates between them, plus
+        # the one before the earlier window that the lagged timing reads.
+        assert len(calls) == T_WINDOW + 2
         assert len(set(calls)) == len(calls)
 
 

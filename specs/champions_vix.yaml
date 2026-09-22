@@ -3,10 +3,11 @@
 # The whole of the default risk model is now the schema default (`FactorCovSpec`
 # and `FactorModelSpec` in pipeline/specs/schema.py): `vix` with
 # `gamma_named: 1.25` / `gamma_pca: 0.75` since 2026-09-18 (a uniform
-# `gamma: 1.0` for the first half of that day), and since 2026-09-20 the
+# `gamma: 1.0` for the first half of that day), since 2026-09-20 the
 # "simple model" on top of it — `corr_shrink: 0.15`, `gamma_calm_named: 2.5`
 # over the named block only, `eig_shrink: nonlinear` and
-# `factor_model.pca_variance: debiased`. `specs/champions.yaml` sets none of
+# `factor_model.pca_variance: debiased` — and since 2026-09-21
+# `factor_model.exposure_timing: lagged`. `specs/champions.yaml` sets none of
 # them, so this spec's defaults block is byte-identical to that default and
 # this file's runs reproduce `specs/champions.yaml`'s exactly. It predates the
 # first of those changes — it was the side-by-side that decided `vix` belonged
@@ -33,9 +34,16 @@
 # convex knee, and on these rows the top-VIX-decile bias goes 1.07 -> 0.99 at
 # 1.25 / 0.75 with the calm quintiles unchanged. So the default is now
 # `gamma_named: 1.25, gamma_pca: 0.75`, which is what this file pins. Neither
-# exponent touches D — the VIX scales F and nothing else, and `LO minvar`'s
-# remaining tail under-forecast is a D / cross-term problem (TODO), not an F
-# exponent.
+# exponent touches D — the VIX scales F and nothing else.
+#
+# That last clause used to read "and `LO minvar`'s remaining tail
+# under-forecast is a D / cross-term problem (TODO), not an F exponent". It
+# was neither: `D` was fitted on a residual panel 47% too small because the
+# cross-sectional regression saw its own response, and under
+# `exposure_timing: lagged` that tail bias is 1.00 with no change to `F` at
+# all. Both exponents above were fitted against the contaminated factor
+# returns; see the README's exposure-timing section and the refit that
+# followed it.
 #
 # It writes to its own `output_subdir`, so the champions output it is read
 # against is not overwritten.
@@ -89,6 +97,13 @@ experiment:
         # out of sample, and the difference is handed back to D so each
         # name's total residual variance is unchanged.
         pca_variance: debiased
+        # The 2026-09-21 flip, pinned to the value the schema default now
+        # carries: the weekly cross-sectional regression reads the exposures
+        # of the week *before* the returns it explains (`r_t` on `X_{t-1}`),
+        # so that `reversal` — a trailing four-week return including week t —
+        # is no longer part of its own regressor. The forecast is unchanged
+        # under either value: `loadings` is X_T either way.
+        exposure_timing: lagged
       idiosyncratic:
         refit_freq: 13
       # The lines this spec exists for, pinned explicitly even though they now

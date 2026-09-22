@@ -20,7 +20,7 @@ from sklearn.decomposition import PCA
 
 from .base import make_registry, project_daily
 from .characteristic_panel import (
-    CONTEMPORANEOUS, EXPOSURE_TIMINGS, LAGGED_STYLES, MAX_RETURN,
+    CONTEMPORANEOUS, EXPOSURE_TIMINGS, LAGGED, MAX_RETURN,
     classification_digest, compute_panel, cross_section_factor_returns,
     fundamentals_digest, lagged_panel, pair_digest, panel_cache_key,
     panel_data_digest, valid_cross_section,
@@ -67,10 +67,11 @@ class FactorFit:
     # Optional (K,) boolean mask overriding ``live_now``: which factors the
     # *forecast* exposures support, when those are not the last row of
     # ``factor_live``. Only the characteristic model under
-    # ``exposure_timing: lagged`` reports it — there the window's last
-    # regression ran on X_{T-1} while the forecast is made on X_T, and a dummy
-    # column can be live in one and dead in the other. None means "the last row
-    # of ``factor_live``", which is every other model and every other timing.
+    # ``exposure_timing: lagged`` (its default) reports it — there the
+    # window's last regression ran on X_{T-1} while the forecast is made on
+    # X_T, and a dummy column can be live in one and dead in the other. None
+    # means "the last row of ``factor_live``", which is every other model and
+    # the ``contemporaneous`` timing.
     factor_live_now: Optional[np.ndarray] = None
     # Optional custom daily projection (T_d, K); default is daily @ loadings.
     daily_factor_fn: Optional[Callable] = None
@@ -821,26 +822,26 @@ class CharacteristicFactorModel(FactorModel):
     restriction per sector over its sub-industries
     (``characteristic_panel.restriction_matrix``).
 
-    **Exposure timing** (``exposure_timing``, 2026-09-21). Which week's
-    exposures the weekly regression reads, and the one place this model has a
-    look-ahead in it. The default ``contemporaneous`` regresses ``r_t`` on
-    ``X_t``: ``reversal`` at t is the cumulative return of weeks t-3..t, so
-    the response sits inside its own regressor, and ``volatility``, ``beta``
-    and ``rate_beta`` each contain week t as one of their 26 or 52
+    **Exposure timing** (``exposure_timing``, default ``lagged`` since
+    2026-09-21). Which week's exposures the weekly regression reads, and the
+    one place this model used to have a look-ahead in it. ``lagged`` is
+    standard practice (Barra USE4): ``r_t`` on ``X_{t-1}``, the previous
+    weekly date's exposures *and* weights, on the names that have both a
+    return at t and an exposure row at t-1. It is built by pairing two
+    per-date panels (``characteristic_panel.lagged_panel``), so it recomputes
+    no exposure and invalidates no cached panel.
+
+    ``contemporaneous`` is what the model did before that date, and regresses
+    ``r_t`` on ``X_t``: ``reversal`` at t is the cumulative return of weeks
+    t-3..t, so the response sits inside its own regressor, and ``volatility``,
+    ``beta`` and ``rate_beta`` each contain week t as one of their 26 or 52
     observations. What that does, measured over 663 weeks of the real panel:
     ``reversal``'s "factor return" is +1.44% a week with a t of 56 and its own
     AR(1) is +0.25, the cross-sectional R^2 is 0.60 against 0.44, and the
     residual panel E — which the stage-2 PCA and every residual diagnostic run
     on — is 32% smaller than the same regression run honestly, which is a
-    ``D`` understated by a factor of 1.47.
-
-    ``lagged`` is standard practice (Barra USE4): ``r_t`` on ``X_{t-1}``, the
-    previous weekly date's exposures *and* weights, on the names that have
-    both a return at t and an exposure row at t-1. ``lagged_styles`` lags only
-    the five style columns and keeps the dummies, the weights and the
-    cross-section at t. Both are built by pairing two per-date panels
-    (``characteristic_panel.lagged_panel``), so neither recomputes an
-    exposure and neither invalidates a cached panel.
+    ``D`` understated by a factor of 1.47. It stays reachable so that the
+    comparison specs scored before the flip still reproduce.
 
     What does *not* move is the forecast. ``loadings`` is ``X_T`` in every
     timing, because X_T is known at T and the object being forecast is week
@@ -979,8 +980,8 @@ class CharacteristicFactorModel(FactorModel):
     sub-industry block above, ``industry_cov`` its block of F (it reaches
     here from ``FactorCovSpec`` -- see ``presets._factor_model``), and
     ``sector_fallback`` is ``"none"`` or ``"sic"`` as above; and
-    ``exposure_timing`` is ``"contemporaneous"``, ``"lagged"`` or
-    ``"lagged_styles"`` as above.
+    ``exposure_timing`` is ``"lagged"`` (the default) or
+    ``"contemporaneous"`` as above.
 
     **What a bare ``CharacteristicFactorModel()`` is**, on the real universe:
     K_char = 1 market + 12 sectors + 5 styles + 38 sub-industries = 56, plus
@@ -997,7 +998,7 @@ class CharacteristicFactorModel(FactorModel):
                  industry_cov: str = "diagonal",
                  pca_variance: str = "sample",
                  sector_fallback: str = "none",
-                 exposure_timing: str = CONTEMPORANEOUS):
+                 exposure_timing: str = LAGGED):
         self._K_pca = int(n_factors)
         self.beta_shrink = beta_shrink
         self.styles = resolve_styles(styles)
@@ -1269,7 +1270,6 @@ class CharacteristicFactorModel(FactorModel):
                     date, self._exposure_panel(previous),
                     self._exposure_panel(date), self._weekly_ret,
                     self._daily_ret, self._max_return,
-                    styles_only=self.exposure_timing == LAGGED_STYLES,
                 )
                 if self._cache is not None:
                     self._cache[key] = panel

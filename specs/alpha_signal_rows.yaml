@@ -31,6 +31,19 @@
 # return signal (mu is identically zero), so it writes no factor forecast and
 # is not one of the six.
 
+# PINNED TO THE PRE-2026-09-21 EXPOSURE TIMING. On 2026-09-21
+# `factor_model.exposure_timing` became `lagged` by default: the weekly
+# cross-sectional regression reads the exposures of the week *before* the
+# returns it is explaining (`r_t` on `X_{t-1}`, the Barra/Fama-MacBeth
+# convention), where until then it read week t's own — and `reversal`,
+# `volatility`, `beta` and `rate_beta` all carry week t, so the response was
+# inside its own regressors. Every row here was scored before that fix, so
+# the one field is pinned in the defaults block and the file still reproduces
+# what it reported. It is the ONLY covariance field this file pins; everything
+# else still follows the schema default, as the note in that block says.
+# Delete the pin to re-run honestly; `specs/exposure_timing_compare.yaml` and
+# the README's exposure-timing section say what it moves.
+
 experiment:
   name: alpha_signal_rows
   output_subdir: alpha_signal_rows
@@ -47,10 +60,17 @@ experiment:
     extra_benchmarks: ["LO minvar tradable"]
 
   defaults:
-    # No `covariance:` block — the schema default (the "simple model"), exactly
-    # as in reselection.yaml. `returns.basis` IS pinned at PCA(10): it is the
-    # factor space every estimator here was tuned against, and it is the space
-    # the factor-forecast diagnostics are reported in.
+    # No `covariance:` block beyond the one pin below — otherwise the schema
+    # default (the "simple model"), exactly as in reselection.yaml.
+    # `returns.basis` IS pinned at PCA(10): it is the factor space every
+    # estimator here was tuned against, and it is the space the
+    # factor-forecast diagnostics are reported in.
+    # The one covariance field this file pins: `exposure_timing` defaults to
+    # `lagged` since 2026-09-21 and every row here was scored before that.
+    # See the note at the top of this file.
+    covariance:
+      factor_model:
+        exposure_timing: contemporaneous
     returns:
       method: macro_kalman
       frequency: daily

@@ -51,9 +51,9 @@ experiment:
       # OFF since 2026-09-17 (the k-frame presentation is an option) — see
       # `FrameSpec` in pipeline/specs/schema.py and "The k-frame presentation"
       # in the README.
-      # No `factor_cov:` block either, and no `pca_variance:` above: this spec
-      # follows the schema default, which since 2026-09-20 is the "simple
-      # model" —
+      # No `factor_cov:` block either, and no `pca_variance:` or
+      # `exposure_timing:` above: this spec follows the schema default, which
+      # since 2026-09-20 is the "simple model" —
       #
       #   factor_cov:   method: vix, gamma_named: 1.25, gamma_pca: 0.75,
       #                 corr_shrink: 0.15,
@@ -64,6 +64,14 @@ experiment:
       #                 eig_shrink: nonlinear,
       #                 half_life: null (no decay — a plain sample base F)
       #   factor_model: pca_variance: debiased
+      #
+      # — and which since 2026-09-21 also carries
+      # `factor_model.exposure_timing: lagged`, the weekly cross-sectional
+      # regression on the *previous* week's exposures (`r_t` on `X_{t-1}`).
+      # Before that the regression read week t's own exposures, which put
+      # `reversal` — a trailing four-week return including week t — inside its
+      # own regressor and left `D` fitted on a residual panel 47% too small;
+      # `specs/exposure_timing_compare.yaml` is where it was priced.
       #
       # — see `FactorCovSpec` / `FactorModelSpec` in pipeline/specs/schema.py
       # and the README's factor-covariance section for what each of those was

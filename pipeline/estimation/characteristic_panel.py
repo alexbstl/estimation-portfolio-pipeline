@@ -39,19 +39,19 @@ that week. The styles are protected differently, by winsorizing each
 cross-section at +/- 3 standard deviations (see ``characteristics.py``).
 
 **Exposure timing** (``exposure_timing``, 2026-09-21). Which week's
-exposures the regression reads. ``contemporaneous`` — the default while the
-choice is being priced, and every panel written before this existed —
-regresses ``r_t`` on ``X_t``, the exposures computed *at* t. That is a
+exposures the regression reads. ``lagged`` — the default since 2026-09-21 —
+is standard practice (Barra USE4): ``r_t`` on ``X_{t-1}``, the exposures of
+the *previous* weekly date, so nothing on the right-hand side has seen the
+left. ``contemporaneous`` — what every panel written before that date did —
+regresses ``r_t`` on ``X_t``, the exposures computed *at* t, which is a
 look-ahead inside the fit: ``reversal`` is the cumulative return of weeks
 t-3..t, so the response is part of its own regressor, and ``volatility``,
 ``beta`` and ``rate_beta`` each embed week t as one of their 26 or 52
 observations. Measured on the real panel, it gives ``reversal`` a "factor
 return" of +1.44% a week with a t of 56 and leaves 32% less residual than the
-same regression run honestly. ``lagged`` is the standard practice (Barra
-USE4): ``r_t`` on ``X_{t-1}``, the exposures of the *previous* weekly date,
-so nothing on the right-hand side has seen the left. ``lagged_styles`` lags
-only the five style columns and keeps the market, sector and sub-industry
-dummies — and the cross-section — at t.
+same regression run honestly. It is kept as a value only so that the
+comparison specs scored before the fix still reproduce; nothing new should
+use it.
 
 Nothing above changes for the *forecast*: the model still reports ``X_T``,
 the window-end exposures, as its loadings, because those are known at T and
@@ -106,10 +106,21 @@ PANEL_VERSION = 3
 
 # Which week's exposures the cross-sectional regression reads (see the module
 # docstring, and ``FactorModelSpec.exposure_timing`` for the spec field).
-CONTEMPORANEOUS = "contemporaneous"    # r_t on X_t   -- the default, and the bug
-LAGGED = "lagged"                      # r_t on X_{t-1}
-LAGGED_STYLES = "lagged_styles"        # r_t on X_t with the style columns from t-1
-EXPOSURE_TIMINGS = (CONTEMPORANEOUS, LAGGED, LAGGED_STYLES)
+#
+# A third value, ``lagged_styles`` -- this week's dummies, weights and
+# cross-section with only the five style columns read off t-1 -- existed
+# between 2026-09-21 and the default flip later that day, and was removed with
+# it. It was built to make "the dummies are a static classification, so
+# lagging them cannot matter" a measurement rather than an assertion, and the
+# measurement came back: it lands about 20% of the way back toward
+# ``contemporaneous`` on every calibration number, for the mechanical reason
+# that its weights and its cross-section still see week t. That is a residue
+# of the bug rather than a different convention, so keeping it as an option
+# would have kept a partly-contaminated fit reachable by a spec field. The
+# numbers it produced are in the README's exposure-timing section.
+CONTEMPORANEOUS = "contemporaneous"    # r_t on X_t   -- the pre-flip default, and the bug
+LAGGED = "lagged"                      # r_t on X_{t-1} -- the default since 2026-09-21
+EXPOSURE_TIMINGS = (CONTEMPORANEOUS, LAGGED)
 
 
 @dataclass
@@ -422,57 +433,34 @@ def regress_week(date, tickers: list, X: np.ndarray, layout: ColumnLayout,
 
 def lagged_panel(date, previous: DatePanel, current: DatePanel,
                  weekly_ret: pd.DataFrame, daily_ret: pd.DataFrame,
-                 max_return: float = MAX_RETURN,
-                 styles_only: bool = False) -> DatePanel:
+                 max_return: float = MAX_RETURN) -> DatePanel:
     """Week ``date``'s returns regressed on exposures known before the week.
 
     ``previous`` is the contemporaneous panel at the previous weekly date and
     ``current`` the one at ``date``; what comes back is the panel the model
-    uses at ``date`` under ``exposure_timing: lagged`` (or
-    ``lagged_styles``). Both inputs are ordinary panels off the shared cache,
-    so turning the timing on recomputes no exposures at all — it re-runs one
-    cross-sectional solve per date on matrices that already exist.
+    uses at ``date`` under ``exposure_timing: lagged``. Both inputs are
+    ordinary panels off the shared cache, so the lagged timing recomputes no
+    exposures at all — it re-runs one cross-sectional solve per date on
+    matrices that already exist.
 
-    **``lagged`` (``styles_only=False``): r_t on X_{t-1}, exactly.** Exposures
-    *and* the 1/sigma weights are the previous date's, and the cross-section
-    is the names in both — point-in-time members with a return at t that also
-    had an exposure row at t-1. A name that entered the index at t is dropped
-    for that one week: it has no exposure known before the week, and giving it
-    the cross-sectional mean (0 in every style, which is what a name short of
-    history gets) would be a third timing rather than this one. The dummies
-    are lagged with the rest even though a ticker's sector and sub-industry
-    are the same 0/1 row at both dates — a static classification table is the
-    only thing that makes it so, and the regression is then literally
-    ``r_t on X_{t-1}`` rather than "on X_{t-1} except where it does not
-    matter".
+    **r_t on X_{t-1}, exactly.** Exposures *and* the 1/sigma weights are the
+    previous date's, and the cross-section is the names in both —
+    point-in-time members with a return at t that also had an exposure row at
+    t-1. A name that entered the index at t is dropped for that one week: it
+    has no exposure known before the week, and giving it the cross-sectional
+    mean (0 in every style, which is what a name short of history gets) would
+    be a third timing rather than this one. The dummies are lagged with the
+    rest even though a ticker's sector and sub-industry are the same 0/1 row
+    at both dates — a static classification table is the only thing that makes
+    it so, and the regression is then literally ``r_t on X_{t-1}`` rather than
+    "on X_{t-1} except where it does not matter".
 
-    **``lagged_styles`` (``styles_only=True``): only the styles move back.**
-    The market, sector and sub-industry columns, the weights and the
-    cross-section are all this date's, and only the five style columns are
-    read off ``previous``; a name with no row there keeps the 0 it would have
-    had for want of history. So the entrants ``lagged`` drops are kept, with
-    mean exposures. It is the cheap half of the contrast: the dummies are
-    identical for a name present at both dates, so the two timings differ only
-    in those entrants and in the handful of dates where a sub-industry's
-    member count crosses ``industry_min_members`` between the two weeks.
-
-    What is *not* lagged in either is the response, the clip, or the daily
-    block's day membership: those belong to week ``date``. The styles under
-    ``lagged_styles`` also keep the standardization and sector
-    orthogonalization they were given at t-1, over the t-1 cross-section,
-    which is no longer exactly mean-zero on this one.
+    What is *not* lagged is the response, the clip, or the daily block's day
+    membership: those belong to week ``date``.
     """
-    style_names = list(current.X.columns[current.layout.styles])
-    if styles_only:
-        tickers = list(current.tickers)
-        X = current.X.copy()
-        X[style_names] = previous.X.reindex(
-            index=tickers, columns=style_names).fillna(0.0)
-        weights = current.weights
-    else:
-        tickers = [t for t in current.tickers if t in previous.X.index]
-        X = previous.X.loc[tickers]
-        weights = previous.weights.loc[tickers]
+    tickers = [t for t in current.tickers if t in previous.X.index]
+    X = previous.X.loc[tickers]
+    weights = previous.weights.loc[tickers]
     return regress_week(date, tickers, X.to_numpy(dtype=float), current.layout,
                         weights.to_numpy(dtype=float),
                         weekly_ret, daily_ret, max_return)
