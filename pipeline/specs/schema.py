@@ -391,6 +391,21 @@ class FactorCovSpec:
     # so 0.15 is the value that keeps those near 1 while still taking about
     # two-thirds of the stress gain. Honoured by `sample` and `vix`; `macro`,
     # `ewma`, `ogarch` and `dcc` do not take it and drop it silently.
+    #
+    # RE-SCORED 2026-09-21 under `exposure_timing: lagged` and KEPT AT 0.15,
+    # FLAGGED: the compromise above was struck between three readings and there
+    # are now four, pointing at four values. The pairwise regression asks for
+    # `delta <= 0` (delta_hat -0.106 pooled, -0.191 pre-2020, -0.033 from 2020 —
+    # it changed SIGN with the timing fix, so the block's correlations are now
+    # *under*-predicted); the portfolio level asks for 0.0 (tradable minvar's
+    # `Vol Bias` 0.918 -> 1.001 and QLIKE 1.571 -> 1.498); the eigen-rank
+    # gradient asks for 0.10 (at 0.15 the bottom-10 directions of F_char read
+    # 0.822 / 0.836 by calendar half, past the 0.85 line this field was stopped
+    # at, where 0.10 reads 0.928 / 0.931); and the hedge cancellation — the
+    # error the field exists to correct — asks for 0.15, whose |predicted -
+    # realized| is the smallest of the three on BOTH halves (0.013 / 0.025
+    # against 0.013 / 0.055 at 0.10 and 0.063 / 0.116 at 0.0). No value
+    # satisfies the conjunction, so the deployed one stays.
     # See `factor_cov.shrink_block_correlations`.
     corr_shrink: float = 0.15
     # The per-direction version of `corr_shrink`, and an INSTRUMENT: it is OFF
@@ -446,6 +461,23 @@ class FactorCovSpec:
     # styles), ``gamma_pca`` the residual PCA block; neither is about D.
     # 1.25 / 0.75 are the fitted defaults (see the class docstring); null on
     # either falls back to ``gamma``, which is the old single-gamma estimator.
+    #
+    # RE-SCORED 2026-09-21 under `exposure_timing: lagged` and both KEPT,
+    # FLAGGED. The bias-calibrated fit is flatter than both — `g*` 0.95 on the
+    # named block and NEGATIVE (-0.44) on the residual PCA one — and
+    # `specs/exponent_refit_1.yaml` scored seven settings of the pair against
+    # the calm hinge on four base rows. Every lower `gamma_named` improves
+    # `Vol Bias` and `% Out` monotonically (champion 0.940 -> 0.965 -> 0.986 and
+    # 24.3% -> 8.6% -> 2.5% at 1.25 / 0.95 / 0.75) and buys all of it by
+    # under-forecasting the tail: the champion's stress quintile and top decile
+    # go 1.046 / 0.990 -> 1.130 / 1.102 -> 1.195 / 1.192, and 1.25 is the only
+    # setting with both alpha rows' readings inside [0.95, 1.05]. The reason one
+    # number cannot come down is that the fit reads THREE — market column 1.221,
+    # tilts 0.921, sub-industries 0.969 — and the market leg is the largest
+    # gross piece of a minimum-variance book, already under-forecast in stress
+    # at 1.25 (bias 1.188). `gamma_pca: 0.4` against 0.75 is immaterial on every
+    # portfolio metric, as it has been at every scoring. See the README's
+    # *post-timing-fix exponent refit*.
     gamma_named: Optional[float] = 1.25
     gamma_pca: Optional[float] = 0.75
     # vix: the sub-industry block's own BODY exponent. Until 2026-09-21 the 38
@@ -568,6 +600,20 @@ class FactorCovSpec:
     #                              `gamma_calm_named` and `gamma_calm` both
     #                              null it is the market's OWN body exponent,
     #                              i.e. no calm term, and not `gamma_named`.
+    #
+    # RE-SCORED 2026-09-21 under `exposure_timing: lagged` and KEPT AT 2.5,
+    # FLAGGED. The per-factor calm fit asks for 0.745 pooled (1.306 H1 / 0.388
+    # H2), and `specs/exponent_refit_1.yaml` scored the hinge against the body
+    # exponent rather than on its own, which is the only way to read it: the
+    # hinge is a steepening RELATIVE to the body, so lowering `gamma_named`
+    # at a fixed 2.5 makes the calm side relatively steeper. Weakening it is
+    # worse in every bucket on every row — the champion's calm bucket goes
+    # 0.879 to 0.763 at `gamma_calm_named: 1.5` and to 0.702 with the term off,
+    # with the tail no better either way — and no setting in the family reaches
+    # the [0.90, 1.10] calm band in the second calendar half, where 2.5 is the
+    # steepest response available and the closest to it. The body exponent is
+    # invisible below the knot (the calm bucket reads 0.877-0.879 at every
+    # `gamma_named` from 0.75 to 1.25), which is exactly what the hinge is for.
     gamma_calm: Optional[float] = None
     gamma_calm_named: Optional[float] = 2.5
     gamma_calm_market: Optional[float] = None

@@ -1,0 +1,365 @@
+# Stage 2 of the post-timing-fix exponent refit: the layers around the body
+# exponent, scored at stage 1's winner (2026-09-21).
+#
+# STAGE 1's ANSWER, which is what this file is pinned to. `specs/exponent_refit_1.yaml`
+# scored seven settings of the body exponent against the calm hinge on four base
+# rows and the deployed default won the criterion the family is about. The
+# pooled fit asks for `gamma_named: 0.95` and the pooled *portfolio* statistics
+# agree — `Vol Bias` 0.940 -> 0.965 on the champion, `% Out [0.8,1.25]`
+# 24.3 -> 8.6 — but the VIX-bucket tables say where that comes from: every
+# lower exponent buys the pooled number by under-forecasting the tail it was
+# calibrated on.
+#
+#   GE 1.25 RA3, bias    Q1 (calm)   Q5 (stress)   Top decile    All    % Out
+#   A  1.25 / calm 2.5     0.879        1.046         0.990      0.940   24.3
+#   B  0.95 / calm 2.5     0.878        1.130         1.102      0.965    8.6
+#   F  1.10 / calm 2.5     0.878        1.087         1.044      0.951   18.2
+#   E  0.75 / calm 2.5     0.877        1.195         1.192      0.986    2.5
+#
+# `A` is the only setting with both alpha rows' stress quintile AND top decile
+# inside [0.95, 1.05], and it has the best stress-bucket QLIKE of the seven on
+# every row. The calm end moves not at all between them, because below the knot
+# the calm hinge carries the slope; the two rows that weaken the hinge (`C` off,
+# `D` at 1.5) take the calm bucket from 0.88 to 0.70 / 0.76 and are worse
+# everywhere. So the body and calm defaults are **kept**, and W = the deployed
+# default: `gamma_named: 1.25`, `gamma_pca: 0.75`, `gamma_calm_named: 2.5`.
+#
+# WHY the pooled g* of 0.95 and the buckets disagree, which is what this file
+# tests. `scripts/vix_gamma_fit.py` pools the named block *excluding* the market
+# column, and split three ways its body-and-tail g* is not one number:
+#
+#   market column     g* 1.221 pooled   (1.445 H1 / 0.777 H2)
+#   tilts (sec/sty)   g* 0.921 pooled   (1.089 / 0.656)
+#   sub-industries    g* 0.969 pooled   (1.086 / 0.832)
+#   residual PCA      g* -0.443 pooled  (0.152 / -1.590)
+#
+# `gamma_named: 1.25` is about right for the market column and too steep for
+# the other two, and the market leg is the biggest gross piece of a
+# minimum-variance book — so the single exponent cannot come down without
+# breaking the bucket the tail calibration lives in. Stage 1 confirmed that on
+# the factor itself: the market column's own stress bias is 1.188 pooled at
+# 1.25 (1.396 H1 / 1.019 H2), i.e. already under-forecast, and 0.95 takes it to
+# 1.287. The instruments that can move one group without the others —
+# `gamma_market` and `gamma_industry` — are therefore the next thing to price,
+# and they are two of the rows below.
+#
+# EIGHT settings on each of the same four base rows. Everything not named is
+# the schema default, and row `W` is that default unchanged:
+#
+#   W                the stage-1 winner: the deployed model.
+#   corr 0.10        the pairwise fit under the fixed timing reads
+#                    `delta_hat = -0.106` pooled (-0.191 pre-2020, -0.033
+#                    2020+) — it CHANGES SIGN, so the block's correlations are
+#                    now *under*-predicted and the honest fitted value is
+#                    negative, which `corr_shrink` cannot take (it is a convex
+#                    combination with the block's own diagonal). 0.10 and 0.00
+#                    bracket the deployed 0.15 downward, which is the only
+#                    direction the sign change points in. 0.10 is also where
+#                    the eigen-rank gradient was flattest before the flip.
+#   corr 0.00        the pre-2026-09-20 estimator on this field: no constant
+#                    correlation shrinkage at all.
+#   gamma_market     `gamma_market: 1.55` = W's named + 0.3, the market column
+#                    told apart from the tilts at the new level. The market's
+#                    own g* (1.22 pooled, 1.45 in the first half) is ABOVE
+#                    `gamma_named`, and its stress bias at W is 1.19, so the
+#                    split is scored in the direction the fit points: the
+#                    market steeper, the tilts left on 1.25. This is the
+#                    mirror of the pre-flip scoring, which lowered the tilts
+#                    and left the market — under the contaminated fit the
+#                    market was the calibrated one.
+#   gamma_industry   `gamma_industry: 0.97`, the fit script's own pooled
+#                    industries g* (0.969; halves 1.086 / 0.832, a
+#                    disagreement of 0.25, the smallest of the four groups).
+#                    Sane, so it is used as fitted rather than replaced by W.
+#   vix_soft         the regime layer as a logistic weight
+#                    (`regime_method: vix_soft`, `regime_width: 0.15`,
+#                    `regime_threshold: 1.4` — the last two are the schema
+#                    defaults, stated here because the row is about them).
+#                    Built against the contaminated model and re-measured net
+#                    of the exponent on 2026-09-21; this is the first time it
+#                    is scored on the fixed one.
+#   tail             `gamma_tail: 1.25`, `knot: 1.4`, `width: 0.1`, exactly as
+#                    the tail option is usually written. NOTE what it does at
+#                    W: the scalar resolves per block, and 1.25 IS W's named
+#                    body exponent, so on the named and sub-industry blocks the
+#                    second term of phi_k is identically zero and the estimator
+#                    is unchanged bit for bit. What this row actually measures
+#                    is a convex tail on the **residual PCA block alone**
+#                    (0.75 below the knot, 1.25 above it) — worth knowing, and
+#                    not what a tail row is normally for.
+#   tail named       `gamma_tail_named: 1.55` with the same knot and width:
+#                    the convex named tail the row above cannot express at this
+#                    W, at the same +0.3 step the `gamma_market` row takes.
+#
+# Criteria (pre-registered). For `corr_shrink`: the hedge cancellation
+# |predicted - realized| smallest on BOTH calendar halves, AND the named
+# block's eigen-rank gradient not inverted below 0.85 (bottom-10 directions of
+# F_char). For the other four: the stage-1 criteria — the alpha rows' calm
+# bucket in [0.90, 1.10] and stress / top decile in [0.95, 1.05] on both
+# halves, `% Out` not raised, `Factor Bias Median` within 0.03 of W's, Sharpe
+# and turnover neutral — and each is adopted only if it improves the alpha
+# rows' bucket calibration on both halves without raising `% Out`.
+#
+# Read with: scratchpad/exponent_buckets.py 2 (the bucket tables and the half
+# splits) and scratchpad/exponent_side_gap.py (the hedge cancellation and the
+# eigen-rank gradient, each row on its own book).
+
+experiment:
+  name: exponent_refit_2
+  output_subdir: exponent_refit_2
+
+  data:
+    source: sp500
+    start_date: "2010-01-01"
+    use_historical_constituents: true
+
+  evaluation:
+    benchmark: spy
+    rank_by: "Info Ratio"
+    extra_benchmarks: ["LO minvar tradable"]
+
+  defaults:
+    # Identical to specs/exponent_refit_1.yaml: the characteristic model, k = 5
+    # residual PCA factors, GJR-GARCH D, the alpha model held at the old
+    # 10-factor PCA basis. No `factor_cov` block — row `W` is the schema
+    # default, which stage 1 kept.
+    covariance:
+      method: characteristic
+      factor_model:
+        n_factors: 5
+      idiosyncratic:
+        refit_freq: 13
+
+    returns:
+      method: macro_kalman
+      frequency: daily
+      basis:
+        method: pca
+        n_factors: 10
+      params:
+        q_scale: 1.0e-6
+        burn_in: 26
+        robust: true
+        df: 3.0
+        fit_a: true
+        lasso_alpha: 0.02
+        phi_window: 26
+        phi_decay: 0.05
+        refit_freq: 4
+
+    backtest:
+      strategy: meanvar
+      window_weeks: 104
+      rebalance_freq: 2
+      risk_aversion: 2.0
+      constraints:
+        long_only: false
+        min_position: -0.01
+        max_position: 0.02
+        gross_exposure: 1.25
+
+  strategies:
+
+    # --- Tradable long-only minvar -----------------------------------------
+    "LO minvar tradable":
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar corr0.10":
+      covariance:
+        factor_cov: { corr_shrink: 0.10 }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar corr0.00":
+      covariance:
+        factor_cov: { corr_shrink: 0.0 }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar mkt":
+      covariance:
+        factor_cov: { gamma_market: 1.55 }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar ind":
+      covariance:
+        factor_cov: { gamma_industry: 0.97 }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar soft":
+      covariance:
+        factor_cov: { regime_method: vix_soft, regime_width: 0.15, regime_threshold: 1.4 }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar tail":
+      covariance:
+        factor_cov: { gamma_tail: 1.25, knot: 1.4, width: 0.1 }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar tailn":
+      covariance:
+        factor_cov: { gamma_tail_named: 1.55, knot: 1.4, width: 0.1 }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    # --- Unconstrained long-short minvar -----------------------------------
+    "LS minvar unconstrained":
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest: &ls_unc
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "LS minvar unc corr0.10":
+      covariance:
+        factor_cov: { corr_shrink: 0.10 }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest: *ls_unc
+
+    "LS minvar unc corr0.00":
+      covariance:
+        factor_cov: { corr_shrink: 0.0 }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest: *ls_unc
+
+    "LS minvar unc mkt":
+      covariance:
+        factor_cov: { gamma_market: 1.55 }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest: *ls_unc
+
+    "LS minvar unc ind":
+      covariance:
+        factor_cov: { gamma_industry: 0.97 }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest: *ls_unc
+
+    "LS minvar unc soft":
+      covariance:
+        factor_cov: { regime_method: vix_soft, regime_width: 0.15, regime_threshold: 1.4 }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest: *ls_unc
+
+    "LS minvar unc tail":
+      covariance:
+        factor_cov: { gamma_tail: 1.25, knot: 1.4, width: 0.1 }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest: *ls_unc
+
+    "LS minvar unc tailn":
+      covariance:
+        factor_cov: { gamma_tail_named: 1.55, knot: 1.4, width: 0.1 }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest: *ls_unc
+
+    # --- GE 1.25 RA3: the deployed champion --------------------------------
+    "GE 1.25 RA3":
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA3 corr0.10":
+      covariance:
+        factor_cov: { corr_shrink: 0.10 }
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA3 corr0.00":
+      covariance:
+        factor_cov: { corr_shrink: 0.0 }
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA3 mkt":
+      covariance:
+        factor_cov: { gamma_market: 1.55 }
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA3 ind":
+      covariance:
+        factor_cov: { gamma_industry: 0.97 }
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA3 soft":
+      covariance:
+        factor_cov: { regime_method: vix_soft, regime_width: 0.15, regime_threshold: 1.4 }
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA3 tail":
+      covariance:
+        factor_cov: { gamma_tail: 1.25, knot: 1.4, width: 0.1 }
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA3 tailn":
+      covariance:
+        factor_cov: { gamma_tail_named: 1.55, knot: 1.4, width: 0.1 }
+      backtest: { risk_aversion: 3.0 }
+
+    # --- GE 1.5 RA2: the second alpha row ----------------------------------
+    "GE 1.5 RA2":
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 RA2 corr0.10":
+      covariance:
+        factor_cov: { corr_shrink: 0.10 }
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 RA2 corr0.00":
+      covariance:
+        factor_cov: { corr_shrink: 0.0 }
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 RA2 mkt":
+      covariance:
+        factor_cov: { gamma_market: 1.55 }
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 RA2 ind":
+      covariance:
+        factor_cov: { gamma_industry: 0.97 }
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 RA2 soft":
+      covariance:
+        factor_cov: { regime_method: vix_soft, regime_width: 0.15, regime_threshold: 1.4 }
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 RA2 tail":
+      covariance:
+        factor_cov: { gamma_tail: 1.25, knot: 1.4, width: 0.1 }
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 RA2 tailn":
+      covariance:
+        factor_cov: { gamma_tail_named: 1.55, knot: 1.4, width: 0.1 }
+      backtest:
+        constraints: { gross_exposure: 1.5 }

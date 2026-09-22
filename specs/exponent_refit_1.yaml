@@ -1,0 +1,364 @@
+# Stage 1 of the post-timing-fix exponent refit: the BODY exponent against the
+# CALM one (2026-09-21).
+#
+# Why this file exists. Every VIX exponent in the risk model was fitted against
+# a cross-sectional regression that read week t's own exposures, so `reversal` —
+# a trailing four-week return including week t — sat inside its own regressor
+# and the residual panel `D` was fitted on was 47% too small. On 2026-09-21
+# `factor_model.exposure_timing: lagged` became the default and the diagnosis
+# it was all built on changed sign: tradable minimum-variance's stress bucket
+# went from UNDER-forecast (Q5 bias 1.32, per-direction gap +2.89e-4) to
+# OVER-forecast (1.16, -1.84e-4), and the top VIX decile from +4.27e-4 to
+# -4.24e-4. A correction fitted to close a tail under-forecast is now pushing on
+# a tail over-forecast, which is why `scripts/vix_gamma_fit.py` re-run under the
+# fix reads every exponent as too steep:
+#
+#   named block, body+tail   g* 0.950 pooled   (1.087 H1 / 0.769 H2)
+#   named block, calm side   g* 0.745 pooled   (1.306 H1 / 0.388 H2)
+#   residual PCA, body+tail  g* -0.443 pooled  (0.152 H1 / -1.590 H2)
+#   sub-industries, body     g* 0.969 pooled   (1.086 H1 / 0.832 H2)
+#   market column, body      g* 1.221 pooled   (1.445 H1 / 0.777 H2)
+#
+# The deployed defaults are `gamma_named: 1.25` / `gamma_pca: 0.75` with
+# `gamma_calm_named: 2.5`. `gamma_named: 0.95` alone was priced on the deployed
+# rows (README, "the post-timing-fix refit"): `GE 1.25 RA3`'s `Vol Bias`
+# 0.940 -> 0.965 and % of rolling windows outside the band 24.3 -> 8.6, tradable
+# minvar 0.918 -> 0.949, at +0.03 QLIKE and -0.005 Sharpe. It was NOT adopted
+# there, because a one-field flip cannot tell the body exponent apart from the
+# calm hinge that was fitted on top of it: the calm term is defined as a
+# steepening *relative to the body*, so lowering the body at a fixed
+# `gamma_calm_named: 2.5` makes the calm side relatively steeper, not flatter.
+# This file scores the two together.
+#
+# Seven settings on each of four base rows. Everything not named below is the
+# schema default — which since 2026-09-21 is `exposure_timing: lagged`, and
+# there is deliberately NO pin here: this comparison is the first one in
+# `specs/` whose rows are scored under the fixed regression, and row `A` is the
+# live default rather than a historical one.
+#
+#   A default    gamma_named 1.25, gamma_calm_named 2.5 — the deployed model.
+#   B 0.95       the pooled g* on the body, calm hinge left where it is.
+#   C 0.95 calm off   the body at g*, no calm term at all: the named block
+#                keeps one straight line below the knot as well as above it.
+#                The other end of the question B leaves open.
+#   D 0.95 calm 1.5   the body at g* with the calm side re-fitted *to it*: the
+#                calm g* is 0.745 pooled, and a hinge below the body exponent
+#                would be a convex bend on the calm side, which the estimator
+#                does not do; 1.5 is the smallest steepening worth scoring and
+#                keeps the ratio calm/body at about 1.6 where the default's is
+#                2.0.
+#   E 0.75       past g*, to bracket it: if the criterion is monotone in the
+#                exponent the answer is at an end of the range and not inside.
+#   F 1.10       the other bracket, between the default and g*, and roughly the
+#                first half's own estimate (1.087).
+#   G 0.95 pca 0.4    the residual PCA block's g* reads NEGATIVE (-0.44 pooled,
+#                -1.59 in the second half), which is not a value a variance
+#                multiplier can take seriously — a negative exponent makes F_pca
+#                *fall* as the VIX rises. 0.4 is the lowest non-negative
+#                exponent worth scoring, and the block is immaterial on every
+#                portfolio metric, so this row is a check that it stays so.
+#
+# The four bases are the two alpha rows the decision has to be safe on (the
+# deployed champion and its higher-gross sibling) and the two minimum-variance
+# rows where the covariance is the whole story. `extra_benchmarks` puts tradable
+# minvar in the relative tables as the floor the alpha rows have to clear.
+#
+# Criteria (pre-registered, and by CALENDAR HALF — the fits' two halves
+# disagree by 0.32 on the body and 0.92 on the calm side, so a setting that
+# only works pooled is a description of the calendar):
+#   * the alpha rows' calm bucket in [0.90, 1.10] and stress / top decile in
+#     [0.95, 1.05] on BOTH halves;
+#   * `% Out [0.8,1.25]` lowest;
+#   * `MZ Slope` closest to 1 on the minvar rows without falling below 0.8 on
+#     the alpha rows;
+#   * `Factor Bias Median` within 0.03 of the default's;
+#   * Sharpe and turnover neutral.
+# Ties inside noise go to the setting closer to the fitted g*.
+#
+# Read with: scratchpad/exponent_refit_tables.py (the VIX-bucket tables, the
+# half splits and the market-factor per-bucket bias).
+
+experiment:
+  name: exponent_refit_1
+  output_subdir: exponent_refit_1
+
+  data:
+    source: sp500
+    start_date: "2010-01-01"
+    use_historical_constituents: true
+
+  evaluation:
+    benchmark: spy
+    rank_by: "Info Ratio"
+    extra_benchmarks: ["LO minvar tradable"]
+
+  defaults:
+    # Copied from specs/champions.yaml: the characteristic "small Barra" model
+    # (market + 12 GICS sectors + 5 styles + 38 sub-industry dummies, K_char
+    # 56) plus k = 5 residual PCA factors, GJR-GARCH D refit every 13 steps,
+    # and the alpha model held at the old 10-factor PCA basis so the risk-model
+    # exponent is the only thing moving. No `factor_cov` block and no
+    # `pca_variance` / `exposure_timing`: row `A` IS the schema default.
+    covariance:
+      method: characteristic
+      factor_model:
+        n_factors: 5
+      idiosyncratic:
+        refit_freq: 13
+
+    returns:
+      method: macro_kalman
+      frequency: daily
+      basis:
+        method: pca
+        n_factors: 10
+      params:
+        q_scale: 1.0e-6
+        burn_in: 26
+        robust: true
+        df: 3.0
+        fit_a: true
+        lasso_alpha: 0.02
+        phi_window: 26
+        phi_decay: 0.05
+        refit_freq: 4
+
+    backtest:
+      strategy: meanvar
+      window_weeks: 104
+      rebalance_freq: 2
+      risk_aversion: 2.0
+      constraints:
+        long_only: false
+        min_position: -0.01
+        max_position: 0.02
+        gross_exposure: 1.25
+
+  strategies:
+
+    # --- Tradable long-only minvar: the row the whole diagnosis is about ----
+    "LO minvar tradable":
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar B g0.95":
+      covariance:
+        factor_cov: { gamma_named: 0.95 }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar C g0.95 calmoff":
+      covariance:
+        factor_cov: { gamma_named: 0.95, gamma_calm_named: null }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar D g0.95 calm1.5":
+      covariance:
+        factor_cov: { gamma_named: 0.95, gamma_calm_named: 1.5 }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar E g0.75":
+      covariance:
+        factor_cov: { gamma_named: 0.75 }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar F g1.10":
+      covariance:
+        factor_cov: { gamma_named: 1.10 }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar G g0.95 pca0.4":
+      covariance:
+        factor_cov: { gamma_named: 0.95, gamma_pca: 0.4 }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    # --- Unconstrained long-short minvar -----------------------------------
+    "LS minvar unconstrained":
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "LS minvar unc B g0.95":
+      covariance:
+        factor_cov: { gamma_named: 0.95 }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "LS minvar unc C g0.95 calmoff":
+      covariance:
+        factor_cov: { gamma_named: 0.95, gamma_calm_named: null }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "LS minvar unc D g0.95 calm1.5":
+      covariance:
+        factor_cov: { gamma_named: 0.95, gamma_calm_named: 1.5 }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "LS minvar unc E g0.75":
+      covariance:
+        factor_cov: { gamma_named: 0.75 }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "LS minvar unc F g1.10":
+      covariance:
+        factor_cov: { gamma_named: 1.10 }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "LS minvar unc G g0.95 pca0.4":
+      covariance:
+        factor_cov: { gamma_named: 0.95, gamma_pca: 0.4 }
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    # --- GE 1.25 RA3: the deployed champion --------------------------------
+    "GE 1.25 RA3":
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA3 B g0.95":
+      covariance:
+        factor_cov: { gamma_named: 0.95 }
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA3 C g0.95 calmoff":
+      covariance:
+        factor_cov: { gamma_named: 0.95, gamma_calm_named: null }
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA3 D g0.95 calm1.5":
+      covariance:
+        factor_cov: { gamma_named: 0.95, gamma_calm_named: 1.5 }
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA3 E g0.75":
+      covariance:
+        factor_cov: { gamma_named: 0.75 }
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA3 F g1.10":
+      covariance:
+        factor_cov: { gamma_named: 1.10 }
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA3 G g0.95 pca0.4":
+      covariance:
+        factor_cov: { gamma_named: 0.95, gamma_pca: 0.4 }
+      backtest: { risk_aversion: 3.0 }
+
+    # --- GE 1.5 RA2: the second alpha row ----------------------------------
+    "GE 1.5 RA2":
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 RA2 B g0.95":
+      covariance:
+        factor_cov: { gamma_named: 0.95 }
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 RA2 C g0.95 calmoff":
+      covariance:
+        factor_cov: { gamma_named: 0.95, gamma_calm_named: null }
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 RA2 D g0.95 calm1.5":
+      covariance:
+        factor_cov: { gamma_named: 0.95, gamma_calm_named: 1.5 }
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 RA2 E g0.75":
+      covariance:
+        factor_cov: { gamma_named: 0.75 }
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 RA2 F g1.10":
+      covariance:
+        factor_cov: { gamma_named: 1.10 }
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 RA2 G g0.95 pca0.4":
+      covariance:
+        factor_cov: { gamma_named: 0.95, gamma_pca: 0.4 }
+      backtest:
+        constraints: { gross_exposure: 1.5 }

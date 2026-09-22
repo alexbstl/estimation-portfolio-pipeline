@@ -783,13 +783,55 @@ semantics to emit an F/D correction at all.
       understated; the leg-size finding reverses with it. The eigen-rank gradient is unchanged
       (bottom-10/top-10 0.861/1.022 -> 0.851/0.980).
 
-      **Open, and the next thing to do here**: re-score the named block's exponents as a *family*
-      rather than one field at a time. `gamma_named: 0.95` alone is priced — `GE 1.25 RA3`
-      `Vol Bias` 0.940 -> 0.965 and `% Out [0.8, 1.25]` **24.3% -> 8.6%**, tradable minvar
-      0.918 -> 0.949, at +0.03 QLIKE and -0.005 Sharpe — and dropping the calm term is worse on
-      every row (0.940 -> 0.888). Both belong with the VIX knot, `gamma_market` / `gamma_industry`
-      (the two instruments that stay off) and the regime layer in one comparison, on a sample split
-      by calendar half, because the half-disagreement above is the whole reason nothing moved.
+      **Done, same day** (`specs/exponent_refit_1.yaml` + `specs/exponent_refit_2.yaml`, 60 rows
+      over four base rows, every table split at 2020-01-01; README *post-timing-fix exponent
+      refit*). The item asked for the exponents to be scored as a *family* rather than one field at
+      a time, because the calm hinge is a steepening **relative to the body** and the two cannot be
+      read separately. **Every default in the family is kept**, and the reason is no longer the
+      half-disagreement but a mechanism.
+
+      Stage 1, body x calm: every lower `gamma_named` improves `Vol Bias` and `% Out` monotonically
+      and buys all of it by under-forecasting the tail. On `GE 1.25 RA3` the stress quintile / top
+      decile go **1.046 / 0.990** at the default, 1.130 / 1.102 at the fitted 0.95 and
+      1.195 / 1.192 at 0.75, while `% Out` goes 24.3 -> 8.6 -> 2.5 and Sharpe moves 0.798 -> 0.793
+      -> 0.793. The default is the only setting with both alpha rows' readings inside [0.95, 1.05]
+      and has the best stress-bucket QLIKE of the seven on all four rows. Weakening the calm hinge
+      (off, or 1.5) takes the calm bucket 0.879 -> 0.702 / 0.763 and is worse everywhere else too.
+
+      **Why one number cannot come down: the fit reads three.** Split into the groups the estimator
+      can address, the body `g*` is market **1.221**, tilts **0.921**, sub-industries **0.969**,
+      residual PCA **-0.443**; `vix_gamma_fit` pools the named block *excluding* the market column,
+      so the 0.95 is an average over groups that want different things. The market leg is the
+      largest gross piece of a minimum-variance book and is already under-forecast in stress at
+      1.25 (its own bias **1.188**, 1.396 H1 / 1.019 H2), and 0.95 takes it to 1.287. The residual
+      error after the timing fix is not the slope — it is that there is **one** slope.
+
+      Stage 2, the layers at the default: `gamma_market: 1.55`, `gamma_industry: 0.97`,
+      `regime_method: vix_soft` and a convex named tail (`gamma_tail_named: 1.55`) **all stay off**,
+      and all fail the same way — each improves the first half's tail and overshoots the second's
+      (champion top decile 1.054 -> 0.980 in H1 and 0.894 -> 0.801 in H2 under `gamma_market`,
+      1.040 -> 0.787 under `vix_soft`), because the halves want opposite corrections. `% Out` rises
+      on all four rows under `gamma_market`. `gamma_industry: 0.97` is a clean null (`Vol Bias` and
+      `% Out` unchanged, stress bucket 1.046 -> 1.047). Note that `gamma_tail: 1.25` — the scalar as
+      it is usually written — is the estimator *bit for bit* on the named block at this body
+      exponent and only bends the residual PCA one.
+
+      **`corr_shrink` is the one field whose criterion came apart**, and it is kept at 0.15 and
+      flagged: four readings now point at four values — the pairwise regression at `delta <= 0`
+      (`delta_hat` -0.106 pooled, re-confirmed on the fixed model), the portfolio level at 0.0
+      (minvar `Vol Bias` 0.918 -> 1.001, QLIKE 1.571 -> 1.498), the eigen-rank gradient at 0.10
+      (0.15 now reads **0.822 / 0.836** by half against the 0.85 guard, where it read 0.851 before
+      the flip), and the hedge cancellation — the error it exists to correct — at 0.15, whose
+      |pred - real| is smallest on **both** halves (0.013 / 0.025 against 0.013 / 0.055 at 0.10).
+      One thing did settle: **the leg-size question is closed**, predicted tilt/market leg ratio
+      0.334 against a realized 0.335, the two legs' biases 0.872 and 0.873.
+
+      **Next**, and it is not a knob: both residual errors are *shape* errors of a diagonal
+      rescaling — three groups with one elasticity, and two halves wanting opposite tail
+      corrections. A model that can hold the market column, the tilts and the sub-industries at
+      different elasticities *and* be flat in the tail across the halves is the unit; the regime
+      layer was built for the first half of that and its own both-halves failure above says it does
+      not yet deliver the second.
 
       **The flip** (2026-09-21). `FactorModelSpec.exposure_timing` defaults to `lagged` and
       `CharacteristicFactorModel` with it. `lagged_styles` is **removed** — not deprecated: it
