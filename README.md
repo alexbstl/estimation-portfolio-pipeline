@@ -585,15 +585,20 @@ Each has its own registry and its own block in `CovarianceSpec`.
   metric measured (0.75 and 1.0 are indistinguishable), so it is simply set to the fitted value.
   The convex option below stays off.
 
-  **Both exponents are stale as of 2026-09-21, and that middle sentence turned out to be wrong.**
-  Every number here was fitted on factor returns from the *contemporaneous* cross-sectional
-  regression and scored against a `D` fitted on a residual panel 47% too small (see
+  **Both exponents were fitted against a contaminated panel, and that middle sentence turned out to
+  be wrong.** Every number here was fitted on factor returns from the *contemporaneous*
+  cross-sectional regression and scored against a `D` fitted on a residual panel 47% too small (see
   [exposure timing](#exposure-timing-exposure_timing-2026-09-21)). Tradable `LO minvar`'s tail
   under-forecast was not a `D` / cross-term problem to be chased with an exponent: under
-  `exposure_timing: lagged` its top-VIX-decile bias is 1.00 with no change to `F` at all. Refitting
-  `vix_gamma_fit.py` under the lagged timing is a prerequisite for reading the calm-side numbers
-  below, since the calm-side over-forecast the fix leaves behind is exactly what an exponent fitted
-  against a too-small `D` would have been absorbing.
+  `exposure_timing: lagged` its top-VIX-decile bias is 1.00 with no change to `F` at all.
+  **Both exponents were re-fitted under the lagged timing on 2026-09-21 and both are kept**, not
+  because they are confirmed but because the new estimates do not hold across the two calendar
+  halves: the named block's bias-calibrated `g*` is 0.95 pooled but 1.09 (H1) against 0.77 (H2), and
+  the residual-PCA one is -0.44 pooled and 0.15 against -1.59. The direction is not in doubt — both
+  read as too steep, and the book they were fitted to protect is now over-forecast rather than
+  under-forecast — so treat the values below as *standing* rather than as *fitted*, and read
+  [the post-timing-fix refit](#the-post-timing-fix-refit-what-moved-and-which-constants-did-not-2026-09-21)
+  for what a refit would cost and why it is one re-scored family rather than a one-field flip.
 
   **A convex response above a knot, as an option (2026-09-18, off by default).** A constant exponent
   is a *linear* response in `x = log r`: the log multiplier on factor k's variance is `g_k x`, so one
@@ -954,7 +959,11 @@ family wants is 0.10 of correlation error plus a variance error wearing its clot
 
 `scripts/vix_gamma_fit.py` fits the calm side as its own pooled slope on the weeks with `r < 1`,
 and — because the bias statistic is an arithmetic mean where the log-space slope is a geometric one
-— also reports `g*`, the exponent that would have made each side's pooled bias exactly 1:
+— also reports `g*`, the exponent that would have made each side's pooled bias exactly 1. **Both
+tables in this subsection are pre-flip**: they were measured on the contemporaneous regression, and
+[the post-timing-fix refit](#the-post-timing-fix-refit-what-moved-and-which-constants-did-not-2026-09-21)
+has the same fits under `exposure_timing: lagged`, where `delta_hat` changes sign and the calm-side
+`g*` falls from 1.74 to 0.75 on the core:
 
 | block | log slope, calm / body | `g*` calm / body+tail |
 | --- | --- | --- |
@@ -2507,13 +2516,105 @@ tradable minvar's top-decile bias 1.03 against 1.00, its Vol Bias 0.937 against 
 cent of a look-ahead is not a convention, and that is why the option went with the flip rather than
 staying on as a middle setting: there is no question it is the right answer to.
 
-**Caching.** Both lagged timings are built by *pairing* two per-date panels
-(`characteristic_panel.lagged_panel`), so turning the option on recomputes no exposures at all: a
-lagged run reads the same `output/cache/characteristic/` entries a default run wrote and adds one
-constrained solve per date. The timing is appended to `panel_cache_key` only when it is not
-`contemporaneous`, so every entry already on disk keeps its key to the character. The first weekly
-date of the panel has no t-1 and falls back to its contemporaneous panel; in a run it never arrives,
-since a window's first date is always `LOOKBACK_WEEKS` into the return panel.
+**Caching.** The lagged timing is built by *pairing* two per-date panels
+(`characteristic_panel.lagged_panel`), so it recomputes no exposures at all: a lagged run reads the
+same `output/cache/characteristic/` entries a contemporaneous run wrote and adds one constrained
+solve per date. The timing is appended to `panel_cache_key` only when it is not `contemporaneous`,
+so every entry already on disk keeps its key to the character. The first weekly date of the panel
+has no t-1 and falls back to its contemporaneous panel; in a run it never arrives, since a window's
+first date is always `LOOKBACK_WEEKS` into the return panel.
+
+#### The post-timing-fix refit: what moved, and which constants did not (2026-09-21)
+
+Every fitted constant in the risk model was chosen against the contaminated regression, so each was
+re-fitted under `exposure_timing: lagged` on a fresh `specs/champions.yaml` run the same day. **The
+headline is that nothing moved**: five of the six constants are kept at their pre-flip values, four
+of them because the evidence for a new value does not hold across the two calendar halves and one
+because it was already right. What did move is the *diagnosis*, and in one case its sign.
+
+**The one thing to read first: minimum-variance went from under- to over-forecast.** The whole
+2026-09-20 apparatus — `corr_shrink`, the calm exponent, `eig_shrink` — was built against a
+tradable minvar book whose stress bucket was under-forecast at 1.48 and whose top VIX decile was at
+1.34. Under the honest regression that book is *over*-forecast nearly everywhere:
+
+| `LO minvar tradable`, bias by VIX bucket | Q1 (calm) | Q4 | Q5 (stress) | Top decile | All |
+| --- | --- | --- | --- | --- | --- |
+| contemporaneous (the pre-flip champion) | 1.018 | 0.783 | **1.317** | **1.158** | 1.026 |
+| `lagged`, every constant unchanged | 0.897 | 0.739 | **1.158** | **0.998** | 0.918 |
+
+and on the per-direction attribution (`scratchpad/refit_side_gap.py`, variances x 1e4) the stress
+gap `mean(realized) - mean(predicted)` changes sign: **+2.89 -> -1.84** in Q5 and **+4.27 -> -4.24**
+in the top decile. A correction fitted to close a tail under-forecast is now pushing on a tail
+over-forecast, which is why every exponent below reads as too steep.
+
+**The hedge error is gone, and it was the tilt leg.** The error `corr_shrink` was adopted for — the
+model predicting more cancellation between minvar's market leg and its sector/style tilt leg than
+the market delivers — closes on the timing fix alone, at the deployed `corr_shrink: 0.15`:
+
+| `LO minvar tradable`, named block, pooled | contemporaneous | `lagged` |
+| --- | --- | --- |
+| cancellation predicted / realized | -0.681 / -0.533 | **-0.593 / -0.607** |
+| ...the gap | **0.148** | **-0.014** |
+| tilt leg / market leg, predicted / realized | 0.417 / 0.270 | 0.334 / **0.431** |
+| `bias market` / `bias named` | 0.873 / 1.000 | 0.802 / 0.816 |
+
+Read the third row for the mechanism. The *realized* tilt leg was understated, because four of the
+five styles carried their own week's return and the cross-sectional regression was handing that
+variance to `reversal` instead of to the leg; correct the timing and the realized leg grows from
+0.27 to 0.43 of the market leg, the realized cancellation strengthens from -0.53 to -0.61, and the
+prediction the model was already making turns out to be right. **The "leg-size finding" reverses**:
+the model used to think the tilt leg was half again bigger than it delivered, and now thinks it is
+smaller.
+
+**The constants, one at a time.** Each was re-fitted with the criterion it was originally set by, and
+each criterion's answer is recorded whether or not it moved the default:
+
+| constant | default | what the refit says | decision |
+| --- | --- | --- | --- |
+| `factor_cov.gamma_named` | **1.25, kept** | bias-calibrated `g*` on the named block's body is **0.95** pooled, but **1.087 (H1) / 0.769 (H2)** — the halves disagree by 0.32, past the ~0.3 bar a body exponent has to clear | **kept, flagged** |
+| `factor_cov.gamma_pca` | **0.75, kept** | `g*` is -0.44 pooled and **0.152 / -1.590** by half; the block is immaterial on every portfolio metric either way | **kept, flagged** |
+| `factor_cov.gamma_calm_named` | **2.5, kept** | `g*` on the calm side is **0.745** pooled and **1.306 / 0.388** by half — a disagreement of 0.92 — and *dropping* the term moves `Vol Bias` away from 1 on every row, so the per-factor fit and the portfolio disagree in sign | **kept, flagged** |
+| `factor_cov.corr_shrink` | **0.15, kept** | the pairwise `delta_hat` **changes sign**: -0.106 pooled (-0.191 pre-2020, -0.033 2020+), i.e. the block's correlations are now *under*-predicted. But the hedge cancellation is exactly calibrated at 0.15 (above), the eigen-rank gradient is flattest at 0.10, and the level is best at 0.00 — the three readings the 0.15 compromise was struck between now point at three different values | **kept, flagged** |
+| `idiosyncratic.scale_shrink` | **0.5, kept** | the empirical daily->weekly variance ratio moves **2.42 -> 3.61** (median; IQR 1.97-2.85 -> 2.97-4.16), so `D`'s level rose about 1.49x with no parameter change — the shrink target is the *window's own panel median*, not the 5.0 i.i.d. convention, so it re-measured itself | **kept, flagged** |
+| `factor_model.pca_variance` | **`debiased`, kept** | block D under `lagged`, `debiased` against `sample`: `u^2/D` 0.77 / 0.96 against 0.84 / 1.16 and the residual-PCA block `Lg^2/F_pca` **0.72 / 0.80 against 0.29 / 0.34**. `debiased` is closer to a calibrated 1 on both halves, decisively on the block | **kept** |
+| `factor_model.industries` | **`true`, kept** | with the block off, **34 of 38** sub-industries have a median within-correlation z above 2 (30 above 3); with it on, 4 of 38. Tradable minvar's residual-vs-diagonal ratio is worse without it (1.30 against 1.20) | **kept** |
+| `factor_model.n_factors` | **5, kept** | no criterion was ever registered for it; block D says the residual-PCA block is not badly mis-sized under `lagged` | **kept, flagged** |
+
+**The residual side, before and after** (`scripts/residual_structure.py`, block D, 331 windows; the
+mean is a bias^2 statistic, so 1 is calibrated, and each column uses *its own* champion book rather
+than the other timing's):
+
+| | contemporaneous | `lagged` |
+| --- | --- | --- |
+| `u^2 / D` minvar / alpha, mean | 1.10 / 1.41 | **0.77 / 0.96** |
+| `Lg^2 / F_pca` minvar / alpha, mean | 0.98 / 0.98 | 0.72 / 0.80 |
+| `e^2 / (D + pca)` minvar / alpha, mean | 1.02 / 1.48 | 0.68 / 0.95 |
+
+The first row is the fix doing what the panel study said it would: `D` was fitted on a residual
+panel 47% too small and the alpha book's out-of-sample 1.41 goes to 0.96. The middle row is the one
+the first reading of this got wrong — measured against the *contemporaneous* champion's weights the
+residual-PCA block looked badly over-forecasting at 0.58, and against the book the lagged model
+actually holds it is 0.72. Block C's one apparent regression disappears the same way: tradable
+minvar's `resid_full / pred_diag_e` was reported at 1.76 under the old book and is **1.20** under
+the right one, against 0.95 before the fix.
+
+**What survives from before the fix, and what was an artefact.** The sub-industry block survives and
+is stronger — 34 of 38 significant without it, against 30 of 38 measured on the contaminated
+residual. `pca_variance: debiased` survives, and its margin over `sample` widens. The eigen-rank
+gradient survives essentially unchanged (bottom-10 / top-10 direction bias 0.861 / 1.022 before,
+0.851 / 0.980 after), so the mild inversion `corr_shrink: 0.15` carries is not new and is not an
+argument for moving it. What was an artefact is the *tail under-forecast* the VIX exponents and the
+calm term were fitted to chase, the hedge-cancellation error `corr_shrink` was adopted for, and the
+leg-size finding, which reverses.
+
+**What is priced but not applied.** `gamma_named: 0.95` — the value the pooled `g*` asks for — was
+measured on the deployed rows so that the flag above is actionable: it takes `GE 1.25 RA3`'s
+`Vol Bias` 0.940 -> 0.965 and the share of rolling windows outside the calibration band
+**24.3% -> 8.6%**, and tradable minvar's `Vol Bias` 0.918 -> 0.949, at +0.03 QLIKE and -0.005
+Sharpe. It is not the default because a body exponent whose two halves read 1.09 and 0.77 is a
+description of the calendar. Dropping the calm term is the other direction and is worse on every
+row (`Vol Bias` 0.940 -> 0.888 on the champion, 0.918 -> 0.866 on minvar). Both belong in one
+re-scored family with the VIX knot and the regime layer, not in a one-field flip; see `TODO.md`.
 
 #### The sub-industry block (`industries`, on by default since 2026-09-19)
 

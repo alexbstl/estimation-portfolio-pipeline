@@ -761,6 +761,36 @@ semantics to emit an F/D correction at all.
       the level was wrong in one direction; the residue is a *shape* question for the VIX
       exponents, which were fitted against the contaminated factor returns.
 
+      **The refit** (2026-09-21, after the flip). Every fitted constant was re-measured under
+      `lagged` on a fresh champions run, with the criterion each was originally set by, and
+      **all of them are kept** — see the README's *post-timing-fix refit*. Five are kept and
+      flagged because the new estimate does not hold across the two calendar halves
+      (`gamma_named` `g*` 0.95 pooled but 1.09/0.77; `gamma_pca` -0.44 and 0.15/-1.59;
+      `gamma_calm_named` 0.745 and 1.31/0.39; `corr_shrink` `delta_hat` **changes sign** to -0.106
+      and the three portfolio readings the 0.15 compromise was struck between now point at 0.15,
+      0.10 and 0.00; `n_factors` never had a criterion). Two are kept on evidence that got
+      *stronger*: `pca_variance: debiased` (block D `Lg^2/F_pca` 0.72/0.80 against `sample`'s
+      0.29/0.34) and `industries: true` (34 of 38 sub-industries significant with the block off,
+      against 30 of 38 measured on the contaminated residual). `scale_shrink: 0.5` needed no
+      change because its shrink target is the window's own panel median, which re-measured itself:
+      the empirical daily->weekly ratio moved 2.42 -> 3.61 and `D`'s level rose ~1.49x on its own.
+
+      **What the refit changed is the diagnosis, in one case its sign.** Tradable minvar's stress
+      gap goes **+2.89 -> -1.84** (Q5) and **+4.27 -> -4.24** (top decile): the book the whole
+      2026-09-20 apparatus was built to stop under-forecasting is now over-forecast. The
+      hedge-cancellation error `corr_shrink` was adopted for closes on the timing fix alone
+      (predicted/realized -0.681/-0.533 -> **-0.593/-0.607**), because the *realized* tilt leg was
+      understated; the leg-size finding reverses with it. The eigen-rank gradient is unchanged
+      (bottom-10/top-10 0.861/1.022 -> 0.851/0.980).
+
+      **Open, and the next thing to do here**: re-score the named block's exponents as a *family*
+      rather than one field at a time. `gamma_named: 0.95` alone is priced — `GE 1.25 RA3`
+      `Vol Bias` 0.940 -> 0.965 and `% Out [0.8, 1.25]` **24.3% -> 8.6%**, tradable minvar
+      0.918 -> 0.949, at +0.03 QLIKE and -0.005 Sharpe — and dropping the calm term is worse on
+      every row (0.940 -> 0.888). Both belong with the VIX knot, `gamma_market` / `gamma_industry`
+      (the two instruments that stay off) and the regime layer in one comparison, on a sample split
+      by calendar half, because the half-disagreement above is the whole reason nothing moved.
+
       **The flip** (2026-09-21). `FactorModelSpec.exposure_timing` defaults to `lagged` and
       `CharacteristicFactorModel` with it. `lagged_styles` is **removed** — not deprecated: it
       landed consistently ~20% of the way back toward the contemporaneous fit, because its weights
