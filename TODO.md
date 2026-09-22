@@ -106,10 +106,35 @@ any stage; the Kalman family stays registered as the comparison.
       backwardness was one column. **The bar is still not cleared** — it wants IC t > 2 in both
       halves of the selection window and gets 0.28 / 1.88, and the holdout is negative against the
       floor — but the binding constraint has changed. `mu` is now a tenth of the risk term instead
-      of 2.5x it, so the primary cell is a minimum-variance book with a tilt; the knob that
-      addresses that is `horizon_weeks` (the `h13` rows), not risk aversion. Next: re-run the
-      3 x 3 grid under `lagged`, and re-read the `h13` rows now that `reversal`'s `tau: 0` pin
-      protects against a *negative* premium rather than a fake positive one.
+      of 2.5x it, so the primary cell is a minimum-variance book with a tilt.
+
+      **The full 26-row grid was then re-run under `lagged`** (2026-09-21, after the exponent refit
+      left every default unchanged, so `specs/alpha_stageA.yaml` follows the same model the ten-row
+      rerun did). It reproduces the table above exactly and settles the two questions that were left:
+
+      * **`horizon_weeks` is not the fix.** `h13` does what it was expected to do to the scale —
+        `mu_std / ra_term_scale` 0.09 -> **0.68** (`FPz`) and **1.57** (`FPl`) — and makes every
+        other reading worse: IC t by selection half -0.22 / 0.88 (from 0.28 / 1.88), selection
+        Sharpe 0.867 -> 0.581, IR against the tradable-minvar floor 0.385 -> -0.001. Scaling a
+        premium up does not create one, so the scale was a symptom and not the constraint.
+      * **`FPz` beats `FPl` in all nine cells**, which is what the honest-null argument for zero
+        priors predicted (selection IR vs floor 0.385 against 0.100 at the primary gross/RA, 0.454
+        against 0.315 at the best cell, `FPz GE1.5 RA5`).
+
+      Two more readings worth keeping. The **portfolio** bar is cleared and the **source** bar is
+      not: equal weight's IR against the floor recomputed on this run is **0.155** (not the
+      pre-flip 0.364 — the floor moved with the timing fix) and every `FPz` cell but `LO` and `h13`
+      is above it. And the decay is steepest at h = 1, where IC t is **3.10** and Timing t **2.08**,
+      against 1.65 / 1.04 at the h = 2 holding horizon — so what signal there is lives one week out
+      and is spent by two, which is a horizon the biweekly rebalance cannot hold. The holdout, read
+      once: primary cell Sharpe 0.585, IR vs floor -0.073.
+
+      **Stage A is therefore closed as a failure to clear its own bar, for the second time and for
+      a different reason than the first.** Next is not another cell of this grid: either the h = 1
+      decay is chased with a weekly rebalance (a different backtest, and transaction costs decide
+      it), or Stage B conditions these premia on a state, which the bar says should not be built
+      until something clears — so the honest reading is that the named-factor premium route is
+      exhausted at this horizon.
 - [ ] **Stage B — macro / VIX state as conditioning on those premia**, built only if A clears the
       bar. `conditional_premia.py`, a subclass of the Stage A estimator: per named factor
       `f_{k,s+1} - pi_k = beta_k' z_s + e` on a small standardised state (the `vix_ratio`

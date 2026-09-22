@@ -3613,24 +3613,42 @@ return is an identity worth +75% a year (see
 [exposure timing](#exposure-timing-exposure_timing-2026-09-21)). `FPz GE1.25 RA3`'s shrunk premium
 on `reversal` at the last rebalance was **+54.4%/yr**, against a realized `-0.08%/wk` with a
 Newey-West t of -3.1 — the model was buying, hard, the one factor whose sign it had backwards.
-`specs/alpha_stageA_lagged.yaml` re-reads the whole protocol under `lagged`, and the source-level
-answer inverts:
+The protocol was re-read under `lagged` over all 26 rows (2026-09-21, after the exponent refit
+left the defaults unchanged), and the source-level answer inverts:
 
 | on the selection window | contemporaneous | lagged |
 | --- | --- | --- |
-| Cross-factor Corr (premium levels) | **-0.109 ± 0.042** | **+0.445 ± 0.069** |
-| Timing IR (its Newey-West t) | -0.80 (-2.34) | +0.72 (+2.08) |
-| asset-level IC at h = 2 (t) | -0.011 (-1.91, full sample) | +0.014 (+2.13, full sample) |
-| transfer coefficient | 0.312 | 0.427 |
+| Cross-factor Corr (premium levels) | **-0.109 ± 0.042** | **+0.445 ± 0.062** |
+| Timing IR (its Newey-West t) | -0.80 (-2.34) | +0.72 (+2.08) at h = 1, +0.34 (+1.04) at h = 2 |
+| asset-level IC at h = 2 (t) | -0.011 (-1.91, full sample) | +0.011 (+1.65, selection) |
+| IC t in the two selection halves | -2.93 / -1.29 | **0.28 / 1.88** |
+| transfer coefficient | 0.312 | 0.437 |
 | `reversal` premium at the last date | +54.4%/yr | -1.59%/yr |
 | `mu_std / ra_term_scale` | 2.50 | 0.091 |
 
-The last row is the new binding constraint and the honest summary of what is left: with the fake
+The `mu` scale is the new binding constraint and the honest summary of what is left: with the fake
 premium gone, `mu` is about a tenth of the risk term at RA 3, so the book is a minimum-variance
-book with a tilt. The pre-registered bar is still **not cleared** — it wants IC t > 2 in *both*
-halves of the selection window and gets 0.28 / 1.88 — but the failure is now a small true signal
-rather than a large false one, which is a different problem and takes `horizon_weeks` rather than
-risk aversion. See TODO.
+book with a tilt. **The pre-registered bar is not cleared** — it wants IC t > 2 in *both* halves of
+the selection window and gets 0.28 / 1.88, with Timing t 1.04 at the holding horizon — so by the
+protocol's own "stop at the first failure" everything below it is context rather than a result.
+
+Three things the full grid adds. **The horizon is not the fix.** `horizon_weeks: 13` does what it
+was expected to do to the scale — `mu_std / ra_term_scale` 0.09 -> **0.68** (`FPz`) and **1.57**
+(`FPl`) — and makes the result *worse* on every reading: IC t by half -0.22 / 0.88, selection
+Sharpe 0.867 -> 0.581, IR against the minimum-variance floor 0.385 -> -0.001. Scaling a premium up
+does not create one. **Zero priors beat literature priors everywhere**: `FPz` is above `FPl` in all
+nine cells of the 3 x 3 (selection IR vs floor 0.385 against 0.100 at the primary gross/RA, 0.454
+against 0.315 at the best), which is what the honest-null argument for `FPz` predicted. And
+**the portfolio bar, recomputed on this run, is cleared while the source bar is not**: equal
+weight's IR against the tradable-minvar floor is **0.155** here (not the 0.364 the pre-flip run
+gave — the floor itself moved with the timing fix), and every `FPz` cell but the `LO` and `h13` ones
+is above it, the primary cell at 0.385 and the best at 0.454 (`FPz GE1.5 RA5`). A portfolio number
+above a floor with no measurable source is what the whole Stage A apparatus exists to catch, so it
+is read as context and not as a pass.
+
+The holdout, read once: the primary cell is **Sharpe 0.585, IR against the floor -0.073**, and the
+`h13` rows are the only `FP` rows positive there (+0.70 / +0.63) on a sample the selection window
+says nothing good about. See TODO.
 
 ### Daily vs weekly
 
