@@ -36,6 +36,7 @@ from pipeline.alpha_diagnostics import (
     ic_summary,
     load_signals,
     mincer_zarnowitz,
+    multiple_comparison_bar,
     newey_west_se,
     premium_accuracy,
     raw_weight_correlation,
@@ -640,3 +641,66 @@ class TestEndToEnd:
                                     data["weekly_ret"], {"FK": 4})
         assert list(table.index) == ["FK"]
         assert list(table.columns) == ["IC", "ICIR", "t-stat", "TC", "Factor Corr"]
+
+
+# ---------------------------------------------------------------------------
+# The multiple-comparison bar, and the standing test that uses it
+# ---------------------------------------------------------------------------
+
+class TestMultipleComparisonBar:
+    def test_one_signal_is_the_ordinary_two_sided_bar(self):
+        assert multiple_comparison_bar(1) == pytest.approx(1.959964, abs=1e-6)
+
+    def test_nine_signals_is_bonferroni_at_0_05_over_9(self):
+        # 0.05 / 9 two-sided -> 0.00278 in each tail -> t 2.773.
+        assert multiple_comparison_bar(9) == pytest.approx(2.7729, abs=1e-4)
+
+    def test_the_bar_rises_with_the_number_of_signals(self):
+        bars = [multiple_comparison_bar(n) for n in (1, 2, 5, 9, 20)]
+        assert bars == sorted(bars)
+
+    def test_zero_signals_is_refused(self):
+        with pytest.raises(ValueError):
+            multiple_comparison_bar(0)
+
+
+class TestStandingEval:
+    """``scripts/standing_eval.score_new`` counts only what is dated after ``since``."""
+
+    def _experiment(self, tmp_path):
+        from scripts.standing_eval import rx
+        label, floor = "HYP", "FLOOR"
+        weeks = pd.date_range("2026-06-05", periods=20, freq="W-FRI")
+        rebalances = weeks[::2]
+        rng = np.random.default_rng(0)
+        returns = pd.DataFrame(rng.normal(0.0, 0.02, (len(weeks), N_NAMES)),
+                               index=weeks, columns=TICKERS)
+        bt_dir = tmp_path / rx._label_to_dirname(label) / "backtest"
+        bt_dir.mkdir(parents=True)
+        pd.DataFrame(rng.normal(0.0, 1.0, (len(rebalances), N_NAMES)),
+                     index=rebalances, columns=TICKERS).to_parquet(bt_dir / "mu.parquet")
+        pd.DataFrame({label: 0.01, floor: 0.0}, index=weeks).to_parquet(
+            tmp_path / "all_oos_returns.parquet")
+        spy = pd.Series(0.005, index=weeks)
+        block = {"hypothesis": label, "floor": floor}
+        return block, returns, spy, rebalances, weeks
+
+    def test_only_rebalances_on_or_after_since_are_scored(self, tmp_path):
+        from scripts.standing_eval import score_new
+        block, returns, spy, rebalances, weeks = self._experiment(tmp_path)
+        since = rebalances[6]
+        row = score_new(tmp_path, block, since, returns, spy)
+        assert row["n_new_rebalances"] == 4
+        # Weeks held on a new rebalance's weights: strictly after the first.
+        held = int((weeks > since).sum())
+        assert row["n_new_weeks"] == held
+        assert row["active_vs_floor"] == pytest.approx(1.01 ** held - 1.0)
+        assert row["active_vs_spy"] == pytest.approx(1.01 ** held - 1.005 ** held)
+
+    def test_nothing_new_scores_nothing(self, tmp_path):
+        from scripts.standing_eval import score_new
+        block, returns, spy, _, weeks = self._experiment(tmp_path)
+        row = score_new(tmp_path, block, weeks[-1] + pd.Timedelta(days=5),
+                        returns, spy)
+        assert row["n_new_rebalances"] == 0 and row["n_new_weeks"] == 0
+        assert np.isnan(row["IC1"]) and np.isnan(row["active_vs_floor"])

@@ -1,0 +1,177 @@
+# The VIX tilt — one pre-registered hypothesis, and a standing test of it.
+#
+# PRE-REGISTRATION (2026-09-23)
+#
+# The user's decision, 2026-09-23: "lets give it a shot". One hypothesis,
+# written down before anything below is run:
+#
+#     Stage A's shrunk factor premia, conditioned on the VIX ratio and on
+#     nothing else, earn a cross-sectional information coefficient at the
+#     one-week horizon that is positive and statistically distinguishable
+#     from zero after correcting for the nine signals it was chosen from,
+#     and the book built on it beats the tradable minimum-variance floor.
+#
+# THE EXACT RULE
+#
+#   * `conditional_premia` (pipeline/returns/conditional_premia.py) with
+#     `state_cols: [vix_ratio]` — z_t = log(VIX_t / trailing 104-week median
+#     VIX), standardised over the expanding history, one column;
+#     `conditioning: ridge`, `lam: 10` (ten years of prior evidence that the
+#     slope is zero), `prior: zero`, `horizon_weeks: 1`, `include_market: false`,
+#     `refit_freq: 13`, `min_pairs: 104`, `min_history_weeks: 104`.
+#     Per named factor, mu_{k,t} = pi_k + beta_k z_t on the risk model's own
+#     basis (`returns.basis: null`, the schema-default characteristic model
+#     with `exposure_timing: lagged`).
+#   * Portfolio: the primary cell every alpha stage has used — meanvar,
+#     104-week window, biweekly rebalance, risk aversion 3, gross 1.25,
+#     positions in [-1%, +2%], turnover limit 0.30, no factor-exposure limit.
+#   * This is exactly `CPz lam10 vix-only GE1.25 RA3` of
+#     `specs/alpha_stageB.yaml`, renamed `VIXtilt GE1.25 RA3` here. Nothing
+#     about it was changed after Stage B's read-out.
+#
+# WHAT HAS ALREADY BEEN SEEN — READ THIS BEFORE READING ANY NUMBER
+#
+# This row was one of NINE signals Stage B scored, and it is the one that
+# looked best. Its selection-window numbers were chosen *because* they were
+# the best of nine, and its holdout (2023-04 onward) was looked at once, in
+# Stage B's nine-signal read (primary-cell holdout table, 2026-09-23). So:
+#
+#   * The selection window is not evidence for this hypothesis; it is where
+#     the hypothesis came from. It is reported, with the corrected bar next
+#     to it, for the record.
+#   * The holdout is "seen once". It is reported, labelled as such, and it
+#     is not a confirmation either — it was part of the read that picked
+#     the row.
+#   * The only data that can confirm or refute this hypothesis is data dated
+#     on or after 2026-09-23. `scripts/standing_eval.py` accrues it, week by
+#     week, into `output/backtest_compare/alpha_vix_tilt/standing_eval.csv`.
+#
+# THE CORRECTED BAR
+#
+# The Stage A/B bar was a t-statistic above 2 (two-sided 5%). Picking the
+# best of n = 9 signals and then testing it at 5% is a false pass under the
+# null more than one time in three (1 - 0.95^9 = 0.37 if the nine were
+# independent), not one in twenty. Bonferroni's correction tests each
+# of the nine at 0.05 / 9 = 0.0056 two-sided, which is a t above 2.77
+# (`alpha_diagnostics.multiple_comparison_bar(9)`). `scripts/alpha_signal.py`
+# prints the bar next to every t when this block's `n_signals` is set.
+#
+# WHAT WOULD COUNT AS CONFIRMATION (on the new weeks only)
+#
+#   1. IC at h = 1, Newey-West t above 2.77, on at least 52 new weeks of
+#      data (26 biweekly rebalances; the number is a floor, not a stopping
+#      rule — the test is read when it is reached, and kept running after).
+#   2. Cumulative active return against `LO minvar tradable` positive over
+#      the same weeks.
+# Both, not either. A failure on the new weeks retires the hypothesis; the
+# test is not re-specified to rescue it. Power, stated up front: if the
+# selection-window effect were exactly real, 26 new rebalances would show an
+# expected t of about 1.0, and 2.77 would take about 190 (seven years). One
+# year can show the sign going the wrong way; it is unlikely to confirm.
+#
+# THE OTHER ROWS ARE CONTEXT, NOT HYPOTHESES
+#
+# Stage A's primary cell (so the conditioning can be read against the level
+# it conditions), the deployed champion, the tradable minimum-variance floor
+# the hypothesis must beat, and equal weight (whose IR against that floor is
+# the portfolio bar Stage A/B used). None of them is being tested here.
+
+# Read by scripts/standing_eval.py and scripts/alpha_signal.py. Outside the
+# `experiment:` block, so the runner never sees it.
+standing_test:
+  registered: "2026-09-23"
+  hypothesis: "VIXtilt GE1.25 RA3"
+  floor: "LO minvar tradable"
+  n_signals: 9
+  # The numbers the hypothesis was picked on, recorded 2026-09-23 from the
+  # first run of this spec (identical, bit for bit, to Stage B's vix-only
+  # row). Printed by standing_eval.py as ALREADY SEEN; never recomputed.
+  # t is Newey-West; "halves" are the two selection halves; IR is annualised.
+  frozen:
+    "selection 2014-01..2023-03 (the hypothesis came from here)":
+      IC1: "+0.0240, t 3.15 (halves 2.14 / 2.35)"
+      IC2: "+0.0167, t 2.28 (halves 0.83 / 2.27)"
+      TimingIR: "h=1 +0.13 (t 0.39); h=2 +0.62 (t 1.74)"
+      IR_vs_floor: "+0.370 (EW's bar 0.155)"
+      IR_vs_SPY: "+0.227"
+    "holdout 2023-04..2026-09-18 (seen once, in Stage B)":
+      IC1: "+0.0071, t 0.35"
+      IC2: "+0.0092, t 0.48"
+      TimingIR: "h=1 +0.31 (t 0.59)"
+      IR_vs_floor: "+0.383 (EW 0.562)"
+      IR_vs_SPY: "-0.556"
+
+experiment:
+  name: alpha_vix_tilt
+  output_subdir: alpha_vix_tilt
+
+  data:
+    source: sp500
+    start_date: "2010-01-01"
+    use_historical_constituents: true
+
+  evaluation:
+    benchmark: spy
+    extra_benchmarks: ["LO minvar tradable"]
+    # The same cut as Stage A and B: selection 2014-01 -> 2023-03, holdout
+    # 2023-04 on — which after 2026-09-23 also contains the new weeks. The
+    # new weeks are scored on their own by scripts/standing_eval.py.
+    holdout_start: "2023-04-01"
+
+  defaults:
+    backtest:
+      strategy: meanvar
+      window_weeks: 104
+      rebalance_freq: 2
+      risk_aversion: 3.0
+      constraints:
+        long_only: false
+        min_position: -0.01
+        max_position: 0.02
+        gross_exposure: 1.25
+        turnover_limit: 0.30
+        factor_exp_limit: null
+
+  strategies:
+    # --- THE HYPOTHESIS -------------------------------------------------------
+    "VIXtilt GE1.25 RA3":
+      returns:
+        method: conditional_premia
+        basis: null
+        params:
+          prior: zero
+          horizon_weeks: 1
+          include_market: false
+          min_history_weeks: 104
+          conditioning: ridge
+          lam: 10.0
+          state_cols: ["vix_ratio"]
+          refit_freq: 13
+          min_pairs: 104
+
+    # --- context --------------------------------------------------------------
+    # Stage A's primary cell, verbatim: the unconditioned level.
+    "FPz GE1.25 RA3":
+      returns:
+        method: factor_premia
+        basis: null
+        params: { prior: zero, horizon_weeks: 1, include_market: false,
+                  min_history_weeks: 104 }
+
+    # The floor the hypothesis must beat.
+    "LO minvar tradable":
+      returns: { method: risk_only }
+      backtest: { strategy: minvar, constraints: { long_only: true, max_position: 0.02, gross_exposure: null } }
+
+    # Equal weight: its IR against the floor is the portfolio bar.
+    "EW":
+      returns: { method: bl, params: { lambda_ra: 3.0, tau: 0.05, strategy: equal } }
+      backtest: { strategy: equal, constraints: { long_only: true, max_position: 0.02, gross_exposure: null } }
+
+    # The incumbent, verbatim from reselection.yaml.
+    "GE 1.25 RA3 (deployed)":
+      returns:
+        method: macro_kalman
+        frequency: daily
+        basis: { method: pca, n_factors: 10 }
+        params: { q_scale: 1.0e-6, burn_in: 26, robust: true, df: 3.0, fit_a: true, lasso_alpha: 0.02, phi_window: 26, phi_decay: 0.05, refit_freq: 4 }

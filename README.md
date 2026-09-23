@@ -3746,6 +3746,91 @@ rebalance is unchanged at the 0.30 cap (29.4%), so annual one-way turnover rough
 ~40 bp/yr the table does not charge. A weekly rebalance does not rescue this signal. The natural
 probe — weekly `FPz`, whose h = 1 reading is the stronger one — was not in this pre-registration.
 
+### The VIX tilt: one pre-registered hypothesis (2026-09-23)
+
+Stage B left one candidate — `vix-only`, the Stage A premia conditioned on the VIX ratio alone — and
+the user's call was to give it one honest test. `specs/alpha_vix_tilt.yaml` pre-registers it as
+`VIXtilt GE1.25 RA3` (exactly Stage B's `CPz lam10 vix-only GE1.25 RA3`, bit for bit: same `mu`,
+same returns) next to `FPz GE1.25 RA3`, the deployed row, `LO minvar tradable` and EW. The header
+states the rule, and states what has already been seen: **this row was the best of nine Stage B
+signals, and its holdout was looked at once in Stage B's read.** Neither window can confirm it.
+
+**The corrected bar.** A t of 2 is a 5% test for one signal. For the best of nine it is a false pass
+more than a third of the time, so the bar is Bonferroni at `n = 9`: two-sided `0.05 / 9`, **|t| >
+2.77** (`alpha_diagnostics.multiple_comparison_bar`; Šidák's 2.766 is the alternative, not used
+because it needs an assumption about how nine variants of one estimator depend on each other).
+`scripts/alpha_signal.py` prints it beside every t when the spec's `standing_test.n_signals` is set,
+or with `--n-signals 9`.
+
+The row as it stands, with the bar applied (selection 2014-01 to 2023-03; `*` = clears 2.77):
+
+| | `VIXtilt` | `FPz` (Stage A) |
+| --- | --- | --- |
+| IC t, h = 1: selection (halves) | **3.15\*** (2.14 / 2.35) | 3.10\* (1.55 / 2.70) |
+| IC t, h = 2: selection (halves) | 2.28 (0.83 / 2.27) | 1.65 (0.28 / 1.88) |
+| Cross-factor Corr, h = 1 | 0.50 +/- 0.12 | 0.45 +/- 0.07 |
+| Timing IR (t), h = 1 / h = 2 | 0.13 (0.39) / 0.62 (1.74) | 0.72 (2.08) / 0.34 (1.04) |
+| factor-forecast corr (time series), h = 1 | -0.022 +/- 0.013 | -0.033 +/- 0.017 |
+| TC | 0.43 | 0.44 |
+| `mu_std / ra_term_scale` | 0.110 | 0.089 |
+| IR vs `LO minvar tradable` (EW's bar 0.155) | 0.370 | 0.385 |
+| IR vs SPY | 0.227 | 0.148 |
+| **holdout, seen once:** IC t h = 1 / h = 2 | 0.35 / 0.48 | 0.06 / 1.36 |
+| **holdout, seen once:** IR vs floor / vs SPY | 0.383 / -0.556 (EW 0.562) | -0.073 / -1.037 |
+
+Only the pooled h = 1 IC clears 2.77, and Stage A's does too; no half, no h = 2 number and no Timing
+t does. On the holdout the IC is gone (t 0.35) and the book is below EW against the floor. So the
+evidence today is: a cross-sectional ranking at one week that was real in-sample for the *level*
+already, a conditioning term that has never been scored on data it did not help choose, and a
+holdout that does not help it.
+
+**Is the tilt what it claims to be?** (Context, *not* part of the hypothesis; selection window,
+weekly returns bucketed by the VIX ratio at the rebalance they were held on, the `alpha_diagnostics`
+quintiles.) The forecast moves the way the construction says it should — relative to `FPz`, the
+style forecasts in `Q5 (stress)` against `Q1 (calm)` are momentum +1.2 / -0.5 bp/week, reversal
+-1.2 / +0.6, volatility +0.7 / -0.3 — but **the biggest thing it times is `beta`**: +3.2 bp/week in
+stress against -1.6 in calm. The book follows: `X_T'w` on momentum goes from -0.44 (calm) to -0.02
+(stress) where `FPz`'s goes -0.45 to -0.35; on `beta` from -0.56 to -0.13 where `FPz`'s goes -0.12
+to -0.58; reversal's gap to `FPz` narrows from +0.32 to +0.09 (the level itself rises in stress in
+both books). Exposure timing does not flatter it against SPY: IR vs SPY / vs the floor is
+0.41 / 0.48 in Q5 and -0.30 / +0.28 in the top decile — lower against SPY, not higher. The tilt's
+own IR against `FPz` by bucket is 0.81, -0.87, -0.58, 0.04, 0.28 from calm to stress (0.11
+overall): no monotone pattern, which is what a one-column conditioning term on ~48 rebalances a
+bucket looks like when it is mostly noise.
+
+#### Standing test
+
+The only evidence that can move this is data dated after 2026-09-23. `scripts/standing_eval.py`
+accrues it:
+
+```bash
+python scripts/standing_eval.py specs/alpha_vix_tilt.yaml                 # weekly, e.g. Saturdays
+python scripts/standing_eval.py specs/alpha_vix_tilt.yaml --update-data   # fetch inside the 7-day gate
+python scripts/standing_eval.py specs/alpha_vix_tilt.yaml --no-run        # re-read what is on disk
+```
+
+Each run updates the data when it is older than the runner's 7-day gate (always, with
+`--update-data`), re-runs the spec when the data now reaches past the saved backtests, and scores
+the hypothesis row on **rebalances dated on or after `--since`** (default, and earliest allowed:
+`standing_test.registered`) and the weeks held on their weights: IC at h = 1 and h = 2 with
+Newey-West t, the Timing IR, and cumulative active return against the floor and SPY. One row per
+run is appended to `output/backtest_compare/alpha_vix_tilt/standing_eval.csv` (`date, data_end,
+since, n_new_rebalances, n_new_weeks, IC1, t1, IC2, t2, TimingIR, active_vs_floor,
+active_vs_spy`), so every reading ever taken is on file. The selection and holdout numbers are
+printed from the spec's `standing_test.frozen` block, labelled already seen — read, never
+recomputed, so no run can re-score history as new. (The runner's own holdout table now also
+contains the new weeks; it is not the test.)
+
+**What counts as confirmation**, fixed in the spec before any new week exists: on **at least 52
+new weeks**, IC t at h = 1 **above 2.77**, **and** cumulative active return against
+`LO minvar tradable` **positive**. Both. 52 weeks is a floor for reading the test, not a stopping
+rule; a failure retires the hypothesis, and the test is not re-specified to rescue it. For scale:
+if the selection-window effect were exactly real (t 3.15 on 241 rebalances, so t grows as
+`0.20 sqrt(n)`), 52 weeks — 26 biweekly rebalances — would be expected to show a t of about **1.0**,
+and reaching 2.77 would take about **190 rebalances, seven years**. A year of new data can
+show the sign going the wrong way; it is unlikely to confirm the effect. The honest expectation is
+several years of accrual, with the 52-week reading a check that nothing has gone the wrong way.
+
 ### Daily vs weekly
 
 `returns.frequency: daily` estimates mu on daily factor returns projected through the weekly factor
@@ -4294,6 +4379,7 @@ a row of NaN. The full set of tables is
 ```
 python scripts/alpha_signal.py output/backtest_compare/champions
 python scripts/alpha_signal.py output/backtest_compare/reselection --strategy "MK GE1.25 RA2"
+python scripts/alpha_signal.py output/backtest_compare/alpha_vix_tilt --n-signals 9   # Bonferroni bar beside every t
 ```
 
 which prints the six tables per strategy and writes them into that strategy's own `backtest/`

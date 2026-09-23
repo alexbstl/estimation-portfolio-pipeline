@@ -88,7 +88,7 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
-from scipy.stats import rankdata
+from scipy.stats import norm, rankdata
 
 WEEKLY_FREQ = 52
 
@@ -282,6 +282,39 @@ def newey_west_se(values, lags: int = NEWEY_WEST_LAGS) -> float:
         weight = 1.0 - lag / (lags + 1.0)
         total += 2.0 * weight * float(e[lag:] @ e[:-lag]) / n
     return float(np.sqrt(max(total, gamma0) / n))
+
+
+def multiple_comparison_bar(n_signals: int, alpha: float = 0.05) -> float:
+    """The |t| a signal must clear when it was picked as the best of ``n_signals``.
+
+    Bonferroni: each of the ``n_signals`` is tested at ``alpha / n_signals``
+    two-sided, so the chance that *any* of them passes by luck is at most
+    ``alpha``. The threshold is the normal quantile, because every t this module
+    reports is a mean over a Newey-West standard error and is read against the
+    normal:
+
+        t* = Phi^-1(1 - alpha / (2 n))        n = 1 -> 1.96,  n = 9 -> 2.77
+
+    Why it exists: the pre-registered bar of Stages A and B was ``t > 2``, which
+    is right for *one* signal. Scoring nine, keeping the best and then testing
+    it at 5% gives a false pass under the null more than one time in three, not one
+    in twenty (``1 - 0.95**9`` = 0.37 for nine independent tries).
+
+    Šidák's ``1 - (1 - alpha)**(1/n)`` is the alternative. It is exact when the
+    n tests are independent and a hair less strict (0.00568 against 0.00556 per
+    test at n = 9; t 2.766 against 2.773). Bonferroni is used because the nine
+    Stage B signals are *not* independent — they are variants of one estimator
+    on one sample — and Bonferroni's bound holds under any dependence, where
+    Šidák's needs an assumption (positive orthant dependence) nobody has
+    checked here. At n = 9 the two differ in the third digit, so the choice is
+    about stating the weaker assumption, not about the number. Both are
+    conservative when the tests are strongly correlated; that is the price of
+    not having to model the correlation.
+    """
+    n = int(n_signals)
+    if n < 1:
+        raise ValueError(f"n_signals must be at least 1, got {n_signals!r}")
+    return float(norm.ppf(1.0 - alpha / (2.0 * n)))
 
 
 # ---------------------------------------------------------------------------

@@ -156,7 +156,21 @@ any stage; the Kalman family stays registered as the comparison.
       annual turnover doubled on gross returns — no rescue.
       **Stage B is closed: macro/VIX conditioning on these premia adds no detectable signal.**
       Open, only if wanted: a weekly-rebalanced `FPz` probe (the h = 1 reading is Stage A's, not
-      B's), and a pre-registered out-of-sample check of `vix-only` as a single hypothesis.
+      B's). The out-of-sample check of `vix-only` is the standing test below.
+- [ ] **Standing test of the VIX tilt** (pre-registered 2026-09-23, user: "lets give it a shot").
+      `specs/alpha_vix_tilt.yaml`, row `VIXtilt GE1.25 RA3` = Stage B's `vix-only` bit for bit;
+      README *The VIX tilt*. It was the best of nine Stage B signals and its holdout was seen once,
+      so the bar is Bonferroni at n = 9, **|t| > 2.77** (`alpha_diagnostics.multiple_comparison_bar`),
+      and only rebalances dated >= 2026-09-23 count. Today: selection IC t at h = 1 3.15 (halves
+      2.14 / 2.35 — neither clears 2.77; Stage A's pooled 3.10 does too), h = 2 2.28, Timing t 0.39;
+      IR vs floor 0.370 against EW's 0.155; holdout (seen once) IC t 0.35, IR vs floor 0.383 against
+      EW's 0.562. The tilt mostly times `beta` (+3.2 bp/wk in stress vs `FPz`), then momentum and
+      reversal the way it claims; no sign it flatters itself against SPY.
+      **Run weekly:** `python scripts/standing_eval.py specs/alpha_vix_tilt.yaml` (appends to
+      `output/backtest_compare/alpha_vix_tilt/standing_eval.csv`; reading 1, 2026-09-23: 0 new
+      weeks). **Confirmation:** >= 52 new weeks with IC t at h = 1 > 2.77 **and** positive
+      cumulative active return vs `LO minvar tradable`; a failure retires it. Expected t at 52
+      weeks if the in-sample effect were exactly real is ~1.0, so this is a multi-year test.
 - [ ] **Stage C — stock-level signals on top**, later, and only on top of a stage that cleared.
 
 Follow-ups this opens:

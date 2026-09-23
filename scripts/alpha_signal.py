@@ -3,6 +3,7 @@
 
     python scripts/alpha_signal.py output/backtest_compare/champions
     python scripts/alpha_signal.py output/backtest_compare/reselection --strategy "MK GE1.25 RA2"
+    python scripts/alpha_signal.py output/backtest_compare/alpha_vix_tilt --n-signals 9
 
 A portfolio-level ranking scores the forecast, the loadings, the covariance and
 the constraint set in one number, which is why a re-selection can come out with
@@ -34,6 +35,13 @@ Each strategy's tables are written into its own ``backtest/`` directory
 ``alpha_by_group.parquet``, ``grinold_kahn.parquet``) and the compact per-strategy summary into
 ``alpha_metrics.parquet`` at the top of the experiment directory — the same
 file ``run_experiment.py`` writes and prints, so running this refreshes it.
+
+**The multiple-comparison bar.** A t of 2 is the right bar for one signal and
+the wrong one for the best of nine. With ``--n-signals n`` — or when the spec
+carries a top-level ``standing_test: {n_signals: n}`` block, as
+``specs/alpha_vix_tilt.yaml`` does — every table that reports a t-statistic
+gets a column beside it saying whether ``|t|`` clears the Bonferroni bar for
+``n`` signals (``alpha_diagnostics.multiple_comparison_bar``; 2.77 at n = 9).
 
 Nothing here re-runs a backtest or touches one: it is a pure reader.
 """
@@ -90,24 +98,37 @@ def label_for(dirname: str, labels) -> str:
     return dirname
 
 
-def holdout_from_spec(compare_dir: Path, spec_path: Path = None):
-    """``evaluation.holdout_start`` of the spec that produced this directory.
+def raw_spec_for(compare_dir: Path, spec_path: Path = None) -> dict:
+    """The whole YAML of the spec that produced this directory, or ``{}``.
 
     With ``--spec`` the named file is read. Without it, the specs are scanned
     for the one whose ``output_subdir`` is this directory's name — which is how
-    ``run_experiment`` chose the directory in the first place. None when no
-    spec matches or none sets a holdout, in which case the window cut is simply
-    not reported.
+    ``run_experiment`` chose the directory in the first place. Raw rather than
+    ``load_spec``'d, because the two things read from it here — the holdout
+    date and the ``standing_test`` block — are one of them outside the
+    ``experiment:`` block the loader keeps.
     """
     candidates = [spec_path] if spec_path else sorted(SPEC_DIR.glob("*.yaml"))
     for path in candidates:
         try:
-            spec = (yaml.safe_load(Path(path).read_text()) or {}).get("experiment", {})
+            raw = yaml.safe_load(Path(path).read_text()) or {}
         except (OSError, yaml.YAMLError):
             continue
-        if spec_path or spec.get("output_subdir") == compare_dir.name:
-            return (spec.get("evaluation") or {}).get("holdout_start")
-    return None
+        experiment = raw.get("experiment", {})
+        if spec_path or experiment.get("output_subdir") == compare_dir.name:
+            return raw
+    return {}
+
+
+def holdout_from_spec(raw_spec: dict):
+    """``evaluation.holdout_start``, or None — then the window cut is not reported."""
+    experiment = raw_spec.get("experiment", {})
+    return (experiment.get("evaluation") or {}).get("holdout_start")
+
+
+def n_signals_from_spec(raw_spec: dict):
+    """``standing_test.n_signals``, or None when the spec does not declare one."""
+    return (raw_spec.get("standing_test") or {}).get("n_signals")
 
 
 def rebalance_weeks(mu: pd.DataFrame) -> int:
@@ -158,13 +179,38 @@ def _rule(title: str) -> None:
     print("=" * 78)
 
 
-def print_strategy(label: str, tables: dict, irs: dict) -> None:
+# The t-statistic columns of the printed tables, each of which gets a
+# "clears the bar" column beside it when a multiple-comparison bar is set.
+T_COLUMNS = ("t-stat", "IC t-stat", "NW t", "Timing t")
+
+
+def with_bar(table: pd.DataFrame, bar) -> pd.DataFrame:
+    """``table`` with a ``|t|>bar`` column after each t-statistic, or unchanged.
+
+    The column is ``yes`` / ``no`` (blank where the t is NaN), so the printed
+    table can be read against the corrected bar without doing the comparison
+    by eye. Printing only: the saved parquet files never carry it.
+    """
+    if bar is None or table.empty:
+        return table
+    out = table.copy()
+    for column in [c for c in T_COLUMNS if c in out.columns]:
+        values = pd.to_numeric(out[column], errors="coerce")
+        verdict = values.abs().gt(bar).map({True: "yes", False: "no"})
+        verdict[values.isna()] = ""
+        out.insert(out.columns.get_loc(column) + 1, f"|t|>{bar:.2f}", verdict,
+                   allow_duplicates=True)
+    return out
+
+
+def print_strategy(label: str, tables: dict, irs: dict, bar=None) -> None:
     """One strategy's six tables, with the headline read out first."""
     headline = tables["headline"]
     _rule(f"ALPHA SIGNAL — {label}")
+    t_value = headline.get('t-stat', float('nan'))
     bits = [f"IC {headline.get('IC', float('nan')):+.4f}",
             f"ICIR {headline.get('ICIR', float('nan')):+.3f}",
-            f"t {headline.get('t-stat', float('nan')):+.2f}",
+            f"t {t_value:+.2f}" + (f" (bar {bar:.2f})" if bar is not None else ""),
             f"TC {headline.get('TC', float('nan')):.3f}",
             f"factor corr {headline.get('Factor Corr', float('nan')):+.4f}"]
     print("  " + "   ".join(bits))
@@ -180,11 +226,11 @@ def print_strategy(label: str, tables: dict, irs: dict) -> None:
         print(tables["factor_accuracy"].round(4).to_string())
     if not tables["premium_accuracy"].empty:
         print("\n-- Premium accuracy (levels, h=1 week): expected vs realized --")
-        print(tables["premium_accuracy"].round(5).to_string())
+        print(with_bar(tables["premium_accuracy"].round(5), bar).to_string())
     print("\n-- Decay: the same forecast against a longer realization --")
-    print(tables["by_horizon"].round(4).to_string())
+    print(with_bar(tables["by_horizon"].round(4), bar).to_string())
     print("\n-- By regime, evaluation window and calendar half --")
-    print(tables["by_group"].round(4).to_string())
+    print(with_bar(tables["by_group"].round(4), bar).to_string())
     print("\n-- Grinold-Kahn: IR = IC x sqrt(BR) x TC --")
     print(tables["grinold_kahn"].round(4).to_string())
 
@@ -245,6 +291,10 @@ def main() -> None:
                              "Default: the spec whose output_subdir matches.")
     parser.add_argument("--holdout-start", default=None,
                         help="Override the holdout date rather than reading a spec")
+    parser.add_argument("--n-signals", type=int, default=None,
+                        help="Print the Bonferroni bar for this many signals "
+                             "next to every t. Default: the spec's "
+                             "standing_test.n_signals, else no bar.")
     args = parser.parse_args()
 
     compare_dir = args.experiment_dir
@@ -254,7 +304,13 @@ def main() -> None:
     weekly_returns = pd.read_parquet(args.data_dir / "returns_weekly.parquet")
     macro_path = args.data_dir / "macro.parquet"
     macro = pd.read_parquet(macro_path) if macro_path.exists() else None
-    holdout_start = args.holdout_start or holdout_from_spec(compare_dir, args.spec)
+    raw_spec = raw_spec_for(compare_dir, args.spec)
+    holdout_start = args.holdout_start or holdout_from_spec(raw_spec)
+    n_signals = args.n_signals or n_signals_from_spec(raw_spec)
+    bar = ad.multiple_comparison_bar(n_signals) if n_signals else None
+    if bar is not None:
+        print(f"Multiple-comparison bar: |t| > {bar:.2f} "
+              f"(Bonferroni, {n_signals} signals, two-sided 5%).")
 
     metrics_path = compare_dir / "metrics.parquet"
     labels = (pd.read_parquet(metrics_path).index if metrics_path.exists()
@@ -299,7 +355,7 @@ def main() -> None:
             tables["freq"], irs.get("benchmark", float("nan")))
 
         save_strategy(bt_dir, tables)
-        print_strategy(label, tables, irs)
+        print_strategy(label, tables, irs, bar)
         scored += 1
 
     if not scored:

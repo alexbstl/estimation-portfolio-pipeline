@@ -89,6 +89,21 @@ here. Add to this file rather than to the README or the math notes.
   the end of the sample, so the factors keep their contemporaneous correlation and the serial
   dependence inside a block survives. It also carries the standard error of
   `premium_accuracy`'s pooled cross-factor correlation.
+- Dunn, O. J. (1961). "Multiple Comparisons Among Means." *Journal of the American Statistical
+  Association* 56(293). The Bonferroni correction as a testing rule: test each of `n` hypotheses
+  at `alpha / n` and the chance of any false rejection is at most `alpha`, under any dependence
+  between the tests. `alpha_diagnostics.multiple_comparison_bar`, which puts the VIX tilt's bar at
+  t 2.77 because it was the best of nine Stage B signals (`specs/alpha_vix_tilt.yaml`).
+- Šidák, Z. (1967). "Rectangular Confidence Regions for the Means of Multivariate Normal
+  Distributions." *Journal of the American Statistical Association* 62(318). The alternative,
+  `1 - (1 - alpha)^(1/n)` per test: exact for independent tests, valid under positive
+  dependence, and at `n = 9` a t of 2.766 against Bonferroni's 2.773. Not used, because the nine
+  signals are variants of one estimator and Bonferroni needs no assumption about how they
+  depend on each other.
+- Harvey, C. R., Liu, Y. and Zhu, H. (2016). "... and the Cross-Section of Expected Returns."
+  *Review of Financial Studies* 29(1). The argument that a factor found by searching needs a
+  higher t than 2 — they propose about 3 for new factors — and the reason a signal chosen from a
+  grid is re-tested on data the grid never saw rather than argued for on the grid's own sample.
 - No citation, but worth stating: `alpha_diagnostics.premium_accuracy` exists because the
   Grinold-Kahn and Mincer-Zarnowitz machinery above all scores a *timing* forecast, and a forecast
   built from a shrunk long-run premium does not move through time. Its per-factor comparison of
