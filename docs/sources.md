@@ -330,6 +330,22 @@ the default is that the data here is allowed to disagree with all of them.
   already carries the equity premium, and what the orthogonalised `beta` style prices on top of it
   is not the same object the paper measures.
 
+### Conditional quantiles as a regime detector (`scripts/quantile_regime.py`)
+
+- Koenker, R. and Bassett, G. (1978). "Regression Quantiles." *Econometrica* 46(1). The linear
+  conditional-quantile model and its estimator, minimising the pinball (check) loss
+  `rho_tau(u) = u (tau - 1[u < 0])`. The script fits it walk-forward at `tau = 0.10 ... 0.90` and
+  scores it with the same loss, which is strictly consistent for the tau-quantile.
+- Adrian, T., Boyarchenko, N. and Giannone, D. (2019). "Vulnerable Growth." *American Economic
+  Review* 109(4). Financial conditions move the lower conditional quantile of future GDP growth
+  much more than the median or the upper quantile — the asymmetry the script's coefficient table
+  looks for in the market factor. (Measured here 2012-2026: not reproduced for HY OAS changes, which
+  widen both tails symmetrically; the one ABG-shaped slope is the 13-week change in the 10-year
+  yield at 4-13 week horizons.)
+- Adrian, T. and Brunnermeier, M. K. (2016). "CoVaR." *American Economic Review* 106(7). Quantile
+  regression of a tail quantile on state variables as a measure of systemic risk; the template for
+  reading `q_10(t)` as a risk state rather than as a forecast of the return.
+
 ## Risk measurement (VaR and ES columns in the metrics table)
 
 - Cornish, E. A. and Fisher, R. A. (1938). "Moments and Cumulants in the Specification of
