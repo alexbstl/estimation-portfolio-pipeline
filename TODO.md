@@ -171,6 +171,10 @@ any stage; the Kalman family stays registered as the comparison.
       weeks). **Confirmation:** >= 52 new weeks with IC t at h = 1 > 2.77 **and** positive
       cumulative active return vs `LO minvar tradable`; a failure retires it. Expected t at 52
       weeks if the in-sample effect were exactly real is ~1.0, so this is a multi-year test.
+      **2026-09-23: `FPz GE1.25 RA3` registered as a second, independent hypothesis alongside it**
+      (own bar 1.96, off its own pre-specification, plus a 2.77 conservative reading since it was
+      the shared base of the nine Stage B variants) — same spec, same accrual, one row per
+      hypothesis per run; see README *Standing test*.
 - [ ] **Stage C — stock-level signals on top**, later, and only on top of a stage that cleared.
 
 Follow-ups this opens:

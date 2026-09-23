@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""The standing test of a pre-registered hypothesis: score only what is new.
+"""The standing test of pre-registered hypotheses: score only what is new.
 
     python scripts/standing_eval.py specs/alpha_vix_tilt.yaml --since 2026-09-23
     python scripts/standing_eval.py specs/alpha_vix_tilt.yaml --update-data --jobs 4
@@ -8,7 +8,9 @@
 A hypothesis that was picked by looking at a sample cannot be confirmed on that
 sample, however it is re-cut. The only honest evidence is data that did not
 exist when the hypothesis was written down. This script accrues that data, one
-run at a time, and scores nothing else as evidence.
+run at a time, and scores nothing else as evidence. A spec may register more
+than one hypothesis (``standing_test.hypotheses``); each is scored and logged
+on its own, with its own bar, on the same new weeks.
 
 What it does, in order:
 
@@ -18,16 +20,17 @@ What it does, in order:
      the last week the saved backtests cover — so a new week of prices becomes
      a new week of out-of-sample returns. ``--no-run`` skips this and only
      reads what is on disk.
-  2. **Scores the hypothesis row on the new rebalances only** — rebalance dates
-     on or after ``--since``, and the portfolio weeks held on their weights:
-     the information coefficient at h = 1 and h = 2 with its Newey-West t, the
-     factor-space Timing IR (``premium_accuracy``), and the cumulative active
-     return against the floor and against SPY.
-  3. **Appends one row to** ``output/backtest_compare/<subdir>/standing_eval.csv``
-     — run date, data end, how many new rebalances and weeks, and the numbers
-     above — so the accrual is auditable: every reading ever taken is in the
-     file, not just the latest one.
-  4. **Prints the pre-registration numbers** from the spec's
+  2. **Scores each hypothesis row on the new rebalances only** — rebalance
+     dates on or after ``--since``, and the portfolio weeks held on their
+     weights: the information coefficient at h = 1 and h = 2 with its
+     Newey-West t, the factor-space Timing IR (``premium_accuracy``), and the
+     cumulative active return against the floor and against SPY.
+  3. **Appends one row per hypothesis to**
+     ``output/backtest_compare/<subdir>/standing_eval.csv`` — run date, which
+     hypothesis, data end, how many new rebalances and weeks, the numbers
+     above, and that hypothesis's own bar(s) — so the accrual is auditable:
+     every reading ever taken is in the file, not just the latest one.
+  4. **Prints each hypothesis's pre-registration numbers** from the spec's
      ``standing_test.frozen`` block, labelled as already seen. They are read
      from the spec, not recomputed, so no run of this script can re-score the
      selection window or the holdout and present the result as new.
@@ -35,11 +38,19 @@ What it does, in order:
 The spec declares the test in a top-level block beside ``experiment:``::
 
     standing_test:
-      registered: "2026-09-23"     # the pre-registration date
-      hypothesis: "VIXtilt GE1.25 RA3"
+      registered: "2026-09-23"          # the pre-registration date
+      hypotheses: ["A", "B"]            # or, for one hypothesis: hypothesis: "A"
       floor: "LO minvar tradable"
-      n_signals: 9                 # for the Bonferroni bar
-      frozen: { ... }              # the already-seen numbers, for reference
+      n_signals: {"A": 9, "B": 1}       # per hypothesis, for its Bonferroni bar
+                                         # (or a single number, applied to all)
+      n_signals_conservative: {"B": 9}  # optional: a second, stricter bar
+                                         # logged alongside the first
+      frozen: {"A": {...}, "B": {...}}  # per hypothesis, the already-seen
+                                         # numbers, for reference (or, for one
+                                         # hypothesis, the window dict itself)
+
+The scalar ``hypothesis`` / flat ``frozen`` / scalar ``n_signals`` shape
+(a single hypothesis, no ``hypotheses`` key) is still read, for older specs.
 
 ``--since`` defaults to ``registered`` and may not be earlier than it: a date
 before the pre-registration would count weeks that were already looked at as
@@ -65,9 +76,9 @@ import run_experiment as rx                             # noqa: E402
 from pipeline.specs import load_spec                    # noqa: E402
 
 LOG_FILE = "standing_eval.csv"
-LOG_COLUMNS = ["date", "data_end", "since", "n_new_rebalances", "n_new_weeks",
-               "IC1", "t1", "IC2", "t2", "TimingIR",
-               "active_vs_floor", "active_vs_spy"]
+LOG_COLUMNS = ["date", "hypothesis", "data_end", "since", "n_new_rebalances",
+               "n_new_weeks", "IC1", "t1", "IC2", "t2", "TimingIR",
+               "active_vs_floor", "active_vs_spy", "bar", "bar_conservative"]
 
 # The confirmation criteria the spec pre-registers: at least this many new
 # weeks, IC t at h = 1 above the corrected bar, active return over the floor
@@ -83,12 +94,60 @@ def standing_test_block(spec_path: Path) -> dict:
     """The spec's top-level ``standing_test`` block, checked for the keys used."""
     raw = yaml.safe_load(Path(spec_path).read_text()) or {}
     block = raw.get("standing_test") or {}
-    missing = [key for key in ("registered", "hypothesis", "floor")
-               if key not in block]
+    missing = [key for key in ("registered", "floor") if key not in block]
+    if "hypotheses" not in block and "hypothesis" not in block:
+        missing.append("hypotheses (or hypothesis)")
     if missing:
         raise SystemExit(f"{spec_path} has no standing_test block with "
                          f"{missing} — nothing is pre-registered to test.")
     return block
+
+
+def hypotheses_from_block(block: dict) -> list:
+    """The hypothesis row names this block tests.
+
+    The list form, ``hypotheses``, when present; otherwise the single scalar
+    ``hypothesis``, wrapped — the shape every spec used before more than one
+    hypothesis was registered in the same file.
+    """
+    if "hypotheses" in block:
+        return list(block["hypotheses"])
+    return [block["hypothesis"]]
+
+
+def frozen_for(block: dict, label: str) -> dict:
+    """The already-seen numbers for one hypothesis, keyed by window.
+
+    With ``hypotheses`` (the multi-hypothesis shape), ``frozen`` is itself
+    keyed by hypothesis name, one window dict per row. With the old scalar
+    ``hypothesis``, ``frozen`` is already that one row's window dict.
+    """
+    frozen = block.get("frozen") or {}
+    if "hypotheses" in block:
+        return frozen.get(label, {})
+    return frozen
+
+
+def n_signals_for(block: dict, label: str):
+    """``standing_test.n_signals`` for one hypothesis, or None if unset.
+
+    A mapping (the multi-hypothesis shape) is looked up by ``label``; a
+    single number (the old shape) applies to whichever hypothesis is asking.
+    """
+    n_signals = block.get("n_signals")
+    return n_signals.get(label) if isinstance(n_signals, dict) else n_signals
+
+
+def n_signals_conservative_for(block: dict, label: str):
+    """``standing_test.n_signals_conservative`` for one hypothesis, or None.
+
+    Optional, and only ever a per-hypothesis mapping: a second, stricter
+    Bonferroni count logged alongside the primary one, for a row that was
+    also the shared base of other variants (``FPz`` here) without itself
+    being chosen as the best of them.
+    """
+    conservative = block.get("n_signals_conservative") or {}
+    return conservative.get(label) if isinstance(conservative, dict) else None
 
 
 # ---------------------------------------------------------------------------
@@ -197,10 +256,19 @@ def score_new(compare_dir: Path, block: dict, since: pd.Timestamp,
 
 
 def append_log(path: Path, row: dict) -> pd.DataFrame:
-    """Append one reading to the running log and return the whole log."""
+    """Append one reading (one hypothesis) to the running log, return the whole log.
+
+    Existing rows are reindexed onto ``LOG_COLUMNS`` before the new one is
+    appended, so a log started before a column existed (``hypothesis``,
+    ``bar``, ``bar_conservative`` were added once a second hypothesis was
+    registered) keeps a single, consistent column order rather than growing
+    the old columns first and the new ones tacked on the end. Those old rows
+    simply carry NaN in the columns they predate.
+    """
     frame = pd.DataFrame([row], columns=LOG_COLUMNS)
     if path.exists():
-        frame = pd.concat([pd.read_csv(path), frame], ignore_index=True)
+        existing = pd.read_csv(path).reindex(columns=LOG_COLUMNS)
+        frame = pd.concat([existing, frame], ignore_index=True)
     frame.to_csv(path, index=False)
     return frame
 
@@ -221,18 +289,23 @@ def verdict(row: dict, bar: float) -> str:
             "CRITERIA NOT MET on the new weeks.")
 
 
-def print_reading(row: dict, block: dict, bar: float) -> None:
+def print_reading(row: dict, block: dict, label: str, bar: float,
+                  bar_conservative: float = None) -> None:
     def fmt(value, spec):
         return "n/a" if value is None or not np.isfinite(value) else format(value, spec)
 
+    bar_note = f"(bar {bar:.2f})" if np.isfinite(bar) else "(no bar registered)"
+    if bar_conservative is not None and np.isfinite(bar_conservative):
+        bar_note = f"(bar {bar:.2f}, conservative {bar_conservative:.2f})"
+
     print("\n" + "=" * 78)
-    print(f"STANDING TEST — {block['hypothesis']}  (registered {block['registered']})")
+    print(f"STANDING TEST — {label}  (registered {block['registered']})")
     print("=" * 78)
     print(f"  NEW out-of-sample, rebalances on or after {row['since']} "
           f"(data through {row['data_end']}):")
     print(f"    rebalances {row['n_new_rebalances']}, portfolio weeks {row['n_new_weeks']}")
     print(f"    IC h=1   {fmt(row['IC1'], '+.4f')}   t {fmt(row['t1'], '+.2f')}   "
-          f"(bar {bar:.2f})")
+          f"{bar_note}")
     print(f"    IC h=2   {fmt(row['IC2'], '+.4f')}   t {fmt(row['t2'], '+.2f')}")
     print(f"    Timing IR (h=1)            {fmt(row['TimingIR'], '+.3f')}")
     print(f"    cumulative active vs floor {fmt(row['active_vs_floor'], '+.4f')}"
@@ -240,10 +313,10 @@ def print_reading(row: dict, block: dict, bar: float) -> None:
     print(f"    cumulative active vs SPY   {fmt(row['active_vs_spy'], '+.4f')}")
     print(f"  {verdict(row, bar)}")
 
-    frozen = block.get("frozen")
+    frozen = frozen_for(block, label)
     if frozen:
-        print("\n  ALREADY SEEN — the numbers the hypothesis was picked on. Read from "
-              "the spec, not recomputed; they are not evidence for it:")
+        print(f"\n  ALREADY SEEN — the numbers {label} was picked or pre-specified on. "
+              "Read from the spec, not recomputed; they are not evidence for it:")
         for window, numbers in frozen.items():
             print(f"    {window}")
             for key, value in numbers.items():
@@ -256,7 +329,7 @@ def print_reading(row: dict, block: dict, bar: float) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Score a pre-registered hypothesis on the weeks since it was registered")
+        description="Score each pre-registered hypothesis on the weeks since it was registered")
     parser.add_argument("spec", type=Path, help="A spec with a standing_test block")
     parser.add_argument("--since", default=None,
                         help="First rebalance date that counts as new. Default "
@@ -285,13 +358,26 @@ def main() -> None:
     compare_dir = rx._compare_dir(spec, rx.OUTPUT_DIR)
     weekly_returns = pd.read_parquet(args.data_dir / "returns_weekly.parquet")
     spy = pd.read_parquet(args.data_dir / "benchmark_returns_weekly.parquet")["SPY"]
-    bar = ad.multiple_comparison_bar(int(block.get("n_signals", 1)))
-
-    row = score_new(compare_dir, block, since, weekly_returns, spy)
     log_path = compare_dir / LOG_FILE
-    log = append_log(log_path, row)
-    print_reading(row, block, bar)
-    print(f"\n  Reading {len(log)} appended to {log_path}.")
+
+    log = None
+    for label in hypotheses_from_block(block):
+        n_signals = n_signals_for(block, label)
+        bar = ad.multiple_comparison_bar(int(n_signals)) if n_signals else float("nan")
+        n_conservative = n_signals_conservative_for(block, label)
+        bar_conservative = (ad.multiple_comparison_bar(int(n_conservative))
+                            if n_conservative else float("nan"))
+
+        row = score_new(compare_dir, {"hypothesis": label, "floor": block["floor"]},
+                        since, weekly_returns, spy)
+        row["hypothesis"] = label
+        row["bar"] = bar
+        row["bar_conservative"] = bar_conservative
+        log = append_log(log_path, row)
+        print_reading(row, block, label, bar, bar_conservative)
+
+    print(f"\n  {len(hypotheses_from_block(block))} reading(s) appended to {log_path} "
+          f"(now {len(log)} rows).")
 
 
 if __name__ == "__main__":

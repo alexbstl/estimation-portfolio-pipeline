@@ -1,15 +1,28 @@
-# The VIX tilt — one pre-registered hypothesis, and a standing test of it.
+# The VIX tilt — two pre-registered hypotheses, and a standing test of each.
 #
 # PRE-REGISTRATION (2026-09-23)
 #
-# The user's decision, 2026-09-23: "lets give it a shot". One hypothesis,
-# written down before anything below is run:
+# The user's decision, 2026-09-23: "lets give it a shot". Two hypotheses,
+# written down before anything below is run, accruing on the same new weeks
+# and logged side by side (added 2026-09-23, same registration date, when the
+# user decided the plain premia should stand alongside the tilt rather than
+# sit as its context row):
 #
-#     Stage A's shrunk factor premia, conditioned on the VIX ratio and on
-#     nothing else, earn a cross-sectional information coefficient at the
-#     one-week horizon that is positive and statistically distinguishable
-#     from zero after correcting for the nine signals it was chosen from,
-#     and the book built on it beats the tradable minimum-variance floor.
+#   1. Stage A's shrunk factor premia, conditioned on the VIX ratio and on
+#      nothing else, earn a cross-sectional information coefficient at the
+#      one-week horizon that is positive and statistically distinguishable
+#      from zero after correcting for the nine signals it was chosen from,
+#      and the book built on it beats the tradable minimum-variance floor.
+#      (`VIXtilt GE1.25 RA3`.)
+#   2. Stage A's shrunk factor premia, unconditioned, earn the same at the
+#      same horizon, distinguishable from zero at the ordinary bar — it was
+#      the one pre-specified Stage A primary cell, not the best of several —
+#      and the book beats the same floor. (`FPz GE1.25 RA3`.) It was also the
+#      base every one of the nine Stage B conditioning variants (including
+#      the tilt above) was built from, so its bar is given two ways: 1.96 on
+#      its own pre-specification, and 2.77 — the tilt's Bonferroni bar — as
+#      the conservative reading, since a reader who doubts the Stage
+#      A/Stage B boundary can apply either.
 #
 # THE EXACT RULE
 #
@@ -28,78 +41,128 @@
 #   * This is exactly `CPz lam10 vix-only GE1.25 RA3` of
 #     `specs/alpha_stageB.yaml`, renamed `VIXtilt GE1.25 RA3` here. Nothing
 #     about it was changed after Stage B's read-out.
+#   * `FPz GE1.25 RA3`: the same rule with the conditioning term dropped —
+#     `factor_premia` (pipeline/returns/factor_premia.py), same `prior: zero`,
+#     `horizon_weeks: 1`, `include_market: false`, `min_history_weeks: 104`,
+#     same basis, same portfolio cell. Exactly Stage A's primary cell,
+#     unchanged since its own read-out.
 #
 # WHAT HAS ALREADY BEEN SEEN — READ THIS BEFORE READING ANY NUMBER
 #
-# This row was one of NINE signals Stage B scored, and it is the one that
+# `VIXtilt` was one of NINE signals Stage B scored, and it is the one that
 # looked best. Its selection-window numbers were chosen *because* they were
 # the best of nine, and its holdout (2023-04 onward) was looked at once, in
-# Stage B's nine-signal read (primary-cell holdout table, 2026-09-23). So:
+# Stage B's nine-signal read (primary-cell holdout table, 2026-09-23).
+# `FPz` was the one pre-specified Stage A primary cell — not chosen from
+# competitors — but it was also the base every one of those nine Stage B
+# variants was built from, and its own holdout was looked at once in Stage
+# A's read-out. So, for both:
 #
-#   * The selection window is not evidence for this hypothesis; it is where
-#     the hypothesis came from. It is reported, with the corrected bar next
-#     to it, for the record.
-#   * The holdout is "seen once". It is reported, labelled as such, and it
-#     is not a confirmation either — it was part of the read that picked
-#     the row.
-#   * The only data that can confirm or refute this hypothesis is data dated
-#     on or after 2026-09-23. `scripts/standing_eval.py` accrues it, week by
-#     week, into `output/backtest_compare/alpha_vix_tilt/standing_eval.csv`.
+#   * The selection window is not evidence for either hypothesis; it is
+#     where each one was pre-specified (`FPz`) or came from (`VIXtilt`). Both
+#     are reported, with the corrected bar next to them, for the record.
+#   * The holdout is "seen once" for both. It is reported, labelled as such,
+#     and it is not a confirmation either — it was part of the read that
+#     specified or picked the row.
+#   * The only data that can confirm or refute either hypothesis is data
+#     dated on or after 2026-09-23. `scripts/standing_eval.py` accrues it,
+#     week by week, into
+#     `output/backtest_compare/alpha_vix_tilt/standing_eval.csv`, one row per
+#     hypothesis per run.
 #
 # THE CORRECTED BAR
 #
-# The Stage A/B bar was a t-statistic above 2 (two-sided 5%). Picking the
-# best of n = 9 signals and then testing it at 5% is a false pass under the
-# null more than one time in three (1 - 0.95^9 = 0.37 if the nine were
-# independent), not one in twenty. Bonferroni's correction tests each
-# of the nine at 0.05 / 9 = 0.0056 two-sided, which is a t above 2.77
-# (`alpha_diagnostics.multiple_comparison_bar(9)`). `scripts/alpha_signal.py`
-# prints the bar next to every t when this block's `n_signals` is set.
+# The Stage A/B bar was a t-statistic above 2 (two-sided 5%), which is the
+# right bar for a signal tested on its own pre-specification — `FPz`'s case:
+# **|t| > 1.96** (`alpha_diagnostics.multiple_comparison_bar(1)`). `VIXtilt`
+# was picked as the best of n = 9, and testing the best of nine at 5% is a
+# false pass under the null more than one time in three (1 - 0.95^9 = 0.37 if
+# the nine were independent), not one in twenty. Bonferroni's correction
+# tests each of the nine at 0.05 / 9 = 0.0056 two-sided, which is a t above
+# **2.77** (`alpha_diagnostics.multiple_comparison_bar(9)`) — `VIXtilt`'s bar.
+# `FPz` gets 2.77 alongside its own 1.96 as the conservative reading, since
+# it was the shared base of those nine variants; both are carried in the log
+# and in `standing_test.n_signals` / `n_signals_conservative` below.
+# `scripts/alpha_signal.py` prints the right-hand bar next to every t.
 #
-# WHAT WOULD COUNT AS CONFIRMATION (on the new weeks only)
+# WHAT WOULD COUNT AS CONFIRMATION (on the new weeks only, per hypothesis)
 #
-#   1. IC at h = 1, Newey-West t above 2.77, on at least 52 new weeks of
-#      data (26 biweekly rebalances; the number is a floor, not a stopping
-#      rule — the test is read when it is reached, and kept running after).
+#   1. IC at h = 1, Newey-West t above its own bar (2.77 for `VIXtilt`, 1.96
+#      for `FPz`), on at least 52 new weeks of data (26 biweekly rebalances;
+#      the number is a floor, not a stopping rule — the test is read when it
+#      is reached, and kept running after).
 #   2. Cumulative active return against `LO minvar tradable` positive over
 #      the same weeks.
-# Both, not either. A failure on the new weeks retires the hypothesis; the
-# test is not re-specified to rescue it. Power, stated up front: if the
-# selection-window effect were exactly real, 26 new rebalances would show an
-# expected t of about 1.0, and 2.77 would take about 190 (seven years). One
-# year can show the sign going the wrong way; it is unlikely to confirm.
+# Both, not either, and independently for each hypothesis. A failure on the
+# new weeks retires that hypothesis; the test is not re-specified to rescue
+# it. Power, stated up front: if the selection-window effect were exactly
+# real, 26 new rebalances would show an expected t of about 1.0 for
+# `VIXtilt` (bar 2.77 would take about 190 rebalances, seven years) and
+# somewhat sooner for `FPz` against its lower bar. One year can show the
+# sign going the wrong way; it is unlikely to confirm either.
 #
 # THE OTHER ROWS ARE CONTEXT, NOT HYPOTHESES
 #
-# Stage A's primary cell (so the conditioning can be read against the level
-# it conditions), the deployed champion, the tradable minimum-variance floor
-# the hypothesis must beat, and equal weight (whose IR against that floor is
-# the portfolio bar Stage A/B used). None of them is being tested here.
+# The deployed champion, the tradable minimum-variance floor both hypotheses
+# must beat, and equal weight (whose IR against that floor is the portfolio
+# bar Stage A/B used). None of them is being tested here.
 
 # Read by scripts/standing_eval.py and scripts/alpha_signal.py. Outside the
 # `experiment:` block, so the runner never sees it.
 standing_test:
   registered: "2026-09-23"
-  hypothesis: "VIXtilt GE1.25 RA3"
+  # Two rows, accruing on the same new weeks. `hypothesis:` (scalar) is still
+  # read by scripts/standing_eval.py and scripts/alpha_signal.py for older,
+  # single-hypothesis specs; this spec uses the list form.
+  hypotheses: ["VIXtilt GE1.25 RA3", "FPz GE1.25 RA3"]
   floor: "LO minvar tradable"
-  n_signals: 9
-  # The numbers the hypothesis was picked on, recorded 2026-09-23 from the
-  # first run of this spec (identical, bit for bit, to Stage B's vix-only
-  # row). Printed by standing_eval.py as ALREADY SEEN; never recomputed.
-  # t is Newey-West; "halves" are the two selection halves; IR is annualised.
+  # Per hypothesis: VIXtilt was the best of Stage B's nine signals, so its
+  # bar is Bonferroni at n = 9. FPz was Stage A's one pre-specified primary
+  # cell, so its own bar is the ordinary n = 1 — but it was also the shared
+  # base of those nine Stage B variants, so `n_signals_conservative` gives it
+  # the 2.77 bar too, as the conservative reading. standing_eval.py logs both
+  # of FPz's bars; the confirmation rule below uses each row's own n_signals.
+  n_signals:
+    "VIXtilt GE1.25 RA3": 9
+    "FPz GE1.25 RA3": 1
+  n_signals_conservative:
+    "FPz GE1.25 RA3": 9
+  # The numbers each hypothesis was picked or pre-specified on, recorded
+  # 2026-09-23. VIXtilt's are identical, bit for bit, to Stage B's vix-only
+  # row; FPz's are Stage A's primary cell under the lagged-exposure default
+  # (README "Factor premia in the risk model's own basis", the refit dated
+  # 2026-09-21, and "The VIX tilt"'s own read-out table). Printed by
+  # standing_eval.py as ALREADY SEEN; never recomputed. t is Newey-West;
+  # "halves" are the two selection halves; IR and Sharpe are annualised.
   frozen:
-    "selection 2014-01..2023-03 (the hypothesis came from here)":
-      IC1: "+0.0240, t 3.15 (halves 2.14 / 2.35)"
-      IC2: "+0.0167, t 2.28 (halves 0.83 / 2.27)"
-      TimingIR: "h=1 +0.13 (t 0.39); h=2 +0.62 (t 1.74)"
-      IR_vs_floor: "+0.370 (EW's bar 0.155)"
-      IR_vs_SPY: "+0.227"
-    "holdout 2023-04..2026-09-18 (seen once, in Stage B)":
-      IC1: "+0.0071, t 0.35"
-      IC2: "+0.0092, t 0.48"
-      TimingIR: "h=1 +0.31 (t 0.59)"
-      IR_vs_floor: "+0.383 (EW 0.562)"
-      IR_vs_SPY: "-0.556"
+    "VIXtilt GE1.25 RA3":
+      "selection 2014-01..2023-03 (the hypothesis came from here)":
+        IC1: "+0.0240, t 3.15 (halves 2.14 / 2.35)"
+        IC2: "+0.0167, t 2.28 (halves 0.83 / 2.27)"
+        TimingIR: "h=1 +0.13 (t 0.39); h=2 +0.62 (t 1.74)"
+        IR_vs_floor: "+0.370 (EW's bar 0.155)"
+        IR_vs_SPY: "+0.227"
+      "holdout 2023-04..2026-09-18 (seen once, in Stage B)":
+        IC1: "+0.0071, t 0.35"
+        IC2: "+0.0092, t 0.48"
+        TimingIR: "h=1 +0.31 (t 0.59)"
+        IR_vs_floor: "+0.383 (EW 0.562)"
+        IR_vs_SPY: "-0.556"
+    "FPz GE1.25 RA3":
+      "selection 2014-01..2023-03 (the hypothesis was pre-specified here)":
+        IC1: "+0.0217, t 3.10 (halves 1.55 / 2.70)"
+        IC2: "+0.0109, t 1.65 (halves 0.28 / 1.88)"
+        TimingIR: "h=1 +0.72 (t 2.08); h=2 +0.34 (t 1.04)"
+        IR_vs_floor: "+0.385 (EW's bar 0.155)"
+        IR_vs_SPY: "+0.148"
+        Sharpe: "0.867"
+      "holdout 2023-04..2026-09-18 (seen once, in Stage A)":
+        IC1: "+0.0009, t 0.06"
+        IC2: "+0.0233, t 1.36"
+        TimingIR: "h=1 +0.82 (t 1.54)"
+        IR_vs_floor: "-0.073 (EW 0.562)"
+        IR_vs_SPY: "-1.037"
+        Sharpe: "0.585"
 
 experiment:
   name: alpha_vix_tilt

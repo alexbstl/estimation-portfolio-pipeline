@@ -704,3 +704,84 @@ class TestStandingEval:
                         returns, spy)
         assert row["n_new_rebalances"] == 0 and row["n_new_weeks"] == 0
         assert np.isnan(row["IC1"]) and np.isnan(row["active_vs_floor"])
+
+
+class TestStandingTestHypotheses:
+    """A ``standing_test`` block may register one hypothesis (scalar
+    ``hypothesis``) or several (list ``hypotheses``); the readers must parse
+    both shapes, and per-hypothesis ``frozen`` / ``n_signals`` must resolve
+    correctly by name."""
+
+    def test_hypotheses_list_is_read_when_present(self):
+        from scripts.standing_eval import hypotheses_from_block
+        block = {"hypotheses": ["A", "B"]}
+        assert hypotheses_from_block(block) == ["A", "B"]
+
+    def test_scalar_hypothesis_is_still_read(self):
+        from scripts.standing_eval import hypotheses_from_block
+        block = {"hypothesis": "A"}
+        assert hypotheses_from_block(block) == ["A"]
+
+    def test_frozen_is_keyed_by_hypothesis_in_the_list_shape(self):
+        from scripts.standing_eval import frozen_for
+        block = {"hypotheses": ["A", "B"],
+                "frozen": {"A": {"selection": {"IC1": "x"}}, "B": {}}}
+        assert frozen_for(block, "A") == {"selection": {"IC1": "x"}}
+        assert frozen_for(block, "B") == {}
+
+    def test_frozen_is_the_flat_window_dict_in_the_scalar_shape(self):
+        from scripts.standing_eval import frozen_for
+        block = {"hypothesis": "A", "frozen": {"selection": {"IC1": "x"}}}
+        assert frozen_for(block, "A") == {"selection": {"IC1": "x"}}
+
+    def test_n_signals_is_looked_up_per_hypothesis_in_the_mapping_shape(self):
+        from scripts.standing_eval import n_signals_for
+        block = {"hypotheses": ["A", "B"], "n_signals": {"A": 9, "B": 1}}
+        assert n_signals_for(block, "A") == 9
+        assert n_signals_for(block, "B") == 1
+
+    def test_n_signals_scalar_applies_to_the_one_hypothesis(self):
+        from scripts.standing_eval import n_signals_for
+        block = {"hypothesis": "A", "n_signals": 9}
+        assert n_signals_for(block, "A") == 9
+
+    def test_n_signals_conservative_is_optional_and_per_hypothesis(self):
+        from scripts.standing_eval import n_signals_conservative_for
+        block = {"hypotheses": ["A", "B"], "n_signals": {"A": 9, "B": 1},
+                "n_signals_conservative": {"B": 9}}
+        assert n_signals_conservative_for(block, "A") is None
+        assert n_signals_conservative_for(block, "B") == 9
+
+
+class TestAppendLogMultiHypothesis:
+    """One ``main()`` run over several hypotheses appends one row each, with
+    its own bar, and a legacy CSV missing the newer columns is reindexed
+    rather than left with a ragged column order."""
+
+    def test_one_row_per_hypothesis_each_with_its_own_bar(self, tmp_path):
+        from scripts.standing_eval import LOG_COLUMNS, append_log
+        path = tmp_path / "standing_eval.csv"
+        row_a = dict.fromkeys(LOG_COLUMNS)
+        row_a.update(hypothesis="A", bar=2.77)
+        append_log(path, row_a)
+        row_b = dict.fromkeys(LOG_COLUMNS)
+        row_b.update(hypothesis="B", bar=1.96)
+        log = append_log(path, row_b)
+        assert list(log["hypothesis"]) == ["A", "B"]
+        assert list(log["bar"]) == [2.77, 1.96]
+
+    def test_a_legacy_csv_without_the_new_columns_is_reindexed(self, tmp_path):
+        from scripts.standing_eval import LOG_COLUMNS, append_log
+        path = tmp_path / "standing_eval.csv"
+        pd.DataFrame([{"date": "2026-09-23", "data_end": "2026-09-18",
+                       "since": "2026-09-23", "n_new_rebalances": 0,
+                       "n_new_weeks": 0, "IC1": np.nan, "t1": np.nan,
+                       "IC2": np.nan, "t2": np.nan, "TimingIR": np.nan,
+                       "active_vs_floor": np.nan,
+                       "active_vs_spy": np.nan}]).to_csv(path, index=False)
+        row = dict.fromkeys(LOG_COLUMNS)
+        row.update(hypothesis="A", bar=1.96)
+        log = append_log(path, row)
+        assert list(log.columns) == LOG_COLUMNS
+        assert pd.isna(log.loc[0, "hypothesis"])
+        assert log.loc[1, "hypothesis"] == "A" and log.loc[1, "bar"] == 1.96

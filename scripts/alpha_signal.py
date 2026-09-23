@@ -38,10 +38,13 @@ file ``run_experiment.py`` writes and prints, so running this refreshes it.
 
 **The multiple-comparison bar.** A t of 2 is the right bar for one signal and
 the wrong one for the best of nine. With ``--n-signals n`` — or when the spec
-carries a top-level ``standing_test: {n_signals: n}`` block, as
-``specs/alpha_vix_tilt.yaml`` does — every table that reports a t-statistic
-gets a column beside it saying whether ``|t|`` clears the Bonferroni bar for
-``n`` signals (``alpha_diagnostics.multiple_comparison_bar``; 2.77 at n = 9).
+carries a top-level ``standing_test: {n_signals: n}`` block — every table
+that reports a t-statistic gets a column beside it saying whether ``|t|``
+clears the Bonferroni bar for ``n`` signals
+(``alpha_diagnostics.multiple_comparison_bar``; 2.77 at n = 9). When
+``n_signals`` is a mapping from hypothesis label to its own count, as
+``specs/alpha_vix_tilt.yaml`` does for its two registered hypotheses, each
+named row gets its own bar instead of one bar for the whole experiment.
 
 Nothing here re-runs a backtest or touches one: it is a pure reader.
 """
@@ -126,9 +129,17 @@ def holdout_from_spec(raw_spec: dict):
     return (experiment.get("evaluation") or {}).get("holdout_start")
 
 
-def n_signals_from_spec(raw_spec: dict):
-    """``standing_test.n_signals``, or None when the spec does not declare one."""
-    return (raw_spec.get("standing_test") or {}).get("n_signals")
+def n_signals_from_spec(raw_spec: dict, label: str = None):
+    """``standing_test.n_signals`` for ``label``, or None when undeclared.
+
+    ``n_signals`` is a single number (applies to every strategy, the shape a
+    spec with one hypothesis uses) or a mapping from hypothesis label to its
+    own count (the shape a spec with several ``standing_test.hypotheses``
+    uses, e.g. ``specs/alpha_vix_tilt.yaml``) — then only the rows named
+    there get a bar, and each gets its own.
+    """
+    n_signals = (raw_spec.get("standing_test") or {}).get("n_signals")
+    return n_signals.get(label) if isinstance(n_signals, dict) else n_signals
 
 
 def rebalance_weeks(mu: pd.DataFrame) -> int:
@@ -306,11 +317,14 @@ def main() -> None:
     macro = pd.read_parquet(macro_path) if macro_path.exists() else None
     raw_spec = raw_spec_for(compare_dir, args.spec)
     holdout_start = args.holdout_start or holdout_from_spec(raw_spec)
-    n_signals = args.n_signals or n_signals_from_spec(raw_spec)
-    bar = ad.multiple_comparison_bar(n_signals) if n_signals else None
-    if bar is not None:
-        print(f"Multiple-comparison bar: |t| > {bar:.2f} "
-              f"(Bonferroni, {n_signals} signals, two-sided 5%).")
+    # A scalar standing_test.n_signals (or --n-signals) applies to every
+    # strategy and is announced once; a per-hypothesis mapping gives each row
+    # its own bar instead, printed next to that row's t (see print_strategy).
+    global_n_signals = args.n_signals or n_signals_from_spec(raw_spec)
+    if global_n_signals:
+        print(f"Multiple-comparison bar: |t| > "
+              f"{ad.multiple_comparison_bar(global_n_signals):.2f} "
+              f"(Bonferroni, {global_n_signals} signals, two-sided 5%).")
 
     metrics_path = compare_dir / "metrics.parquet"
     labels = (pd.read_parquet(metrics_path).index if metrics_path.exists()
@@ -355,6 +369,8 @@ def main() -> None:
             tables["freq"], irs.get("benchmark", float("nan")))
 
         save_strategy(bt_dir, tables)
+        n_signals = args.n_signals or n_signals_from_spec(raw_spec, label)
+        bar = ad.multiple_comparison_bar(n_signals) if n_signals else None
         print_strategy(label, tables, irs, bar)
         scored += 1
 
