@@ -274,21 +274,47 @@ class FactorPremiaEstimator(ReturnEstimator):
                                    self.prior_mean(name, group),
                                    self.prior_sd(name, group),
                                    self.min_history_weeks)
-            if group == "market" and not self.include_market:
-                # Estimated and reported, but not applied: under sum(w) = 1 it
-                # is a constant added to every stock's mu.
-                entry["pi"] = 0.0
             pi[j] = entry["pi"]
             premia[name] = entry
+
+        meta = {"premia": premia, "horizon_weeks": self.horizon_weeks}
+        pi = self.condition(pi, names, groups, date=date, step=step,
+                            macro=kwargs.get("macro"), meta=meta)
+
+        # After the hook, deliberately: a conditioning step that tilted the
+        # market premium must not put the constant back. Under sum(w) = 1 it is
+        # added to every stock's mu and moves exactly nothing, whatever moved
+        # it. The premium itself stays in ``meta["premia"]``, where ``pi`` is
+        # always the value that was *applied*.
+        for j in named:
+            if groups[j] == "market" and not self.include_market:
+                pi[j] = 0.0
+            premia[names[j]]["pi"] = pi[j]
 
         # Residual-PCA columns keep mu_factor = 0 (no premium), and so do any
         # extra columns a residual step stacked beyond K_primary.
         mu_factor = np.zeros(basis.K_total)
         mu_factor[:len(pi)] = self.horizon_weeks * pi
+        meta["mu_factor"] = mu_factor
 
         return ReturnEstimate(
             mu=basis.loadings @ mu_factor,
-            meta={"mu_factor": mu_factor, "premia": premia,
-                  "horizon_weeks": self.horizon_weeks},
+            meta=meta,
             factor_forecast=pi,        # weekly, whatever the horizon
         )
+
+    # -- the hook Stage B hangs off ---------------------------------------
+    def condition(self, pi, names, groups, date, step, macro, meta):
+        """The premia actually applied, given whatever state the caller knows.
+
+        Stage A returns ``pi`` untouched — a long-run premium is by definition
+        the same number in every state, and that is the null the next stage has
+        to beat. ``conditional_premia`` overrides this to add ``beta_k' z_t``
+        (or to swap in a regime-specific premium) and writes what it did into
+        ``meta``, which is the only thing a subclass may mutate here.
+
+        ``pi`` arrives before the market column is zeroed, so a subclass sees
+        the market premium it was actually shown; the zeroing happens after,
+        in ``estimate``, precisely so that this hook cannot undo it.
+        """
+        return pi

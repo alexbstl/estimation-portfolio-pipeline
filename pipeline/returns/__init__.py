@@ -259,6 +259,7 @@ from .adaptive_filter import AdaptiveFilterEstimator
 from .l1_adaptive import L1AdaptiveEstimator
 from .macro_kalman import MacroKalmanEstimator
 from .factor_premia import FactorPremiaEstimator
+from .conditional_premia import ConditionalPremiaEstimator
 
 __all__ = [
     "AlphaBasis",
@@ -282,4 +283,5 @@ __all__ = [
     "L1AdaptiveEstimator",
     "MacroKalmanEstimator",
     "FactorPremiaEstimator",
+    "ConditionalPremiaEstimator",
 ]

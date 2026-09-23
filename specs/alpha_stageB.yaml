@@ -1,0 +1,276 @@
+# Structural alpha rework, Stage B — the factor premia, conditioned on a state.
+#
+# WHY THIS EXISTS, AND WHAT IT IS NOT
+#
+# Stage A (`specs/alpha_stageA.yaml`) put expected returns in the risk model's
+# own named basis as shrunk long-run premia, `mu = X_T @ pi_hat`, and **did not
+# clear its own bar**: on the selection window, IC t by selection half
+# 0.28 / 1.88 against a bar of "> 2 in both", Timing IR t 1.04 at the h = 2
+# holding horizon. The one thing it did find is a decay shape — at h = 1 the
+# IC t is 3.10 and the Timing t 2.08, so what signal there is lives one week
+# out and is spent by two — and a cross-factor correlation of 0.44 +/- 0.06,
+# which says the *ranking* of the factors by premium is not noise even where
+# the timing is.
+#
+# Stage B asks the single follow-up question that construction leaves open:
+# **is the premium the same number in every state?** Per named factor,
+#
+#     f_{k,s+1} - pi_k  =  beta_k' z_s  +  e
+#
+# with `pi_k` exactly Stage A's shrunk premium and `z` a four-entry standardised
+# macro state — `log(VIX / trailing 104-week median)` plus 13-week changes in
+# the 10y-2y term spread, HY OAS and the 10-year — built from `macro.loc[:date]`
+# resampled W-FRI, exactly as `macro_kalman` builds its own. Ridge, no
+# intercept (the intercept is `pi_k`, already estimated with shrinkage on the
+# whole history), refit every 13 steps. The forecast is
+# `mu_{k,t} = pi_k + beta_k' z_t`.
+# (`pipeline/returns/conditional_premia.py`.)
+#
+# This is a **subclass** of the Stage A estimator and `lam -> inf` recovers it
+# bit for bit, which is what makes the grid a clean read: `CPz lam10` against
+# `FPz` at the same cell is the conditioning and nothing else — same basis,
+# same store, same shrinkage, same constraints.
+#
+# THE BAR, PRE-REGISTERED BEFORE THE RUN
+#
+# Unchanged from Stage A, deliberately — a new stage does not get a new bar:
+#
+#   1. `mu_diagnostics`: `mu_std` against `ra_term_scale`. Stage A sat at
+#      0.091, a tenth of the risk term, which made its primary cell a
+#      minimum-variance book with a tilt. Conditioning adds a term with mean
+#      zero and its own dispersion, so this should rise; if it does not, the
+#      state is doing nothing and nothing below matters.
+#   2. Source level, on the SELECTION WINDOW only: IC / ICIR / Newey-West t at
+#      h = 2 and at h = 1, by the two `Window halves`, and the decay h = 1..8;
+#      `premium_accuracy` at both horizons (per-factor level, pooled
+#      cross-factor correlation with its bootstrap SE, Timing IR with its t);
+#      and — new here, and the reason Stage B is worth measuring at all — the
+#      ordinary time-series **factor-forecast accuracy**, which was ~0/0 by
+#      construction on Stage A because a shrunk premium does not move and is a
+#      real measurement on a forecast that does.
+#      **Pass requires: IC t > 2 in BOTH selection-window halves, AND Timing
+#      IR t > 2 on the selection window.**
+#   3. Portfolio level, still on the selection window: information ratio
+#      against `LO minvar tradable` must clear equal weight's, read off the EW
+#      row of THIS run (it was 0.364 before the exposure-timing fix and 0.155
+#      after; the floor moves with the model, so it is read here and not
+#      quoted from a comment).
+#   4. The holdout is read ONCE, after all of the above, and nothing is re-run
+#      because of what it says.
+#
+# PRIMARY CELL, pre-registered: **CPz lam10 GE1.25 RA3** — the ridge at the
+# default penalty, zero priors, horizon one week, gross 1.25, risk aversion 3.
+# The same cell Stage A pre-registered, so the two are side by side; `FPz
+# GE1.25 RA3` is in the grid below for exactly that comparison.
+#
+# WHAT `lam` IS IN
+#
+# Years of prior evidence that the coefficient is zero. The state is
+# standardised, so `Z'Z ~ T I` over `T` weekly pairs and the penalty enters as
+# `lam * 52 * I`; on that near-orthogonal design each coefficient is shrunk
+# toward zero by `T / (T + 52 lam)`. At the ~500 pairs this backtest reaches by
+# the end of the selection window: `lam = 3` keeps 0.76 of the unpenalised
+# tilt, `lam = 10` (the default) about half, `lam = 30` a quarter, `lam = inf`
+# none of it, which is Stage A. The three rows per cell are therefore a
+# shrinkage ladder and not three different models.
+#
+# THE GRID (20 rows, one of which is a probe and is not ranked)
+#
+#   * `CPz lam {3, 10, 30}` and `CP regime` at three cells: the primary
+#     `GE1.25 RA3`, plus `GE1.5 RA5` (the best Stage A cell) and `LO RA3` (the
+#     long-only book, where the constraint set is closest to something
+#     tradable without a short book).
+#   * At the primary cell only, two variants: `state_cols: [vix_ratio]`, which
+#     asks how much of any result is the VIX alone rather than the three macro
+#     changes; and `h13` with `tau: {reversal: 0}`, the same horizon row Stage
+#     A ran and for the same reason (a four-week exposure cannot earn thirteen
+#     weeks of its premium).
+#   * References: `FPz GE1.25 RA3` verbatim from Stage A, the two
+#     minimum-variance floors, equal weight so the portfolio bar is in the
+#     table, and the incumbent `GE 1.25 RA3 (deployed)`.
+#
+# THE REGIME VARIANT IS A DIFFERENT MODEL, NOT A DIFFERENT SETTING.
+# `conditioning: regime` fits no coefficients: it splits the store's weeks at
+# the VIX ratio of one, takes each factor's sample premium in each half, and
+# shrinks it toward the pooled Stage A premium with the same normal-normal
+# weight Stage A uses on `n` = the weeks in that half. The ridge is linear and
+# symmetric and uses every week to place a slope; the regime split is a step
+# function that can say "momentum simply stops working above the median" —
+# something no linear term in `z` can say — at the cost of halving the sample
+# behind each number and throwing away the ordering inside each half. Reading
+# whether the two differ *in kind* is part of the protocol.
+#
+# THE ONE PROBE ROW, OUTSIDE THE PROTOCOL
+#
+# `CPz lam10 GE1.25 RA3 weekly` sets `backtest.rebalance_freq: 1`. Stage A's
+# decay table says the signal is at h = 1 and spent by h = 2, and the biweekly
+# cadence cannot hold a one-week signal; this row shows what a weekly rebalance
+# does to IC realisation, turnover and transaction cost. It changes the
+# backtest, not the model, so it is **not comparable to the rows above and is
+# not ranked with them** — every other row in this file is biweekly. It is
+# reported separately, with its turnover, and it decides nothing on its own.
+#
+# WHAT IS PINNED AND WHAT IS NOT
+#
+# No `covariance:` block: the schema default, which is the characteristic model
+# with `frame.enabled: false` and `exposure_timing: lagged`. Both are
+# load-bearing — a frame-on estimate rotates into an eigenframe whose
+# directions carry no names and the estimator refuses to run on it, and a
+# contemporaneous exposure timing makes `reversal`'s "factor return" an
+# identity worth +74%/yr, which is the bug that invalidated every Stage A
+# number read before 2026-09-21. `returns.basis: null` is the whole point: the
+# forecast lives in the risk model's own columns.
+
+experiment:
+  name: alpha_stageB
+  output_subdir: alpha_stageB
+
+  data:
+    source: sp500
+    start_date: "2010-01-01"
+    use_historical_constituents: true
+
+  evaluation:
+    benchmark: spy
+    rank_by: "Info Ratio"
+    # The same cut as alpha_stageA.yaml: selection 2014-01 -> 2023-03,
+    # holdout 2023-04 -> 2026-04, read once.
+    holdout_start: "2023-04-01"
+    extra_benchmarks: ["LO minvar tradable"]
+
+  defaults:
+    returns:
+      method: conditional_premia
+      # The risk model's own factor space, as in Stage A.
+      basis: null
+      params:
+        # --- inherited from Stage A, unchanged -----------------------------
+        prior: zero
+        horizon_weeks: 1
+        include_market: false
+        min_history_weeks: 104
+        # --- the conditioning ----------------------------------------------
+        conditioning: ridge
+        lam: 10.0
+        # [vix_ratio, then 13-week changes of the three macro columns]; the
+        # module default, written out so the spec says what the state is.
+        state_cols: ["vix_ratio", "term_spread_10y2y", "hy_oas", "treasury_10y"]
+        refit_freq: 13
+        min_pairs: 104
+
+    backtest:
+      strategy: meanvar
+      window_weeks: 104
+      rebalance_freq: 2
+      risk_aversion: 3.0
+      constraints:
+        long_only: false
+        min_position: -0.01
+        max_position: 0.02
+        gross_exposure: 1.25
+        turnover_limit: 0.30
+        # The characteristic model's market column is 1 for every stock, so
+        # every entry of B'w contains sum(w) and any finite limit below 1 is
+        # infeasible. Off, as it is for every characteristic-model row.
+        factor_exp_limit: null
+
+  strategies:
+    # --- the shrinkage ladder at the primary cell ---------------------------
+    "CPz lam10 GE1.25 RA3":
+      backtest: { risk_aversion: 3.0 }
+    "CPz lam3 GE1.25 RA3":
+      returns: { params: { lam: 3.0 } }
+      backtest: { risk_aversion: 3.0 }
+    "CPz lam30 GE1.25 RA3":
+      returns: { params: { lam: 30.0 } }
+      backtest: { risk_aversion: 3.0 }
+    "CP regime GE1.25 RA3":
+      returns: { params: { conditioning: regime } }
+      backtest: { risk_aversion: 3.0 }
+
+    # --- the same four at Stage A's best cell -------------------------------
+    "CPz lam10 GE1.5 RA5":
+      backtest: { risk_aversion: 5.0, constraints: { gross_exposure: 1.5 } }
+    "CPz lam3 GE1.5 RA5":
+      returns: { params: { lam: 3.0 } }
+      backtest: { risk_aversion: 5.0, constraints: { gross_exposure: 1.5 } }
+    "CPz lam30 GE1.5 RA5":
+      returns: { params: { lam: 30.0 } }
+      backtest: { risk_aversion: 5.0, constraints: { gross_exposure: 1.5 } }
+    "CP regime GE1.5 RA5":
+      returns: { params: { conditioning: regime } }
+      backtest: { risk_aversion: 5.0, constraints: { gross_exposure: 1.5 } }
+
+    # --- and long-only, where there is no short book to carry the tilt ------
+    "CPz lam10 LO RA3":
+      backtest: { risk_aversion: 3.0, constraints: { long_only: true, max_position: 0.02, gross_exposure: null } }
+    "CPz lam3 LO RA3":
+      returns: { params: { lam: 3.0 } }
+      backtest: { risk_aversion: 3.0, constraints: { long_only: true, max_position: 0.02, gross_exposure: null } }
+    "CPz lam30 LO RA3":
+      returns: { params: { lam: 30.0 } }
+      backtest: { risk_aversion: 3.0, constraints: { long_only: true, max_position: 0.02, gross_exposure: null } }
+    "CP regime LO RA3":
+      returns: { params: { conditioning: regime } }
+      backtest: { risk_aversion: 3.0, constraints: { long_only: true, max_position: 0.02, gross_exposure: null } }
+
+    # --- two variants, at the primary cell only -----------------------------
+    # How much of whatever the state does is the VIX on its own? One column
+    # instead of four, same penalty.
+    "CPz lam10 vix-only GE1.25 RA3":
+      returns: { params: { state_cols: ["vix_ratio"] } }
+      backtest: { risk_aversion: 3.0 }
+
+    # A quarter of premium instead of a week: mu x 13 against an unchanged
+    # Sigma. `tau: {reversal: 0}` for Stage A's reason — a four-week exposure
+    # cannot earn thirteen weeks of its premium, and pinning it to its (zero)
+    # prior is honest where quietly scaling it is not.
+    "CPz lam10 h13 GE1.25 RA3":
+      returns: { params: { horizon_weeks: 13, tau: { reversal: 0 } } }
+      backtest: { risk_aversion: 3.0 }
+
+    # --- Stage A, side by side ----------------------------------------------
+    # Verbatim from alpha_stageA.yaml's primary cell. `lam -> inf` would
+    # reproduce this row exactly from the Stage B estimator; running the Stage
+    # A estimator itself is the stronger check, because it also says the
+    # subclass changed nothing it was not meant to.
+    "FPz GE1.25 RA3":
+      returns:
+        method: factor_premia
+        params: { prior: zero, horizon_weeks: 1, include_market: false,
+                  min_history_weeks: 104 }
+      backtest: { risk_aversion: 3.0 }
+
+    # --- the floors and the references ---------------------------------------
+    "LO minvar tradable":
+      returns: { method: risk_only }
+      backtest: { strategy: minvar, constraints: { long_only: true, max_position: 0.02, gross_exposure: null } }
+    "LS minvar GE1.25":
+      returns: { method: risk_only }
+      backtest: { strategy: minvar }
+
+    # Equal weight, so the portfolio bar sits in the table next to the rows it
+    # judges rather than in a comment. `bl` with `strategy: equal` is the
+    # reverse-optimized equal-weight prior; with `meanvar` it would collapse to
+    # minimum variance under sum(w) = 1.
+    "EW":
+      returns: { method: bl, params: { lambda_ra: 3.0, tau: 0.05, strategy: equal } }
+      backtest: { strategy: equal, constraints: { long_only: true, max_position: 0.02, gross_exposure: null } }
+
+    # The incumbent, verbatim from reselection.yaml.
+    "GE 1.25 RA3 (deployed)":
+      returns:
+        method: macro_kalman
+        frequency: daily
+        basis: { method: pca, n_factors: 10 }
+        params: { q_scale: 1.0e-6, burn_in: 26, robust: true, df: 3.0, fit_a: true, lasso_alpha: 0.02, phi_window: 26, phi_decay: 0.05, refit_freq: 4 }
+      backtest: { risk_aversion: 3.0 }
+
+    # --- THE PROBE: not part of the protocol, not ranked with the rows above --
+    # Weekly rebalancing instead of biweekly. Stage A's decay says the signal
+    # is at h = 1 and gone by h = 2; this row is the only way to see what
+    # holding it for one week instead of two does to IC realisation, turnover
+    # and cost. It changes the backtest and not the model, so it is read on its
+    # own and compared to nothing.
+    "PROBE CPz lam10 GE1.25 RA3 weekly":
+      backtest: { risk_aversion: 3.0, rebalance_freq: 1 }

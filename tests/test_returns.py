@@ -52,10 +52,11 @@ def _make_train_data(N=50, T_w=100, T_d=500):
 class TestRegistry:
     def test_all_registered(self):
         names = list_return_estimators()
-        assert len(names) == 11
-        expected = {"adaptive_filter", "bl", "dual_kalman", "factor_kalman",
-                    "factor_premia", "l1_adaptive", "luenberger", "macro_kalman",
-                    "risk_only", "robust_dual_kalman", "robust_kalman"}
+        assert len(names) == 12
+        expected = {"adaptive_filter", "bl", "conditional_premia", "dual_kalman",
+                    "factor_kalman", "factor_premia", "l1_adaptive", "luenberger",
+                    "macro_kalman", "risk_only", "robust_dual_kalman",
+                    "robust_kalman"}
         assert set(names) == expected
 
     def test_build_with_params(self):
@@ -950,3 +951,232 @@ class TestFactorPremia:
         est = build_return_estimator("factor_premia", self.PARAMS)
         with pytest.raises(ValueError, match="not a characteristic-model factor"):
             est.estimate(cov_est, weekly, daily, weekly.index[-1], 0)
+
+
+# ---------------------------------------------------------------------------
+# Stage B: the premia conditioned on a macro / volatility state
+# ---------------------------------------------------------------------------
+
+def _synthetic_macro(start="2017-06-01", end="2022-06-30", seed=7) -> pd.DataFrame:
+    """A daily macro frame over the characteristic fixture's dates, and then some.
+
+    The 10-year is a random walk (so its 13-week change is a real, mean-zero
+    state variable) and the VIX oscillates around 18 with a period of about a
+    year, so its ratio to the trailing median crosses one repeatedly and both
+    regimes are populated.
+    """
+    rng = np.random.RandomState(seed)
+    days = pd.date_range(start, end, freq="B")
+    t = np.arange(len(days))
+    return pd.DataFrame({
+        "vix": 18.0 * (1.0 + 0.35 * np.sin(2 * np.pi * t / 252.0)),
+        "treasury_10y": 2.0 + np.cumsum(rng.randn(len(days)) * 0.02),
+        "term_spread_10y2y": 0.5 + np.cumsum(rng.randn(len(days)) * 0.01),
+        "hy_oas": 4.0 + np.cumsum(rng.randn(len(days)) * 0.01),
+    }, index=days)
+
+
+class TestMacroState:
+    """The state is built from ``macro.loc[:date]`` and nothing else."""
+
+    def test_the_default_state_is_four_columns_in_order(self):
+        from pipeline.returns.conditional_premia import (DEFAULT_STATE_COLS,
+                                                         macro_state)
+        macro = _synthetic_macro()
+        state = macro_state(macro, macro.index[-1], DEFAULT_STATE_COLS)
+        assert list(state.columns) == DEFAULT_STATE_COLS
+        assert np.isfinite(state.to_numpy()).all()
+        # W-FRI, and the VIX entry is a log ratio, so it straddles zero.
+        assert set(state.index.dayofweek) == {4}
+        assert state["vix_ratio"].min() < 0 < state["vix_ratio"].max()
+
+    def test_standardisation_uses_only_the_weeks_up_to_the_date(self):
+        """The earlier slice is the later one truncated, week for week.
+
+        Every row but the last is identical to the row the full-sample state
+        has for that week, so nothing later than ``date`` reaches backwards
+        into the history the moments are taken over. The *last* row is
+        deliberately different: its weekly bucket is partial, holding only the
+        quotes up to ``date`` itself, which is the walk-forward statement
+        rather than a violation of it.
+        """
+        from pipeline.returns.conditional_premia import (DEFAULT_STATE_COLS,
+                                                         macro_state)
+        macro = _synthetic_macro()
+        early_date = macro.index[len(macro) // 2]
+        early = macro_state(macro, early_date, DEFAULT_STATE_COLS)
+        late = macro_state(macro, macro.index[-1], DEFAULT_STATE_COLS)
+
+        assert early.index[-1] <= early_date + pd.Timedelta(days=6)
+        pd.testing.assert_frame_equal(early.iloc[:-1],
+                                      late.loc[:early.index[-2]])
+        # ...and the moments the estimator standardises with therefore differ.
+        assert not np.allclose(early.mean().to_numpy(), late.mean().to_numpy())
+
+    def test_a_missing_macro_column_says_which(self):
+        from pipeline.returns.conditional_premia import macro_state
+        macro = _synthetic_macro()
+        with pytest.raises(ValueError, match="no column"):
+            macro_state(macro, macro.index[-1], ["not_a_column"])
+
+
+class TestRidgeBeta:
+    """``lam`` is in years of prior evidence; the shrinkage factor says so."""
+
+    def test_it_recovers_a_planted_coefficient(self):
+        from pipeline.returns.conditional_premia import ridge_beta
+        rng = np.random.RandomState(0)
+        T, b = 500, np.array([0.004, -0.002])
+        Z = rng.randn(T, 2)
+        y = Z @ b + rng.randn(T) * 0.01
+        fitted = ridge_beta(Z, y, lam=0.01)      # essentially unpenalised
+        np.testing.assert_allclose(fitted, b, rtol=0.2, atol=2e-4)
+
+    def test_lam_is_years_of_prior_evidence(self):
+        """``T / (T + 52 lam)`` on a standardised, near-orthogonal design."""
+        from pipeline.returns.conditional_premia import ridge_beta
+        rng = np.random.RandomState(1)
+        T = 500
+        Z = rng.randn(T, 1)
+        y = Z[:, 0] * 0.004 + rng.randn(T) * 0.01
+        ols = ridge_beta(Z, y, lam=0.0)[0]
+        for lam, expected in [(3, T / (T + 156)), (10, T / (T + 520)),
+                              (30, T / (T + 1560))]:
+            assert ridge_beta(Z, y, lam)[0] / ols == pytest.approx(expected,
+                                                                   rel=0.05)
+
+    def test_an_infinite_lam_is_exactly_zero(self):
+        from pipeline.returns.conditional_premia import ridge_beta
+        rng = np.random.RandomState(2)
+        Z = rng.randn(50, 3)
+        beta = ridge_beta(Z, Z @ np.ones(3), lam=float("inf"))
+        np.testing.assert_array_equal(beta, np.zeros(3))
+
+
+class TestConditionalPremia:
+    """Stage A's premia, tilted by the state — and Stage A again at ``lam: inf``."""
+
+    PARAMS = {"min_history_weeks": 10, "min_pairs": 20, "frequency": "weekly"}
+
+    def test_lam_infinity_is_stage_a_bit_for_bit(self):
+        cov_est, weekly, daily = _characteristic_cov_estimate()
+        macro = _synthetic_macro()
+        stage_a = build_return_estimator("factor_premia",
+                                         {"min_history_weeks": 10}).estimate(
+            cov_est, weekly, daily, weekly.index[-1], 0, macro=macro)
+        stage_b = build_return_estimator(
+            "conditional_premia", {**self.PARAMS, "lam": float("inf")}).estimate(
+            cov_est, weekly, daily, weekly.index[-1], 0, macro=macro)
+
+        np.testing.assert_array_equal(stage_b.factor_forecast,
+                                      stage_a.factor_forecast)
+        np.testing.assert_array_equal(stage_b.mu, stage_a.mu)
+
+    def test_a_finite_lam_moves_the_forecast_and_keeps_the_zeros(self):
+        cov_est, weekly, daily = _characteristic_cov_estimate()
+        macro = _synthetic_macro()
+        est = build_return_estimator("conditional_premia",
+                                     {**self.PARAMS, "lam": 1.0})
+        result = est.estimate(cov_est, weekly, daily, weekly.index[-1], 0,
+                              macro=macro)
+
+        names = AlphaBasis.from_cov_estimate(cov_est).primary_factor_names()
+        pi = result.factor_forecast
+        assert result.meta["conditioning"] == "ridge"
+        assert result.meta["n_conditioned"] > 0
+        assert any(abs(entry["tilt"]) > 0 for entry in result.meta["premia"].values())
+        # The Stage A invariants survive the tilt.
+        assert pi[names.index("market")] == 0.0
+        for j, name in enumerate(names):
+            if name.startswith("ResidPC"):
+                assert pi[j] == 0.0
+        np.testing.assert_allclose(result.mu, cov_est.B[:, :len(pi)] @ pi,
+                                   atol=1e-15)
+
+    def test_without_macro_it_is_stage_a(self):
+        cov_est, weekly, daily = _characteristic_cov_estimate()
+        stage_a = build_return_estimator("factor_premia",
+                                         {"min_history_weeks": 10}).estimate(
+            cov_est, weekly, daily, weekly.index[-1], 0)
+        stage_b = build_return_estimator("conditional_premia", self.PARAMS).estimate(
+            cov_est, weekly, daily, weekly.index[-1], 0)
+        np.testing.assert_array_equal(stage_b.factor_forecast,
+                                      stage_a.factor_forecast)
+
+    def test_the_ridge_recovers_a_planted_state_dependence(self):
+        """``f_{k,s+1} = b z_s + noise`` on the store's own clock, one state column."""
+        from pipeline.returns.conditional_premia import macro_state
+        macro = _synthetic_macro()
+        date = macro.index[-1]
+        est = build_return_estimator("conditional_premia", {
+            **self.PARAMS, "lam": 0.01, "state_cols": ["treasury_10y"]})
+
+        state = macro_state(macro, date, ["treasury_10y"])
+        z = ((state - state.mean()) / state.std(ddof=1))["treasury_10y"]
+        clock = state.index
+        rng = np.random.RandomState(11)
+        b = 0.004
+        planted = pd.Series(0.0, index=clock)
+        planted.iloc[1:] = b * z.iloc[:-1].to_numpy() + rng.randn(len(clock) - 1) * 0.01
+        est.history.frame = pd.DataFrame({"momentum": planted})
+
+        est._fit(state, np.zeros(1), ["momentum"], ["style"])
+        assert est._n_pairs["momentum"] == len(clock) - 1
+        assert est._beta["momentum"][0] == pytest.approx(b, rel=0.25)
+
+    def test_too_few_pairs_leaves_the_factor_unconditioned(self):
+        from pipeline.returns.conditional_premia import macro_state
+        macro = _synthetic_macro()
+        date = macro.index[-1]
+        est = build_return_estimator("conditional_premia",
+                                     {**self.PARAMS, "min_pairs": 10_000})
+        state = macro_state(macro, date, est.state_cols)
+        est.history.frame = pd.DataFrame(
+            {"momentum": pd.Series(0.001, index=state.index)})
+        est._fit(state, np.zeros(1), ["momentum"], ["style"])
+        assert "momentum" not in est._beta
+        assert est._n_pairs["momentum"] == len(state) - 1
+
+    def test_regime_picks_the_premium_of_todays_state(self):
+        """Calm and stress premia planted with opposite signs; today decides."""
+        from pipeline.returns.conditional_premia import vix_log_ratio
+        macro = _synthetic_macro()
+        est = build_return_estimator("conditional_premia", {
+            **self.PARAMS, "conditioning": "regime", "min_history_weeks": 20,
+            "tau": {"style": 100.0}})     # tau wide: the state's own mean wins
+
+        ratio = vix_log_ratio(macro, macro.index[-1])
+        stress = ratio > 0
+        planted = pd.Series(np.where(stress, 0.01, -0.01), index=ratio.index)
+        est.history.frame = pd.DataFrame({"momentum": planted})
+
+        # A stress date and a calm date, each read as "today".
+        stress_date = ratio[ratio > 0].index[-1]
+        calm_date = ratio[ratio < 0].index[-1]
+        out = {}
+        for label, date in [("stress", stress_date), ("calm", calm_date)]:
+            meta = {"premia": {"momentum": {}}}
+            out[label] = est.condition(np.zeros(1), ["momentum"], ["style"],
+                                       date=date, step=0, macro=macro.loc[:date],
+                                       meta=meta)[0]
+            assert meta["regime"] == label
+        assert out["stress"] > 0.005
+        assert out["calm"] < -0.005
+
+    def test_spec_round_trip(self):
+        from pipeline.specs.schema import ReturnSpec
+        spec = ReturnSpec(method="conditional_premia", basis=None,
+                          params={"lam": 3.0, "refit_freq": 26,
+                                  "state_cols": ["vix_ratio"],
+                                  "conditioning": "regime", "prior": "zero",
+                                  "tau": {"sector": 0}})
+        params = dict(spec.params)
+        params.setdefault("frequency", spec.frequency)
+        est = build_return_estimator(spec.method, params)
+        assert (est.lam, est.refit_freq, est.conditioning) == (3.0, 26, "regime")
+        assert est.state_cols == ["vix_ratio"]
+        assert est.tau["sector"] == 0 and est.prior == "zero"
+
+    def test_a_bad_conditioning_says_so(self):
+        with pytest.raises(ValueError, match="'ridge' or 'regime'"):
+            build_return_estimator("conditional_premia", {"conditioning": "vix"})

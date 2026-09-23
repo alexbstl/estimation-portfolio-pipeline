@@ -310,6 +310,55 @@ class TestAlphaBasis:
         mu_diag = pd.read_parquet(tmp_path / "backtest" / "mu_diagnostics.parquet")
         assert (mu_diag["mu_std"] > 0).all()
 
+    def test_conditional_premia_makes_the_forecast_move(self, tmp_path):
+        """Stage B end to end: the same columns, but ``f_hat`` varies with the state.
+
+        The one thing that distinguishes this from Stage A at the file level is
+        that ``factor_forecast.parquet`` is no longer a column of near-constants
+        — which is also what puts the ordinary time-series factor-accuracy
+        table back in play. The macro frame here varies (the Stage A test's is
+        flat), because a constant state is a zero state and would tilt nothing.
+        """
+        from tests.test_characteristics import _make_data
+
+        data = _make_data(n_tickers=36, t_history=180)
+        data["universe"] = pd.Index(data["weekly_ret"].columns)
+        data["hist_constituents"] = None
+        days = data["daily_ret"].index
+        t = np.arange(len(days))
+        data["macro"] = pd.DataFrame({
+            "vix": 18.0 * (1.0 + 0.35 * np.sin(2 * np.pi * t / 252.0)),
+            "treasury_10y": 2.0 + 0.5 * np.sin(2 * np.pi * t / 400.0),
+            "term_spread_10y2y": 0.5 + 0.3 * np.cos(2 * np.pi * t / 300.0),
+            "hy_oas": 4.0 + 0.8 * np.sin(2 * np.pi * t / 500.0),
+        }, index=days)
+
+        cov = build_covariance_estimator(CovarianceSpec(
+            method="characteristic",
+            factor_model=FactorModelSpec(method="characteristic", n_factors=3),
+            idiosyncratic=IdiosyncraticSpec(method="sample"),
+            frame=FrameSpec(enabled=False)))
+
+        bt = _backtest_spec(
+            constraints=ConstraintsSpec(max_position=MAX_POSITION,
+                                        factor_exp_limit=None))
+        result = run_walk_forward(
+            bt, data, tmp_path, cov,
+            build_return_estimator("conditional_premia",
+                                   {"min_history_weeks": 10, "min_pairs": 20,
+                                    "refit_freq": 4, "lam": 1.0,
+                                    "frequency": "weekly"}),
+            warmup_weeks=0, suppress_dpp_warning=True, label="CP", verbose=False)
+
+        assert np.allclose(result["oos_weights"].sum(axis=1).values, 1.0, atol=1e-6)
+        assert result["n_solver_fallbacks"] == 0
+
+        forecast = pd.read_parquet(tmp_path / "backtest" / "factor_forecast.parquet")
+        assert (forecast["f_hat_market"] == 0.0).all()        # still excluded
+        resid = [c for c in forecast.columns if c.startswith("f_hat_ResidPC")]
+        assert (forecast[resid] == 0.0).all().all()           # still no premium
+        assert forecast["f_hat_momentum"].std() > 0           # ...but it moves
+
     def test_default_basis_is_recorded_as_nothing(self, data, cov_estimator, tmp_path):
         """With no alpha basis the mu diagnostics keep exactly their old columns."""
         _run(_backtest_spec(), data, cov_estimator, tmp_path, "bl")
