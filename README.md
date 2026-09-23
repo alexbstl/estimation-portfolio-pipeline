@@ -3409,6 +3409,7 @@ Every estimator subclasses `ReturnEstimator` and registers with
 | `luenberger` | Yes | Fixed-gain observer on asset returns; needs `cov_est.exposures` |
 | `macro_kalman` | Yes | Kalman on factor returns with a macro driving term |
 | `factor_premia` | Yes | `mu = X_T @ pi_hat` from shrunk long-run premia on the risk model's *named* factors |
+| `conditional_premia` | Yes | `factor_premia` plus `beta_k' z_t` from a ridge on a macro/VIX state (or a premium per VIX regime); `lam: .inf` is `factor_premia` exactly |
 | `adaptive_filter` | inherited | Controller wrapping any inner estimator, driven by its own forecast error |
 | `l1_adaptive` | inherited | Controller wrapping any inner estimator, driven by macro surprises |
 
@@ -3649,6 +3650,101 @@ is read as context and not as a pass.
 The holdout, read once: the primary cell is **Sharpe 0.585, IR against the floor -0.073**, and the
 `h13` rows are the only `FP` rows positive there (+0.70 / +0.63) on a sample the selection window
 says nothing good about. See TODO.
+
+### Conditional premia: the Stage A premia given a state (Stage B)
+
+`conditional_premia` ([`conditional_premia.py`](pipeline/returns/conditional_premia.py)) is a
+subclass of `factor_premia` that asks whether the premium is the same number in every state. Per
+named factor,
+
+```
+f_{k,s+1} - pi_k = beta_k' z_s + e          mu_{k,t} = pi_k + beta_k' z_t
+beta_k = (Z'Z + lam * 52 * I)^{-1} Z' y_k    (ridge, no intercept: the level is Stage A's pi_k)
+```
+
+`z` is standardised, built from `macro.loc[:date]` resampled `W-FRI` and forward-filled exactly as
+`macro_kalman` does: `vix_ratio = log(VIX / trailing 104-week median)` (the `vix_ratio` convention,
+logged so double and half are symmetric) plus the **13-week changes** of `term_spread_10y2y`,
+`hy_oas` and `treasury_10y` (levels are not stationary over 2010-2026). `state_cols` names them;
+`vix_ratio` is the one pseudo-column. Standardisation is over the expanding history `<= date`,
+recomputed at each refit (every `refit_freq` = 13 steps) and held with the coefficients, so
+`beta' z_t` is always in one set of units. Pairs are read off the premium store's own weekly
+clock, so all targets are `<= date`.
+
+**`lam` is in years of prior evidence that `beta = 0`.** With standardised columns `Z'Z ~ T I`, so
+each coefficient is shrunk by `T / (T + 52 lam)`: at the ~500 pairs the selection window ends on,
+`lam = 3, 10, 30` keep 0.76, 0.49, 0.24 of the OLS tilt, and `lam: .inf` is Stage A bit for bit
+(returned as an exact zero, and tested as such). Below `min_pairs` (104) a factor keeps its Stage A
+premium.
+
+`conditioning: regime` is a different model rather than a setting: each factor's premium on calm
+weeks (VIX ratio <= 1) and on stress weeks, each shrunk toward the pooled `pi_k` with Stage A's
+normal-normal weight on `n` = weeks in that state, today's ratio picking which is applied. It is a
+step function with no slope inside either half — it can say "momentum stops working above the
+median", which no linear term can — at the cost of half the sample behind each number.
+
+Stage A's `estimate` gained one hook for this, `condition(pi, ...)`, the identity there; the market
+column is zeroed *after* it, so no conditioning can put the `sum(w) = 1` constant back.
+
+**The read-out** (`specs/alpha_stageB.yaml`, 2026-09-23; bar pre-registered and unchanged from
+Stage A; selection window 2014-2023-03, primary cell `CPz lam10 GE1.25 RA3`). The mu, and so every
+source-level number, is the same at the three portfolio cells of a given estimator; only TC and the
+portfolio differ.
+
+| selection window | FPz (Stage A) | CPz lam30 | CPz lam10 | CPz lam3 | CP regime | CPz vix-only |
+| --- | --- | --- | --- | --- | --- | --- |
+| `mu_std / ra_term_scale` | 0.088 | 0.110 | 0.155 | 0.245 | 0.131 | 0.110 |
+| IC t, h = 2 (halves) | 1.65 (0.28 / 1.88) | 1.53 (0.56 / 1.46) | 0.99 (0.19 / 1.05) | 0.53 (0.02 / 0.62) | 0.20 (0.71 / -0.17) | 2.28 (0.83 / 2.27) |
+| IC t, h = 1 (halves) | 3.10 (1.55 / 2.70) | 2.46 (2.31 / 1.49) | 1.67 (1.87 / 0.82) | 0.83 (1.53 / 0.06) | 1.47 (1.14 / 1.04) | 3.15 (2.14 / 2.35) |
+| Cross-factor Corr, h = 1 | 0.45 +/- 0.07 | 0.43 +/- 0.12 | 0.35 +/- 0.16 | 0.26 +/- 0.17 | 0.47 +/- 0.08 | 0.50 +/- 0.12 |
+| Timing t, h = 1 / h = 2 | 2.08 / 1.04 | 0.98 / 1.43 | 0.69 / 1.26 | 0.46 / 1.12 | 1.35 / 0.25 | 0.39 / 1.74 |
+| factor-forecast corr (time series, +/- SE) | -0.033 +/- 0.017 | +0.010 +/- 0.012 | +0.013 +/- 0.013 | +0.015 +/- 0.013 | -0.027 +/- 0.020 | -0.022 +/- 0.013 |
+| IR vs `LO minvar tradable`, GE1.25 RA3 | 0.385 | 0.441 | 0.191 | 0.089 | -0.057 | 0.370 |
+
+**No row clears the bar** (IC t > 2 in both selection halves at the h = 2 holding horizon *and*
+Timing t > 2); none clears it at h = 1 either — `vix-only` passes the IC halves there (2.14 / 2.35)
+and fails Timing (0.39), Stage A passes Timing (2.08) and fails a half (1.55). What the grid says:
+
+* **Conditioning subtracts signal, monotonically in how much of it is allowed.** Every source number
+  falls as `lam` falls — h = 1 IC t 3.10 (`lam = inf`) -> 2.46 -> 1.67 -> 0.83 (`lam = 3`), Timing
+  t 2.08 -> 0.98 -> 0.69 -> 0.46 — and the one measurement a moving forecast newly makes possible,
+  the time-series factor-forecast correlation, is within about one SE of zero at every `lam`. At
+  `lam = 10` the average style tilt (1.3 bp/week) is as large as the average style premium it tilts
+  (1.25 bp), so the state doubles the forecast's variance and adds nothing it can be scored on.
+  `mu` gets bigger (0.09 -> 0.16 of the risk term) and worse.
+* **Where the coefficients went**: the biggest `beta` norms are on the market (16 bp/week per SD at
+  `lam = 10`, mostly `hy_oas` and `vix_ratio` — inert, the market column is excluded), then
+  `sector_Energy` (term spread -, HY OAS +, 10-year +), Utilities (10-year +) and a handful of
+  sub-industries. The styles get small ones (norm 1.3-5.6 bp; `beta` loads on `hy_oas` +4.3 bp,
+  `momentum` and `volatility` on `vix_ratio` +1.4 bp) — of the order of one OLS standard error. The
+  best single time-series correlations (the banks and `sector_Financials`, +0.16 +/- 0.07-0.10) are
+  the two-SE tail of ~50 factors, not a finding.
+* **The regime variant differs in kind, not degree.** The ridge rows lose signal smoothly and keep
+  the premium ranking (cross-factor corr roughly intact); the regime split keeps the ranking too
+  (0.47 +/- 0.08) but its IC is gone by h = 2 (0.20, halves 0.71 / -0.17, negative from h = 4),
+  and it is the worst portfolio at every cell (IR vs floor -0.06 / -0.13 / -0.25). 57% of selection
+  rebalances were "stress"; each state premium stands on ~280 weeks.
+* **`vix-only` is the one row not worse than Stage A** — IC t 2.28 at h = 2, 3.15 at h = 1, and a
+  decay that stays near t = 2 out to h = 8 where Stage A's falls to ~1 — but its Timing t fails at
+  both horizons, its factor correlation is negative, its style tilt is half Stage A's premium, and it
+  is one of nine signals in this file. It is the candidate the grid leaves, not a pass.
+
+The portfolio reading is context only, since the source bar failed first. EW's IR against the floor
+on this run is **0.155**; above it at the selection window are `CPz lam30` at all three cells
+(0.548 at GE1.5 RA5, 0.441 at the primary gross/RA, 0.249 LO), `FPz` 0.385, `vix-only` 0.370,
+`CPz lam10` at GE1.5 RA5 0.330 and at the primary cell 0.191; `lam3`, `h13` (0.025) and every
+`regime` row are below it. `lam30` beating `FPz` in the portfolio while losing to it at the source
+is the same pattern Stage A warned about. **The holdout, read once:** primary cell Sharpe 0.781, IR
+vs floor +0.354 (`FPz` -0.073, EW +0.562, deployed +0.817); the `lam30` rows 0.27-0.39; regime
+negative. Not re-run on it.
+
+**The probe** (`PROBE CPz lam10 GE1.25 RA3 weekly`, `rebalance_freq: 1`, not ranked): TC rises
+0.47 -> 0.54, but the h = 1 IC t *falls* to 1.10 (the weekly clock also refits every 13 *weeks* and
+scores different dates), selection IR vs floor 0.144 against the biweekly row's 0.191. Turnover per
+rebalance is unchanged at the 0.30 cap (29.4%), so annual one-way turnover roughly doubles (~15x vs
+~8x); the backtest's returns are gross (`tc_penalty` 0), so at 5 bp one-way that is a further
+~40 bp/yr the table does not charge. A weekly rebalance does not rescue this signal. The natural
+probe — weekly `FPz`, whose h = 1 reading is the stronger one — was not in this pre-registration.
 
 ### Daily vs weekly
 

@@ -277,6 +277,20 @@ here. Add to this file rather than to the README or the math notes.
   chose. The empirical-Bayes variant (`tau^2` estimated per group as
   `max(0, mean_k (m_k - pi0_k)^2 - mean_k se_k^2)`) is the natural next switch.
 
+### Conditioning a premium on a state (`returns: conditional_premia`)
+
+- Hoerl, A. E. and Kennard, R. W. (1970). "Ridge Regression: Biased Estimation for Nonorthogonal
+  Problems." *Technometrics* 12(1). The deviation model's estimator. Stage B quotes the penalty in
+  years of prior evidence (`lam * 52` pseudo-weeks against `Z'Z ~ T I`), which is the ridge read as
+  the normal-normal posterior with prior SD `sigma_e / sqrt(52 lam)` on each coefficient.
+- Cooper, M. J., Gutierrez, R. C. and Hameed, A. (2004). "Market States and Momentum." *Journal of
+  Finance* 59(3). Momentum profits depend on the market's prior state — the kind of state-dependent
+  premium `conditioning: regime` is built to detect.
+- Daniel, K. and Moskowitz, T. J. (2016). "Momentum Crashes." *Journal of Financial Economics*
+  122(2). Momentum's payoff is forecastable from bear-market and high-volatility states; the
+  motivation for putting the VIX ratio in `z`. (Not reproduced here: the style `beta`s on
+  `vix_ratio` are of the order of one standard error.)
+
 ### The style priors (`prior: literature`)
 
 Signs and rough magnitudes for `factor_premia.DEFAULT_LITERATURE_PRIORS`, annualised per one

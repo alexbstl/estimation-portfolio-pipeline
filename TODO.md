@@ -135,12 +135,28 @@ any stage; the Kalman family stays registered as the comparison.
       it), or Stage B conditions these premia on a state, which the bar says should not be built
       until something clears — so the honest reading is that the named-factor premium route is
       exhausted at this horizon.
-- [ ] **Stage B — macro / VIX state as conditioning on those premia**, built only if A clears the
-      bar. `conditional_premia.py`, a subclass of the Stage A estimator: per named factor
-      `f_{k,s+1} - pi_k = beta_k' z_s + e` on a small standardised state (the `vix_ratio`
-      convention plus 13-week changes in the term spread, HY OAS and the 10-year), ridge, refit
-      every 13 steps. `lam -> inf` recovers Stage A exactly, which is what makes it a clean test of
-      what conditioning is worth.
+- [x] **Stage B — macro / VIX state as conditioning on those premia** (built and scored
+      2026-09-23 on the user's go, although A had not cleared). `conditional_premia.py`, a subclass
+      of the Stage A estimator: per named factor `f_{k,s+1} - pi_k = beta_k' z_s + e`, ridge (no
+      intercept; `lam` in years of prior evidence, shrinkage `T / (T + 52 lam)`), `z` = log VIX
+      ratio + 13-week changes in the 10y-2y spread, HY OAS and the 10-year; `conditioning: regime`
+      as the step-function alternative. `lam: .inf` is Stage A bit for bit. Protocol
+      `specs/alpha_stageB.yaml`; README *Conditional premia*.
+      **No row clears the bar, and conditioning subtracts signal monotonically**: h = 1 IC t 3.10
+      (Stage A) -> 2.46 / 1.67 / 0.83 at `lam` 30 / 10 / 3, Timing t 2.08 -> 0.98 / 0.69 / 0.46,
+      time-series factor-forecast corr within ~1 SE of zero at every `lam`. At `lam = 10` the style
+      tilt is as big as the style premium, with coefficients of order one standard error; the big
+      betas sit on the (excluded) market, Energy, Utilities and a few sub-industries. The regime
+      variant differs in kind — ranking kept, IC gone by h = 2, worst portfolios at every cell.
+      `vix-only` is the one row not worse than A (IC t 2.28 at h = 2 with halves 0.83 / 2.27; 3.15
+      at h = 1 with halves 2.14 / 2.35; decay near t = 2 to h = 8) but fails Timing at both horizons
+      — the candidate left, not a pass. Portfolio (context): EW bar 0.155; `CPz lam30` 0.44-0.55 at
+      the GE cells beats `FPz` 0.385 while losing to it at the source. Holdout once: primary 0.781
+      Sharpe / +0.354 IR vs floor. Weekly-rebalance probe: TC up (0.54), IC down, IR vs floor 0.144,
+      annual turnover doubled on gross returns — no rescue.
+      **Stage B is closed: macro/VIX conditioning on these premia adds no detectable signal.**
+      Open, only if wanted: a weekly-rebalanced `FPz` probe (the h = 1 reading is Stage A's, not
+      B's), and a pre-registered out-of-sample check of `vix-only` as a single hypothesis.
 - [ ] **Stage C — stock-level signals on top**, later, and only on top of a stage that cleared.
 
 Follow-ups this opens:
