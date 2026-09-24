@@ -375,8 +375,8 @@ def _refresh_constituents(cfg: DataConfig, data_dir: Path, verbose=True):
     if cfg.use_historical_constituents:
         hist_constituents = download_historical_constituents(
             data_dir, verbose=verbose, max_age_days=30)
-    if hist_constituents is None and hist_path.exists():
-        hist_constituents = pd.read_parquet(hist_path)
+        if hist_constituents is None and hist_path.exists():
+            hist_constituents = pd.read_parquet(hist_path)
 
     return constituents, hist_constituents
 
@@ -719,9 +719,11 @@ def load_data(output_dir: Path, cfg: DataConfig):
     prices, daily_ret, weekly_ret, universe, price_health = apply_universe_config(
         prices, daily_ret, weekly_ret, cfg)
 
-    # Load historical constituents if available
+    # Historical membership only when the config asks for it: the file on disk
+    # says some earlier run downloaded it, not that this run wants it.
     hist_path = data_dir / "sp500_historical_constituents.parquet"
-    hist_constituents = pd.read_parquet(hist_path) if hist_path.exists() else None
+    hist_constituents = (pd.read_parquet(hist_path)
+                         if cfg.use_historical_constituents and hist_path.exists() else None)
 
     # Load ETF and benchmark data if available
     etf_prices, etf_daily_ret, etf_weekly_ret = _load_group(data_dir, ETF_FILES)

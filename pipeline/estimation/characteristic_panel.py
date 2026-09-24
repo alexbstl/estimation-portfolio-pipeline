@@ -94,6 +94,18 @@ from .characteristics import (
 # data dict (``run_walk_forward``); this is what a direct caller gets.
 MAX_RETURN = 1.0
 
+
+def clip_returns(returns, max_return: float):
+    """Clip returns to +/- ``max_return``; ``max_return <= 0`` means no clip.
+
+    The same convention ``run_walk_forward`` applies to
+    ``DataSpec.max_weekly_return``. A plain ``np.clip`` at 0 would set every
+    return to zero, and every factor return and residual with it.
+    """
+    if max_return <= 0:
+        return returns
+    return np.clip(returns, -max_return, max_return)
+
 # Weeks of history a date needs behind it for the styles: 52 for beta and the
 # rolling counts, plus the 5 momentum skips back to week t-52, plus the date.
 LOOKBACK_WEEKS = BETA_WEEKS + MOMENTUM_SKIP_WEEKS + 1
@@ -403,14 +415,14 @@ def regress_week(date, tickers: list, X: np.ndarray, layout: ColumnLayout,
     solver, kept = _date_solver(X, weights, layout)
 
     y = weekly_ret.loc[date, tickers].to_numpy(dtype=float)
-    y = np.clip(y, -max_return, max_return)
+    y = clip_returns(y, max_return)
     f = np.zeros(len(names))
     f[kept] = solver @ y
     e = y - X @ f
 
     days = _week_days(daily_ret.index, weekly_ret.index, date)
     R_daily = daily_ret.reindex(index=days, columns=tickers).fillna(0.0).to_numpy()
-    R_daily = np.clip(R_daily, -max_return, max_return)
+    R_daily = clip_returns(R_daily, max_return)
     f_daily = np.zeros((len(days), len(names)))
     f_daily[:, kept] = R_daily @ solver.T
     e_daily = R_daily - f_daily @ X.T
@@ -589,7 +601,7 @@ def cross_section_factor_returns(panel: DatePanel, returns: pd.Series,
     X = panel.X.to_numpy(dtype=float)[ok]
     weights = panel.weights.to_numpy(dtype=float)[ok]
     solver, kept = _date_solver(X, weights, panel.layout)
-    f[kept] = solver @ np.clip(y[ok], -max_return, max_return)
+    f[kept] = solver @ clip_returns(y[ok], max_return)
     return f
 
 

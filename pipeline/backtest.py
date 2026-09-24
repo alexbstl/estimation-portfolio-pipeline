@@ -564,12 +564,31 @@ def wide_by_date(series_by_date: dict, universe) -> pd.DataFrame:
 
 
 def backtest_returns(weights_df, returns_df) -> pd.Series:
-    """Weights forward-filled to every week, applied to next week's returns."""
+    """Weights forward-filled to every week, applied to next week's returns.
+
+    The first rebalance week itself has no return: nothing was held going into
+    it. ``min_count=1`` makes its all-NaN row NaN rather than a sum of zero,
+    and ``dropna`` removes it.
+    """
     first_rebal = weights_df.index[0]
     all_weekly = returns_df.loc[first_rebal:].index
     w = weights_df.reindex(all_weekly).ffill()
     r = returns_df.loc[all_weekly]
-    return (w.shift(1) * r).sum(axis=1).dropna()
+    return (w.shift(1) * r).sum(axis=1, min_count=1).dropna()
+
+
+def equal_weight_benchmark(weekly_ret, weekly_ret_raw, dates) -> pd.Series:
+    """Each week's mean return over the names that have a return that week.
+
+    ``weekly_ret`` is the clipped, zero-filled panel the strategy is scored
+    on; ``weekly_ret_raw`` is the same panel before the zero fill, whose NaN
+    marks a name with no price that week (not yet listed, or gone). Averaging
+    the zero-filled panel counted those names as a flat 0% and dragged the
+    benchmark toward zero. Index membership is not applied here: a name
+    with a price but outside the index that week still counts.
+    """
+    has_return = weekly_ret_raw.loc[dates].notna()
+    return weekly_ret.loc[dates].where(has_return).mean(axis=1)
 
 
 # ---------------------------------------------------------------------------
@@ -799,7 +818,7 @@ def run_walk_forward(bt: BacktestSpec, data: dict, output_dir: Path,
     ret_raw = backtest_returns(oos_weights, weekly_ret_full)
     results_dict = {
         strategy_col: ret_raw,
-        "EW_Bench": weekly_ret_full.loc[ret_raw.index].mean(axis=1),
+        "EW_Bench": equal_weight_benchmark(weekly_ret_full, weekly_ret_raw, ret_raw.index),
     }
     if rp_weights.notna().any().any():
         results_dict["RP_Bench"] = backtest_returns(rp_weights.dropna(how="all"),

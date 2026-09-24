@@ -82,13 +82,13 @@ def make_parametric_problem(N, K, constraints_dict, lambda_ra=3.0, tc_penalty=0.
             obj_expr -= tc_penalty * cp.norm1(w - w_prev_p)
     objective = cp.Maximize(obj_expr)
 
-    cons = [cp.sum(w) == 1]
+    # Net exposure: fully invested, or zero for a dollar-neutral book. Never
+    # both — sum(w) = 1 and sum(w) = 0 together are infeasible at every step.
+    net = 0.0 if constraints_dict.get("dollar_neutral") else 1.0
+    cons = [cp.sum(w) == net]
 
     if constraints_dict.get("long_only"):
         cons.append(w >= 0)
-
-    if constraints_dict.get("dollar_neutral"):
-        cons.append(cp.sum(w) == 0)
 
     # Per-asset upper bound (replaces scalar max_position)
     cons.append(w <= ub_p)

@@ -21,7 +21,7 @@ from sklearn.decomposition import PCA
 from .base import make_registry, project_daily
 from .characteristic_panel import (
     CONTEMPORANEOUS, EXPOSURE_TIMINGS, LAGGED, MAX_RETURN,
-    classification_digest, compute_panel, cross_section_factor_returns,
+    classification_digest, clip_returns, compute_panel, cross_section_factor_returns,
     fundamentals_digest, lagged_panel, pair_digest, panel_cache_key,
     panel_data_digest, valid_cross_section,
 )
@@ -1455,7 +1455,7 @@ class CharacteristicFactorModel(FactorModel):
             f = cross_section_factor_returns(forecast, r_next, max_return)
             if k == 0:
                 return f
-            r = np.clip(r_next.to_numpy(dtype=float), -max_return, max_return)
+            r = clip_returns(r_next.to_numpy(dtype=float), max_return)
             e = np.where(in_last_panel & np.isfinite(r), r - X_T @ f, 0.0)
             return np.concatenate([f, e @ L])
 

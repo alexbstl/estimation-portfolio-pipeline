@@ -252,6 +252,9 @@ def _build_backtest_spec(d: dict) -> BacktestSpec:
     d = dict(d or {})
     constraints = _strict(ConstraintsSpec, d.pop("constraints", {}), "backtest.constraints")
     dynamic_ra = _strict(DynamicRASpec, d.pop("dynamic_ra", {}), "backtest.dynamic_ra")
+    if constraints.dollar_neutral and constraints.long_only:
+        raise ValueError("backtest.constraints: dollar_neutral needs long_only: false "
+                         "(a long-only book cannot net to zero)")
     return _strict(BacktestSpec, {**d, "constraints": constraints, "dynamic_ra": dynamic_ra},
                    "backtest")
 
