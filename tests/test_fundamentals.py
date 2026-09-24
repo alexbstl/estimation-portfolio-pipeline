@@ -830,6 +830,27 @@ class TestAnnualExtraction:
         assert out.loc[K20, "payout_amount"] == pytest.approx(20e6)     # no dividends
         assert np.isnan(out.loc[K21, "payout_amount"])                  # neither
 
+    def test_dividends_fall_back_to_the_wider_tag(self, annual_facts):
+        """``PaymentsOfDividends`` fills only a 10-K without the common-stock line.
+
+        FY2020 has buybacks and no ``PaymentsOfDividendsCommonStock``, so the
+        wider tag's 15m joins the 20m of buybacks. FY2019 reports both tags and
+        keeps the common-stock 30m. A quarterly fact of the wider tag in the
+        FY2021 10-K is not a fiscal year and still leaves that year NaN.
+        """
+        def fact(start, end, val, filed):
+            return {"start": start, "end": end, "val": val, "fy": 2020,
+                    "fp": "FY", "form": "10-K", "filed": filed}
+        annual_facts["facts"]["us-gaap"]["PaymentsOfDividends"] = {"units": {"USD": [
+            fact("2019-01-01", "2019-12-31", 99e6, "2020-02-20"),
+            fact("2020-01-01", "2020-12-31", 15e6, "2021-02-18"),
+            fact("2021-10-01", "2021-12-31", 4e6, "2022-02-17"),
+        ]}}
+        out = fmod.extract_annual_fundamentals(annual_facts)
+        assert out.loc[K19, "payout_amount"] == pytest.approx(30e6 + 50e6)
+        assert out.loc[K20, "payout_amount"] == pytest.approx(15e6 + 20e6)
+        assert np.isnan(out.loc[K21, "payout_amount"])
+
     def test_a_filer_without_10k_facts_gives_an_empty_frame(self, facts):
         """The shares/equity fixture has no 10-K flows; nothing is invented."""
         stripped = {"facts": {"us-gaap": {}}}

@@ -117,7 +117,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
 from pipeline.estimation.characteristics import (  # noqa: E402
-    DEFAULT_STYLES, SECTOR_COLUMNS, industry_column_names,
+    DEFAULT_STYLES, SECTOR_COLUMNS, STYLE_ORDER, industry_column_names,
 )
 from pipeline.estimation.factor_cov import (  # noqa: E402
     MARKET_COLUMN, convex_log_scale, softplus,
@@ -164,17 +164,20 @@ def vix_ratios(dates: pd.DatetimeIndex, weekly_index: pd.DatetimeIndex,
 # Factor names
 # ---------------------------------------------------------------------------
 
-def default_named_columns(constituents_path: Path) -> list:
-    """The named block of the *current default* characteristic model.
+def default_named_columns(constituents_path: Path, styles=None) -> list:
+    """The named block of the characteristic model, default styles unless told.
 
-    Its own column order: ``market``, the twelve sector columns, the default
-    styles (five since 2026-09-19, ``rate_beta`` included), then the
-    sub-industry dummies — the block is on by default, and how many columns it
-    has is a property of ``constituents``, not of this script. Without that
-    table, the block-off list; either way ``factor_names`` checks the length
-    against the run's own K_char before using it.
+    Its own column order: ``market``, the twelve sector columns, the styles
+    (``styles``, default the five defaults, ``rate_beta`` included; always in
+    ``STYLE_ORDER``, as the model orders them), then the sub-industry dummies —
+    the block is on by default, and how many columns it has is a property of
+    ``constituents``, not of this script. Without that table, the block-off
+    list; either way ``factor_names`` checks the length against the run's own
+    K_char before using it.
     """
-    named = ["market"] + [f"sector_{s}" for s in SECTOR_COLUMNS] + list(DEFAULT_STYLES)
+    styles = DEFAULT_STYLES if styles is None else styles
+    named = (["market"] + [f"sector_{s}" for s in SECTOR_COLUMNS]
+             + [s for s in STYLE_ORDER if s in styles])
     if not constituents_path.exists():
         return named
     return named + industry_column_names(pd.read_parquet(constituents_path))
@@ -733,6 +736,9 @@ def main() -> int:
     parser.add_argument("--k-char", type=int, default=None,
                         help="factors in the named block (default: 1 + sectors "
                              "+ styles + sub-industries)")
+    parser.add_argument("--styles", type=str, default=None,
+                        help="comma-separated style list of the run, when it is "
+                             "not the default five (names the named block)")
     parser.add_argument("--keep-market", action="store_true",
                         help="leave the market column in the pooled named estimate")
     parser.add_argument("--convex", action="store_true",
@@ -755,7 +761,9 @@ def main() -> int:
     risk_diag = pd.read_parquet(risk_path)
 
     n_factors = sum(c.startswith("pred_var_factor_") for c in risk_diag.columns)
-    named = default_named_columns(args.constituents)
+    styles = None if args.styles is None else \
+        [name.strip() for name in args.styles.split(",") if name.strip()]
+    named = default_named_columns(args.constituents, styles)
     k_char = args.k_char if args.k_char is not None else len(named)
     names = factor_names(n_factors, k_char, named)
     scaled = not args.keep_vix_scale and any(c.startswith("vix_scale")

@@ -166,15 +166,18 @@ any stage; the Kalman family stays registered as the comparison.
       1.59 over 766 weeks); the six-only forecast has IC ≈ 0 at every horizon 1-13 in both
       selection halves; adding them to Stage A's premia lowers IC h = 2 t 1.65 → 1.40 and the
       selection IR vs floor 0.385 → 0.310. Open, only if wanted:
-  - [ ] **The six on the risk side.** The eleven-style model improved the tradable minvar book's
-        QLIKE 1.571 → 1.492 (Vol Bias 0.918 → 0.925, Factor Bias Max 1.717 → 1.663) and shaved the
-        residual co-movement of both deployed books (1.200 → 1.171, 1.926 → 1.876), but did not
-        name any flagged basket. A risk-model comparison (champion rows, default vs + the six,
-        perhaps only the two or three with the largest factor variance) is the question this run
-        cannot answer.
-  - [ ] **Dividend tag.** 174 of 670 filers tag dividends only as `PaymentsOfDividends`, so their
-        `payout` counts buybacks alone (the pre-registered tag was kept for the score). A fallback
-        tag is a data fix to make before any further use of `payout`.
+  - [x] **The six on the risk side** (2026-09-24, `specs/fund_risk_compare.yaml`, README *The six
+        on the risk side*). **Not adopted.** Four base rows x {default, + all six, + profitability/
+        investment/payout, + leverage}. They are real but small factors (1.1-1.6%/yr per sd against
+        2.4-5.4 for the defaults, bias 0.88-0.95, VIX exponents shaped like the default tilts) and
+        name no residual basket. Minvar QLIKE improves on every set (LO 1.571 → 1.52-1.54), but no
+        set brings the alpha rows' H1 stress bucket inside [0.95, 1.05] (neither does the default),
+        all six costs the unconstrained book Sharpe 0.905 → 0.838 and turnover +10 points, and
+        GE 1.5 RA2's QLIKE worsens. The three-style set C passes everything but the stress
+        criterion; it is the one to revisit if a stress fix lands and the question reopens.
+  - [x] **Dividend tag — fixed 2026-09-24.** `PaymentsOfDividends` is now the per-filing fallback
+        for `PaymentsOfDividendsCommonStock`: 2,644 10-K rows of 257 filers change, `payout`
+        constituent-week coverage 68.0% → 72.1%. Stage C's score is the pre-fix one.
 - [ ] **Standing test of the VIX tilt** (pre-registered 2026-09-23, user: "lets give it a shot").
       `specs/alpha_vix_tilt.yaml`, row `VIXtilt GE1.25 RA3` = Stage B's `vix-only` bit for bit;
       README *The VIX tilt*. It was the best of nine Stage B signals and its holdout was seen once,

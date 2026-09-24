@@ -1,0 +1,233 @@
+# The six annual fundamental styles as RISK-model inputs (2026-09-24).
+#
+# WHY. Stage C (`specs/alpha_fundamentals.yaml`) found no fundamental premium
+# that clears its bar, but on the way it measured the eleven-style risk model
+# on one tradable minvar row and found it no worse and slightly better
+# (QLIKE 1.571 -> 1.492). That was one row, next to an alpha experiment. This
+# is the proper risk comparison: the four base rows every covariance decision
+# is taken on, with only `covariance.factor_model.styles` changing, and the
+# alpha model held at the champion's `macro_kalman` on the 10-factor PCA basis
+# (`returns.basis`), so the six never enter `mu`.
+#
+# Four style sets on each of the four base rows:
+#
+#   A default   the five default styles (beta, momentum, reversal, volatility,
+#               rate_beta) — the schema default, K_char 56.
+#   B all six   the five + profitability, investment, accruals,
+#               earnings_yield, payout, leverage (K_char 62) — Stage C's
+#               eleven-style model.
+#   C three     the five + profitability, investment, payout: the three whose
+#               Stage C premium had |t| > 1.2, i.e. the columns whose factor
+#               returns carry the most systematic co-movement and so the
+#               likeliest risk factors (K_char 59).
+#   D leverage  the five + leverage alone (K_char 57): the one candidate with
+#               no premium claim at all, a pure risk exposure.
+#
+# `payout` here uses the 2026-09-24 dividend-tag fallback
+# (`PaymentsOfDividends` when `PaymentsOfDividendsCommonStock` is absent), so
+# rows B and C are not bit-identical to Stage C's eleven-style rows.
+#
+# THE BAR FOR DEFAULT-ON (the same one every covariance change is held to):
+# the alpha rows' stress / top-VIX-decile bias inside [0.95, 1.05] on both
+# calendar halves, the calm bucket no worse, `% Out` no worse, `Factor Bias
+# Median` within 0.03, the minvar rows' QLIKE better, Sharpe and turnover
+# neutral. And a coverage caveat none of the other styles has: only 59-82% of
+# constituent-weeks carry a value; the rest take exposure 0, the cross-sectional mean.
+#
+# Nothing is pinned: row `A` IS the schema default (the defaults block is
+# specs/champions.yaml's).
+
+experiment:
+  name: fund_risk_compare
+  output_subdir: fund_risk_compare
+
+  data:
+    source: sp500
+    start_date: "2010-01-01"
+    use_historical_constituents: true
+
+  evaluation:
+    benchmark: spy
+    rank_by: "Info Ratio"
+    extra_benchmarks: ["LO minvar tradable"]
+
+  defaults:
+    covariance:
+      method: characteristic
+      factor_model:
+        n_factors: 5
+      idiosyncratic:
+        refit_freq: 13
+
+    returns:
+      method: macro_kalman
+      frequency: daily
+      basis:
+        method: pca
+        n_factors: 10
+      params:
+        q_scale: 1.0e-6
+        burn_in: 26
+        robust: true
+        df: 3.0
+        fit_a: true
+        lasso_alpha: 0.02
+        phi_window: 26
+        phi_decay: 0.05
+        refit_freq: 4
+
+    backtest:
+      strategy: meanvar
+      window_weeks: 104
+      rebalance_freq: 2
+      risk_aversion: 2.0
+      constraints:
+        long_only: false
+        min_position: -0.01
+        max_position: 0.02
+        gross_exposure: 1.25
+
+  strategies:
+
+    # --- Tradable long-only minvar: the like-for-like calibration row ------------
+    "LO minvar tradable":
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar B all six":
+      covariance:
+        factor_model:
+          styles: [beta, momentum, reversal, volatility, rate_beta, profitability, investment, accruals, earnings_yield, payout, leverage]
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar C three":
+      covariance:
+        factor_model:
+          styles: [beta, momentum, reversal, volatility, rate_beta, profitability, investment, payout]
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+    "LO minvar D leverage":
+      covariance:
+        factor_model:
+          styles: [beta, momentum, reversal, volatility, rate_beta, leverage]
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+
+
+    # --- Unconstrained long-short minvar: the covariance is the whole story ------
+    "LS minvar unconstrained":
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "LS minvar unc B all six":
+      covariance:
+        factor_model:
+          styles: [beta, momentum, reversal, volatility, rate_beta, profitability, investment, accruals, earnings_yield, payout, leverage]
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "LS minvar unc C three":
+      covariance:
+        factor_model:
+          styles: [beta, momentum, reversal, volatility, rate_beta, profitability, investment, payout]
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "LS minvar unc D leverage":
+      covariance:
+        factor_model:
+          styles: [beta, momentum, reversal, volatility, rate_beta, leverage]
+      returns: { method: risk_only, basis: null, params: {} }
+      backtest:
+        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: null
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+
+    # --- GE 1.25 RA3 (the deployed champion) -------------------------------------
+    "GE 1.25 RA3":
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA3 B all six":
+      covariance:
+        factor_model:
+          styles: [beta, momentum, reversal, volatility, rate_beta, profitability, investment, accruals, earnings_yield, payout, leverage]
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA3 C three":
+      covariance:
+        factor_model:
+          styles: [beta, momentum, reversal, volatility, rate_beta, profitability, investment, payout]
+      backtest: { risk_aversion: 3.0 }
+
+    "GE 1.25 RA3 D leverage":
+      covariance:
+        factor_model:
+          styles: [beta, momentum, reversal, volatility, rate_beta, leverage]
+      backtest: { risk_aversion: 3.0 }
+
+
+    # --- GE 1.5 RA2: the second alpha row ----------------------------------------
+    "GE 1.5 RA2":
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 RA2 B all six":
+      covariance:
+        factor_model:
+          styles: [beta, momentum, reversal, volatility, rate_beta, profitability, investment, accruals, earnings_yield, payout, leverage]
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 RA2 C three":
+      covariance:
+        factor_model:
+          styles: [beta, momentum, reversal, volatility, rate_beta, profitability, investment, payout]
+      backtest:
+        constraints: { gross_exposure: 1.5 }
+
+    "GE 1.5 RA2 D leverage":
+      covariance:
+        factor_model:
+          styles: [beta, momentum, reversal, volatility, rate_beta, leverage]
+      backtest:
+        constraints: { gross_exposure: 1.5 }

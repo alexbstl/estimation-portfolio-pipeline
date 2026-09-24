@@ -797,7 +797,12 @@ NET_INCOME_CONCEPTS = ("NetIncomeLoss",)
 OPERATING_CASH_FLOW_CONCEPTS = ("NetCashProvidedByUsedInOperatingActivities",)
 ASSETS_CONCEPTS = ("Assets",)
 DEBT_CONCEPTS = ("LongTermDebt", "LongTermDebtNoncurrent")
-DIVIDEND_CONCEPTS = ("PaymentsOfDividendsCommonStock",)
+# ``PaymentsOfDividends`` is the wider tag (common plus preferred, and whatever
+# the filer lumps in); about a quarter of the filers in this universe use only
+# it and never the common-stock line, so without the fallback they had no
+# dividend leg at all and a payout of buybacks alone. The fallback is per filing,
+# like every other one here: a 10-K that reports the common-stock line keeps it.
+DIVIDEND_CONCEPTS = ("PaymentsOfDividendsCommonStock", "PaymentsOfDividends")
 REPURCHASE_CONCEPTS = ("PaymentsForRepurchaseOfCommonStock",)
 
 
@@ -924,8 +929,10 @@ def extract_annual_fundamentals(facts: dict) -> pd.DataFrame:
                        exposure, not as a claimed anomaly.
     ``net_income``     ``NetIncomeLoss`` in dollars; ``earnings_yield`` is this
                        over the market cap at the weekly date.
-    ``payout_amount``  ``PaymentsOfDividendsCommonStock +
-                       PaymentsForRepurchaseOfCommonStock`` in dollars — the
+    ``payout_amount``  ``PaymentsOfDividendsCommonStock`` (falling back to
+                       ``PaymentsOfDividends`` when a filing does not report the
+                       common-stock line) ``+ PaymentsForRepurchaseOfCommonStock``
+                       in dollars — the
                        Boudoukh et al. (2007) total payout; ``payout`` is this
                        over the market cap. One missing and the other present
                        counts the missing one as 0 (a company that does not buy

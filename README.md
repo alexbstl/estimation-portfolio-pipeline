@@ -2997,11 +2997,82 @@ every column of the frame, so the new columns re-key the panels of any run using
 style and leave every other key alone.
 
 Coverage, as the share of point-in-time constituent-weeks from 2012 with a value (385,781
-constituent-weeks): `investment` 82%, `profitability` 76%, `payout` 68%, `earnings_yield` 67%,
+constituent-weeks): `investment` 82%, `profitability` 76%, `payout` 72% (68% before the
+dividend-tag fallback, see [Data](#data)), `earnings_yield` 67%,
 `accruals` 65%, `leverage` 59% (for reference `size` 76%). It rises through the sample — about
 50-64% in 2012, 65-94% by 2023 — because the missing names are mostly the ones that have left the
 index and that SEC's current ticker files no longer reach. What they are worth is Stage C's
 read-out (see [*Stage C*](#stage-c-six-fundamental-premia-pre-registered-2026-09-24)).
+
+##### The six on the risk side (`specs/fund_risk_compare.yaml`, 2026-09-24; **not adopted**)
+
+Stage C scored the six as premia; this scores them as **risk factors**. The four base rows every
+covariance decision is taken on, with the champion's `macro_kalman` alpha on the 10-factor PCA
+basis held fixed, so only `factor_model.styles` moves: **A** the five defaults (K_char 56),
+**B** + all six (62), **C** + `profitability`, `investment`, `payout` — the three whose Stage C
+premium had |t| > 1.2 (59), **D** + `leverage` alone, the one with no premium claim (57). `payout`
+uses the dividend-tag fallback.
+
+| row | Vol Bias | QLIKE | MZ slope | % Out | F.Bias min / med / max | Sharpe | Turnover | IR vs LO minvar |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| LO minvar A / B / C / D | 0.918 / 0.925 / 0.919 / 0.915 | 1.571 / 1.530 / **1.523** / 1.536 | 0.871 / 0.890 / 0.921 / 0.875 | 24.3 all four | 0.805 / 1.028 / 1.717 (A) | 0.790 / 0.766 / 0.771 / 0.779 | 29.3 / 29.2 / 29.3 / 29.2 | — |
+| LS minvar unc A / B / C / D | 0.919 / 0.936 / 0.926 / 0.918 | 1.599 / **1.473** / 1.570 / 1.581 | 1.293 / 1.517 / 1.530 / 1.316 | 23.6 / 23.2 / 22.1 / 23.6 | | 0.905 / **0.838** / 0.890 / 0.879 | 75.9 / **85.5** / 81.7 / 77.2 | 0.156 / 0.032 / 0.157 / 0.095 |
+| GE 1.25 RA3 A / B / C / D | 0.940 / 0.942 / 0.942 / 0.940 | 1.284 / 1.257 / 1.281 / 1.257 | 0.428 / 0.431 / 0.428 / 0.432 | 24.3 / 24.3 / 23.9 / 24.3 | | 0.798 / 0.798 / 0.803 / 0.794 | 30.2 all four | 0.441 / 0.439 / 0.446 / 0.436 |
+| GE 1.5 RA2 A / B / C / D | 0.947 / 0.949 / 0.949 / 0.946 | 1.311 / **1.372** / 1.319 / 1.294 | 0.439 / 0.450 / 0.441 / 0.437 | 24.6 / 23.2 / 24.3 / 23.9 | | 0.828 / 0.823 / 0.827 / 0.828 | 30.2 all four | 0.486 / 0.481 / 0.485 / 0.485 |
+
+Factor Bias min / median / max (the same on every row of a style set): A 0.805 / 1.028 / 1.717,
+B 0.785 / 1.020 / 1.656, C 0.804 / 1.026 / 1.668, D 0.802 / 1.029 / 1.687.
+
+**By VIX bucket** (portfolio bias; quintiles of `r = VIX / median(VIX, 104w)`, 331 rebalances,
+halves split at 2020-01-01), the rows the stress criterion is about:
+
+| | Q1 calm | Q5 stress | top decile | Q5 H1 / H2 | top decile H1 / H2 |
+| --- | --- | --- | --- | --- | --- |
+| GE 1.25 RA3 A / B / C / D | 0.879 / 0.882 / 0.878 / 0.879 | 1.046 / 1.048 / 1.051 / 1.049 | 0.990 / 0.998 / 0.998 / 0.994 | A 1.202 / 0.939, B 1.210 / 0.936 | A 1.054 / 0.894, B 1.071 / 0.894, C 1.069 / 0.894, D 1.062 / 0.894 |
+| GE 1.5 RA2 A / B / C / D | 0.911 / 0.911 / 0.915 / 0.907 | 1.068 / 1.073 / 1.069 / 1.072 | 1.004 / 1.007 / 1.004 / 1.006 | A 1.224 / 0.962, B 1.230 / 0.965 | A 1.066 / 0.906, B 1.072 / 0.909 |
+| LO minvar A / B / C / D | 0.897 / 0.893 / 0.893 / 0.894 | 1.158 / 1.162 / 1.160 / 1.163 | 0.998 / 1.005 / 1.001 / 1.006 | A 1.302 / 1.059, B 1.325 / 1.047 | A 0.862 / 1.054, B 0.882 / 1.052 |
+| LS minvar A / B / C / D | 0.963 / 0.981 / 0.960 / 0.958 | 1.140 / 1.187 / 1.172 / 1.150 | 0.988 / 1.065 / 1.042 / 1.001 | A 1.310 / 1.025, B 1.326 / 1.098 | A 0.858 / 1.100, B 0.888 / 1.212 |
+
+The bucket QLIKE says where B's minvar gain comes from: calm and middle buckets (LO Q2 1.777 →
+1.511), while the stress end gets *worse* (LO top decile 1.812 → 2.046, H1 2.001 → 2.352).
+
+**The six as factors** (B, factor-level, `LO minvar B all six`'s diagnostics). They are real
+risk factors, not near-zero-variance columns — but small ones. Realized factor vol per sd of
+exposure is 1.1-1.6%/yr (`profitability` 1.14, `accruals` 1.29, `investment` 1.31, `leverage`
+1.34, `payout` 1.35, `earnings_yield` 1.65) against 2.4-5.4% for the defaults (`beta` 5.41,
+`momentum` 4.59, `reversal` 2.85, `rate_beta` 2.85, `volatility` 2.44); each is 2-3% of the summed
+predicted style variance, 15% together. Each is mildly over-forecast, stably across halves:
+factor bias 0.88-0.95 pooled (`investment` 0.876, `profitability` 0.915, `leverage` 0.942,
+`payout` 0.945, `earnings_yield` 0.940, `accruals` 0.947), H1 0.82-0.95, H2 0.92-1.04 — the
+same range as `reversal` (0.918) and `volatility` (0.973). Adding them barely moves the defaults'
+own bias (e.g. `momentum` 1.085 → 1.092). Their VIX exponents (`scripts/vix_gamma_fit.py
+--styles ...`, total elasticity, H1 / H2) are 0.88-1.64 / 0.37-0.90 — `profitability` 0.98 /
+0.37, `investment` 1.45 / 0.40, `accruals` 0.97 / 0.40, `earnings_yield` 1.64 / 0.44, `payout`
+1.13 / 0.90, `leverage` 0.88 / 0.72 — the same shape as the default tilts (`momentum` 1.66 /
+0.54, `volatility` 1.42 / 0.52, `rate_beta` 0.71 / 0.43): a steeper response pre-2020 than after,
+so they sit comfortably inside the tilt group's single `gamma_named` (pooled tilts 1.48 / 0.90
+under A, 1.42 / 0.76 under B).
+
+**Residual** (`scripts/residual_structure.py --every 4` and `residual_clusters.py --stage1-only
+--every 4`, B's styles, the champion's weights): nothing the five did not already leave. Top
+residual eigenvalue 0.040 → 0.038 of N, eigenvalues above the MP edge 9 (e) / 8 (u) unchanged,
+mean |corr| 0.0913 → 0.0909 against a noise level of 0.0786; `resid_full / pred_diag` 1.372 →
+1.349 (minvar) and 2.638 → 2.559 (alpha), `resid_u / pred_diag` 1.292 → 1.278 and 1.215 → 1.197;
+the same 21 baskets flag (every one a default-style quintile, three REIT/hotel sub-industries and
+the low-variance corner), none of the six's 30 quintile baskets does; the deployed weights'
+residual co-movement 1.200 → 1.172 (minvar) and 1.926 → 1.887 (alpha).
+
+**Against the bar**, no set is adopted. (1) The alpha rows' stress bucket is outside [0.95, 1.05]
+in H1 for *every* set, the default included (GE 1.25 RA3 Q5 H1 1.20, top decile H2 0.89), and
+every addition moves H1 slightly further out (top decile 1.054 → 1.062-1.071); (2) calm and `% Out`
+are no worse and Factor Bias median is within 0.01 — both pass; (3) the minvar QLIKE is better
+on every set (LO 1.571 → 1.52-1.54), but B's gain is bought in calm weeks and costs the stress end,
+and on `GE 1.5 RA2` B's QLIKE is worse (1.311 → 1.372); (4) B is not Sharpe/turnover-neutral on
+the unconstrained book (Sharpe 0.905 → 0.838, turnover 75.9 → 85.5%, IR vs floor 0.156 → 0.032).
+`C` is the only set that passes (2)-(4) — LO QLIKE 1.523, LS Sharpe 0.890, alpha rows flat — and
+it fails (1) exactly as the default does, with a ~3% QLIKE gain on one book, turnover +5.8 points
+on the unconstrained one, and exposures that are 0 for 18-28% of constituent-weeks. That is not
+worth a default. The six stay optional.
 
 #### The fundamental styles and the SIC sector fallback (both off by default)
 
@@ -3988,9 +4059,10 @@ history and below 1.7 on the selection window, against a bar of 2.64). The six-o
 nothing at one week or at a quarter. For S&P 500 names over 2012-2026 that is a plausible outcome — these
 premia were documented on broader, smaller-cap samples over earlier decades — but it is now
 measured here rather than assumed. Adding the six to the **risk model** costs nothing and helps a little (QLIKE 1.571 → 1.492
-on the tradable minvar book, a slightly smaller residual on both deployed books), which makes them
-candidates for the risk side rather than the alpha side; that is a separate comparison, not this
-one. **Stage C is closed as a failure to clear its bar.**
+on the tradable minvar book, a slightly smaller residual on both deployed books), which made them
+candidates for the risk side rather than the alpha side; that separate comparison has since been
+run and did not adopt them (see [*The six on the risk
+side*](#the-six-on-the-risk-side-specsfund_risk_compareyaml-2026-09-24-not-adopted)). **Stage C is closed as a failure to clear its bar.**
 
 ### Daily vs weekly
 
@@ -4060,18 +4132,27 @@ daily form.
   comparative balance sheet (restated, and public on the same day) or else the previous 10-K;
   `accruals` = (`NetIncomeLoss` - `NetCashProvidedByUsedInOperatingActivities`) / `Assets`;
   `leverage` = `LongTermDebt` (else `LongTermDebtNoncurrent`) / `Assets`; `net_income` and
-  `payout_amount` = `PaymentsOfDividendsCommonStock` + `PaymentsForRepurchaseOfCommonStock` in
-  dollars (one leg missing counts as 0, both missing is NaN), which the market cap divides at the
+  `payout_amount` = `PaymentsOfDividendsCommonStock` (else `PaymentsOfDividends`) +
+  `PaymentsForRepurchaseOfCommonStock` in dollars (one leg missing counts as 0, both missing is NaN), which the market cap divides at the
   weekly date. USD only; a flow must span a fiscal year (340-390 days, so a three-month Q4 fact
   sharing the year-end is never picked); a ratio's numerator and denominator must be the same
   fiscal year; total assets below $10m are a unit error (`MIN_PLAUSIBLE_ASSETS`) and blank the
   three ratios they divide. The parquet regenerates from the cached company facts with no network;
   the pre-existing columns come back bit-identical, and 13 rows are new (10-Ks of a partnership,
   SUN, that files no share count). Coverage of the annual rows: 10,099 10-Ks over 682 tickers;
-  `investment` is formed on 99.7% of them, `profitability` 92%, `net_income` 89%, `payout` 85%,
-  `accruals` 79%, `leverage` 70%. One tag caveat, measured on the cache: 174 of 670 filers tag
-  dividends only as `PaymentsOfDividends`, not the pre-registered `...CommonStock`, so their
-  `payout` counts buybacks alone.
+  `investment` is formed on 99.7% of them, `profitability` 92%, `payout` 90%, `net_income` 89%,
+  `accruals` 79%, `leverage` 70%.
+
+  **The dividend tag (fixed 2026-09-24, after Stage C was scored).** 174 of 670 filers tag
+  dividends only as the wider `PaymentsOfDividends` and never as `...CommonStock`, so until the
+  fallback their `payout` counted buybacks alone. The fallback is per filing, like every other one
+  in the extraction: a 10-K that reports the common-stock line keeps it. Regenerated from the
+  cache, it changes `payout_amount` on 2,644 10-K rows of 257 filers (553 rows go from NaN to a
+  value; on rows that already had one the median rises 1.8x) and nothing else in the frame; 10-K
+  rows with a payout 85% → 90%, constituent-weeks from 2012 with a `payout` exposure 68.0% →
+  72.1% (2012 50% → 55%, 2026 81% → 85%). Stage C's numbers are the pre-fix ones. A handful of
+  rows (13 since 2012; GE, CCI, CTVA, AEP) carry a *negative* payment — a filer's sign error on
+  either leg, present before the fix too; winsorization bounds them and nothing flips them.
 
   **A ticker is not an identity (fixed 2026-09-20).** SEC's two ticker files say who holds a
   symbol *today*, and symbols get recycled, so before this fix every ticker resolved to its
