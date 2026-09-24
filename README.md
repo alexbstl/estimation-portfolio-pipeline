@@ -394,6 +394,18 @@ the schema but are not read by `run_experiment.py`: `source`, `path`, `fred_api_
 ([`pipeline/data/config.py`](pipeline/data/config.py)) instead.
 
 
+**Champion numbers after the 2026-09-24 audit fixes.** A fresh `specs/champions.yaml` run (clean
+GARCH cache, drifting book, turnover from the pre-trade book; see TODO.md, *Audit 2026-09-24*):
+
+| row | Sharpe | Ann. Vol | Avg Turnover | Vol Bias | QLIKE |
+|---|---|---|---|---|---|
+| `GE 1.25 RA3` (deployed) | 0.841 (was 0.798) | 21.58 (22.34) | 30.20 (30.19) | 0.932 (0.940) | 1.258 (1.284) |
+| `LO minvar tradable` (floor) | 0.793 (was 0.790) | 13.10 (13.15) | 29.34 (29.27) | 0.920 (0.918) | 1.561 (1.571) |
+
+Every Sharpe, bias and turnover figure quoted in the dated sections below was measured before these
+fixes, on the forward-filled accounting and a GARCH cache that could serve one factor model's fits
+to another; compare them with each other, not with runs made after 2026-09-24.
+
 ### What runs, what is an instrument, and what was removed
 
 The **defaults** are what `specs/champions.yaml` deploys: the characteristic risk model with the

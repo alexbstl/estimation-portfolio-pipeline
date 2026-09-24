@@ -907,6 +907,55 @@ not keep yet.
 
 ---
 
+## Audit 2026-09-24
+
+The audit (`audit/2026-09-24/REPORT.md`, untracked) found defects in accounting, caching,
+validation and diagnostics. Fixed in this batch, one commit each, with a test that reproduces the
+defect and the regression gate run after every step:
+
+- [x] **A03 GARCH cache key** — keyed on the raw returns, so different factor models on one window
+      shared GARCH fits. Now keyed on the residual panel actually fitted; `output/cache/garch`
+      cleared and the baseline re-saved from a clean cache. db8c1f5
+- [x] **A12 spec strictness** — unknown keys in a spec section raise, naming the nearest field.
+      Every live spec loads; no typo found. f1d522e
+- [x] **A16 regression gate** — an index or column change is now a FAIL. e2393ce
+- [x] **A15 holdout purge** — selection-window alpha labels that reach the holdout are purged at
+      the horizon scored. 441d684
+- [x] **A07 / A18 / A19 / A14 / A02** — dollar-neutral feasible (and refused with long-only);
+      `max_return: 0` means no clip in the characteristic panel; `use_historical_constituents:
+      false` honoured; `EW_Bench` averages names with a return; no fabricated first-week 0%.
+      8d03ed7
+- [x] **A01 holdings ledger** — the book drifts between rebalances, the solve sees the drifted
+      book as `w_prev`, turnover is target minus `pre_trade_weights.parquet`. 200cf0c (README
+      99dcf17)
+- [x] **Champions re-run** on the clean cache with all of the above: `GE 1.25 RA3` Sharpe 0.798 ->
+      0.841, vol 22.34 -> 21.58, turnover 30.19 -> 30.20, Vol Bias 0.940 -> 0.932, QLIKE 1.284 ->
+      1.258; `LO minvar tradable` 0.790 -> 0.793, 13.15 -> 13.10, 29.27 -> 29.34, 0.918 -> 0.920,
+      1.571 -> 1.561. Table in the README.
+- [x] **FRED key and pins** — the hard-coded default key is removed (it is in git history and must
+      be rotated by its owner); `FRED_API_KEY` only. pandas and numpy pinned to their majors.
+      318bfec
+
+Deliberately left:
+
+- [ ] **Macro Kalman (A04 basis transport, A05 filtered-not-predicted state, A06 daily units) and
+      POET (A08 double-counted diagonal)** — retirement pending a decision; not repaired meanwhile.
+- [ ] **Execution layer (A13 fractional liquidation, order reconciliation, `trading/`)** — pending
+      the deployment decision.
+- [ ] **Run manifest (A17 stale output reuse)** — scheduled.
+- [ ] **New, found by the fix: a drifted levered book can make the turnover limit infeasible.**
+      `GE unconstrained RA2` (gross ~4.4x, no `gross_exposure`) falls back on 2020-03-13 and
+      2020-03-27: after the COVID weeks the drifted book is ~5x gross and needs 0.15-0.19 of L1
+      just to get back inside +/-2%, before any exit or rebalancing, against a 0.30 limit. The
+      fallback now keeps the drifted book. That row's Sharpe 0.789 -> 0.964 is not a result to
+      read until this is handled (e.g. exempt forced moves from the turnover budget).
+- [ ] Also still open from the report: point-in-time universe selection (A09), the partial-week
+      bar (A10), FWL multi-week realization (A11), macro release/vintage timing, EW benchmark
+      membership, solver-solution checks and forced exits inside the solve, transaction costs in
+      the P&L.
+
+---
+
 ## Infrastructure & Data
 
 - [ ] **Suppress DPP warnings**: restructure cvxpy problem to be DPP-compliant or suppress cleanly
