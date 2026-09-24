@@ -157,6 +157,24 @@ any stage; the Kalman family stays registered as the comparison.
       **Stage B is closed: macro/VIX conditioning on these premia adds no detectable signal.**
       Open, only if wanted: a weekly-rebalanced `FPz` probe (the h = 1 reading is Stage A's, not
       B's). The out-of-sample check of `vix-only` is the standing test below.
+- [x] **Stage C — six fundamental premia from the 10-K** (pre-registered and scored 2026-09-24,
+      `specs/alpha_fundamentals.yaml`, README *Stage C*). `profitability`, `investment`,
+      `accruals`, `earnings_yield`, `payout`, `leverage` as optional styles
+      (`characteristics.ANNUAL_STYLES`, fed by `fundamentals.extract_annual_fundamentals`);
+      Bonferroni bar 2.64 for n = 6. **Closed as a failure to clear the bar:** every last-date
+      premium has the literature's sign and none has |t| above 2 (best: payout 2.00, profitability
+      1.59 over 766 weeks); the six-only forecast has IC ≈ 0 at every horizon 1-13 in both
+      selection halves; adding them to Stage A's premia lowers IC h = 2 t 1.65 → 1.40 and the
+      selection IR vs floor 0.385 → 0.310. Open, only if wanted:
+  - [ ] **The six on the risk side.** The eleven-style model improved the tradable minvar book's
+        QLIKE 1.571 → 1.492 (Vol Bias 0.918 → 0.925, Factor Bias Max 1.717 → 1.663) and shaved the
+        residual co-movement of both deployed books (1.200 → 1.171, 1.926 → 1.876), but did not
+        name any flagged basket. A risk-model comparison (champion rows, default vs + the six,
+        perhaps only the two or three with the largest factor variance) is the question this run
+        cannot answer.
+  - [ ] **Dividend tag.** 174 of 670 filers tag dividends only as `PaymentsOfDividends`, so their
+        `payout` counts buybacks alone (the pre-registered tag was kept for the score). A fallback
+        tag is a data fix to make before any further use of `payout`.
 - [ ] **Standing test of the VIX tilt** (pre-registered 2026-09-23, user: "lets give it a shot").
       `specs/alpha_vix_tilt.yaml`, row `VIXtilt GE1.25 RA3` = Stage B's `vix-only` bit for bit;
       README *The VIX tilt*. It was the best of nine Stage B signals and its holdout was seen once,

@@ -330,6 +330,40 @@ the default is that the data here is allowed to disagree with all of them.
   already carries the equity premium, and what the orthogonalised `beta` style prices on top of it
   is not the same object the paper measures.
 
+### The annual fundamental styles (Stage C, `specs/alpha_fundamentals.yaml`)
+
+The six optional styles `characteristics.ANNUAL_STYLES`, built from each company's 10-K by
+`fundamentals.extract_annual_fundamentals`. The expected signs are the ones the pre-registration
+states; these papers are where they come from. The definitions here are simplified to the XBRL
+tags EDGAR reliably carries, so each is the papers' idea rather than their exact construction.
+
+- Fama, E. F. and French, K. R. (2015). "A Five-Factor Asset Pricing Model." *Journal of Financial
+  Economics* 116(1). Profitability (RMW, operating profitability over book equity) earns a positive
+  premium and investment (CMA, asset growth) a negative one. `profitability` is operating income
+  over book equity; `investment` is log total-asset growth over the fiscal year.
+- Novy-Marx, R. (2013). "The Other Side of Value: The Gross Profitability Premium." *Journal of
+  Financial Economics* 108(1). Profitable firms earn more, and profitability is negatively
+  correlated with value, so it hedges it. Gross profit is not tagged uniformly in XBRL, so
+  `profitability` uses operating income (net income where there is no operating line).
+- Hou, K., Xue, C. and Zhang, L. (2015). "Digesting Anomalies: An Investment Approach." *Review of
+  Financial Studies* 28(3). The q-factor model: investment-to-assets (negative) and return on
+  equity (positive). The source of `investment`'s sign.
+- Sloan, R. G. (1996). "Do Stock Prices Fully Reflect Information in Accruals and Cash Flows about
+  Future Earnings?" *The Accounting Review* 71(3). Earnings not backed by operating cash flow
+  persist less, and high-accrual firms earn less. `accruals` = (net income - operating cash flow)
+  / total assets (Sloan scales by average assets; year-end assets here). Expected sign negative.
+- Boudoukh, J., Michaely, R., Richardson, M. and Roberts, M. R. (2007). "On the Importance of
+  Measuring Payout Yield: Implications for Empirical Asset Pricing." *Journal of Finance* 62(2).
+  Total payout (dividends plus repurchases) predicts returns where the dividend yield alone has
+  stopped doing so. `payout` = (common dividends + buybacks) / market cap. Expected sign positive.
+  One data caveat: about a quarter of the filers tag their dividends only as
+  `PaymentsOfDividends` rather than the pre-registered `PaymentsOfDividendsCommonStock`, so their
+  `payout` counts buybacks alone.
+
+`earnings_yield` (net income over market cap) is the earnings-to-price value signal of the same
+literature (Basu 1977; Fama-French 1992's E/P); `leverage` (long-term debt over assets) carries no
+sign prior and is in the set as a risk exposure.
+
 ### Conditional quantiles as a regime detector (`scripts/quantile_regime.py`)
 
 - Koenker, R. and Bassett, G. (1978). "Regression Quantiles." *Econometrica* 46(1). The linear

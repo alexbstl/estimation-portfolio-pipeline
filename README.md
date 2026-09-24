@@ -2978,6 +2978,31 @@ the sub-industry rows' `Factor Bias Max` from **15.3 to 2.02** (median 1.20, min
 1.12 / 0.96 / 0.59 with the block off, and the portfolio bias is unmoved (0.913 -> 0.917 on
 `GE 1.25 RA3`), which is what it should be: these are diagonal entries carrying small exposure.
 
+#### The six annual fundamental styles (off by default; Stage C, 2026-09-24)
+
+`profitability`, `investment`, `accruals`, `earnings_yield`, `payout` and `leverage`
+(`characteristics.ANNUAL_STYLES`) are optional styles built from each company's latest 10-K on or
+before the weekly date (the columns are defined in [Data](#data)). The four ratios are finished in
+the data layer and change only when a 10-K is filed; `earnings_yield` (net income / market cap)
+and `payout` (dividends + buybacks / market cap) divide by the same `price_t x shares` that
+`size` uses, so they move with the price every week. All six carry forward at most 400 days, then
+take the treatment every style gets — winsorized at 3 sd, standardized, orthogonalized against the
+sector dummies and every style before them in `STYLE_ORDER` (the five defaults, `size`, `value`,
+then these six in the order listed), rescaled — and a name with no value at a date gets exposure 0.
+Naming any of them puts them in the risk model **and** the alpha basis. `DEFAULT_STYLES` is
+unchanged. `weekly_fundamental_values` builds only the fundamental styles a spec names, so a
+`fundamentals.parquet` from before 2026-09-24 still serves `size`/`value` and an annual style
+against it raises a sentence asking for a re-pull. The panel cache key's fundamentals digest hashes
+every column of the frame, so the new columns re-key the panels of any run using a fundamental
+style and leave every other key alone.
+
+Coverage, as the share of point-in-time constituent-weeks from 2012 with a value (385,781
+constituent-weeks): `investment` 82%, `profitability` 76%, `payout` 68%, `earnings_yield` 67%,
+`accruals` 65%, `leverage` 59% (for reference `size` 76%). It rises through the sample — about
+50-64% in 2012, 65-94% by 2023 — because the missing names are mostly the ones that have left the
+index and that SEC's current ticker files no longer reach. What they are worth is Stage C's
+read-out (see [*Stage C*](#stage-c-six-fundamental-premia-pre-registered-2026-09-24)).
+
 #### The fundamental styles and the SIC sector fallback (both off by default)
 
 `size`, `value` and `sector_fallback: sic` are the estimation-side half of the SEC EDGAR data
@@ -3852,6 +3877,121 @@ can show the sign going the wrong way for either row; it is unlikely to confirm 
 honest expectation is several years of accrual, with the 52-week reading a check that nothing has
 gone the wrong way.
 
+### Stage C: six fundamental premia, pre-registered (2026-09-24)
+
+Stages A and B priced the risk model's own columns, every one of which is a function of the return
+panel. Stage C asks the Stage A question — *is there a detectable expected return here at all?* —
+of six accounting characteristics from the 10-K, the anomalies with the longest out-of-sample
+record in the literature. `specs/alpha_fundamentals.yaml` fixed the candidate set, the expected
+signs, the bar and the reading order before anything was run:
+
+| # | style | definition (see [Data](#data)) | expected premium |
+| --- | --- | --- | --- |
+| 1 | `profitability` | operating income / book equity | + (Novy-Marx 2013; FF 2015) |
+| 2 | `investment` | log asset growth | − (Hou-Xue-Zhang 2015; FF 2015) |
+| 3 | `accruals` | (net income − operating cash flow) / assets | − (Sloan 1996) |
+| 4 | `earnings_yield` | net income / market cap | + |
+| 5 | `payout` | (dividends + buybacks) / market cap | + (Boudoukh et al. 2007) |
+| 6 | `leverage` | long-term debt / assets | none — a risk exposure |
+
+**The bar.** Six signals scored together, so Bonferroni at `n = 6`: **|t| > 2.64**
+(`multiple_comparison_bar(6)` = 2.638). A row passes the source level only with IC t > 2.64 at the
+holding horizon (h = 2) in **both** selection halves **and** Timing IR t > 2.64; a single premium
+"exists at the source" if its realized selection-window mean clears 2.64 with the expected sign.
+
+**The rows.** `FPfund` = Stage A's `factor_premia` (zero prior, market excluded, h = 1) on a
+characteristic model with eleven styles — the five defaults plus the six, so both the risk model
+and the alpha basis carry them — at GE1.25 RA3 (primary), GE1.5 RA5 and LO RA3. `FPfund-only` pins
+every premium but the six to zero (`tau` 0 for the five default styles, the sectors and the
+sub-industries), so its `mu` *is* the six; `FPfund-only h13` is the same at thirteen weeks, since
+these exposures move once a year. `FPz GE1.25 RA3` is Stage A verbatim, and reproduces its frozen
+record exactly (IC h = 1 t 3.10, halves 1.55 / 2.70; Timing t 2.08; IR vs floor 0.385).
+
+**1. Coverage, premia and calibration.** Coverage of constituent-weeks from 2012: `investment`
+82%, `profitability` 76%, `payout` 68%, `earnings_yield` 67%, `accruals` 65%, `leverage` 59%. The
+shrunk premia at the last date (2026-09-18; 766 weeks of factor returns from 2012-01; `tau_style`
+2%/yr, so `w` ≈ 0.97 and the premium is essentially the sample mean):
+
+| | m (bp/wk) | se | t | w | pi (%/yr) | sign vs expected |
+| --- | --- | --- | --- | --- | --- | --- |
+| `profitability` | +0.87 | 0.55 | 1.59 | 0.98 | +0.45 | right |
+| `investment` | −0.86 | 0.69 | −1.25 | 0.97 | −0.43 | right |
+| `accruals` | −0.12 | 0.64 | −0.19 | 0.97 | −0.06 | right |
+| `earnings_yield` | +0.35 | 0.80 | 0.44 | 0.96 | +0.18 | right |
+| `payout` | +1.27 | 0.63 | 2.00 | 0.97 | +0.64 | right |
+| `leverage` | −0.09 | 0.63 | −0.14 | 0.97 | −0.05 | (none) |
+
+Every sign is the literature's; not one t clears even 2, and the magnitudes are a quarter to a
+half per cent a year per standard deviation of exposure. The six factor returns are nearly
+uncorrelated with each other and with the defaults (largest |corr| 0.26, earnings yield with
+profitability; 0.22 with volatility and momentum).
+
+The risk model with the six added is **not** broken, and is if anything slightly better on the
+like-for-like book: `LO minvar tradable` Vol Bias 0.918 → 0.925 and QLIKE 1.571 → **1.492** with
+the eleven-style model; `Factor Bias Max` 1.717 → 1.663, median 1.028 → 1.018; `% Out [0.8,
+1.25]` unchanged at 24.3. On the alpha books `FPfund GE1.25 RA3` has Vol Bias 0.894 / QLIKE 1.487
+against `FPz`'s 0.908 / 1.528. Residual structure (`scripts/residual_structure.py --every 4`,
+champion calendar, default vs eleven styles): the six take a little off the residual and nothing
+more — top residual eigenvalue 0.040 → 0.038 of N, `resid_full / pred_diag` 1.372 → 1.344 on the
+minvar book and 2.638 → 2.551 on the alpha book, `resid_u / pred_diag` 1.292 → 1.279 and
+1.215 → 1.194. `scripts/residual_clusters.py --stage1-only --every 4`: the same 21 baskets flag with and
+without the six (every one of them a quintile of a *default* style, three REIT/hotel
+sub-industries, and the low-residual-variance corner), each with a slightly smaller excess (e.g.
+`beta_q1` 1.46 → 1.41); none of the 30 new quintile baskets of the six flags; the residual
+co-movement ratio of the deployed weights goes 1.200 → 1.171 (minvar) and 1.926 → 1.876 (alpha).
+The six do not name any of the residual structure that was already there.
+
+**2. Source level, selection window (2014-01 → 2023-03).** Per-factor `premium_accuracy` at h = 1
+(the forecast is the shrunk premium applied at each rebalance, the realization the factor's next
+week; bp/week):
+
+| | Forecast | Realized | NW t | forecast and realized agree |
+| --- | --- | --- | --- | --- |
+| `profitability` | +0.56 | +1.68 | 1.67 | yes |
+| `investment` | −1.12 | −0.14 | −0.11 | yes |
+| `accruals` | −0.79 | −1.50 | −1.46 | yes |
+| `earnings_yield` | −0.08 | +0.16 | 0.11 | no (realized has the expected sign) |
+| `payout` | +1.12 | +0.98 | 0.85 | yes |
+| `leverage` | +0.08 | −0.88 | −0.70 | no |
+
+No factor clears 2.64 (nor 1.96). The rows (IC t by selection half; `*` = clears 2.64):
+
+| | IC t h=1 (H1 / H2) | IC t h=2 (H1 / H2) | IC t h=4 / 8 / 13 | Timing IR (t) h=1 / h=2 | cross-factor corr | ts corr | TC | bar |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `FPfund` (all three cells) | 3.05\* (1.48 / 2.69\*) | 1.40 (−0.04 / 1.79) | 0.76 / 0.59 / 0.43 | 0.75 (2.15) / 0.37 (1.11) | 0.43 ± 0.07 | −0.040 ± 0.016 | 0.51 / 0.52 / 0.46 | fail |
+| `FPfund-only` (h1 and h13) | −0.14 (−0.18 / −0.00) | −0.06 (−0.23 / 0.14) | 0.09 / −0.11 / 0.04 | 0.09 (0.28) / −0.09 (−0.26) | 0.68 ± 0.32 | −0.081 ± 0.023 | 0.64 / 0.68 | fail |
+| `FPz` (Stage A) | 3.10\* (1.55 / 2.70\*) | 1.65 (0.28 / 1.88) | 1.07 / 1.08 / 0.87 | 0.72 (2.08) / 0.34 (1.04) | 0.45 ± 0.07 | −0.033 ± 0.017 | 0.44 | fail |
+| deployed | −0.09 (0.29 / −0.31) | 0.14 (1.24 / −0.76) | −0.44 / 0.76 / 0.83 | — | — | — | 0.37 | fail |
+
+(The three `FPfund` cells share one `mu` and so one IC; `ts corr` is the factor-forecast
+time-series correlation, which a static premium makes ~0 by construction.) **No row passes.** The
+six-only forecast has **no cross-sectional ranking power at any horizon** — IC ≈ 0 at h = 1
+through 13, in both halves. Added to Stage A's premia they subtract slightly (IC h = 2 t 1.65 →
+1.40).
+
+**3. Portfolio level, selection window**, IR against `LO minvar tradable` (EW's bar on this run:
+**0.155**): `FPfund GE1.25 RA3` 0.310, `FPfund GE1.5 RA5` 0.371, `FPfund LO RA3` 0.147,
+`FPfund-only GE1.25 RA3` −0.036, `FPfund-only h13` 0.002, `FPz` 0.385, deployed 0.290,
+`LS minvar GE1.25` −0.168, `LO minvar tradable (fund risk)` −0.446. The `FPfund` long-short rows
+clear EW, but by less than `FPz` without the six; the rows whose `mu` is the six alone do not.
+
+**4. Holdout (2023-04 → 2026-09), read once.** IR vs floor / vs SPY: `FPfund GE1.25` 0.246 /
+−0.792, `FPfund GE1.5 RA5` 0.275 / −0.770, `FPfund LO` −0.002 / −1.061, `FPfund-only` 0.545 /
+−0.738, `FPfund-only h13` 0.489 / −0.689, `FPz` −0.073 / −1.037; EW 0.562 / −0.807, deployed
+0.817. IC t h = 1 / h = 2: `FPfund` 0.30 / 1.53, `FPfund-only` 0.60 / 0.91. Nothing in the
+holdout clears EW against the floor, and nothing is re-run because of it.
+
+**The read.** In this universe, at the source, **no fundamental premium is detectable**: every
+last-date premium has the literature's sign, and every magnitude is a fraction of
+its standard error (the best, `payout` and `profitability`, sit at t ≈ 1.6-2.0 on the full weekly
+history and below 1.7 on the selection window, against a bar of 2.64). The six-only forecast ranks
+nothing at one week or at a quarter. For S&P 500 names over 2012-2026 that is a plausible outcome — these
+premia were documented on broader, smaller-cap samples over earlier decades — but it is now
+measured here rather than assumed. Adding the six to the **risk model** costs nothing and helps a little (QLIKE 1.571 → 1.492
+on the tradable minvar book, a slightly smaller residual on both deployed books), which makes them
+candidates for the risk side rather than the alpha side; that is a separate comparison, not this
+one. **Stage C is closed as a failure to clear its bar.**
+
 ### Daily vs weekly
 
 `returns.frequency: daily` estimates mu on daily factor returns projected through the weekly factor
@@ -3892,7 +4032,8 @@ daily form.
   risk side cannot silently widen Phi and move every backtest. Older specs pin `macro_cols` to a
   shorter list for reproducibility.
 - **Fundamentals** — SEC EDGAR, free and keyless, into `fundamentals.parquet` (long: `ticker`,
-  `cik`, `name_at_time`, `filed`, `shares`, `book_equity`, `sic`, `valid_from`, `valid_to`).
+  `cik`, `name_at_time`, `filed`, `shares`, `book_equity`, the six annual columns below, `sic`,
+  `valid_from`, `valid_to`).
   Four endpoints: `files/company_tickers.json`
   **and** `include/ticker.txt` for ticker -> CIK (both are current-listings-only and incomplete
   about different companies — over the 1005-name superset the JSON resolved 646 and the older
@@ -3907,8 +4048,30 @@ daily form.
   if it is unset. Raw JSON is cached gzipped under `output/cache/edgar/` (company facts on a 7-day
   gate, submissions on 90 days), requests are throttled to SEC's 10/s, and a failed fetch falls
   back to the cache rather than dropping the company — the same hardening `macro.py` has.
-  `data.fundamentals: false` skips the slice. It feeds the optional `size` / `value` styles and
-  the optional `factor_model.sector_fallback: sic`; **nothing in the default risk model reads it**.
+  `data.fundamentals: false` skips the slice. It feeds the optional `size` / `value` styles, the
+  six optional annual styles and the optional `factor_model.sector_fallback: sic`; **nothing in
+  the default risk model reads it**.
+
+  **The annual columns (2026-09-24).** Six more numbers per company, from the **10-K only**
+  (`form == "10-K"` and `fp == "FY"`; 10-Qs and 10-K/A amendments are ignored), one per 10-K and
+  keyed by that 10-K's filing date like everything else (`fundamentals.extract_annual_fundamentals`):
+  `profitability` = `OperatingIncomeLoss` (else `NetIncomeLoss`) / book equity, NaN when equity
+  <= 0; `investment` = `log(Assets_t / Assets_{t-1y})`, last year from the same 10-K's
+  comparative balance sheet (restated, and public on the same day) or else the previous 10-K;
+  `accruals` = (`NetIncomeLoss` - `NetCashProvidedByUsedInOperatingActivities`) / `Assets`;
+  `leverage` = `LongTermDebt` (else `LongTermDebtNoncurrent`) / `Assets`; `net_income` and
+  `payout_amount` = `PaymentsOfDividendsCommonStock` + `PaymentsForRepurchaseOfCommonStock` in
+  dollars (one leg missing counts as 0, both missing is NaN), which the market cap divides at the
+  weekly date. USD only; a flow must span a fiscal year (340-390 days, so a three-month Q4 fact
+  sharing the year-end is never picked); a ratio's numerator and denominator must be the same
+  fiscal year; total assets below $10m are a unit error (`MIN_PLAUSIBLE_ASSETS`) and blank the
+  three ratios they divide. The parquet regenerates from the cached company facts with no network;
+  the pre-existing columns come back bit-identical, and 13 rows are new (10-Ks of a partnership,
+  SUN, that files no share count). Coverage of the annual rows: 10,099 10-Ks over 682 tickers;
+  `investment` is formed on 99.7% of them, `profitability` 92%, `net_income` 89%, `payout` 85%,
+  `accruals` 79%, `leverage` 70%. One tag caveat, measured on the cache: 174 of 670 filers tag
+  dividends only as `PaymentsOfDividends`, not the pre-registered `...CommonStock`, so their
+  `payout` counts buybacks alone.
 
   **A ticker is not an identity (fixed 2026-09-20).** SEC's two ticker files say who holds a
   symbol *today*, and symbols get recycled, so before this fix every ticker resolved to its
