@@ -3,7 +3,7 @@
 
 ``factor_cov: vix`` multiplies the sample factor covariance by
 ``r ** gamma`` with ``r = VIX_t / median(VIX over the window)``. Which gamma is
-a free choice, and 0.5 was picked in ``specs/timing_compare.yaml`` as the better
+a free choice, and 0.5 was picked in ``specs/archive/timing_compare.yaml`` as the better
 of two guesses. This script asks the data instead.
 
 The model the estimator asserts is
@@ -75,7 +75,7 @@ estimator's convex option bends it once, above a knot:
     log(realized_k / pred_k) = a_k + g0 x + (g_tail - g0) w softplus((x - x0)/w)
 
 with ``softplus(z) = log(1 + e^z)``, ``x0 = log(knot)`` and ``w = width`` in
-log-ratio units — exactly ``factor_cov.convex_log_scale``, which is what the
+log-ratio units — exactly ``convex_log_scale`` below, which is what the
 estimator applies. For a *fixed* ``(knot, width)`` the two features
 ``[x, w softplus((x - x0)/w)]`` enter linearly, so the fit is the same pooled
 OLS with a factor fixed effect, and ``g0`` and ``g_tail = g0 + b2`` read off the
@@ -119,9 +119,19 @@ sys.path.insert(0, str(REPO_ROOT))
 from pipeline.estimation.characteristics import (  # noqa: E402
     DEFAULT_STYLES, SECTOR_COLUMNS, STYLE_ORDER, industry_column_names,
 )
-from pipeline.estimation.factor_cov import (  # noqa: E402
-    MARKET_COLUMN, convex_log_scale, softplus,
-)
+from pipeline.estimation.factor_cov import softplus  # noqa: E402
+
+# The characteristic model's intercept column (``characteristics.exposure_panel``).
+MARKET_COLUMN = "market"
+
+
+def convex_log_scale(x, g, g_tail, x0: float, width: float):
+    """``phi(x) = g x + (g_tail - g) w softplus((x - x0) / w)`` — the tail hinge.
+
+    The convex option the VIX estimator carried until 2026-09-25 (removed, see
+    ``docs/decisions.md``); kept here so the ``--convex`` fit still runs.
+    """
+    return g * x + (g_tail - g) * width * softplus((x - x0) / width)
 
 DEFAULT_RUN = "output/backtest_compare/timing_compare/LO_minvar_sample"
 

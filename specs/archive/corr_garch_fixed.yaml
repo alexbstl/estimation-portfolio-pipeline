@@ -1,4 +1,4 @@
-# The GARCH factor-covariance rows of specs/corr_dynamic.yaml, re-priced after
+# The GARCH factor-covariance rows of specs/archive/corr_dynamic.yaml, re-priced after
 # the dead-column fix.
 #
 # In corr_dynamic every `ogarch` and `dcc` row carried `Factor Bias Max` 327
@@ -25,7 +25,7 @@
 # This spec reruns only the rows the fix can move -- `ogarch` and `dcc` on the
 # four bases -- plus the unchanged default, which is here as the reference the
 # GARCH rows are read against. Everything not named below is copied verbatim
-# from specs/corr_dynamic.yaml so the default rows reproduce its numbers.
+# from specs/archive/corr_dynamic.yaml so the default rows reproduce its numbers.
 
 # PINNED TO THE PRE-2026-09-20 RISK MODEL. On 2026-09-20 the schema default
 # became the "simple model": `factor_cov.corr_shrink: 0.15`,

@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """Quantile regression as a regime-shift detector: is the lower tail forecastable?
 
-The regime layer (``pipeline/estimation/regime.py``) reads one number, the VIX
+The regime layer (``pipeline/estimation/regime.py``, removed 2026-09-25) read one number, the VIX
 ratio ``r_t = VIX_t / median(VIX, trailing 104 weeks)``, and asks whether it is
 high. That is a statement about *variance*, and it is symmetric: a VIX ratio of
 1.6 says the market is expected to move a lot, not in which direction the
@@ -166,8 +166,7 @@ sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
 from pipeline import alpha_diagnostics as ad                          # noqa: E402
-from pipeline.estimation.regime import (hysteresis_states,            # noqa: E402
-                                        vix_ratio_series)
+from pipeline.estimation.factor_cov import vix_ratio_at               # noqa: E402
 from pipeline.returns.conditional_premia import (DEFAULT_STATE_COLS,  # noqa: E402
                                                  VIX_RATIO_COL, macro_state)
 from pipeline.risk_diagnostics import first_held_week                 # noqa: E402
@@ -175,6 +174,33 @@ from residual_structure import Report                                 # noqa: E4
 
 warnings.filterwarnings("ignore", message=".*[Ii]teration.*")
 from statsmodels.regression.quantile_regression import QuantReg      # noqa: E402
+
+
+def vix_ratio_series(vix: pd.Series, dates, lookback_weeks: int) -> np.ndarray:
+    """``r_t`` at each weekly date, each against its own trailing window.
+
+    The span is rolled back by date arithmetic, ``start = d - (lookback - 1)
+    weeks``, so at a rebalance date this agrees with
+    ``VixScaledFactorCov.ratio``. (Formerly ``regime.vix_ratio_series``.)
+    """
+    offset = pd.Timedelta(weeks=max(int(lookback_weeks) - 1, 0))
+    return np.array([vix_ratio_at(vix, date, date - offset) for date in dates])
+
+
+def hysteresis_states(ratio: np.ndarray, threshold: float,
+                      hysteresis: float) -> np.ndarray:
+    """(T,) bool — a Schmitt trigger: enter stress above ``threshold``, leave
+    below ``threshold - hysteresis``, otherwise hold. Starts calm.
+    (Formerly ``regime.hysteresis_states``.)
+    """
+    exit_level = threshold - hysteresis
+    stress = np.zeros(len(ratio), dtype=bool)
+    in_stress = False
+    for t, r in enumerate(np.asarray(ratio, dtype=float)):
+        in_stress = not (r < exit_level) if in_stress else bool(r > threshold)
+        stress[t] = in_stress
+    return stress
+
 
 TAUS = (0.10, 0.25, 0.50, 0.75, 0.90)
 HORIZONS = (1, 4, 13)
@@ -188,7 +214,7 @@ STATES = {"full": list(DEFAULT_STATE_COLS),
           "credit": ["hy_oas"],
           "rates": ["treasury_10y"]}
 
-# The regime layer's defaults (``factor_cov.regime_threshold`` / ``_hysteresis``).
+# The removed regime layer's defaults (its ``regime_threshold`` / ``_hysteresis``).
 VIX_THRESHOLD, VIX_HYSTERESIS = 1.4, 0.15
 VIX_LOOKBACK_WEEKS = 104
 

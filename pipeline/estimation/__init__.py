@@ -4,7 +4,7 @@ Covariance estimation: Sigma_t = B_t F_t B_t' + diag(D_t).
 Components (each with its own registry):
   factor_models  -> FactorModel      (pca, pca_kalman, fwl, characteristic)
   exposures      -> ExposureEstimator (raw, ols, kalman)
-  factor_cov     -> FactorCovEstimator (sample, macro, ewma, ogarch, dcc)
+  factor_cov     -> FactorCovEstimator (sample, macro, vix)
   idio           -> IdioVarEstimator  (garch, sample) + SectorStress
   residual       -> ResidualStructure (poet)
   calibration    -> Calibration       (vra)

@@ -154,39 +154,25 @@ class TestLegacyPriceSource:
         assert c.exposure.method == "raw"
         assert not hasattr(c.exposure, "burn_in")
         assert c.factor_cov.method == "vix"
-        assert c.factor_cov.ledoit_wolf is False
-        # None on the factor covariance means "the estimator's own default" — 26
-        # weeks for ewma/ogarch/dcc, and no decay at all (a plain sample F) for vix.
+        # No decay at all for vix: a plain sample base F. A hand-set constant
+        # wherever it is set, never fitted; the EWMA base was scored and rejected.
         assert c.factor_cov.half_life is None
         # One exponent per block of F since 2026-09-18 — the named
         # characteristic block and the residual PCA block. ``gamma`` is what a
         # model with no blocks (plain PCA) falls back to.
         assert c.factor_cov.gamma == 1.0
         assert (c.factor_cov.gamma_named, c.factor_cov.gamma_pca) == (1.25, 0.75)
-        # Telling the market column apart from the sector / style tilts is an
-        # instrument and is NOT part of the default: all three `*_market`
-        # fields are None, which is "inherit the named block".
-        assert (c.factor_cov.gamma_market, c.factor_cov.gamma_calm_market,
-                c.factor_cov.gamma_tail_market) == (None, None, None)
-        # Nor is giving the sub-industry block its own body exponent: null
-        # means "inherit ``gamma_named``", which is what those 38 columns took
-        # before the field existed.
-        assert c.factor_cov.gamma_industry is None
-        assert c.factor_cov.gamma_tail is None       # the convex option is off
-        assert (c.factor_cov.gamma_tail_named, c.factor_cov.gamma_tail_industry,
-                c.factor_cov.gamma_tail_pca) == (None, None, None)
         # The "simple model", the default since 2026-09-20: a steeper VIX
         # response below the calm knot over the NAMED block only, the named
         # block's correlations pulled 0.15 toward the identity, its
         # eigenvalues nonlinearly shrunk, and the residual PCA block's
-        # variances debiased. `gamma_calm_industry` and `gamma_calm_pca` stay
-        # None, which means no calm term at all on those two blocks — the
-        # sub-industries are under-forecast in calm weeks where the market is
-        # over-forecast, and the residual PCA block asks for no steepening.
+        # variances debiased. `gamma_calm_pca` stays None — no calm term on
+        # the residual PCA block — and the sub-industries never take the
+        # named block's calm exponent.
         assert c.factor_cov.gamma_calm is None       # the per-block ones carry it
         assert c.factor_cov.gamma_calm_named == 2.5
-        assert (c.factor_cov.gamma_calm_industry, c.factor_cov.gamma_calm_pca) == (None, None)
-        assert (c.factor_cov.knot_calm, c.factor_cov.width_calm) == (1.0, None)
+        assert c.factor_cov.gamma_calm_pca is None
+        assert (c.factor_cov.knot_calm, c.factor_cov.width_calm) == (1.0, 0.1)
         assert c.factor_cov.corr_shrink == 0.15
         assert c.factor_cov.eig_shrink == "nonlinear"
         # The per-direction version of `corr_shrink` is an instrument and is
@@ -195,17 +181,15 @@ class TestLegacyPriceSource:
         assert c.factor_cov.corr_eig_shrink == "none"
         assert c.factor_cov.corr_eig_exempt_leading is True
         assert c.factor_model.pca_variance == "debiased"
-        # `half_life: None` above is no decay at all for `vix` — a plain
-        # sample base F. It is a hand-set constant wherever it is set and has
-        # never been fitted; the EWMA base was scored and rejected.
-        assert c.factor_cov.half_life is None
-        assert (c.factor_cov.p, c.factor_cov.o, c.factor_cov.q) == (1, 1, 1)
-        assert c.factor_cov.refit_freq == 13
+        # Removed options leave no field behind (docs/decisions.md).
+        for gone in ("ledoit_wolf", "lw_alpha", "gamma_tail", "knot", "width",
+                     "gamma_market", "gamma_industry", "gamma_calm_industry",
+                     "regime_method", "refit_freq", "weekly_scale"):
+            assert not hasattr(c.factor_cov, gone), gone
         assert c.idiosyncratic.method == "garch"
         assert c.idiosyncratic.refit_freq == 13
-        # None on both = measure the daily -> weekly variance scale on the
-        # window; a number would pin it (5.0 is the i.i.d. convention).
-        assert c.factor_cov.weekly_scale is None
+        # None = measure the daily -> weekly variance scale on the window; a
+        # number would pin it (5.0 is the i.i.d. convention).
         assert c.idiosyncratic.weekly_scale is None
         assert c.residual.method == "none"
         assert c.calibration.method == "none"
@@ -403,13 +387,10 @@ class TestLegacyCovarianceKeys:
         assert cov.factor_model.n_factors == 5
         assert cov.factor_model.method == "pca"
 
-    def test_shrinkage_split_across_sub_specs(self):
-        cov = _cov_from({"shrinkage": {"jse_pc1": True, "ledoit_wolf": True,
-                                       "shrink_all_pcs": True, "lw_alpha": 0.3}})
+    def test_shrinkage_maps_onto_the_factor_model(self):
+        cov = _cov_from({"shrinkage": {"jse_pc1": True, "shrink_all_pcs": True}})
         assert cov.factor_model.jse_pc1 is True
         assert cov.factor_model.shrink_all_pcs is True
-        assert cov.factor_cov.ledoit_wolf is True
-        assert cov.factor_cov.lw_alpha == 0.3
 
     def test_data_factor_model_alias(self):
         assert _cov_from({"method": "data_factor_model"}).method == "pca"
@@ -450,7 +431,7 @@ class TestLegacyCovarianceKeys:
                         "factors": {"n_factors": 4},
                         "poet_C": 0.25,
                         "exposure": {"method": "pca_raw"},
-                        "shrinkage": {"ledoit_wolf": True},
+                        "shrinkage": {"jse_pc1": True},
                     }},
                 },
             })
@@ -460,7 +441,7 @@ class TestLegacyCovarianceKeys:
         assert cov.exposure.method == "raw"
         assert bt.warmup_weeks == 104              # default preserved (lifted from exposure.burn_in)
         assert cov.residual.C == 0.25
-        assert cov.factor_cov.ledoit_wolf is True
+        assert cov.factor_model.jse_pc1 is True
 
 
 # ---------------------------------------------------------------------------
@@ -571,8 +552,8 @@ class TestComponentParams:
         assert cov.factor_cov.params == {"lam": 0.5, "halflife": 12}
 
     def test_declared_fields_stay_out_of_params(self):
-        cov = _cov_from({"factor_cov": {"method": "sample", "ledoit_wolf": True}})
-        assert cov.factor_cov.ledoit_wolf is True
+        cov = _cov_from({"factor_cov": {"method": "sample", "corr_shrink": 0.3}})
+        assert cov.factor_cov.corr_shrink == 0.3
         assert cov.factor_cov.params == {}
 
     def test_eig_shrink_is_a_declared_field_defaulting_on(self):
@@ -644,95 +625,16 @@ class TestComponentParams:
     def test_calm_exponents_are_declared_fields(self):
         """Per block, and the named block is the only one on by default."""
         cov = _cov_from({"factor_cov": {"method": "vix", "gamma_calm_named": 2.0,
-                                        "gamma_calm_industry": 1.5,
                                         "gamma_calm_pca": 1.0, "knot_calm": 0.9,
                                         "width_calm": 0.05}})
         fc = cov.factor_cov
-        assert (fc.gamma_calm_named, fc.gamma_calm_industry,
-                fc.gamma_calm_pca) == (2.0, 1.5, 1.0)
+        assert (fc.gamma_calm_named, fc.gamma_calm_pca) == (2.0, 1.0)
         assert (fc.knot_calm, fc.width_calm) == (0.9, 0.05)
         assert fc.params == {}
 
         off = _cov_from({"factor_cov": {"method": "vix",
                                         "gamma_calm_named": None}}).factor_cov
         assert off.gamma_calm_named is None          # a spec can pin it back off
-
-    def test_market_exponents_are_declared_fields_and_reach_the_estimator(self):
-        """`gamma_market` and its two hinge variants round-trip and are off by default."""
-        from pipeline.estimation.factor_cov import build_factor_cov
-
-        assert _cov_from({}).factor_cov.gamma_market is None
-        cov = _cov_from({"factor_cov": {"method": "vix", "gamma_market": 1.5,
-                                        "gamma_named": 0.85,
-                                        "gamma_calm_market": 3.0,
-                                        "gamma_tail_market": 2.0}})
-        fc = cov.factor_cov
-        assert (fc.gamma_market, fc.gamma_named) == (1.5, 0.85)
-        assert (fc.gamma_calm_market, fc.gamma_tail_market) == (3.0, 2.0)
-        assert fc.params == {}       # declared fields, not passed through params
-
-        # And the constructor takes them: a dropped keyword would be a setting
-        # that silently did not apply.
-        est = build_factor_cov("vix", fc)
-        assert (est.gamma_market, est.gamma_calm_market,
-                est.gamma_tail_market) == (1.5, 3.0, 2.0)
-        assert est.splits_market is True
-        assert build_factor_cov("vix", _cov_from({}).factor_cov).splits_market is False
-
-    def test_gamma_industry_is_a_declared_field_and_reaches_the_estimator(self):
-        """The sub-industry block's own body exponent: off by default, round-trips."""
-        from pipeline.estimation.factor_cov import build_factor_cov
-
-        assert _cov_from({}).factor_cov.gamma_industry is None
-        fc = _cov_from({"factor_cov": {"method": "vix", "gamma_market": 1.25,
-                                       "gamma_named": 0.70,
-                                       "gamma_industry": 3.0}}).factor_cov
-        assert (fc.gamma_market, fc.gamma_named, fc.gamma_industry) == (1.25, 0.70, 3.0)
-        assert fc.params == {}       # a declared field, not passed through params
-
-        # And the constructor takes it: a dropped keyword would be a setting
-        # that silently did not apply.
-        est = build_factor_cov("vix", fc)
-        assert est.gamma_industry == 3.0
-        assert build_factor_cov("vix", _cov_from({}).factor_cov).gamma_industry is None
-
-    def test_regime_fields_are_declared_and_off_by_default(self):
-        """The regime layer: flat ``regime_*`` fields, like every other dial."""
-        assert _cov_from({}).factor_cov.regime_method == "none"
-        fc = _cov_from({"factor_cov": {
-            "method": "vix", "regime_method": "vix_soft",
-            "regime_threshold": 1.3, "regime_hysteresis": 0.2,
-            "regime_width": 0.05, "regime_replace_exponent": True}}).factor_cov
-        assert fc.regime_method == "vix_soft"
-        assert (fc.regime_threshold, fc.regime_hysteresis, fc.regime_width) == (1.3, 0.2, 0.05)
-        assert fc.regime_replace_exponent is True
-        assert fc.params == {}        # declared, so nothing falls through to params
-
-    def test_regime_fields_round_trip_through_a_strategy_override(self, tmp_path):
-        """A per-strategy override merges onto the defaults and reaches the estimator."""
-        path = tmp_path / "regime.yaml"
-        path.write_text(
-            "experiment:\n"
-            "  name: t\n"
-            "  defaults:\n"
-            "    covariance:\n"
-            "      method: characteristic\n"
-            "      factor_cov: { method: vix, regime_threshold: 1.6 }\n"
-            "  strategies:\n"
-            "    A: {}\n"
-            "    B:\n"
-            "      covariance:\n"
-            "        factor_cov: { regime_method: vix_state }\n")
-        spec = load_spec(path)
-        a = resolve_strategy(spec, "A")[0].factor_cov
-        b = resolve_strategy(spec, "B")[0].factor_cov
-        assert (a.regime_method, a.regime_threshold) == ("none", 1.6)
-        # the override adds the method without losing the defaults' threshold
-        assert (b.regime_method, b.regime_threshold) == ("vix_state", 1.6)
-
-        estimator = build_factor_cov("vix", replace(b, industry_cov="diagonal"))
-        assert estimator.regime.method == "vix_state"
-        assert estimator.regime.threshold == 1.6
 
     def test_every_component_block_passes_params_through(self):
         cov = _cov_from({
@@ -752,15 +654,15 @@ class TestComponentParams:
         """The legacy flat keys still map to their fields, not to params."""
         cov = _cov_from({"method": "poet", "poet_C": 0.25,
                          "factors": {"n_factors": 5},
-                         "shrinkage": {"ledoit_wolf": True}})
+                         "shrinkage": {"jse_pc1": True}})
         assert cov.residual.C == 0.25 and cov.residual.params == {}
         assert cov.factor_model.n_factors == 5 and cov.factor_model.params == {}
-        assert cov.factor_cov.ledoit_wolf is True and cov.factor_cov.params == {}
+        assert cov.factor_model.jse_pc1 is True
 
     def test_strategy_override_deep_merges_params(self):
         spec = load_spec_from_dict({
             "name": "t",
-            "defaults": {"covariance": {"factor_cov": {"method": "ewma", "lam": 0.97}}},
+            "defaults": {"covariance": {"factor_cov": {"method": "sample", "lam": 0.97}}},
             "strategies": {
                 "slow": {"covariance": {"factor_cov": {"params": {"floor": 1e-8}}}},
                 "fast": {"covariance": {"factor_cov": {"lam": 0.90}}},

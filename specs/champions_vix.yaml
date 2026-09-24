@@ -17,7 +17,7 @@
 # file has to be updated in step with the default; it is the one spec under
 # `specs/` that follows it by restating it rather than by staying silent.
 #
-# Why `vix` at all, and why the exponents are what they are. `specs/timing_compare.yaml`
+# Why `vix` at all, and why the exponents are what they are. `specs/archive/timing_compare.yaml`
 # scored nine `factor_cov` variants on three base rows and found `vix` the only
 # one that raised the forecast's correlation with realized variance; `gamma: 0.5`
 # was that comparison's pick, on those three rows, at a cost of 0.00-0.02 Sharpe
@@ -127,11 +127,11 @@ experiment:
       #   eig_shrink nonlinear   Ledoit-Wolf (2020) on the same block's
       #                          eigenvalues, the leading one kept exactly.
       #
-      # `gamma_calm_industry` and `gamma_calm_pca` are deliberately NOT set:
-      # null is the default and null means no calm term at all, so the
-      # sub-industry block (under-forecast in calm weeks where the market is
-      # over-forecast) and the residual PCA block keep one straight line on
-      # both sides of the knot. `half_life` is not set either — null on `vix`
+      # `gamma_calm` and `gamma_calm_pca` are deliberately NOT set: null is
+      # the default and means no calm term at all, so the sub-industry block
+      # (under-forecast in calm weeks where the market is over-forecast; it
+      # never takes `gamma_calm_named`) and the residual PCA block keep one
+      # straight line on both sides of the knot. `half_life` is not set either — null on `vix`
       # means no decay, a plain sample base F — and it never has been fitted;
       # the EWMA alternative was scored and rejected (see `FactorCovSpec`).
       factor_cov:

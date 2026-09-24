@@ -57,10 +57,11 @@ experiment:
       #
       #   factor_cov:   method: vix, gamma_named: 1.25, gamma_pca: 0.75,
       #                 corr_shrink: 0.15,
-      #                 gamma_calm_named: 2.5  (the NAMED block only:
-      #                   gamma_calm_industry and gamma_calm_pca stay null, so
-      #                   the sub-industry and residual-PCA blocks keep one
-      #                   straight line on both sides of the calm knot),
+      #                 gamma_calm_named: 2.5  (the NAMED block only: the
+      #                   sub-industries never take it and gamma_calm_pca
+      #                   stays null, so the sub-industry and residual-PCA
+      #                   blocks keep one straight line on both sides of the
+      #                   calm knot),
       #                 eig_shrink: nonlinear,
       #                 half_life: null (no decay — a plain sample base F)
       #   factor_model: pca_variance: debiased

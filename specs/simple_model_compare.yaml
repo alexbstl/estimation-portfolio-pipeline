@@ -9,7 +9,7 @@
 # meant when the numbers were produced. Two further differences from the
 # adopted default, both deliberate and both described in the README: the rows
 # here put the calm exponent on the sub-industry block as well (there was no
-# way to exclude it when they were run — `gamma_calm_industry` did not exist),
+# way to exclude it when they were run; they set the all-block `gamma_calm`),
 # and they set `gamma_calm_pca: 1.0` where the default leaves the residual PCA
 # block linear. The adopted model is therefore closest to row `F`, not equal
 # to it.
@@ -42,7 +42,7 @@
 # Q1 bias from 0.94 to 0.69 while taking its stress quintile from 1.50 to 1.09.
 #
 # What the fits say (scripts/corr_shrink_fit.py and scripts/vix_gamma_fit.py,
-# run 2026-09-20 on the default row of specs/eig_shrink_compare.yaml):
+# run 2026-09-20 on the default row of specs/archive/eig_shrink_compare.yaml):
 #
 #   delta_hat  0.10 pooled (0.05 pre-2020, 0.14 from 2020), from the pairwise
 #              regression of realized on predicted off-diagonal correlations
@@ -84,7 +84,7 @@
 #                numbers still want a delta the pairwise evidence does not.
 #
 # Base rows, defaults and row definitions are copied verbatim from
-# specs/eig_shrink_compare.yaml so `A` reproduces its `default` column and the
+# specs/archive/eig_shrink_compare.yaml so `A` reproduces its `default` column and the
 # two experiments can be read side by side.
 # PINNED TO THE PRE-2026-09-21 EXPOSURE TIMING. On 2026-09-21
 # `factor_model.exposure_timing` became `lagged` by default: the weekly

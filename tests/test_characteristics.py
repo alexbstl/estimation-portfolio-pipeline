@@ -37,7 +37,7 @@ from pipeline.estimation.characteristics import (
 from pipeline.estimation import characteristic_panel, factor_cov, factor_models
 from pipeline.estimation.base import build_covariance_estimator
 from pipeline.estimation.factor_cov import (
-    EwmaFactorCov, SampleFactorCov, VixScaledFactorCov, build_factor_cov,
+    SampleFactorCov, VixScaledFactorCov, build_factor_cov,
 )
 from pipeline.estimation.factor_models import CharacteristicFactorModel
 from pipeline.specs.schema import CovarianceSpec, FactorCovSpec, FactorModelSpec
@@ -1390,8 +1390,9 @@ class TestCalmExponentByBlock:
     forecast in calm weeks where the market is over-forecast, so the
     steepening that fixes the one makes the other worse. Since 2026-09-20 the
     schema default is therefore ``gamma_calm_named: 2.5`` with
-    ``gamma_calm_industry`` and ``gamma_calm_pca`` left None — no calm term at
-    all on those two, which keep one straight line on both sides of the knot.
+    ``gamma_calm_pca`` left None and the sub-industries never taking the named
+    block's calm exponent — no calm term at all on those two, which keep one
+    straight line on both sides of the knot.
     """
 
     @staticmethod
@@ -1444,24 +1445,16 @@ class TestCalmExponentByBlock:
         assert np.allclose(np.diag(F_calm)[industry], np.diag(F_lin)[industry])
         assert np.allclose(np.diag(F_calm)[pca], np.diag(F_lin)[pca])
 
-    def test_gamma_calm_industry_reaches_the_industry_block_when_set(self, data):
-        """The dial exists; it is only its *default* that is off."""
+    def test_only_the_all_block_calm_exponent_reaches_the_industry_block(self, data):
+        """``gamma_calm`` covers every block; ``gamma_calm_named`` never the
+        sub-industries."""
         _, fit, _ = _fit_industries(data, n_factors=4)
         est = VixScaledFactorCov(gamma=1.0, gamma_named=1.25, gamma_pca=0.75,
-                                 gamma_calm_named=2.5, gamma_calm_industry=0.5)
-        named, industry, _pca = self._slices()
+                                 gamma_calm_named=2.5, gamma_calm=0.5)
+        named, industry, pca = self._slices()
         assert np.all(est.calm_exponents(fit)[named] == 2.5)
         assert np.all(est.calm_exponents(fit)[industry] == 0.5)
-
-    def test_the_tail_resolves_over_the_same_three_blocks(self, data):
-        """``gamma_tail_*`` mirrors ``gamma_calm_*``, block for block."""
-        _, fit, _ = _fit_industries(data, n_factors=4)
-        est = VixScaledFactorCov(gamma=1.0, gamma_named=1.25, gamma_pca=0.75,
-                                 gamma_tail=3.0, gamma_tail_industry=1.25)
-        named, industry, pca = self._slices()
-        tail = est.tail_exponents(fit)
-        assert np.all(tail[named] == 3.0) and np.all(tail[pca] == 3.0)
-        assert np.all(tail[industry] == 1.25)      # its own, back to its g_k
+        assert np.all(est.calm_exponents(fit)[pca] == 0.5)
 
     def test_meta_reports_a_scale_per_labelled_block(self, data):
         """Three blocks with three different exponents, three diagnostics columns."""
@@ -1660,8 +1653,7 @@ class TestLiveVariances:
         the end of the column's own live subsequence."""
         _, fit, _ = _live_fit(flickering)
         half_life = 13
-        F = EwmaFactorCov(half_life=half_life).estimate(
-            fit, fit.factor_returns.index[-1])
+        F = factor_cov._ewma_base(fit, half_life)
 
         j = fit.names.index(FLICKER_COLUMN)
         f = fit.factor_returns.to_numpy()[:, j]
@@ -1738,239 +1730,12 @@ def _daily_window(data, train_weekly):
     return daily.loc[mask]
 
 
-def _garch_window(dead_weeks, **kw):
-    """A fit with one flickering sub-industry, plus its daily inputs.
-
-    Returns ``(data, fit, date, train_daily, daily_factors, live)`` — everything
-    the GARCH bases are handed, so a test can compare what they did with what a
-    single column fitted on its own live days gives.
-    """
-    data = _flicker_data(dead_weeks)
-    _, fit, train_weekly = _live_fit(data, **kw)
-    train_daily = _daily_window(data, train_weekly)
-    daily_factors = pd.DataFrame(fit.daily_factor_returns(train_daily),
-                                 index=train_daily.index, columns=fit.names)
-    return (data, fit, train_weekly.index[-1], train_daily, daily_factors,
-            fit.live_days(train_daily.index))
-
-
-def _ogarch(data, fit, date, train_daily):
-    est = factor_cov.OGarchFactorCov()
-    est.prepare(data, {})
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", UserWarning)
-        return est.estimate(fit, date, train_daily)
-
-
-class TestLiveDays:
-    """``FactorFit.live_days``: the weekly mask, on the daily calendar."""
-
-    def test_a_dead_day_is_a_structural_zero_too(self):
-        """The mask and the daily factor returns agree day for day, which is
-        what makes it the right thing to fit a GARCH on."""
-        _, fit, _, _, daily_factors, live = _garch_window(slice(0, None, 2))
-        assert live.shape == daily_factors.shape
-        j = fit.names.index(FLICKER_COLUMN)
-        f = daily_factors[FLICKER_COLUMN].to_numpy()
-        assert np.all(f[~live[:, j]] == 0.0)
-        assert np.abs(f[live[:, j]]).max() > 0.0
-        # A whole live week's worth of days, not a rounding of one.
-        assert live[:, j].sum() == pytest.approx(
-            fit.factor_live[:, j].sum() * len(live) / T_WINDOW, rel=0.1)
-
-    def test_a_model_whose_columns_never_die_reports_nothing(self, data):
-        """None is "every day, every column", which is what keeps the GARCH
-        path bit-identical for every factor model but this one."""
-        _, fit, train_weekly = _fit(data, n_factors=3, industries=False)
-        daily = _daily_window(data, train_weekly)
-        fit.factor_live = np.ones((T_WINDOW, fit.K), dtype=bool)
-        assert fit.live_days(daily.index) is None
-        fit.factor_live = None
-        assert fit.live_days(daily.index) is None
-
-
-class TestLiveDayGarchVariances:
-    def test_a_flickering_column_is_fitted_on_its_live_days(self):
-        """The whole point: the GARCH sees the days the factor existed, and
-        nothing else. Fitted on the padded series it sees half a window of
-        exact zeros and forecasts less than half the variance."""
-        _, fit, _, _, daily_factors, live = _garch_window(slice(0, None, 2))
-        j = fit.names.index(FLICKER_COLUMN)
-        with warnings.catch_warnings():
-            # The *padded* fit divides by a zero conditional variance on the
-            # all-dead columns -- one more symptom of what is being replaced.
-            warnings.simplefilter("ignore")
-            masked = factor_cov.fit_factor_garch(daily_factors, 1, 1, 1, live)
-            padded = factor_cov.fit_factor_garch(daily_factors, 1, 1, 1, None)
-            alone = factor_cov.fit_factor_garch(
-                daily_factors.loc[live[:, j], [FLICKER_COLUMN]], 1, 1, 1, None)
-
-        assert masked.fitted[j] and not masked.skipped[j]
-        assert masked.next_var[j] == pytest.approx(alone.next_var[0])
-        # The dead weeks contribute exactly 0, so the padded fit is diluted by
-        # roughly the live fraction -- the daily twin of ``live_variances``.
-        assert padded.next_var[j] < 0.75 * masked.next_var[j]
-
-    def test_a_flickering_column_keeps_its_own_variance(self):
-        """It has a live sample, so it is not pooled: ``ogarch`` reports the
-        scaled forecast of the fit above, not the block median."""
-        data, fit, date, train_daily, daily_factors, live = _garch_window(
-            slice(0, None, 2))
-        F = _ogarch(data, fit, date, train_daily)
-        j = fit.names.index(FLICKER_COLUMN)
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", UserWarning)
-            fits = factor_cov.fit_factor_garch(daily_factors, 1, 1, 1, live)
-        scale = factor_cov.OGarchFactorCov()._scales(
-            fit.factor_returns.values, daily_factors.values)
-        assert F[j, j] == pytest.approx(scale[j] * fits.next_var[j], abs=2e-8)
-
-        industry = fit.blocks[1][0]
-        median = np.median([F[i, i] for i in range(industry.start, industry.stop)])
-        assert F[j, j] != pytest.approx(median)
-
-    def test_too_few_live_days_takes_the_block_median(self):
-        """Three live weeks is fifteen days, below ``MIN_LIVE_DAYS`` and below
-        anything ``fit_garch_single`` would fit. No fit is attempted and the
-        column takes its block's median, exactly as ``live_variances`` does on
-        the weekly path."""
-        data, fit, date, train_daily, daily_factors, live = _garch_window(
-            slice(0, T_WINDOW - 3))
-        j = fit.names.index(FLICKER_COLUMN)
-        assert fit.live_now[j]                    # live at the window end...
-        assert live[:, j].sum() < factor_cov.MIN_LIVE_DAYS   # ...and nowhere near enough
-
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", UserWarning)
-            fits = factor_cov.fit_factor_garch(daily_factors, 1, 1, 1, live)
-        assert fits.skipped[j] and not fits.fitted[j]
-        assert not fits.failed[j]                 # skipped, not a failure to warn about
-
-        F = _ogarch(data, fit, date, train_daily)
-        assert F[j, j] == pytest.approx(_block_median(F, fit, j), abs=2e-8)
-        assert F[j, j] > 0
-
-    def test_a_column_dead_at_the_window_end_takes_the_block_median(self):
-        """Its GARCH converged -- 59 of 60 weeks are live -- but F is a forecast
-        about the factors the model holds at T and this one is not among them.
-        The block median is a placeholder that is neither a structural zero nor
-        a number the optimizer can arbitrage."""
-        data, fit, date, train_daily, daily_factors, live = _garch_window(
-            slice(T_WINDOW - 1, None))
-        j = fit.names.index(FLICKER_COLUMN)
-        assert not fit.live_now[j]
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", UserWarning)
-            fits = factor_cov.fit_factor_garch(daily_factors, 1, 1, 1, live)
-        assert fits.fitted[j]                     # the fit itself is fine
-        assert not factor_cov.usable_columns(fit, fits)[j]
-
-        F = _ogarch(data, fit, date, train_daily)
-        assert F[j, j] == pytest.approx(_block_median(F, fit, j), abs=2e-8)
-
-    def test_a_never_live_column_is_not_the_psd_floor(self):
-        """The bug this replaces: an all-dead column's daily factor returns are
-        every one of them exactly zero, the GARCH forecast comes back at the
-        1e-8 floor ``_ensure_psd`` leaves, and the risk diagnostics scored a
-        real squared factor return against it on the weeks the column came
-        back. ``Factor Bias Max`` 327."""
-        data, fit, date, train_daily, _, _ = _garch_window(slice(0, None, 2))
-        F = _ogarch(data, fit, date, train_daily)
-        j = fit.names.index(NEVER_LIVE_COLUMN)
-        assert not fit.factor_live[:, j].any()
-        assert F[j, j] == pytest.approx(_block_median(F, fit, j), abs=2e-8)
-        assert F[j, j] > 1e-6
-
-    def test_a_full_block_is_left_alone(self):
-        """Same rule as ``apply_live_weeks``: only diagonal-only blocks are
-        repaired. The named block holds dead columns (five empty sectors) and
-        keeps whatever its GARCH said."""
-        _, fit, _, _, _, live = _garch_window(slice(0, None, 2))
-        named = fit.blocks[0][0]
-        assert not fit.factor_live[:, named].all()
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", UserWarning)
-            fits = factor_cov.fit_factor_garch(
-                pd.DataFrame(np.zeros((1, fit.K)), columns=fit.names), 1, 1, 1)
-        var = np.arange(1.0, fit.K + 1)
-        usable = factor_cov.usable_columns(fit, fits)
-        out = factor_cov.apply_live_days(var, fit, usable)
-        assert np.array_equal(out[named], var[named])
-
-
 def _block_median(F: np.ndarray, fit, j: int) -> float:
     """The median variance of the diagonal-only block column ``j`` sits in."""
     for sl, diagonal_only in fit.blocks:
         if diagonal_only and sl.start <= j < sl.stop:
             return float(np.median(np.diag(F)[sl]))
     raise AssertionError(f"column {j} is not in a diagonal-only block")
-
-
-class TestLiveDayDccCorrelations:
-    """DCC is fitted inside the full blocks, on the columns that have a fit."""
-
-    def _pieces(self):
-        data, fit, date, train_daily, daily_factors, live = _garch_window(
-            slice(0, None, 2))
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", UserWarning)
-            fits = factor_cov.fit_factor_garch(daily_factors, 1, 1, 1, live)
-        F_ewma = factor_cov.ewma_cov(fit.factor_returns.values,
-                                     factor_cov.DEFAULT_HALF_LIFE)
-        usable = factor_cov.usable_columns(fit, fits)
-        R = factor_cov.DCCFactorCov()._correlations(fit, fits, F_ewma, usable)
-        return data, fit, date, train_daily, fits, F_ewma, usable, R
-
-    def test_the_recursion_runs_on_the_named_block_alone(self):
-        _, fit, _, _, fits, _, usable, R = self._pieces()
-        named = fit.blocks[0][0]
-        columns = np.flatnonzero(usable[named]) + named.start
-        assert 1 < len(columns) < named.stop - named.start   # some named columns are dead
-        expected = factor_cov.dcc_correlation_forecast(fits.std_resid[:, columns])
-        assert np.allclose(R[np.ix_(columns, columns)], expected)
-
-    def test_dead_columns_get_zero_correlation_with_everything(self):
-        _, fit, _, _, _, _, usable, R = self._pieces()
-        assert np.isfinite(R).all()
-        for j in np.flatnonzero(~usable):
-            row = R[j].copy()
-            assert row[j] == 1.0
-            row[j] = 0.0
-            assert not row.any()
-
-    def test_a_diagonal_only_block_never_enters_the_fit(self):
-        """Its correlations are discarded by ``_apply_blocks`` whatever the DCC
-        says, so estimating them only distorts the (a, b) the kept entries are
-        built from."""
-        _, fit, _, _, _, _, _, R = self._pieces()
-        for sl, diagonal_only in fit.blocks:
-            if diagonal_only:
-                assert np.array_equal(R[sl, sl], np.eye(sl.stop - sl.start))
-
-    def test_the_parameters_are_actually_estimated(self):
-        """Before the restriction they were not. An all-dead column's
-        standardized residuals are all zero, ``np.corrcoef`` gives its row of
-        ``Qbar`` NaN, every log-likelihood comes back -inf, and the optimiser
-        stops at its (0.02, 0.95) start point reporting success. The named
-        block's DCC correlations are visibly not the EWMA ones it would
-        otherwise have fallen back to."""
-        _, fit, _, _, fits, F_ewma, usable, R = self._pieces()
-        named = fit.blocks[0][0]
-        columns = np.flatnonzero(usable[named]) + named.start
-        assert np.isfinite(np.corrcoef(fits.std_resid[:, columns], rowvar=False)).all()
-        ewma_R = factor_cov.correlation_from_cov(F_ewma[np.ix_(columns, columns)])
-        assert np.abs(R[np.ix_(columns, columns)] - ewma_R).max() > 0.05
-
-    def test_dcc_and_ogarch_still_share_their_variances(self):
-        data, fit, date, train_daily, _, _, _, _ = self._pieces()
-        dcc = factor_cov.DCCFactorCov()
-        dcc.prepare(data, {})
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", UserWarning)
-            F_dcc = dcc.estimate(fit, date, train_daily)
-        F_ogarch = _ogarch(data, fit, date, train_daily)
-        assert np.allclose(np.diag(F_dcc), np.diag(F_ogarch))
-        assert not np.allclose(F_dcc, F_ogarch)
 
 
 class TestDeadFactorDiagnostics:

@@ -134,7 +134,7 @@ changes.
 A `FactorFit` may also carry `blocks`, a list of `(slice, diagonal_only)` pairs saying that factors
 in different blocks are uncorrelated by construction and that a `diagonal_only` block keeps only its
 variances. Every `FactorCovEstimator` imposes it through `factor_cov._apply_blocks`, so a model that
-reports blocks gets the structure honoured by `sample`, `vix`, `ewma`, `ogarch` and `dcc` alike —
+reports blocks gets the structure honoured by `sample`, `macro` and `vix` alike —
 there is nothing to add per estimator.
 
 Since the characteristic model grew a third block (its sub-industry columns, on by default
@@ -142,9 +142,9 @@ since 2026-09-19), blocks also carry an optional **label** each: `block_labels`,
 `pca`. An estimator that only imposes the *shape* of F ignores them and keeps unpacking
 `(slice, diagonal_only)`; one that treats blocks differently reads `FactorFit.labeled_blocks`, which
 yields `(slice, diagonal_only, label)` — `VixScaledFactorCov` does, to give each block its own VIX
-exponent. All three labels are now live there: since 2026-09-20 the calm-side exponent (and, for
-symmetry, the tail one) resolves `named`, `industry` and `pca` separately, so a model that reports
-an `industry` block gets a different calm response from the one the `named` block gets, and the
+exponent. All three labels are live there: since 2026-09-20 the calm-side exponent resolves
+`named`, `industry` and `pca` separately, so a model that reports an `industry` block gets a
+different calm response from the one the `named` block gets, and the
 `vix_*` diagnostics carry one `vix_scale_<label>` per labelled block instead of a fixed
 named/pca pair. The *body* exponent still gives `industry` whatever `named` gets.
 **A fit that reports no labels is labelled by position**: first block `named`, the rest
@@ -156,7 +156,7 @@ that are both named factors but want different covariance shapes.
 A model whose factor **columns switch on and off** — dummies, whose column is all zero at a date
 with nobody in it — sets `factor_live`, a boolean `(T, K)` mask of which weeks each column existed
 in. A dead week's factor return is a structural zero, and averaging it into a variance is averaging
-in a week the factor did not exist. `sample`, `ewma` and `vix` estimate a **diagonal-only** block's
+in a week the factor did not exist. Every factor covariance estimator estimates a **diagonal-only** block's
 variances over each column's live weeks (`factor_cov.apply_live_weeks`), and
 `backtest.risk_diagnostics_row` writes NaN for a factor dead at the window end
 (`FactorFit.live_now` -> `CovEstimate.factor_live`) so the per-factor bias is not a ratio of two

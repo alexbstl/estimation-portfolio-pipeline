@@ -36,22 +36,11 @@ from pipeline.estimation.factor_cov import (
     apply_factor_var_scale,
     build_factor_cov,
     calm_excess_log_scale,
-    convex_log_scale,
-    correlation_from_cov,
     shrink_block_correlation_eigenvalues,
     shrink_block_correlations,
     shrink_block_eigenvalues,
     softplus,
     vix_log_scale,
-)
-from pipeline.estimation.regime import (
-    RHO_FLOOR,
-    hysteresis_states,
-    net_of_exponent,
-    vix_ratio_series,
-    state_multipliers,
-    state_variance_ratios,
-    stress_weights,
 )
 from pipeline.estimation.shrinkage import nonlinear_eigenvalue_shrinkage
 from pipeline.estimation.frame import (
@@ -194,6 +183,15 @@ def _window(data):
     return train_weekly, train_daily, date
 
 
+def correlation_from_cov(F: np.ndarray) -> np.ndarray:
+    """Correlation matrix of a covariance (or quasi-covariance) matrix."""
+    sd = np.sqrt(np.maximum(np.diag(F), 0.0))
+    safe = np.where(sd > 0, sd, 1.0)
+    R = F / np.outer(safe, safe)
+    np.fill_diagonal(R, 1.0)
+    return R
+
+
 def _plain_fc(**kwargs):
     """A ``FactorCovSpec`` with the three full-block corrections turned off.
 
@@ -209,9 +207,8 @@ def _plain_fc(**kwargs):
 
     Each field is turned off only for the estimators that *read* it — the
     same split the specs under ``specs/`` pin on, and for the same reason:
-    ``ewma``, ``ogarch`` and ``dcc`` take neither shrinkage and ``macro``
-    takes no ``corr_shrink``, so setting one on them would be a constructor
-    argument dropped with a warning rather than a setting.
+    ``macro`` takes no ``corr_shrink``, so setting it there would be a
+    constructor argument dropped with a warning rather than a setting.
     """
     method = kwargs.get("method", FactorCovSpec().method)
     neutral = {}
@@ -268,8 +265,7 @@ class TestRegistries:
         assert set(list_factor_models()) == {"pca", "pca_kalman", "fwl",
                                              "characteristic"}
         assert set(list_exposure_estimators()) == {"kalman", "ols", "raw"}
-        assert builtin(list_factor_covs()) == {"sample", "macro", "ewma", "ogarch",
-                                               "dcc", "vix"}
+        assert builtin(list_factor_covs()) == {"sample", "macro", "vix"}
         assert set(list_idio_estimators()) == {"garch", "sample"}
         assert set(list_residual_structures()) == {"poet"}
 
@@ -1563,7 +1559,7 @@ class TestComponentParams:
                                                      params={"lam": 0.9}))))
         assert len(msgs) == 1
         assert "SampleFactorCov" in msgs[0]
-        assert "lam" in msgs[0] and "ledoit_wolf" in msgs[0]
+        assert "lam" in msgs[0] and "eig_shrink" in msgs[0]
 
     def test_several_dropped_keys_warn_once(self):
         msgs = _no_warnings(lambda: build_covariance_estimator(_spec(
@@ -1602,15 +1598,14 @@ class TestComponentParams:
 
 
 # ---------------------------------------------------------------------------
-# (h) Time-varying factor covariance: ewma, ogarch, dcc
+# (h) The VIX-scaled factor covariance
 # ---------------------------------------------------------------------------
 
 def _toy_fit(factor_returns: np.ndarray, blocks=None, names=None,
               block_labels=None) -> FactorFit:
     """A FactorFit carrying nothing but the factor returns a ``factor_cov`` reads.
 
-    ``names`` defaults to ``PC1..PCK`` — no ``market`` column, which is what a
-    plain PCA fit looks like and what ``gamma_market`` is meant to refuse.
+    ``names`` defaults to ``PC1..PCK``, which is what a plain PCA fit looks like.
     """
     T, K = factor_returns.shape
     index = pd.date_range("2018-01-05", periods=T, freq="W-FRI")
@@ -1620,29 +1615,6 @@ def _toy_fit(factor_returns: np.ndarray, blocks=None, names=None,
         loadings=np.eye(K), residuals=np.zeros((T, K)),
         K_primary=K, names=names, blocks=blocks, block_labels=block_labels,
     )
-
-
-class TestEwmaFactorCov:
-    def test_follows_the_recent_regime(self):
-        """First half sigma=1, second half sigma=2: EWMA lands nearer the second."""
-        rng = np.random.RandomState(0)
-        half = 104
-        fr = np.vstack([rng.randn(half, 3) * 1.0, rng.randn(half, 3) * 2.0])
-        fit = _toy_fit(fr)
-
-        F_ewma = build_factor_cov("ewma", _plain_fc(method="ewma", half_life=13))
-        F_sample = build_factor_cov("sample", _plain_fc(method="sample"))
-        ewma_var = np.diag(F_ewma.estimate(fit, None))
-        sample_var = np.diag(F_sample.estimate(fit, None))
-
-        recent_var = fr[half:].var(axis=0)
-        assert np.all(ewma_var > sample_var)
-        assert np.all(np.abs(ewma_var - recent_var) < np.abs(sample_var - recent_var))
-
-    def test_needs_no_daily_data(self):
-        fit = _toy_fit(np.random.RandomState(1).randn(60, 3))
-        est = build_factor_cov("ewma", _plain_fc(method="ewma"))
-        assert est.estimate(fit, None, None).shape == (3, 3)
 
 
 def _vix_data(index, values) -> dict:
@@ -1735,8 +1707,8 @@ class TestVixScaledFactorCov:
         est.prepare(_vix_data(index, values))
         date = index[-1]
 
-        F_ewma = build_factor_cov("ewma", _plain_fc(method="ewma",
-                                                        half_life=8)).estimate(fit, date)
+        from pipeline.estimation.factor_cov import _ewma_base
+        F_ewma = _ewma_base(fit, 8)
         assert est.scale(fit, date) == pytest.approx(1.0)
         assert np.allclose(est.estimate(fit, date), F_ewma)
 
@@ -1871,21 +1843,19 @@ class TestVixScaledFactorCov:
         assert (est.gamma_named, est.gamma_pca) == (0.5, 0.0)
 
     def test_the_loader_maps_the_legacy_resid_keys(self):
-        """``gamma_resid`` / ``gamma_tail_resid`` still load, under the new names."""
+        """``gamma_resid`` still loads, under its new name."""
         from pipeline.specs.loader import load_spec_from_dict
         with pytest.warns(UserWarning) as record:
             spec = load_spec_from_dict({
                 "name": "t",
                 "defaults": {"covariance": {"factor_cov": {
-                    "method": "vix", "gamma_named": 1.0, "gamma_resid": 0.25,
-                    "gamma_tail_resid": 0.5}}},
+                    "method": "vix", "gamma_named": 1.0, "gamma_resid": 0.25}}},
                 "strategies": {"A": {}},
             })
         said = " | ".join(str(w.message) for w in record)
         assert "gamma_resid is deprecated in favour of gamma_pca" in said
-        assert "gamma_tail_resid is deprecated in favour of gamma_tail_pca" in said
         fc = spec.covariance.factor_cov
-        assert (fc.gamma_named, fc.gamma_pca, fc.gamma_tail_pca) == (1.0, 0.25, 0.5)
+        assert (fc.gamma_named, fc.gamma_pca) == (1.0, 0.25)
         assert fc.params == {}          # mapped onto declared fields, not passed through
 
     # -- the market column apart from the tilts (gamma_market) ---------------
@@ -1906,249 +1876,12 @@ class TestVixScaledFactorCov:
         est, date = self._prepared(fit, ratio, **kwargs)
         return est, date
 
-    def test_the_market_split_is_off_by_default(self):
-        """All three ``gamma_*market`` fields default to None: nothing is split."""
-        est = self._build()
-        assert (est.gamma_market, est.gamma_calm_market,
-                est.gamma_tail_market) == (None, None, None)
-        assert est.splits_market is False
-
-    def test_an_unset_gamma_market_is_the_estimator_bit_for_bit(self):
-        """Every exponent vector, and F itself, is exactly what it was."""
-        fit = self._named_fit()
-        plain, date = self._named_prepared(fit, 1.9)
-        # Setting gamma_market to the value it would have inherited is the same
-        # estimator too -- the split is a statement about which entry of a
-        # vector is written, not about how it is written.
-        same, _ = self._named_prepared(fit, 1.9, gamma_market=1.25)
-        for exps in ("exponents", "tail_exponents", "calm_exponents"):
-            assert np.array_equal(getattr(plain, exps)(fit),
-                                  getattr(same, exps)(fit))
-        assert np.array_equal(plain.estimate(fit, date), same.estimate(fit, date))
-
-    def test_only_the_market_column_moves_when_gamma_market_is_set(self):
-        """The sectors, styles, sub-industries and PCs keep their own exponents."""
-        fit = self._named_fit()
-        plain, _ = self._named_prepared(fit, 1.9)
-        split, _ = self._named_prepared(fit, 1.9, gamma_market=1.5)
-        g0, g1 = plain.exponents(fit), split.exponents(fit)
-        assert g1[0] == 1.5 and g0[0] == 1.25
-        assert np.array_equal(g0[1:], g1[1:])
-        # ...and the tilts keep gamma_named when it moves, the market does not.
-        tilts, _ = self._named_prepared(fit, 1.9, gamma_market=1.25,
-                                        gamma_named=0.85)
-        assert np.array_equal(tilts.exponents(fit),
-                              np.array([1.25, 0.85, 0.85, 0.85, 0.75, 0.75]))
-
-    def test_the_market_column_is_found_by_name_not_by_position(self):
-        """A fit whose market column is not first still has *it* rescaled."""
-        fr = np.random.RandomState(5).randn(104, 3)
-        fit = _toy_fit(fr, blocks=[(slice(0, 3), False)],
-                       names=["style_beta", "market", "sector_A"])
-        est, _ = self._named_prepared(fit, 2.0, gamma_market=1.5)
-        assert est.market_column(fit) == 1
-        assert np.array_equal(est.exponents(fit), np.array([1.25, 1.5, 1.25]))
-
-    def test_a_fit_with_no_market_column_is_refused(self):
-        """Plain PCA has no intercept column, so the split has nothing to name."""
-        fit = self._fit(K=3)                      # PC1..PC3
-        est, _ = self._named_prepared(fit, 2.0, gamma_market=1.5)
-        with pytest.raises(ValueError, match="no 'market' column"):
-            est.exponents(fit)
-
-    def test_the_cross_term_picks_up_the_geometric_mean_of_the_two_powers(self):
-        """``F[market, tilt] * r ** ((g_m + g_t) / 2)`` -- and correlations kept."""
-        fit = self._named_fit()
-        ratio = 2.0
-        # The calm hinge is off here, so the response is the pure power of r and
-        # the formula is exact rather than approximate.
-        est, date = self._named_prepared(fit, ratio, gamma_market=1.5,
-                                         gamma_named=0.85, gamma_calm_named=None)
-        base = build_factor_cov("sample", _plain_fc(method="sample")).estimate(fit, None)
-        F = est.estimate(fit, date)
-        assert F[0, 1] == pytest.approx(base[0, 1] * ratio ** ((1.5 + 0.85) / 2))
-        assert F[0, 0] == pytest.approx(base[0, 0] * ratio ** 1.5)
-        assert F[1, 1] == pytest.approx(base[1, 1] * ratio ** 0.85)
-        assert np.allclose(correlation_from_cov(F), correlation_from_cov(base))
-
-    def test_a_lower_tilt_exponent_lowers_the_predicted_cancellation(self):
-        """Why the split exists: the hedge's cross term grows more slowly than
-        the market leg it hedges, which one exponent cannot express."""
-        fit = self._named_fit()
-        # A book like minimum-variance's: one unit of market held against
-        # sector and style tilts that move *with* it, so the cross term is
-        # negative and the prediction is a cancellation.
-        a = np.array([1.0, -0.6, -0.4, 0.0, 0.0, 0.0])
-
-        def pieces(est, date):
-            F = est.estimate(fit, date)
-            market = a[0] ** 2 * F[0, 0]
-            tilt = a[1:3] @ F[1:3, 1:3] @ a[1:3]
-            return market, tilt, a @ F @ a - market - tilt
-
-        def cancellation(est, date):
-            market, tilt, cross = pieces(est, date)
-            return cross / (market + tilt)
-
-        stress, stress_date = self._named_prepared(fit, 2.0, gamma_calm_named=None)
-        calm, calm_date = self._named_prepared(fit, 1.0, gamma_calm_named=None)
-        # One exponent multiplies the market leg, the tilt leg and the cross
-        # term by the same power of r, so the ratio cannot move with r at all.
-        assert cancellation(stress, stress_date) == pytest.approx(
-            cancellation(calm, calm_date))
-
-        split_kwargs = dict(gamma_market=1.5, gamma_named=0.85,
-                            gamma_calm_named=None)
-        split_stress, _ = self._named_prepared(fit, 2.0, **split_kwargs)
-        split_calm, _ = self._named_prepared(fit, 1.0, **split_kwargs)
-        # Two exponents: the cross term is r ** ((g_m + g_t) / 2) against the
-        # market leg's r ** g_m, so it falls away relative to it as r rises.
-        def cross_over_market(est, date):
-            market, _tilt, cross = pieces(est, date)
-            return abs(cross) / market
-
-        assert (cross_over_market(split_stress, stress_date)
-                < cross_over_market(split_calm, calm_date))
-        assert cross_over_market(split_stress, stress_date) == pytest.approx(
-            cross_over_market(split_calm, calm_date) * 2.0 ** ((0.85 - 1.5) / 2))
-        # ...and with one exponent that same ratio is flat in r.
-        assert cross_over_market(stress, stress_date) == pytest.approx(
-            cross_over_market(calm, calm_date))
-
-    def test_an_unset_market_hinge_is_no_hinge_on_the_market_column(self):
-        """With no calm or tail exponent anywhere, moving the body exponent must
-        not bend the market's curve: the fallback is its OWN body exponent."""
-        fit = self._named_fit()
-        est, _ = self._named_prepared(fit, 1.9, gamma_market=1.5,
-                                      gamma_named=0.85, gamma_calm_named=None)
-        assert np.array_equal(est.calm_exponents(fit), est.exponents(fit))
-        assert np.array_equal(est.tail_exponents(fit), est.exponents(fit))
-
-    def test_the_market_takes_the_named_calm_exponent_unless_given_its_own(self):
-        fit = self._named_fit()
-        est, _ = self._named_prepared(fit, 1.9, gamma_market=1.5, gamma_named=0.85,
-                                      gamma_calm_named=2.5)
-        assert est.calm_exponents(fit)[0] == 2.5          # gamma_calm_named
-        own, _ = self._named_prepared(fit, 1.9, gamma_market=1.5, gamma_named=0.85,
-                                      gamma_calm_named=2.5, gamma_calm_market=3.0)
-        assert own.calm_exponents(fit)[0] == 3.0
-        assert own.calm_exponents(fit)[1] == 2.5          # the tilts keep theirs
-
-    def test_meta_reports_the_market_scale_apart_from_the_tilts(self):
-        fit = self._named_fit()
-        est, date = self._named_prepared(fit, 2.0, gamma_market=1.5,
-                                         gamma_named=0.85, gamma_calm_named=None)
-        meta = est.meta(fit, date)
-        assert meta["vix_scale_market"] == pytest.approx(1.5 * np.log(2.0))
-        assert meta["vix_scale_named"] == pytest.approx(0.85 * np.log(2.0))
-        assert meta["vix_scale_industry"] == pytest.approx(0.85 * np.log(2.0))
-        assert meta["vix_scale_pca"] == pytest.approx(0.75 * np.log(2.0))
-        assert "vix_scale" not in meta
-
     def test_meta_has_no_market_key_with_the_split_off(self):
         fit = self._named_fit()
         est, date = self._named_prepared(fit, 2.0)
         assert "vix_scale_market" not in est.meta(fit, date)
 
-    def test_block_log_scale_is_per_column_when_the_market_is_split(self):
-        """The regime layer's netting curve: one per column once the block's
-        exponents differ, which ``regime.net_of_exponent`` already accepts."""
-        fit = self._named_fit()
-        est, _ = self._named_prepared(fit, 1.9, gamma_market=1.5,
-                                      gamma_named=0.85, gamma_calm_named=None)
-        x = np.log(np.array([0.8, 1.0, 1.6]))
-        phi = est.block_log_scale(fit, slice(0, 3), x)
-        assert phi.shape == (3, 3)
-        assert np.allclose(phi[:, 0], 1.5 * x)
-        assert np.allclose(phi[:, 1], 0.85 * x)
-        # Off, the block has one curve and the shape is the one it always had.
-        plain, _ = self._named_prepared(fit, 1.9)
-        assert plain.block_log_scale(fit, slice(0, 3), x).shape == (3,)
-
     # -- the sub-industry block's own body exponent (gamma_industry) ---------
-
-    def test_gamma_industry_is_off_by_default(self):
-        """Null, which is "inherit ``gamma_named``" -- what those columns took."""
-        est = self._build()
-        assert est.gamma_industry is None
-        fit = self._named_fit()
-        # All four named columns on one number, as before the field existed.
-        assert np.array_equal(est.exponents(fit),
-                              np.array([1.25, 1.25, 1.25, 1.25, 0.75, 0.75]))
-
-    def test_an_unset_gamma_industry_is_the_estimator_bit_for_bit(self):
-        """Setting it to the value it would have inherited changes nothing."""
-        fit = self._named_fit()
-        plain, date = self._named_prepared(fit, 1.9)
-        same, _ = self._named_prepared(fit, 1.9, gamma_industry=1.25)
-        for exps in ("exponents", "tail_exponents", "calm_exponents"):
-            assert np.array_equal(getattr(plain, exps)(fit),
-                                  getattr(same, exps)(fit))
-        assert np.array_equal(plain.estimate(fit, date), same.estimate(fit, date))
-
-    def test_only_the_industry_columns_move_when_gamma_industry_is_set(self):
-        """The market, the tilts and the residual PCs keep their own exponents."""
-        fit = self._named_fit()
-        plain, date = self._named_prepared(fit, 1.9)
-        split, _ = self._named_prepared(fit, 1.9, gamma_industry=3.0)
-        assert np.array_equal(split.exponents(fit),
-                              np.array([1.25, 1.25, 1.25, 3.0, 0.75, 0.75]))
-
-        # ...and in F itself, where the industry block is diagonal-only, that
-        # is exactly one entry.
-        F0, F1 = plain.estimate(fit, date), split.estimate(fit, date)
-        moved = ~np.isclose(F0, F1)
-        assert moved[3, 3] and moved.sum() == 1
-
-    def test_gamma_industry_is_resolved_by_block_label_not_by_column_name(self):
-        """A fit with no sub-industry block has nowhere to put it, and is unmoved."""
-        fit = self._blocked_fit()          # named + pca, no industry block
-        plain, date = self._prepared(fit, 1.9)
-        split, _ = self._prepared(fit, 1.9, gamma_industry=3.0)
-        assert np.array_equal(plain.exponents(fit), split.exponents(fit))
-        assert np.array_equal(plain.estimate(fit, date), split.estimate(fit, date))
-
-    def test_the_three_named_groups_can_each_take_their_own_body_exponent(self):
-        """market / tilts / industries, the split the factor-level fit asks for."""
-        fit = self._named_fit()
-        est, _ = self._named_prepared(fit, 1.9, gamma_market=1.25,
-                                      gamma_named=0.70, gamma_industry=3.0)
-        assert np.array_equal(est.exponents(fit),
-                              np.array([1.25, 0.70, 0.70, 3.0, 0.75, 0.75]))
-
-    def test_an_unset_industry_hinge_is_no_hinge_on_the_industry_block(self):
-        """The hinges fall back to ``gamma_industry``, not to ``gamma_named``:
-        moving the block's body must not bend its curve."""
-        fit = self._named_fit()
-        est, _ = self._named_prepared(fit, 1.9, gamma_industry=3.0,
-                                      gamma_calm_named=None)
-        assert np.array_equal(est.calm_exponents(fit), est.exponents(fit))
-        assert np.array_equal(est.tail_exponents(fit), est.exponents(fit))
-
-        # ...and with the named block's calm exponent on, as it is by default,
-        # the industry block still has no calm term of its own.
-        calm, _ = self._named_prepared(fit, 1.9, gamma_industry=3.0,
-                                       gamma_calm_named=2.5)
-        assert calm.calm_exponents(fit)[0] == 2.5           # gamma_calm_named
-        assert calm.calm_exponents(fit)[3] == 3.0           # its own body
-
-    def test_an_explicit_industry_hinge_still_wins(self):
-        fit = self._named_fit()
-        est, _ = self._named_prepared(fit, 1.9, gamma_industry=3.0,
-                                      gamma_calm_industry=4.0,
-                                      gamma_tail_industry=5.0)
-        assert est.calm_exponents(fit)[3] == 4.0
-        assert est.tail_exponents(fit)[3] == 5.0
-
-    def test_meta_reports_the_industry_scale_apart_from_the_named_one(self):
-        fit = self._named_fit()
-        est, date = self._named_prepared(fit, 2.0, gamma_named=0.70,
-                                         gamma_industry=3.0,
-                                         gamma_calm_named=None)
-        meta = est.meta(fit, date)
-        assert meta["vix_scale_named"] == pytest.approx(0.70 * np.log(2.0))
-        assert meta["vix_scale_industry"] == pytest.approx(3.0 * np.log(2.0))
-        assert meta["vix_scale_pca"] == pytest.approx(0.75 * np.log(2.0))
 
     # -- the convex tail -----------------------------------------------------
 
@@ -2156,389 +1889,6 @@ class TestVixScaledFactorCov:
         """``logaddexp(0, z)``, so a big z is z itself and not an overflow."""
         assert softplus(800.0) == pytest.approx(800.0)
         assert softplus(-800.0) == pytest.approx(0.0)
-
-    def test_phi_is_convex_in_log_ratio(self):
-        """Second differences of phi on a grid are non-negative when g_tail > g."""
-        x = np.linspace(-1.0, 1.5, 400)
-        phi = convex_log_scale(x, 1.0, 2.0, np.log(1.4), 0.1)
-        assert np.all(np.diff(phi, 2) >= -1e-12)
-
-    def test_phi_slopes_are_g_below_the_knot_and_g_tail_above(self):
-        """Far either side of the knot the curve is a straight line of the right slope."""
-        x0, w = np.log(1.4), 0.1
-        below = np.array([x0 - 20 * w, x0 - 19 * w])
-        above = np.array([x0 + 19 * w, x0 + 20 * w])
-        phi_below = convex_log_scale(below, 0.75, 2.5, x0, w)
-        phi_above = convex_log_scale(above, 0.75, 2.5, x0, w)
-        assert np.diff(phi_below)[0] / np.diff(below)[0] == pytest.approx(0.75, abs=1e-6)
-        assert np.diff(phi_above)[0] / np.diff(above)[0] == pytest.approx(2.5, abs=1e-6)
-
-    def test_a_narrow_width_is_the_hard_hinge(self):
-        """``w -> 0``: phi becomes ``g x + (g_tail - g) max(x - x0, 0)``."""
-        x0 = np.log(1.4)
-        x = np.linspace(-1.0, 1.5, 200)
-        hinge = 1.0 * x + (2.0 - 1.0) * np.maximum(x - x0, 0.0)
-        assert np.allclose(convex_log_scale(x, 1.0, 2.0, x0, 1e-6), hinge, atol=1e-9)
-
-    def test_the_knot_costs_w_log_2(self):
-        """The softplus is not zero at the knot — it is ``w log 2`` — and that is all."""
-        x0, w = np.log(1.4), 0.1
-        excess = convex_log_scale(x0, 1.0, 2.0, x0, w) - 1.0 * x0
-        assert excess == pytest.approx(w * np.log(2.0))
-
-    def test_an_unset_tail_is_the_linear_estimator_exactly(self):
-        """No ``gamma_tail`` anywhere: bit for bit the pre-convexity result."""
-        fit = self._blocked_fit()
-        plain, date = self._prepared(fit, 2.2, gamma=1.0)
-        knotted, _ = self._prepared(fit, 2.2, gamma=1.0, knot=1.4, width=0.1)
-        assert np.array_equal(knotted.estimate(fit, date), plain.estimate(fit, date))
-
-    def test_a_tail_equal_to_gamma_is_the_linear_estimator_exactly(self):
-        """``g_tail == g`` kills the extra term, and the power path is kept."""
-        fit = self._blocked_fit()
-        blocks_off = {"gamma_named": None, "gamma_pca": None}
-        plain, date = self._prepared(fit, 2.2, gamma=0.75, **blocks_off)
-        flat, _ = self._prepared(fit, 2.2, gamma=0.75, gamma_tail=0.75, **blocks_off)
-        assert np.array_equal(flat.estimate(fit, date), plain.estimate(fit, date))
-        assert flat.scale(fit, date) == plain.scale(fit, date)
-
-    def test_per_block_tails_equal_to_their_own_gammas_change_nothing(self):
-        fit = self._blocked_fit()
-        plain, date = self._prepared(fit, 1.9, gamma_named=1.0, gamma_pca=0.25)
-        flat, _ = self._prepared(fit, 1.9, gamma_named=1.0, gamma_pca=0.25,
-                                 gamma_tail_named=1.0, gamma_tail_pca=0.25)
-        assert np.array_equal(flat.estimate(fit, date), plain.estimate(fit, date))
-
-    def test_tail_exponents_fall_back_block_then_scalar_then_gamma(self):
-        fit = self._blocked_fit()
-        est, _ = self._prepared(fit, 1.0, gamma_named=1.0, gamma_pca=0.5,
-                                gamma_tail=2.0, gamma_tail_pca=0.5)
-        # named: no gamma_tail_named, so gamma_tail; resid: its own, = its gamma.
-        assert np.array_equal(est.tail_exponents(fit), np.array([2.0] * 3 + [0.5] * 3))
-        bare, _ = self._prepared(fit, 1.0, gamma=0.5)
-        assert np.array_equal(bare.tail_exponents(fit), bare.exponents(fit))
-
-    def test_the_tail_lifts_the_stress_end_and_leaves_the_calm_end_alone(self):
-        """Below the knot the convex scale is the linear one; above it, larger."""
-        fit = self._fit()
-        linear, _ = self._prepared(fit, 1.0, gamma=1.0)
-        convex, _ = self._prepared(fit, 1.0, gamma=1.0, gamma_tail=2.0,
-                                   knot=1.4, width=0.1)
-        for ratio, ceiling in ((0.7, 1.01), (1.0, 1.01)):
-            est_l, date = self._prepared(fit, ratio, gamma=1.0)
-            est_c, _ = self._prepared(fit, ratio, gamma=1.0, gamma_tail=2.0,
-                                      knot=1.4, width=0.1)
-            assert 1.0 <= est_c.scale(fit, date) / est_l.scale(fit, date) < ceiling
-        est_l, date = self._prepared(fit, 2.5, gamma=1.0)
-        est_c, _ = self._prepared(fit, 2.5, gamma=1.0, gamma_tail=2.0,
-                                  knot=1.4, width=0.1)
-        assert est_c.scale(fit, date) / est_l.scale(fit, date) > 1.7
-        assert linear.gamma_tail is None and convex.gamma_tail == 2.0
-
-    def test_the_convex_scale_is_the_curve_applied_to_the_sample_f(self):
-        fit = self._fit()
-        base = build_factor_cov("sample", _plain_fc(method="sample")).estimate(fit, None)
-        est, date = self._prepared(fit, 2.0, gamma=1.0, gamma_tail=2.0,
-                                   knot=1.4, width=0.1)
-        expected = np.exp(convex_log_scale(np.log(2.0), 1.0, 2.0, np.log(1.4), 0.1))
-        assert np.allclose(est.estimate(fit, date), expected * base)
-
-    def test_blocks_and_correlations_survive_the_convex_path(self):
-        fit = self._blocked_fit()
-        base = build_factor_cov("sample", _plain_fc(method="sample")).estimate(fit, None)
-        est, date = self._prepared(fit, 2.4, gamma_named=1.0, gamma_pca=0.5,
-                                   gamma_tail_named=2.0, gamma_tail_pca=0.5)
-        F = est.estimate(fit, date)
-        assert np.all(F[:3, 3:] == 0)
-        assert np.all(F[3:, :3] == 0)
-        assert np.allclose(F[3:, 3:], np.diag(np.diag(F[3:, 3:])))
-        assert np.allclose(correlation_from_cov(F), correlation_from_cov(base))
-
-    @pytest.mark.parametrize("bad", [{"knot": 0.0}, {"knot": -1.0}, {"width": 0.0},
-                                     {"width": -0.1}])
-    def test_a_knot_or_width_that_is_not_positive_is_an_error(self, bad):
-        with pytest.raises(ValueError):
-            self._build(**bad)
-
-    def test_the_spec_carries_the_convex_settings_through(self):
-        spec = _plain_fc(method="vix", gamma=1.0, gamma_tail=1.25,
-                             gamma_tail_named=2.0, gamma_tail_pca=0.5,
-                             knot=1.5, width=0.2)
-        est = build_factor_cov("vix", spec)
-        assert (est.gamma_tail, est.gamma_tail_named, est.gamma_tail_pca) == (1.25, 2.0, 0.5)
-        assert (est.knot, est.width) == (1.5, 0.2)
-        assert est.x0 == pytest.approx(np.log(1.5))
-
-    def test_the_loader_carries_the_convex_settings_through(self):
-        from pipeline.specs.loader import load_spec_from_dict
-        spec = load_spec_from_dict({
-            "name": "t",
-            "defaults": {"covariance": {"factor_cov": {
-                "method": "vix", "gamma": 1.0, "gamma_tail": 1.25,
-                "knot": 1.4, "width": 0.1}}},
-            "strategies": {"A": {}},
-        })
-        fc = spec.covariance.factor_cov
-        assert (fc.gamma_tail, fc.knot, fc.width) == (1.25, 1.4, 0.1)
-        assert fc.params == {}          # declared fields, not passthrough params
-
-
-class TestFactorGarchCov:
-    """``ogarch`` and ``dcc``: small panels (K=3, T_d=300) keep this fast."""
-
-    @staticmethod
-    def _small():
-        return _make_data(n_tickers=20, t_weekly=80, t_daily=300, seed=2)
-
-    @staticmethod
-    def _spec_for(method):
-        return CovarianceSpec(
-            method="factor_model",
-            factor_model=FactorModelSpec(method="pca", n_factors=3),
-            factor_cov=_plain_fc(method=method),
-            idiosyncratic=IdiosyncraticSpec(method="sample"),
-            frame=FrameSpec(enabled=False))
-
-    @pytest.mark.parametrize("method", ["ogarch", "dcc"])
-    def test_builds_a_valid_estimate(self, method):
-        small = self._small()
-        est = build_covariance_estimator(self._spec_for(method))
-        est.prepare_walk_forward(small)
-        tw, td, date = _window(small)
-        out = est.fit_window(tw, td, date, 0)
-        _assert_valid(out, 20, 3, 3, 80)
-        assert np.linalg.eigvalsh(out.F).min() > 0
-        assert np.all(np.diag(out.F) > 0)
-
-    @pytest.mark.parametrize("method", ["ewma", "ogarch", "dcc"])
-    def test_blocks_are_honoured(self, data, method):
-        """The FWL model's two blocks stay uncorrelated; the PCA block stays diagonal."""
-        est = build_covariance_estimator(_spec(
-            "hybrid_fwl", factor_model=FactorModelSpec(n_factors=3),
-            factor_cov=_plain_fc(method=method)))
-        est.prepare_walk_forward(data)
-        tw, td, date = _window(data)
-        F = est.fit_window(tw, td, date, 0).F
-
-        n_etf = data["etf_weekly_ret"].shape[1]
-        assert np.all(F[:n_etf, n_etf:] == 0)
-        assert np.all(F[n_etf:, :n_etf] == 0)
-        resid_block = F[n_etf:, n_etf:]
-        assert np.allclose(resid_block, np.diag(np.diag(resid_block)))
-
-    def test_dcc_and_ogarch_share_their_variances(self):
-        """DCC changes the correlations, not the GARCH variances."""
-        small = self._small()
-        tw, td, date = _window(small)
-        F = {}
-        for method in ("ogarch", "dcc"):
-            est = build_covariance_estimator(self._spec_for(method))
-            est.prepare_walk_forward(small)
-            F[method] = est.fit_window(tw, td, date, 0).F
-        assert np.allclose(np.diag(F["ogarch"]), np.diag(F["dcc"]))
-        assert not np.allclose(F["ogarch"], F["dcc"])
-
-    def test_one_step_ahead_matches_arch(self):
-        """The parameter layout ``forecast_next_variance`` assumes is arch's own."""
-        from arch import arch_model
-
-        rng = np.random.RandomState(3)
-        T, r, h = 400, np.zeros(400), np.zeros(400)
-        h[0] = 1e-4
-        for t in range(1, T):
-            h[t] = 2e-6 + 0.06 * r[t-1]**2 + 0.08 * r[t-1]**2 * (r[t-1] < 0) + 0.85 * h[t-1]
-            r[t] = np.sqrt(h[t]) * rng.randn()
-        daily = pd.DataFrame({"F1": r}, index=pd.date_range("2020-01-01", periods=T, freq="B"))
-
-        _, cond_var, params = fit_garch_single("F1", daily, p=1, o=1, q=1)
-        mine = forecast_next_variance(params,
-                                      daily["F1"].reindex(cond_var.index).values * 100,
-                                      cond_var.values * 100 ** 2, 1, 1, 1) / 100 ** 2
-
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            res = arch_model(daily["F1"] * 100, vol="GARCH", p=1, o=1, q=1,
-                             rescale=False).fit(disp="off", show_warning=False)
-        theirs = float(res.forecast(horizon=1, reindex=False).variance.iloc[-1, 0]) / 100 ** 2
-        assert mine == pytest.approx(theirs, rel=1e-8)
-
-    def test_fits_are_cached_and_refits_are_spaced(self):
-        """The shared cache is hit by a second estimator; refit_freq spaces the fits."""
-        from pipeline.estimation import factor_cov as fc
-
-        small = self._small()
-        tw, td, date = _window(small)
-        n_fits, real_fit = [], fc.fit_factor_garch
-
-        def counting_fit(*args, **kwargs):
-            n_fits.append(1)
-            return real_fit(*args, **kwargs)
-
-        fc.fit_factor_garch = counting_fit
-        try:
-            cache = {}
-            est_a = build_covariance_estimator(self._spec_for("ogarch"))
-            est_a.prepare_walk_forward(small, cache=cache)
-            F0 = est_a.fit_window(tw, td, date, 0).F
-            assert len(cache) == 1 and len(n_fits) == 1
-
-            # Within refit_freq the stored fits are reused: no lookup, no fit.
-            est_a.fit_window(tw, td, date, 1)
-            assert len(n_fits) == 1
-
-            # A second estimator over the identical window reads the cache.
-            est_b = build_covariance_estimator(self._spec_for("ogarch"))
-            est_b.prepare_walk_forward(small, cache=cache)
-            F1 = est_b.fit_window(tw, td, date, 1).F
-            assert len(cache) == 1 and len(n_fits) == 1
-            assert np.allclose(F0, F1)
-        finally:
-            fc.fit_factor_garch = real_fit
-
-    def test_the_weekly_scale_is_measured_per_factor_and_clipped(self):
-        """One factor per regime: i.i.d., mean-reverting, and trending past the cap."""
-        from pipeline.estimation.factor_cov import OGarchFactorCov
-
-        rng = np.random.RandomState(4)
-        n_days, n_weeks = 500, 100
-        z = rng.standard_normal(n_days + 1)
-        daily = np.column_stack([
-            rng.standard_normal(n_days),              # i.i.d.: ratio near 5
-            z[1:] - 0.5 * z[:-1],                     # MA(1): ratio near 1.8
-            rng.standard_normal(n_days) * 0.01,       # tiny daily moves, large
-        ])                                            # weekly ones -> above the cap
-        weekly = np.column_stack([
-            daily[:n_weeks * 5, 0].reshape(n_weeks, 5).sum(axis=1),
-            daily[:n_weeks * 5, 1].reshape(n_weeks, 5).sum(axis=1),
-            rng.standard_normal(n_weeks),
-        ])
-
-        scale = OGarchFactorCov()._scales(weekly, daily)
-        assert 4.0 < scale[0] < 6.0
-        assert 1.2 < scale[1] < 2.6
-        assert scale[2] == 10.0                       # clipped at the upper bound
-
-        # A number in the spec replaces the measurement for every factor.
-        assert np.allclose(OGarchFactorCov(weekly_scale=5.0)._scales(weekly, daily), 5.0)
-
-    def test_cache_key_is_stable_and_name_sensitive(self):
-        from pipeline.estimation.factor_cov import OGarchFactorCov
-
-        index = pd.date_range("2020-01-01", periods=120, freq="B")
-        daily = pd.DataFrame(np.zeros((120, 2)), index=index, columns=["PC1", "PC2"])
-        key = OGarchFactorCov()._cache_key(daily)
-        assert key == OGarchFactorCov()._cache_key(daily.copy())
-        assert all(isinstance(part, (str, int, pd.Timestamp)) for part in key)
-        assert key != OGarchFactorCov()._cache_key(daily.rename(columns={"PC2": "PC9"}))
-
-    def test_cache_key_moves_when_the_factor_returns_do(self):
-        """Same window, same factor names, one different number — a new key.
-
-        The asset returns feed the factor returns, so a price refresh lands
-        here too; before 2026-09-21 the fits made from the old ones would have
-        been served against the new window.
-        """
-        from pipeline.estimation.factor_cov import OGarchFactorCov
-
-        index = pd.date_range("2020-01-01", periods=120, freq="B")
-        daily = pd.DataFrame(np.zeros((120, 2)), index=index, columns=["PC1", "PC2"])
-        refreshed = daily.copy()
-        refreshed.iloc[5, 1] = 1e-6
-        assert OGarchFactorCov()._cache_key(refreshed) != OGarchFactorCov()._cache_key(daily)
-
-    def test_short_daily_history_falls_back_to_ewma_variance(self):
-        """fit_garch_single needs >= 100 observations; below that, EWMA fills in."""
-        small = self._small()
-        tw, td, date = _window(small)
-        est = build_covariance_estimator(self._spec_for("ogarch"))
-        est.prepare_walk_forward(small)
-        with pytest.warns(UserWarning, match="GARCH fit failed"):
-            F = est.fit_window(tw, td.iloc[-50:], date, 0).F
-        assert np.all(np.diag(F) > 0)
-
-    @pytest.mark.parametrize("method", ["ogarch", "dcc"])
-    def test_a_fit_with_no_dead_column_takes_the_unmasked_path(self, method):
-        """The live-day repair is a no-op where there is nothing to repair.
-
-        A fit whose columns never switch off reports no daily mask at all
-        (``FactorFit.live_days`` is None), so ``fit_factor_garch`` is handed
-        None and fits on the whole daily frame, and ``usable_columns`` is all
-        True so nothing is pooled and no column is dropped from the DCC. That
-        is what keeps every PCA-family model's numbers exactly what they were.
-        """
-        from pipeline.estimation import factor_cov as fc
-
-        small = self._small()
-        tw, td, date = _window(small)
-        seen = {}
-        real_fit = fc.fit_factor_garch
-
-        def recording_fit(daily_factors, p, o, q, live=None):
-            seen["live"] = live
-            return real_fit(daily_factors, p, o, q, live)
-
-        est = build_covariance_estimator(self._spec_for(method))
-        est.prepare_walk_forward(small)
-        fc.fit_factor_garch = recording_fit
-        try:
-            F = est.fit_window(tw, td, date, 0).F
-        finally:
-            fc.fit_factor_garch = real_fit
-
-        assert seen["live"] is None
-        # ...and an all-live mask is reported as None too, so a model that
-        # tracks liveness but never loses a column takes the same path.
-        fit = est.factor_model.fit(tw)
-        assert fit.live_days(td.index) is None
-        fit.factor_live = np.ones((len(tw), fit.K), dtype=bool)
-        assert fit.live_days(td.index) is None
-        assert np.all(fc.usable_columns(fit, fc.FactorGarchFits(
-            next_var=np.ones(fit.K), std_resid=np.zeros((1, fit.K)),
-            fitted=np.ones(fit.K, dtype=bool),
-            skipped=np.zeros(fit.K, dtype=bool), names=fit.names)))
-        assert np.all(np.diag(F) > 0)
-
-    def test_dcc_fits_one_recursion_per_full_block(self):
-        """No blocks is one system, fitted as one — what ``dcc`` always did."""
-        from pipeline.estimation import factor_cov as fc
-
-        small = self._small()
-        tw, td, date = _window(small)
-        est = build_covariance_estimator(self._spec_for("dcc"))
-        est.prepare_walk_forward(small)
-        out = est.fit_window(tw, td, date, 0)
-
-        fit = est.factor_model.fit(tw)
-        assert fit.blocks is None
-        daily = pd.DataFrame(fit.daily_factor_returns(td), index=td.index,
-                             columns=fit.names)
-        fits = fc.fit_factor_garch(daily, 1, 1, 1)
-        R = fc.DCCFactorCov()._correlations(
-            fit, fits, fc.ewma_cov(fit.factor_returns.values, fc.DEFAULT_HALF_LIFE),
-            fc.usable_columns(fit, fits))
-        assert np.allclose(R, fc.dcc_correlation_forecast(fits.std_resid))
-        sd = np.sqrt(np.diag(out.F))
-        assert np.allclose(out.F, np.outer(sd, sd) * R)
-
-    def test_dcc_falls_back_to_ogarch_when_the_optimiser_fails(self, monkeypatch):
-        from pipeline.estimation import factor_cov as fc
-
-        small = self._small()
-        tw, td, date = _window(small)
-
-        ogarch = build_covariance_estimator(self._spec_for("ogarch"))
-        ogarch.prepare_walk_forward(small)
-        F_ogarch = ogarch.fit_window(tw, td, date, 0).F
-
-        def broken_minimize(*args, **kwargs):
-            raise RuntimeError("optimiser exploded")
-
-        monkeypatch.setattr(fc, "minimize", broken_minimize)
-        dcc = build_covariance_estimator(self._spec_for("dcc"))
-        dcc.prepare_walk_forward(small)
-        with pytest.warns(UserWarning, match="DCC correlation fit failed"):
-            F_dcc = dcc.fit_window(tw, td, date, 0).F
-        assert np.allclose(F_dcc, F_ogarch)
 
 
 # ---------------------------------------------------------------------------
@@ -2635,41 +1985,6 @@ class TestRealizedFactorReturns:
 # ---------------------------------------------------------------------------
 # (j) Ledoit-Wolf placement
 # ---------------------------------------------------------------------------
-
-class TestLedoitWolfPlacement:
-    def test_shrinks_inside_full_blocks_only(self, data):
-        """LW touches the ETF block; the diagonal-only block and the zero
-        off-blocks are left exactly as they were."""
-        tw, td, date = _window(data)
-        n_etf = data["etf_weekly_ret"].shape[1]
-
-        def F_for(ledoit_wolf):
-            est = build_covariance_estimator(_spec(
-                "hybrid_fwl", factor_model=FactorModelSpec(n_factors=3),
-                factor_cov=_plain_fc(method="sample", ledoit_wolf=ledoit_wolf)))
-            est.prepare_walk_forward(data)
-            return est.fit_window(tw, td, date, 0).F
-
-        plain, shrunk = F_for(False), F_for(True)
-        assert not np.allclose(plain[:n_etf, :n_etf], shrunk[:n_etf, :n_etf])
-        assert np.allclose(plain[n_etf:, n_etf:], shrunk[n_etf:, n_etf:])
-        assert np.all(shrunk[:n_etf, n_etf:] == 0)
-        assert np.all(shrunk[n_etf:, :n_etf] == 0)
-        resid_block = shrunk[n_etf:, n_etf:]
-        assert np.allclose(resid_block, np.diag(np.diag(resid_block)))
-
-    def test_without_blocks_shrinks_the_whole_matrix(self, data):
-        """No block structure: LW applies to F as a whole, as it always did."""
-        from pipeline.estimation.shrinkage import ledoit_wolf_from_returns
-
-        est = build_covariance_estimator(_spec(
-            "pca_kalman", factor_model=FactorModelSpec(n_factors=4),
-            factor_cov=_plain_fc(method="sample", ledoit_wolf=True)))
-        est.prepare_walk_forward(data)
-        tw, td, date = _window(data)
-        out = est.fit_window(tw, td, date, 0)
-        expected, _ = ledoit_wolf_from_returns(out.factor_returns, alpha=None)
-        assert np.allclose(out.F, expected)
 
 
 # ---------------------------------------------------------------------------
@@ -2771,11 +2086,6 @@ class TestNonlinearEigenvalueShrinkage:
         assert not np.allclose(plain[:n_etf, :n_etf], shrunk[:n_etf, :n_etf])
         assert np.allclose(plain[n_etf:, n_etf:], shrunk[n_etf:, n_etf:])
         assert np.all(shrunk[:n_etf, n_etf:] == 0)
-
-    def test_mutually_exclusive_with_ledoit_wolf(self):
-        with pytest.raises(ValueError, match="two different"):
-            build_factor_cov("sample", _plain_fc(
-                method="sample", ledoit_wolf=True, eig_shrink="nonlinear"))
 
     def test_unknown_method_is_refused(self):
         with pytest.raises(ValueError, match="eig_shrink"):
@@ -2888,11 +2198,6 @@ class TestCorrelationShrinkage:
         both = F_for(eig_shrink="nonlinear", corr_shrink=0.25)[:n_etf, :n_etf]
         assert np.allclose(both, shrink_block_correlations(eig, 0.25))
 
-    def test_mutually_exclusive_with_ledoit_wolf(self):
-        with pytest.raises(ValueError, match="corr_shrink"):
-            build_factor_cov("sample", _plain_fc(
-                method="sample", ledoit_wolf=True, corr_shrink=0.25))
-
     @pytest.mark.parametrize("delta", [-0.1, 1.5])
     def test_out_of_range_is_refused(self, delta):
         with pytest.raises(ValueError, match=r"\[0, 1\]"):
@@ -2922,17 +2227,6 @@ class TestCorrelationShrinkage:
         assert np.allclose(np.diag(shrunk), np.diag(plain))
         assert np.allclose(shrunk[0, 1], 0.75 * plain[0, 1])
         assert np.allclose(plain[2:, 2:], shrunk[2:, 2:])
-
-    def test_ledoit_wolf_and_half_life_are_refused_rather_than_ignored(self):
-        """LW has no exponentially weighted form, so the pair is an error."""
-        fit = TestVixScaledFactorCov._fit()
-        index = TestVixScaledFactorCov._daily_index(fit)
-        est = build_factor_cov("vix", _plain_fc(
-            method="vix", half_life=26, ledoit_wolf=True))
-        est.prepare({"macro": pd.DataFrame(
-            {"vix": np.linspace(12.0, 30.0, len(index))}, index=index)})
-        with pytest.raises(ValueError, match="half_life"):
-            est.estimate(fit, index[-1])
 
     def test_meta_records_delta_only_when_it_is_on(self, data):
         tw, td, date = _window(data)
@@ -3081,11 +2375,6 @@ class TestCorrelationEigenvalueShrinkage:
                           corr_shrink=0.15)[:n_etf, :n_etf]
         assert np.allclose(all_three, shrink_block_correlations(both, 0.15))
 
-    def test_mutually_exclusive_with_ledoit_wolf(self):
-        with pytest.raises(ValueError, match="corr_eig_shrink"):
-            build_factor_cov("sample", _plain_fc(
-                method="sample", ledoit_wolf=True, corr_eig_shrink="nonlinear"))
-
     def test_unknown_method_is_refused(self):
         with pytest.raises(ValueError, match="corr_eig_shrink"):
             build_factor_cov("sample", _plain_fc(method="sample",
@@ -3141,13 +2430,13 @@ class TestCalmSideExponent:
     def test_unset_is_the_linear_response(self):
         """No calm exponent, no calm term — ``phi`` is exactly ``g x``."""
         x = np.linspace(-0.8, 0.8, 17)
-        phi = vix_log_scale(x, 1.25, 1.25, np.log(1.4), 0.1, 1.25, 0.0, 0.1)
+        phi = vix_log_scale(x, 1.25, 1.25, 0.0, 0.1)
         assert np.allclose(phi, 1.25 * x, rtol=0, atol=0)
 
     def test_hard_hinge_keeps_the_body_and_steepens_the_calm_side(self):
         """knot_calm = 1 and width -> 0: ``x >= 0`` unchanged, ``x < 0`` steeper."""
         x = np.linspace(-0.8, 0.8, 17)
-        phi = vix_log_scale(x, 1.25, 1.25, np.log(1.4), 0.1, 2.5, 0.0, self.HARD)
+        phi = vix_log_scale(x, 1.25, 2.5, 0.0, self.HARD)
         above, below = x >= 0, x < 0
         assert np.allclose(phi[above], 1.25 * x[above], atol=1e-6)
         assert np.allclose(phi[below], 2.5 * x[below], atol=1e-6)
@@ -3157,7 +2446,7 @@ class TestCalmSideExponent:
     def test_slope_stays_between_the_two_exponents(self):
         """Monotone in x, and never steeper than ``g_calm`` nor flatter than ``g``."""
         x = np.linspace(-1.2, 1.2, 601)
-        phi = vix_log_scale(x, 1.25, 1.25, np.log(1.4), 0.1, 2.5, 0.0, 0.1)
+        phi = vix_log_scale(x, 1.25, 2.5, 0.0, 0.1)
         slope = np.diff(phi) / np.diff(x)
         assert np.all(slope > 0)
         assert slope.min() > 1.25 - 1e-6 and slope.max() < 2.5 + 1e-6
@@ -3167,14 +2456,6 @@ class TestCalmSideExponent:
         x = np.linspace(-1.0, -0.05, 400)
         phi = calm_excess_log_scale(x, 1.25, 2.5, 0.0, 0.1) + 1.25 * x
         assert np.all(np.diff(phi, 2) < 1e-12)
-
-    def test_composes_with_the_tail_without_moving_it(self):
-        """Turning the calm side on leaves the calibrated tail where it was."""
-        x = np.array([0.5, 0.8, 1.2])           # well above knot 1.4 -> x0 = 0.336
-        tail_only = vix_log_scale(x, 1.25, 2.0, np.log(1.4), 0.1, 1.25, 0.0, 0.1)
-        both = vix_log_scale(x, 1.25, 2.0, np.log(1.4), 0.1, 2.5, 0.0, 0.1)
-        assert np.allclose(tail_only, both, atol=5e-3)
-        assert np.all(both <= tail_only)
 
     def test_estimator_is_bit_identical_when_the_calm_side_is_unset(self):
         fit = TestVixScaledFactorCov._fit(blocks=[(slice(0, 2), False),
@@ -3233,425 +2514,6 @@ class TestCalmSideExponent:
         with pytest.raises(ValueError, match=field):
             build_factor_cov("vix", _plain_fc(method="vix", **{field: 0.0}))
 
-    def test_width_calm_defaults_to_width(self):
-        est = build_factor_cov("vix", _plain_fc(method="vix", width=0.2))
-        assert est.width_calm == 0.2
-        assert build_factor_cov("vix", _plain_fc(
-            method="vix", width=0.2, width_calm=0.05)).width_calm == 0.05
-
-
-
-# ---------------------------------------------------------------------------
-# (h2) The regime layer: state-conditional per-factor variances
-# ---------------------------------------------------------------------------
-
-class TestRegimeStateMachine:
-    """``regime.hysteresis_states``: the dead band that stops the state flickering."""
-
-    def test_plain_threshold_flickers_and_hysteresis_does_not(self):
-        """A path that crosses 1.4 every other week: 0 hysteresis flips, 0.15 holds."""
-        ratio = np.array([1.0, 1.45, 1.35, 1.45, 1.32, 1.50, 1.38, 1.44, 0.9])
-        bare = hysteresis_states(ratio, threshold=1.4, hysteresis=0.0)
-        held = hysteresis_states(ratio, threshold=1.4, hysteresis=0.15)
-
-        # The bare threshold changes state at nearly every step ...
-        assert int(np.abs(np.diff(bare.astype(int))).sum()) == 8
-        # ... the dead band [1.25, 1.4] enters once and leaves once.
-        assert int(np.abs(np.diff(held.astype(int))).sum()) == 2
-        assert list(held) == [False] + [True] * 7 + [False]
-
-    def test_entry_and_exit_levels(self):
-        """Enter above the threshold, leave only below ``threshold - hysteresis``."""
-        # 1.30 is inside the band: it neither enters from calm nor exits stress.
-        assert not hysteresis_states(np.array([1.30]), 1.4, 0.15)[0]
-        assert hysteresis_states(np.array([1.45, 1.30]), 1.4, 0.15)[1]
-        assert not hysteresis_states(np.array([1.45, 1.20]), 1.4, 0.15)[1]
-
-    def test_starts_calm(self):
-        """An unresolved first week is not evidence of stress."""
-        assert not hysteresis_states(np.array([1.39, 1.0]), 1.4, 0.15)[0]
-
-    def test_zero_hysteresis_is_the_plain_threshold(self):
-        """Which is what makes ``vix_soft`` converge on ``vix_state``."""
-        ratio = np.linspace(0.5, 2.0, 41)
-        assert np.array_equal(hysteresis_states(ratio, 1.4, 0.0), ratio > 1.4)
-
-
-class TestStateVarianceRatios:
-    """``regime.state_variance_ratios``: rho_k and its James-Stein shrinkage."""
-
-    @staticmethod
-    def _panel(n_calm, n_stress, true_rho, seed=3):
-        """Weekly returns whose stress weeks are ``sqrt(rho_k)`` times as volatile."""
-        rng = np.random.RandomState(seed)
-        stress = np.array([False] * n_calm + [True] * n_stress)
-        scale = np.where(stress[:, None], np.sqrt(np.asarray(true_rho)), 1.0)
-        returns = rng.randn(len(stress), len(true_rho)) * scale
-        return returns, np.ones_like(returns, dtype=bool), stress
-
-    def test_recovers_a_common_ratio(self):
-        returns, live, stress = self._panel(600, 600, [4.0] * 8)
-        rho, info = state_variance_ratios(returns, live, stress)
-        assert np.allclose(rho, 4.0, rtol=0.2)
-        assert info["rho_pooled"] == pytest.approx(4.0, rel=0.15)
-
-    def test_few_stress_weeks_pool_to_the_block(self):
-        """One true dispersion, seen through 8 stress weeks and through 400.
-
-        ``w = tau^2 / (tau^2 + sigma^2)`` and ``sigma^2 ~ 2 / n_s``, so the same
-        modest spread is mostly noise at 8 stress weeks and mostly real at 400.
-        Taken over seeds, because a single draw of ``S^2`` is itself noisy.
-        """
-        true_rho = [2.5, 1.5] * 4
-
-        def weights(n_stress):
-            return [state_variance_ratios(*self._panel(400, n_stress, true_rho, seed=s))
-                    [1]["shrink_weight"] for s in range(12)]
-
-        assert float(np.median(weights(8))) < 0.5
-        assert float(np.median(weights(400))) > 0.8
-
-    def test_dispersion_that_is_only_noise_is_pooled_outright(self):
-        """No true spread at all: the observed one is the noise floor, w -> 0."""
-        weights = [state_variance_ratios(*self._panel(400, 12, [3.0] * 12, seed=s))[1]
-                   ["shrink_weight"] for s in range(8)]
-        assert float(np.median(weights)) < 0.15
-
-    def test_a_genuinely_different_column_survives_the_shrinkage(self):
-        """Dispersion the noise cannot explain keeps a per-factor ratio."""
-        true_rho = [8.0] + [1.5] * 7
-        rho, info = state_variance_ratios(*self._panel(800, 800, true_rho, seed=5))
-        assert info["shrink_weight"] > 0.5
-        assert rho[0] > 2 * rho[1:].max()
-
-    def test_columns_with_too_little_history_take_the_pooled_ratio(self):
-        """A column live in only a handful of weeks has no ratio of its own."""
-        returns, live, stress = self._panel(300, 300, [3.0] * 8, seed=2)
-        live[:, 0] = False
-        live[-4:, 0] = True                    # < MIN_STATE_WEEKS in either state
-        rho, info = state_variance_ratios(returns, live, stress)
-        assert info["n_estimable"] == 7
-        assert rho[0] == pytest.approx(info["rho_pooled"])
-
-    def test_no_stress_weeks_leaves_the_block_alone(self):
-        returns, live, stress = self._panel(300, 0, [3.0] * 8)
-        rho, info = state_variance_ratios(returns, live, stress)
-        assert np.array_equal(rho, np.ones(8))
-        assert info["shrink_weight"] == 0.0
-
-    def test_the_ratio_is_floored_at_one(self):
-        """Stress variance below calm is noise, and the floor says so."""
-        returns, live, stress = self._panel(500, 500, [0.25] * 8)
-        rho, _ = state_variance_ratios(returns, live, stress)
-        assert np.all(rho >= RHO_FLOOR)
-
-
-class TestNetOfExponent:
-    """``regime.net_of_exponent``: rho_k measures what the exponent has not taken.
-
-    The panel is the composition the estimator actually builds — one VIX
-    response applied by the exponent and a second, state-conditional one the
-    layer is there to find:
-
-        f_tk = exp(phi_k(x_t) / 2) * s_t * z,    s_t = 1 (calm) or sqrt(rho) (stress)
-
-    with ``phi`` the full three-slope curve (body 1.25, tail 2.0 above r = 1.4,
-    calm 2.5 below r = 1). Netted, ``state_variance_ratios`` must see ``rho``
-    alone; raw, it must see ``rho`` times what the exponent contributes between
-    the two states, which is the double-count.
-    """
-
-    G, G_TAIL, G_CALM = 1.25, 2.0, 2.5
-    X0, X0_CALM, WIDTH = float(np.log(1.4)), 0.0, 0.1
-    RHO_TRUE = 3.0
-
-    @classmethod
-    def _phi(cls, ratio):
-        return vix_log_scale(np.log(ratio), cls.G, cls.G_TAIL, cls.X0, cls.WIDTH,
-                             cls.G_CALM, cls.X0_CALM, cls.WIDTH)
-
-    @classmethod
-    def _panel(cls, n=6000, k=6, seed=11):
-        rng = np.random.RandomState(seed)
-        ratio = np.exp(rng.randn(n) * 0.28)            # a VIX ratio around 1
-        phi = cls._phi(ratio)
-        stress = hysteresis_states(ratio, threshold=1.4, hysteresis=0.0)
-        s = np.where(stress, np.sqrt(cls.RHO_TRUE), 1.0)
-        f = np.exp(phi / 2.0)[:, None] * s[:, None] * rng.randn(n, k)
-        return f, phi, stress, np.ones((n, k), dtype=bool)
-
-    def test_netted_recovers_the_state_ratio_and_raw_recovers_the_product(self):
-        f, phi, stress, live = self._panel()
-        # What the exponent itself contributes between the two states: the
-        # ratio of the mean multiplier it applies in stress to the calm one.
-        exponent_share = (np.exp(phi[stress]).mean() / np.exp(phi[~stress]).mean())
-        assert exponent_share > 2.0            # the double-count is large
-
-        netted, _ = state_variance_ratios(net_of_exponent(f, phi), live, stress)
-        raw, _ = state_variance_ratios(f, live, stress)
-
-        assert np.allclose(netted, self.RHO_TRUE, rtol=0.1)
-        assert np.allclose(raw, self.RHO_TRUE * exponent_share, rtol=0.1)
-        # i.e. the raw ratio is the netted one times the exponent's own share.
-        assert np.allclose(raw / netted, exponent_share, rtol=0.1)
-
-    def test_a_zero_exponent_nets_nothing(self):
-        """``replace_exponent`` zeroes phi on these blocks: raw is then right."""
-        f, _, _, _ = self._panel(n=50, k=3)
-        assert np.array_equal(net_of_exponent(f, np.zeros(len(f))), f)
-
-    def test_a_per_column_curve_is_accepted(self):
-        f, phi, _, _ = self._panel(n=50, k=3)
-        per_column = np.repeat(phi[:, None], 3, axis=1)
-        assert np.allclose(net_of_exponent(f, per_column), net_of_exponent(f, phi))
-
-
-class TestStateMultipliers:
-    """``regime.state_multipliers``: the c_k that preserves the window's variance."""
-
-    def test_the_window_average_of_the_multiplier_is_one(self):
-        """The layer redistributes variance between the states; it adds no level."""
-        rho = np.array([5.0, 2.0, 1.0])
-        weights = np.array([0.0] * 80 + [1.0] * 24)       # 24 of 104 weeks in stress
-        live = np.ones((104, 3), dtype=bool)
-
-        calm = state_multipliers(rho, weights, live, weight_now=0.0)
-        stress = state_multipliers(rho, weights, live, weight_now=1.0)
-        pi_s = weights.mean()
-        assert np.allclose((1 - pi_s) * calm + pi_s * stress, 1.0)
-        # and the two levels stand in exactly the ratio rho_k
-        assert np.allclose(stress / calm, rho)
-
-    def test_the_closed_form(self):
-        rho = np.array([4.0])
-        weights = np.array([0.0] * 78 + [1.0] * 26)
-        live = np.ones((104, 1), dtype=bool)
-        pi_s = 0.25
-        assert state_multipliers(rho, weights, live, 0.0)[0] == pytest.approx(
-            1.0 / ((1 - pi_s) + pi_s * 4.0))
-
-    def test_rho_one_is_the_identity(self):
-        rho = np.ones(4)
-        weights = np.random.RandomState(0).rand(104)
-        live = np.ones((104, 4), dtype=bool)
-        assert np.allclose(state_multipliers(rho, weights, live, 0.7), 1.0)
-
-    def test_normalization_uses_each_column_s_live_weeks(self):
-        """A column that existed only in calm weeks is normalized on those."""
-        rho = np.array([4.0, 4.0])
-        weights = np.array([0.0] * 52 + [1.0] * 52)
-        live = np.ones((104, 2), dtype=bool)
-        live[52:, 1] = False                      # column 1 never saw a stress week
-        m = state_multipliers(rho, weights, live, weight_now=0.0)
-        assert m[0] == pytest.approx(1.0 / 2.5)   # pi_s = 0.5 for column 0
-        assert m[1] == pytest.approx(1.0)         # pi_s = 0 for column 1
-
-
-def _regime_vix(index, calm=14.0, stress=40.0, stress_slice=None):
-    """A daily VIX that is flat and calm except over ``stress_slice``."""
-    values = np.full(len(index), calm)
-    if stress_slice is not None:
-        values[stress_slice] = stress
-    return values
-
-
-class TestRegimeLayerInTheEstimator:
-    """``factor_cov.regime_method`` end to end on ``vix``."""
-
-    T = 300
-
-    @staticmethod
-    def _blocks():
-        return [(slice(0, 4), False), (slice(4, 6), True)]
-
-    @classmethod
-    def _fits(cls, seed=0, stress_scale=1.0):
-        """A walk-forward sequence of 104-week windows over one weekly panel.
-
-        ``stress_scale`` makes the weeks ``_data``'s VIX episode covers
-        genuinely more volatile, which is what gives the layer a real state
-        response to measure; at 1.0 (the default) the panel is i.i.d. and every
-        ``rho_k`` floors at 1.
-        """
-        rng = np.random.RandomState(seed)
-        index = pd.date_range("2016-01-01", periods=cls.T, freq="W-FRI")
-        names = ["market", "sec_a", "sec_b", "style", "pc1", "pc2"]
-        panel = pd.DataFrame(rng.randn(cls.T, 6) * 0.01, index=index, columns=names)
-        if stress_scale != 1.0:
-            panel.iloc[150:201] *= stress_scale
-        fits = []
-        for end in range(103, cls.T, 2):
-            window = panel.iloc[end - 103:end + 1]
-            fits.append(FactorFit(
-                factor_returns=window, loadings=np.eye(6),
-                residuals=np.zeros((len(window), 6)), K_primary=6, names=names,
-                blocks=cls._blocks(), block_labels=["named", "pca"]))
-        return index, fits
-
-    @classmethod
-    def _data(cls, index):
-        """Daily VIX spanning the panel, with one long stress episode in the middle."""
-        daily = pd.date_range(index[0] - pd.Timedelta(weeks=110),
-                              index[-1] + pd.Timedelta(days=3), freq="D")
-        middle = (daily >= index[150]) & (daily <= index[200])
-        return _vix_data(daily, _regime_vix(daily, stress_slice=middle))
-
-    @staticmethod
-    def _build(**kwargs):
-        return build_factor_cov("vix", _plain_fc(
-            method="vix", gamma_named=1.25, gamma_pca=0.75, **kwargs))
-
-    def _walk(self, est, index, fits):
-        """Run the estimator over every window; return the last F and meta."""
-        for fit in fits:
-            F = est.estimate(fit, fit.factor_returns.index[-1])
-        return F, est.meta(fits[-1], fits[-1].factor_returns.index[-1])
-
-    def test_none_is_the_vix_estimator_bit_for_bit(self):
-        index, fits = self._fits()
-        data = self._data(index)
-        plain, off = self._build(), self._build(regime_method="none")
-        plain.prepare(data)
-        off.prepare(data)
-        F_plain, meta_plain = self._walk(plain, index, fits)
-        F_off, meta_off = self._walk(off, index, fits)
-        assert np.array_equal(F_plain, F_off)
-        assert meta_plain == meta_off
-        assert not any(k.startswith("regime_") for k in meta_off)
-
-    def test_state_layer_keeps_blocks_correlations_and_psd(self):
-        index, fits = self._fits()
-        est = self._build(regime_method="vix_state")
-        est.prepare(self._data(index))
-        plain = self._build()
-        plain.prepare(self._data(index))
-
-        F, meta = self._walk(est, index, fits)
-        F_plain, _ = self._walk(plain, index, fits)
-
-        assert np.all(F[:4, 4:] == 0) and np.all(F[4:, :4] == 0)
-        assert np.allclose(F[4:, 4:], np.diag(np.diag(F[4:, 4:])))
-        assert np.linalg.eigvalsh(F).min() > 0
-        # The layer moves variances, never correlations, and never the PCA block.
-        assert np.allclose(correlation_from_cov(F[:4, :4]),
-                           correlation_from_cov(F_plain[:4, :4]))
-        assert np.allclose(F[4:, 4:], F_plain[4:, 4:])
-
-    def test_meta_reports_the_state_and_the_ratio(self):
-        index, fits = self._fits()
-        est = self._build(regime_method="vix_state")
-        est.prepare(self._data(index))
-        _, meta = self._walk(est, index, fits)
-        for key in ("regime_ratio", "regime_state", "regime_stress_weight",
-                    "regime_n_stress", "regime_shrink", "regime_rho_pooled",
-                    "regime_rho_market", "regime_mult_market"):
-            assert key in meta and np.isfinite(meta[key])
-        assert meta["regime_state"] in (0.0, 1.0)
-        # ``regime_ratio`` is the estimator's own r, not a second definition.
-        assert meta["regime_ratio"] == pytest.approx(meta["vix_ratio"], rel=1e-9)
-        assert meta["regime_n_stress"] > 0
-
-    def test_soft_converges_on_the_state_as_the_width_vanishes(self):
-        """``vix_soft`` at a vanishing width is ``vix_state`` at zero hysteresis."""
-        index, fits = self._fits()
-        data = self._data(index)
-        hard = self._build(regime_method="vix_state", regime_hysteresis=0.0)
-        soft = self._build(regime_method="vix_soft", regime_width=1e-6,
-                           regime_hysteresis=0.0)
-        hard.prepare(data)
-        soft.prepare(data)
-        F_hard, _ = self._walk(hard, index, fits)
-        F_soft, _ = self._walk(soft, index, fits)
-        assert np.allclose(F_hard, F_soft, rtol=1e-6)
-
-    def test_replace_exponent_zeroes_the_named_blocks_only(self):
-        index, fits = self._fits()
-        est = self._build(regime_method="vix_state", regime_replace_exponent=True)
-        est.prepare(self._data(index))
-        fit = fits[-1]
-        for exponents in (est.exponents(fit), est.tail_exponents(fit),
-                          est.calm_exponents(fit)):
-            assert np.array_equal(exponents[:4], np.zeros(4))
-            assert np.array_equal(exponents[4:], np.full(2, 0.75))
-        # ... and the flag does nothing at all with the layer off.
-        off = self._build(regime_replace_exponent=True)
-        off.prepare(self._data(index))
-        assert np.array_equal(off.exponents(fit), self._build().exponents(fit))
-
-    def _measured(self, est, fits):
-        """``(raw, netted)`` first-block ratios, recomputed from the layer's own state."""
-        layer, fit = est.regime, fits[-1]
-        history = layer._history.returns.index
-        ratio = vix_ratio_series(layer._vix, history, len(fit.factor_returns),
-                                 layer._ratio_cache)
-        stress = hysteresis_states(ratio, layer.threshold, layer.hysteresis)
-        sl, names = layer.blocks(fit)[0]
-        raw = state_variance_ratios(*layer._history.block(names), stress)[0]
-        netted = state_variance_ratios(
-            *layer.block_returns(fit, sl, names, ratio), stress)[0]
-        return raw, netted, (fit, sl, ratio)
-
-    def test_rho_is_measured_net_of_the_exponent(self):
-        """The layer's ``rho_k`` is the response the exponent has NOT taken.
-
-        The panel's stress weeks really are four times as volatile, and the
-        exponent already supplies ``r ** 1.25`` of that at a stress ratio near
-        2.9, so the netted ratio has to be well under the raw one — measuring
-        the raw one is what made the composed forecast over-shoot.
-        """
-        index, fits = self._fits(stress_scale=4.0)
-        est = self._build(regime_method="vix_state")
-        est.prepare(self._data(index))
-        _, meta = self._walk(est, index, fits)
-
-        raw, netted, _ = self._measured(est, fits)
-        assert meta["regime_rho_market"] == pytest.approx(netted[0])
-        assert 1.0 < netted[0] < raw[0] / 2.0
-
-    def test_replace_exponent_measures_the_raw_ratio(self):
-        """With the exponent zeroed on these blocks there is nothing to net."""
-        index, fits = self._fits(stress_scale=4.0)
-        est = self._build(regime_method="vix_state", regime_replace_exponent=True)
-        est.prepare(self._data(index))
-        _, meta = self._walk(est, index, fits)
-
-        raw, netted, (fit, sl, ratio) = self._measured(est, fits)
-        assert np.array_equal(est.block_log_scale(fit, sl, np.log(ratio)),
-                              np.zeros(len(ratio)))
-        assert np.array_equal(raw, netted)
-        assert meta["regime_rho_market"] == pytest.approx(raw[0])
-
-    def test_a_fit_with_no_blocks_is_untouched(self):
-        """Plain PCA has no named block, so there is nothing to condition."""
-        index, fits = self._fits()
-        flat = [FactorFit(factor_returns=f.factor_returns, loadings=f.loadings,
-                          residuals=f.residuals, K_primary=6, names=f.names)
-                for f in fits]
-        data = self._data(index)
-        est, plain = self._build(regime_method="vix_state"), self._build()
-        est.prepare(data)
-        plain.prepare(data)
-        assert np.array_equal(self._walk(est, index, flat)[0],
-                              self._walk(plain, index, flat)[0])
-
-    @pytest.mark.parametrize("kwargs,match", [
-        ({"regime_method": "markov"}, "regime_method"),
-        ({"regime_method": "vix_state", "regime_threshold": 0.0}, "regime_threshold"),
-        ({"regime_method": "vix_state", "regime_hysteresis": 2.0}, "regime_hysteresis"),
-        ({"regime_method": "vix_soft", "regime_width": 0.0}, "regime_width"),
-    ])
-    def test_bad_settings_are_refused(self, kwargs, match):
-        with pytest.raises(ValueError, match=match):
-            self._build(**kwargs)
-
-    def test_the_history_expands_past_one_window(self):
-        """rho is estimated on every week seen, not on the current 104."""
-        index, fits = self._fits()
-        est = self._build(regime_method="vix_state")
-        est.prepare(self._data(index))
-        self._walk(est, index, fits)
-        assert len(est.regime._history.returns) == self.T
-        assert est.regime._history.returns.index[-1] == fits[-1].factor_returns.index[-1]
 
 
 # ---------------------------------------------------------------------------

@@ -1,6 +1,6 @@
 # Does the residual PCA block want its own VIX exponent?
 #
-# `specs/timing_compare.yaml` established that `factor_cov: vix` is the only
+# `specs/archive/timing_compare.yaml` established that `factor_cov: vix` is the only
 # variant that adds forecast *information* (the correlation of log predicted
 # with log realized variance rises 0.30 -> 0.34, where every trailing decay
 # leaves it flat), and that `gamma: 0.5` was the better of the two exponents
@@ -54,7 +54,7 @@
 # table. Whether taking all of it is *good* is a different question from whether
 # it is the OLS answer, which is why `fitted` is a row here and not a default.
 #
-# Everything else is held fixed at `specs/timing_compare.yaml`'s settings, so
+# Everything else is held fixed at `specs/archive/timing_compare.yaml`'s settings, so
 # the two runs' `sample` rows are the same backtest: characteristic model with
 # k = 5 residual PCs, `jse_pc1` off, frame off, the explicit 10-factor PCA alpha
 # basis, RA 2, `factor_exp_limit: null`.

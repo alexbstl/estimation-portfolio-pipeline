@@ -42,7 +42,7 @@
 #               -> `_ewma_base`). So this row separates "EWMA moved the
 #               correlations" from "EWMA lost the VIX level response".
 #
-# Base rows and defaults are copied verbatim from specs/eig_shrink_compare.yaml
+# Base rows and defaults are copied verbatim from specs/archive/eig_shrink_compare.yaml
 # so `default` and `eig` reproduce its rows and the two experiments can be read
 # side by side.
 

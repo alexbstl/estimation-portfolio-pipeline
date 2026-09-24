@@ -52,7 +52,7 @@ one instead.
 
 Usage:
     .venv/bin/python scripts/corr_shrink_fit.py
-    .venv/bin/python scripts/corr_shrink_fit.py --spec specs/eig_shrink_compare.yaml \
+    .venv/bin/python scripts/corr_shrink_fit.py --spec specs/archive/eig_shrink_compare.yaml \
         --strategy "LO minvar tradable"
 """
 from __future__ import annotations

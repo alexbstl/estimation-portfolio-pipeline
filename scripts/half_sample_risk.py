@@ -21,8 +21,8 @@ token, so ``GE 1.5 RA2 ewma8`` is the variant ``ewma8`` of the base row
 separately. ``--group-token`` changes how many trailing tokens the variant takes.
 
 Usage:
-    python scripts/half_sample_risk.py specs/timing_compare.yaml
-    python scripts/half_sample_risk.py specs/timing_compare.yaml --sort qlike
+    python scripts/half_sample_risk.py specs/archive/timing_compare.yaml
+    python scripts/half_sample_risk.py specs/archive/timing_compare.yaml --sort qlike
 """
 from __future__ import annotations
 

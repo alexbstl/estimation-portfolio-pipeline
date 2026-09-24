@@ -1,28 +1,23 @@
 """
 Shrinkage estimators for the factor model covariance.
 
-Four levels of shrinkage, independently configurable:
-
 1. **JSE eigenvector shrinkage** (Goldberg-Kercheval 2023)
-   Shrinks PC1 loading vector toward uniform (grand mean) direction.
+   Shrinks the PC1 loading vector toward the uniform (grand mean) direction.
    Only valid for the leading eigenvector; disabled for higher PCs by default.
 
 2. **General eigenvector shrinkage**
    Shrinks all PC loading vectors toward a target (uniform by default).
    Uses the same JSE noise formula but applied to all PCs. Optional.
 
-3. **Ledoit-Wolf linear covariance shrinkage**
-   Shrinks the full covariance matrix Σ toward a structured target
-   (scaled identity by default): Σ_shrunk = (1-α)Σ + α·μ·I
-   α estimated analytically (Ledoit-Wolf 2004) or set manually.
-
-4. **Ledoit-Wolf nonlinear eigenvalue shrinkage** (Ledoit-Wolf 2020)
+3. **Ledoit-Wolf nonlinear eigenvalue shrinkage** (Ledoit-Wolf 2020)
    Keeps the sample *eigenvectors* and replaces each sample *eigenvalue* by
    its asymptotically optimal counterpart, so the correction is strong on the
    small, badly estimated eigenvalues and weak on the well-separated large
-   ones — where (3) moves every eigenvalue by the same intensity. See
-   ``nonlinear_eigenvalue_shrinkage``; ``factor_cov.eig_shrink: nonlinear``
-   applies it inside a full block of F.
+   ones. See ``nonlinear_eigenvalue_shrinkage``;
+   ``factor_cov.eig_shrink: nonlinear`` applies it inside a full block of F.
+
+Ledoit-Wolf *linear* shrinkage toward a scaled identity lived here too until
+2026-09-25; it was scored and rejected (``docs/decisions.md``).
 """
 
 import numpy as np
@@ -36,10 +31,6 @@ SHRINKAGE_CONFIG = {
 
     # General eigenvector shrinkage for PC2+
     "shrink_all_pcs":   False,    # apply JSE formula to all PCs (not just PC1)
-
-    # Ledoit-Wolf covariance shrinkage
-    "ledoit_wolf":      False,    # shrink full covariance toward scaled identity
-    "lw_alpha":         None,     # None = auto (analytical), float = manual override
 }
 
 
@@ -162,104 +153,12 @@ def shrink_eigenvectors(components, eigenvalues, T, cfg=None, verbose=True):
     return shrunk, coeffs
 
 
-# --- Ledoit-Wolf Covariance Shrinkage ---
-
-def ledoit_wolf_shrinkage(Sigma, T, alpha=None):
-    """
-    Shrink covariance matrix toward scaled identity (Ledoit-Wolf 2004).
-
-    Σ_shrunk = (1 - α) Σ + α · μ · I
-
-    where μ = trace(Σ) / N and α is estimated analytically or set manually.
-
-    Parameters
-    ----------
-    Sigma : array (N, N) — sample covariance matrix
-    T : int — number of observations
-    alpha : float or None — shrinkage intensity.
-            None = analytical Ledoit-Wolf estimate.
-            float in [0, 1] = manual override.
-
-    Returns
-    -------
-    Sigma_shrunk : array (N, N) — shrunk covariance matrix
-    alpha_used : float — shrinkage intensity used
-    """
-    N = Sigma.shape[0]
-    mu = np.trace(Sigma) / N  # target: μ·I
-
-    if alpha is None:
-        # Approximate Ledoit-Wolf without raw data: use 1/T scaling
-        delta = Sigma - mu * np.eye(N)
-        delta_sq_sum = np.sum(delta ** 2)
-
-        if delta_sq_sum < 1e-15:
-            alpha = 0.0
-        else:
-            alpha = min(1.0, (1.0 / T) * N / delta_sq_sum * np.sum(np.diag(Sigma) ** 2))
-
-    alpha = np.clip(alpha, 0.0, 1.0)
-    Sigma_shrunk = (1 - alpha) * Sigma + alpha * mu * np.eye(N)
-    return Sigma_shrunk, alpha
-
-
-def ledoit_wolf_from_returns(returns, alpha=None):
-    """
-    Compute Ledoit-Wolf shrunk covariance directly from a return matrix.
-
-    Uses the exact Ledoit-Wolf 2004 analytical shrinkage formula with
-    access to the raw data for proper variance-of-covariance estimation.
-
-    Parameters
-    ----------
-    returns : array (T, N) — demeaned return matrix
-    alpha : float or None — manual override, None = analytical
-
-    Returns
-    -------
-    Sigma_shrunk : array (N, N)
-    alpha_used : float
-    """
-    if hasattr(returns, 'values'):
-        X = returns.values
-    else:
-        X = returns
-
-    T, N = X.shape
-    Sigma = (X.T @ X) / T
-    mu = np.trace(Sigma) / N
-
-    if alpha is not None:
-        alpha = np.clip(alpha, 0.0, 1.0)
-        Sigma_shrunk = (1 - alpha) * Sigma + alpha * mu * np.eye(N)
-        return Sigma_shrunk, alpha
-
-    # Exact Ledoit-Wolf analytical formula
-    # δ² = ||Σ - μI||²_F / N²
-    delta = Sigma - mu * np.eye(N)
-    delta_sq = np.sum(delta ** 2) / (N ** 2)
-
-    # β̄² = (1/T²N²) Σ_t ||x_t x_t' - Σ||²_F
-    beta_sq = 0.0
-    for t in range(T):
-        x_t = X[t:t+1].T  # (N, 1)
-        M_t = x_t @ x_t.T - Sigma
-        beta_sq += np.sum(M_t ** 2)
-    beta_sq /= (T ** 2 * N ** 2)
-
-    # Shrinkage intensity
-    alpha_lw = min(1.0, beta_sq / delta_sq) if delta_sq > 1e-15 else 0.0
-
-    Sigma_shrunk = (1 - alpha_lw) * Sigma + alpha_lw * mu * np.eye(N)
-    return Sigma_shrunk, alpha_lw
-
-
 # --- Nonlinear eigenvalue shrinkage (Ledoit-Wolf 2020) ---
 
 def nonlinear_eigenvalue_shrinkage(eigenvalues, n: int) -> np.ndarray:
     """Ledoit-Wolf (2020) analytical nonlinear shrinkage of a sample spectrum.
 
-    Linear shrinkage (``ledoit_wolf_from_returns``) pulls every eigenvalue the
+    Linear shrinkage (Ledoit-Wolf 2004) pulls every eigenvalue the
     same fraction of the way toward the grand mean. That is the wrong shape:
     the *large*, well-separated eigenvalues of a sample covariance are close to
     their population values and want almost no correction, while the small ones
@@ -395,34 +294,3 @@ def shrink_and_project(ret_demeaned, pca, n_factors, cfg=None, verbose=True):
     factor_returns = X @ shrunk_components.T
 
     return factor_returns, shrunk_components, coeffs
-
-
-def shrink_factor_covariance(F, factor_returns, cfg=None, verbose=True):
-    """
-    Optionally apply Ledoit-Wolf shrinkage to the factor covariance matrix.
-
-    Parameters
-    ----------
-    F : array (K, K) — sample factor covariance
-    factor_returns : array (T, K) — factor return series (for LW with raw data)
-    cfg : dict — shrinkage config
-    verbose : bool
-
-    Returns
-    -------
-    F_shrunk : array (K, K) — shrunk factor covariance
-    alpha : float or None — LW intensity (None if not applied)
-    """
-    if cfg is None:
-        cfg = SHRINKAGE_CONFIG
-
-    if not cfg.get("ledoit_wolf", False):
-        return F, None
-
-    alpha_override = cfg.get("lw_alpha", None)
-    F_shrunk, alpha = ledoit_wolf_from_returns(factor_returns, alpha=alpha_override)
-
-    if verbose:
-        print(f"  Ledoit-Wolf on factor covariance: α={alpha:.4f}")
-
-    return F_shrunk, alpha

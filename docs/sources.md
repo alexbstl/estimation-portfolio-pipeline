@@ -184,7 +184,8 @@ here. Add to this file rather than to the README or the math notes.
 - Fan, J., Liao, Y. and Mincheva, M. (2013). "Large Covariance Estimation by Thresholding
   Principal Orthogonal Complements." *JRSS-B* 75(4). POET (`residual: poet`).
 - Ledoit, O. and Wolf, M. (2004). "A Well-Conditioned Estimator for Large-Dimensional Covariance
-  Matrices." *Journal of Multivariate Analysis* 88(2). Linear shrinkage (`ledoit_wolf`).
+  Matrices." *Journal of Multivariate Analysis* 88(2). Linear shrinkage (`ledoit_wolf`, scored
+  and removed 2026-09-25; see `docs/decisions.md`).
 - Ledoit, O. and Wolf, M. (2020). "Analytical Nonlinear Shrinkage of Large-Dimensional
   Covariance Matrices." *Annals of Statistics* 48(5). Nonlinear eigenvalue shrinkage
   (`factor_cov.eig_shrink: nonlinear`, `shrinkage.nonlinear_eigenvalue_shrinkage`): keep the sample
@@ -229,10 +230,12 @@ here. Add to this file rather than to the README or the math notes.
   treat sends `cos^2` to 0 there — which is what the measured sub-threshold floor
   (`factor_models.SUBTHRESHOLD_EXCESS_FLOOR`) is for.
 - Engle, R. (2002). "Dynamic Conditional Correlation: A Simple Class of Multivariate GARCH
-  Models." *Journal of Business and Economic Statistics* 20(3). `factor_cov: dcc`.
+  Models." *Journal of Business and Economic Statistics* 20(3). `factor_cov: dcc` (scored and
+  removed 2026-09-25; see `docs/decisions.md`).
 - Hamilton, J. D. (1989). "A New Approach to the Economic Analysis of Nonstationary Time Series
-  and the Business Cycle." *Econometrica* 57(2). The regime-switching framing behind
-  `factor_cov.regime_method` (`pipeline/estimation/regime.py`): a small number of discrete states,
+  and the Business Cycle." *Econometrica* 57(2). The regime-switching framing behind the
+  regime layer (`factor_cov.regime_method`, scored and removed 2026-09-25; see
+  `docs/decisions.md`): a small number of discrete states,
   each with its own second moments, and a persistent state process. Two deliberate departures.
   The state here is **observed, not filtered** — it is a hysteresis threshold on the VIX ratio
   rather than a latent Markov chain whose transition matrix and smoothed probabilities are
@@ -246,17 +249,18 @@ here. Add to this file rather than to the README or the math notes.
 - J.P. Morgan / Reuters (1996). *RiskMetrics — Technical Document*, 4th edition. The
   exponentially weighted covariance and the decay convention behind it: the weight on an
   observation `k` periods old is `lambda^k`, which is the `half_life` parametrisation
-  `w_t = 0.5 ** ((T - 1 - t) / half_life)` used by `factor_cov: ewma` (and by `ogarch`/`dcc` for
-  their correlations) in `pipeline/estimation/factor_cov.py`. RiskMetrics' own `lambda = 0.94`
+  `w_t = 0.5 ** ((T - 1 - t) / half_life)` used by `vix`'s `half_life` base (and, until they were
+  removed, by `factor_cov: ewma` / `ogarch` / `dcc`) in `pipeline/estimation/factor_cov.py`.
+  RiskMetrics' own `lambda = 0.94`
   daily is a half-life of about 11 days; the weekly half-lives swept in
-  `specs/timing_compare.yaml` are the same idea at the frequency `F` lives on.
+  `specs/archive/timing_compare.yaml` are the same idea at the frequency `F` lives on.
 - Harvey, A., Ruiz, E. and Shephard, N. (1994). "Multivariate Stochastic Variance Models."
   *Review of Economic Studies* 61(2). **Recorded next step.** A state-space filter on `F`: log
   factor variances as a latent multivariate AR(1) observed through `log f_kt^2`, estimated by
   quasi-maximum likelihood with the Kalman filter. It is the principled version of what
-  `ewma`/`ogarch` do by hand — one persistence parameter per factor, estimated rather than chosen,
+  the removed `ewma`/`ogarch` did by hand — one persistence parameter per factor, estimated rather than chosen,
   and a common volatility factor across the block if the data asks for one. This is the follow-up
-  to take up if the timing gains measured by `specs/timing_compare.yaml` look worth the extra
+  to take up if the timing gains measured by `specs/archive/timing_compare.yaml` look worth the extra
   machinery, and only then: it is a materially larger estimator than a half-life.
 
 ## GARCH

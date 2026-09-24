@@ -1,5 +1,5 @@
 # The dispersion-bias correction against Ledoit-Wolf, on the rows
-# `specs/sys_remedies.yaml` measured the systematic-side gap on.
+# `specs/archive/sys_remedies.yaml` measured the systematic-side gap on.
 #
 # The diagnosis this spec is priced against (scratchpad sys_side_gap /
 # sys_side_regime, 2026-09-20): "LO minvar tradable" under-forecasts in stress
@@ -35,7 +35,7 @@
 #         an all-ones market column, so the shrinkage target lies inside the
 #         frame's span and that projection gives q_1 back exactly.
 #
-# Base rows and defaults are copied verbatim from specs/sys_remedies.yaml so
+# Base rows and defaults are copied verbatim from specs/archive/sys_remedies.yaml so
 # `default` and `lw` reproduce its rows and the two experiments can be read
 # side by side.
 

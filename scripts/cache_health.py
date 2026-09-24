@@ -42,7 +42,6 @@ from pipeline.cache import DiskCache                                # noqa: E402
 from pipeline.data import load_data                                 # noqa: E402
 from pipeline.estimation import build_covariance_estimator          # noqa: E402
 from pipeline.estimation.characteristic_panel import PANEL_VERSION  # noqa: E402
-from pipeline.estimation.factor_cov import FACTOR_GARCH_VERSION     # noqa: E402
 from pipeline.estimation.factor_models import CharacteristicFactorModel  # noqa: E402
 from pipeline.specs import load_spec, resolve_strategy              # noqa: E402
 from run_experiment import CACHE_SUBDIR, OUTPUT_DIR, _data_config   # noqa: E402
@@ -51,8 +50,7 @@ DEFAULT_SPEC = Path("specs/champions.yaml")
 
 # The version constants that sit in a key alongside the data digest, so the
 # report says which generation of entry a directory holds.
-VERSIONS = {"characteristic": ("PANEL_VERSION", PANEL_VERSION),
-            "factor_garch": ("FACTOR_GARCH_VERSION", FACTOR_GARCH_VERSION)}
+VERSIONS = {"characteristic": ("PANEL_VERSION", PANEL_VERSION)}
 
 # Kinds this script can rebuild keys for. The others are listed but never
 # pruned — see the module docstring.

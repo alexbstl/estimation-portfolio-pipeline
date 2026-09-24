@@ -4,7 +4,7 @@
 # INSTRUMENTS: default off (null = "inherit gamma_named"), scored here to
 # decide whether the triple earns default-on.
 #
-# WHY A THIRD EXPONENT. `specs/split_gamma_compare.yaml` (2026-09-21) split the
+# WHY A THIRD EXPONENT. `specs/archive/split_gamma_compare.yaml` (2026-09-21) split the
 # named exponent in two and found the mechanism real: the market column is
 # calibrated in stress (per-bucket bias 0.99) where the sector + style leg is
 # over-forecast (0.69), so `gamma_market: 1.25` / `gamma_named: 0.85` takes the
