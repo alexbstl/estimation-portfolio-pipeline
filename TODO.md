@@ -383,7 +383,7 @@ Follow-ups this opens:
 - [x] **Specific-risk shrinkage (USE4)**: `covariance.idiosyncratic.shrink: group` shrinks each
       name's specific volatility toward its sector x volatility-tercile mean with weight
       `v = 1/(1 + q |sigma - sigma_bar|/Delta)`. Built as an **option**; the default stays
-      `shrink: none`. See the README's "Specific-risk shrinkage", `specs/dshrink_compare.yaml` and
+      `shrink: none`. See the README's "Specific-risk shrinkage", `specs/archive/dshrink_compare.yaml` and
       `scripts/stock_bias_deciles.py`.
 - [ ] **Decide the D-shrinkage default**: whether `shrink: group` (and at which `q`, with or without
       `calibration: {method: vra, mode: blocks}` behind it) should become the default, or stay an
@@ -576,12 +576,9 @@ Follow-ups this opens:
 
 ### Factor count / selection (K=10 is likely too many)
 
-- [x] **Marchenko-Pastur test**: compare sample eigenvalues against MP upper bound. Only retain eigenvalues exceeding lambda+. → *`covariance: { frame: { enabled: true, rank: mp } }` — the finished factor block is presented as `Q Lambda Q' + D` and every frame direction below `mean(D) (1 + sqrt(N/T))^2 * mp_scale` is folded into D, so K is chosen per window and `trace(Sigma)` is preserved. Off by default; see the README's "k-frame presentation" and `specs/frame_compare.yaml`.*
 - [ ] **Tracy-Widom test**: more refined per-eigenvalue significance test.
 - [ ] **Eigenvalue stability across windows**: measure loadings correlation between adjacent rolling windows.
 - [ ] **Per-factor IC**: compute IC for each factor individually. Drop factors with IC indistinguishable from zero.
-- [x] **Adaptive K**: let K vary per window based on MP or Tracy-Widom. → *`frame.rank: mp` does it on the frame rather than on the named factors, so nothing downstream has to know which factor was dropped: B is Q, `K_primary` is the active count, and the CVXPY problem cache simply keys a new (N, k). Still incompatible with the exposure Kalman for the reason noted — the filter's state dimension is fixed — so pair it with `exposure: raw`.*
-- [x] **Run MP diagnostic first**: log MP-implied K per window across full backtest to see variability. → *`meta["frame"]` carries `n_active`, `mp_edge` and the dropped eigenvalues per window, and the count is visible per step as the number of non-NaN `pred_dir_j` columns in `risk_diagnostics.parquet`.*
 
 ### Return estimation (mu)
 
@@ -796,11 +793,9 @@ not keep yet.
       (`pipeline/data/prices.py`) before it is an estimation one.
 - [x] **Marchenko-Pastur test for k**: the residual PCA count is currently a spec constant. The
       residual panel after the characteristic block is exactly what an MP eigenvalue test is for —
-      keep only the residual eigenvalues above lambda+. (Same test as under "Factor count /
-      selection" above, but on a cleaner residual panel.) → *Done one level up, on the whole model
-      rather than on the residual block: `frame.rank: mp` tests every direction of
-      `X F_char X' + L F_pca L'` at once, so a redundant sector column is as droppable as a noise
-      PC. The spec's `k` is still what gets fitted; the frame decides what survives.*
+      keep only the residual eigenvalues above lambda+. → *Done one level up as the k-frame's
+      `rank: mp` rule, which was scored and removed (`docs/decisions.md`); the residual PCA
+      count is a spec constant again.*
 - [x] **Nonlinear eigenvalue shrinkage of the residual PCA block**: done as
       `factor_model.pca_variance: debiased`, which is the *spiked*-model version of the same idea —
       each sample eigenvalue replaced by what its sample *direction* carries out of sample, with
@@ -814,9 +809,9 @@ not keep yet.
 - [ ] **The eigenvectors, not the eigenvalues**: with both eigenvalue corrections in place, ~70% of
       `LO minvar tradable`'s stress gap is still the realized covariance *between* the directions F
       declares uncorrelated (3.36 of a 5.0 gap, x1e4, in the top VIX quintile, essentially the same
-      under default / `lw` / `eig_shrink`). No eigenvalue shrinkage can reach that. The open
-      candidates are the k-frame's James-Stein correction of the leading direction
-      (`frame.shrink: jse_pc1`) and a genuinely time-varying F (DCC on the K factor returns).
+      under default / `lw` / `eig_shrink`). No eigenvalue shrinkage can reach that. Two candidates
+      were tried and removed — the k-frame's James-Stein correction of the leading direction and
+      DCC correlations on the factor returns (`docs/decisions.md`) — so this is open again.
 
 ---
 
@@ -1068,7 +1063,7 @@ not keep yet.
       byte-identical (`regression_small`: every frame 0, no new columns). New evaluation instrument:
       `scripts/stock_bias_deciles.py` rebuilds the covariance along a strategy's walk-forward and
       reports the per-stock bias of `diag(Sigma)`, `D` and `(B F B')_ii` by within-step decile of
-      predicted D. `specs/dshrink_compare.yaml` (4 base rows x {none, q 0.05, q 0.1, q 0.2, q 0.1 +
+      predicted D. `specs/archive/dshrink_compare.yaml` (4 base rows x {none, q 0.05, q 0.1, q 0.2, q 0.1 +
       blocks-VRA}, 320 steps, no solver fallbacks) says:
       *the shrinkage is gentle at every q tested* — at q 0.1 the mean weight left on a stock's own
       estimate is 0.93, the mean |log D'/D| is 0.024 and the trace ratio 0.973 (q 0.2: 0.87 / 0.042
@@ -1089,35 +1084,13 @@ not keep yet.
       0.1pp everywhere; Vol Bias unchanged to 0.01. The one consistent improvement is QLIKE, the
       noise-robust loss: `GE 1.5` 1.592 -> 1.570, `LO` 1.597 -> 1.575, `LO minvar` 1.840 -> 1.779
       (1.734 at q 0.2), `LS minvar` 1.772 -> 1.735. A side effect worth knowing: the trace drop
-      lowers `mean(D)` and so the Marchenko-Pastur edge, which keeps more frame directions (Factor
-      Bias Min 0.611 -> 0.732).
+      lowers `mean(D)` and so the Marchenko-Pastur edge, which kept more directions under the
+      (since removed) k-frame (Factor Bias Min 0.611 -> 0.732).
       **Recommendation: leave the default at `none`** — the gain is a small QLIKE improvement, the
       per-stock bias it was meant to flatten is second-order next to D's level error, and the level
       error belongs to the calibration step. If a default is wanted anyway, `q: 0.1` is the one to
       take: best or near-best QLIKE on all four base rows, no Sharpe or turnover cost outside noise.
 
-- [x] **k-frame presentation (MP rank + jse_pc1 shrink) becomes the default (2026-09)**:
-      `FrameSpec.enabled` defaults to `true`, `rank` to `"mp"`, `shrink` to `"jse_pc1"` — every
-      covariance estimator now presents `B F B'` in its own orthonormal eigenframe, drops the
-      sub-Marchenko-Pastur directions into D, and applies James-Stein shrinkage to the leading frame
-      vector, unless a spec pins `frame: {enabled: false}`. Every historical comparison spec under
-      `specs/` that predates this default (`frame_compare.yaml`, `jse_ra_sweep.yaml`,
-      `characteristic_compare*.yaml`, `champions_characteristic.yaml`, `exposure_compare.yaml`,
-      `dynamic_model_compare.yaml`, `minvar_cov_compare.yaml`, `vra_compare.yaml`) pins it off
-      explicitly so it keeps reproducing what it produced; `specs/regression_small.yaml` pins its
-      seven legacy rows off and gives `"char macro"` the new default explicitly, and
-      `specs/champions.yaml` takes the new default with no changes (byte-for-byte the plain named
-      model's `factor_exp_limit`/basis decisions carry over unchanged). `regression_small`: seven rows
-      exactly 0 diff, `"char macro"` moves — Sharpe 0.814 -> 0.837, Vol Bias 1.063 -> 1.057, Factor
-      Bias Max 494.2 -> 1.246 (a single named factor's variance estimate, folded into D by the MP
-      rank rule). `specs/champions.yaml`: the live champion (`GE 1.25 RA3`) is essentially unchanged
-      (Sharpe 0.769 -> 0.768, Vol Bias 1.004 -> 1.007); every constrained `GE *`/long-only row moves
-      by less than 0.03 Sharpe, all up; the tradable minvar rows improve materially (`LO minvar
-      unconstrained` Sharpe 0.71 -> 0.90, % of steps outside `[0.8, 1.25]` 68.4% -> 19.3%; `LS minvar
-      GE 1.25` similarly, 73.6% -> 24.5%). The one regression: `LS minvar unconstrained` (no turnover
-      limit, no position caps) — Sharpe 0.83 -> 0.46, Ann. Vol 12.9% -> 16.0%, Avg Turnover 90% ->
-      151%, because with nothing to dampen it the per-window varying active rank amplifies rebalancing
-      swings when nothing bounds them. Solver fallbacks: none on either run.
 - [x] **Characteristic panels computed per date and cached (2026-09)**: X_t, f_t, e_t and the week's
       daily regressions depend on the date, not the training window, so
       `pipeline/estimation/characteristic_panel.py` computes each weekly date once and

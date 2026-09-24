@@ -7,7 +7,7 @@
 # frame directions below the Marchenko-Pastur noise edge and folds their
 # variance into D (see `pipeline/estimation/frame.py::mp_rank`), which moves a
 # systematic (if noisy) direction into the "purely idiosyncratic" term. MP
-# alone also hurt the minvar rows in `specs/frame_compare.yaml`. The JSE gain
+# alone also hurt the minvar rows in `specs/archive/frame_compare.yaml`. The JSE gain
 # in that comparison was only ever measured on top of MP (`mp jse` vs `mp`),
 # never against a `frame off` or `rank: none` baseline, so it is unknown
 # whether JSE needs MP's fold-down to work or stands on its own.
@@ -27,7 +27,7 @@
 # restoring "D purely idiosyncratic" without giving up the JSE gain.
 #
 # Data, the fixed 10-factor PCA alpha basis, the backtest defaults and the
-# evaluation block are copied from `specs/frame_compare.yaml` unchanged, so
+# evaluation block are copied from `specs/archive/frame_compare.yaml` unchanged, so
 # the `off` rows here reproduce that spec's `frame off` rows to backtest
 # noise, and the `mp+jse` rows reproduce its `frame mp jse` rows exactly.
 #

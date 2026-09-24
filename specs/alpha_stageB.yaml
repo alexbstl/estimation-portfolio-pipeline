@@ -113,9 +113,8 @@
 # WHAT IS PINNED AND WHAT IS NOT
 #
 # No `covariance:` block: the schema default, which is the characteristic model
-# with `frame.enabled: false` and `exposure_timing: lagged`. Both are
-# load-bearing — a frame-on estimate rotates into an eigenframe whose
-# directions carry no names and the estimator refuses to run on it, and a
+# with `exposure_timing: lagged`. Both are load-bearing — the estimator refuses
+# to run on a basis whose columns carry no names, and a
 # contemporaneous exposure timing makes `reversal`'s "factor return" an
 # identity worth +74%/yr, which is the bug that invalidated every Stage A
 # number read before 2026-09-21. `returns.basis: null` is the whole point: the

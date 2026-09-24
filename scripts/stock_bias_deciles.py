@@ -16,14 +16,13 @@ following weeks realised:
     (B F B')_ii                            against  (r_i - e_i)^2
 
 ``e`` is the part of the realised weekly return orthogonal to the factor span:
-with ``Q`` an orthonormal basis of ``col(B)`` (``B`` itself for a model in its
-k-frame, which is orthonormal already), ``e = r - Q Q' r``. That is the split
+with ``Q`` an orthonormal basis of ``col(B)``, ``e = r - Q Q' r``. That is the split
 the *prediction* makes — the factor block lives in ``col(B)`` and D is
 everything else — so it is the split the realisation has to be scored on. It is
 the least-squares residual rather than the factor model's own (the
 characteristic model fits its factor returns by a weighted constrained
 cross-sectional regression), which is an approximation for a model whose
-loadings are not orthonormal, and exact for every frame model.
+loadings are not orthonormal, and exact for a PCA model.
 
 The score is ``sqrt(mean(realized / predicted))`` — a root-mean-square ratio,
 since the realised quantity is already a squared return — pooled over steps and
@@ -38,8 +37,8 @@ of the lowest-D names shows up.
 
 Usage::
 
-    python scripts/stock_bias_deciles.py specs/dshrink_compare.yaml "LO minvar none"
-    python scripts/stock_bias_deciles.py specs/dshrink_compare.yaml "LO minvar none" \\
+    python scripts/stock_bias_deciles.py specs/archive/dshrink_compare.yaml "LO minvar none"
+    python scripts/stock_bias_deciles.py specs/archive/dshrink_compare.yaml "LO minvar none" \\
         --every 4 --horizon 8
 
 Writes ``stock_bias_deciles.parquet`` next to the strategy's ``backtest/``
@@ -172,9 +171,8 @@ def factor_basis(B: np.ndarray, tol: float = 1e-10) -> np.ndarray:
 
     Not a QR: the characteristic model's ``B`` is rank-deficient by construction
     (its sector dummies sum to its market column), and the singular values say
-    where the rank actually stops. For a frame model ``B`` is already
-    orthonormal and this returns it back, up to a rotation that ``Q Q'`` does
-    not see.
+    where the rank actually stops. For an orthonormal ``B`` (PCA) this returns
+    it back, up to a rotation that ``Q Q'`` does not see.
     """
     U, s, _ = np.linalg.svd(np.asarray(B, dtype=float), full_matrices=False)
     return U[:, s > s[0] * tol] if len(s) and s[0] > 0 else U[:, :0]

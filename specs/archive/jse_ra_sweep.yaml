@@ -1,6 +1,6 @@
 # JSE shrinkage of the leading frame vector x risk-aversion sweep.
 #
-# `specs/frame_compare.yaml` found that James-Stein shrinkage of the leading
+# `specs/archive/frame_compare.yaml` found that James-Stein shrinkage of the leading
 # k-frame vector (after MP rank selection: `frame: {enabled: true, rank: mp,
 # shrink: jse_pc1}`) fixed the tradable minimum-variance rows (LO Sharpe
 # 0.725->0.813, Vol Bias 1.35->1.17) but was neutral on the two mean-variance

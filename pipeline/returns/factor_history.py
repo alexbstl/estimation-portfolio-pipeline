@@ -60,11 +60,10 @@ def factor_group(name: str) -> str:
     from the residual PCA.
 
     Anything else is not a characteristic-model factor, and rather than guess a
-    group for it this raises and names the three spec settings that put the
+    group for it this raises and names the two spec settings that put the
     caller in a named basis. ``PC1`` means the alpha basis was pinned to a PCA
     model (``returns.basis``); ``f0`` means the estimate carried no names at
-    all, which is the eigenframe presentation (``frame.enabled``) or a
-    covariance method with no factor model behind it.
+    all, which is a covariance method with no factor model behind it.
     """
     if name == "market":
         return "market"
@@ -80,9 +79,7 @@ def factor_group(name: str) -> str:
         f"{name!r} is not a characteristic-model factor name, so there is no "
         f"premium group for it. A factor premium is a statement about a named, "
         f"window-independent factor; set 'returns.basis: null' (forecast in the "
-        f"risk model's own space), 'covariance.factor_model.method: "
-        f"characteristic' and 'covariance.frame.enabled: false' (the eigenframe's "
-        f"directions are mixtures and carry no names)."
+        f"risk model's own space) and 'covariance.method: characteristic'."
     )
 
 

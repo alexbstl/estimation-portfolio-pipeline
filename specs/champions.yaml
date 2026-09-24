@@ -47,11 +47,7 @@ experiment:
         n_factors: 5
       idiosyncratic:
         refit_freq: 13
-      # No `frame:` block: this spec follows the schema default, which is
-      # OFF since 2026-09-17 (the k-frame presentation is an option) — see
-      # `FrameSpec` in pipeline/specs/schema.py and "The k-frame presentation"
-      # in the README.
-      # No `factor_cov:` block either, and no `pca_variance:` or
+      # No `factor_cov:` block, and no `pca_variance:` or
       # `exposure_timing:` above: this spec follows the schema default, which
       # since 2026-09-20 is the "simple model" —
       #

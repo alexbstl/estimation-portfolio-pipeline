@@ -43,11 +43,10 @@
 # comparison; the minvar rows carry no return signal at all, which is where a
 # covariance change shows up undiluted.
 #
-# The frame is pinned off everywhere: its own `shrink: jse_pc1` hook has the
-# same defect for a deeper reason (it shrinks the *presented* frame vector, not
-# the model's eigenvector) and is off by default pending that fix. Data, the
+# The k-frame presentation (since removed, see docs/decisions.md) was off on
+# every row. Data, the
 # alpha basis, the backtest defaults and the evaluation block are copied from
-# `specs/jse_no_mp.yaml` unchanged.
+# `specs/archive/jse_no_mp.yaml` unchanged.
 #
 # `factor_exp_limit: null` on every row, for the reason `jse_no_mp.yaml` gives:
 # the characteristic model's market column is all-ones, so `||B'w||_inf` always
@@ -111,7 +110,6 @@ experiment:
         exposure_timing: contemporaneous
       idiosyncratic:
         refit_freq: 13
-      frame: { enabled: false }
       # Pinned explicitly: FactorCovSpec.method now defaults to "vix". This
       # spec compares where JSE shrinkage belongs, not factor_cov, so every
       # row here stays "sample" to keep reproducing what it produced.

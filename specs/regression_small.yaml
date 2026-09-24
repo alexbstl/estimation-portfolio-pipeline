@@ -17,11 +17,6 @@ experiment:
       method: data_factor_model
       factors: { n_factors: 10 }
       idiosyncratic: { refit_freq: 13 }
-      # Pinned explicitly: FrameSpec.enabled now defaults to true (rank: mp,
-      # shrink: jse_pc1), so every pre-existing row here pins it back off to
-      # keep its numbers from moving. "char macro" below overrides it back on
-      # to cover the new default.
-      frame: { enabled: false }
       # Pinned explicitly: FactorCovSpec.method now defaults to "vix" (one
       # exponent per block of F: gamma_named 1.25, gamma_pca 0.75), so every
       # pre-existing row here pins it back to "sample" to keep its numbers from
@@ -75,8 +70,7 @@ experiment:
     "pk macro": {}
 
     # The default path (covariance.method: characteristic, factor_model:
-    # n_factors: 5, frame: {enabled: true, rank: mp, shrink: jse_pc1}) with the
-    # alpha model held at the same 10-factor PCA basis every other row here
+    # n_factors: 5) with the alpha model held at the same 10-factor PCA basis every other row here
     # uses, so switching the risk-model default is covered by the gate. See
     # specs/champions.yaml for why the two factor spaces are decoupled.
     #
@@ -92,7 +86,7 @@ experiment:
         # `pca_variance: debiased` is the schema default since 2026-09-20 and
         # is restated here because the defaults block above pins the legacy
         # "sample" for every other row; this row is the one that runs the
-        # current model, so it has to say so. Same pattern as `frame:` below.
+        # current model, so it has to say so.
         #
         # `exposure_timing` is deliberately NOT restated: it is read only by
         # the characteristic model, the defaults block pins nothing for it,
@@ -100,7 +94,6 @@ experiment:
         # which since 2026-09-21 is `lagged`, and which is why this row is the
         # one the regression baseline moved on when that flipped.
         factor_model: { n_factors: 5, pca_variance: debiased }
-        frame: { enabled: true, rank: mp, shrink: jse_pc1 }
         # The current schema default, restated for the same reason: the
         # defaults block pins the pre-2026-09-20 factor_cov for the legacy
         # rows, so this row spells out the "simple model" it is meant to

@@ -107,12 +107,6 @@ experiment:
         exposure_timing: contemporaneous
       idiosyncratic:
         refit_freq: 13
-      # Pinned explicitly: FrameSpec.enabled now defaults to true. This is a
-      # frame-off comparison baseline (pca vs characteristic, fixed alpha
-      # basis), so it stays off on every row here to keep reproducing what it
-      # produced. (frame_compare.yaml's "frame off" rows re-run this spec's
-      # char k5 rows on top of this same baseline.)
-      frame: { enabled: false }
       # Pinned explicitly: FactorCovSpec.method now defaults to "vix". This is
       # a historical comparison baseline (pca vs characteristic, fixed alpha
       # basis) whose rows all mean sample F, so it stays "sample" here to keep

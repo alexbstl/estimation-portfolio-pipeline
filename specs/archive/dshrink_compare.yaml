@@ -25,7 +25,7 @@
 #
 # Four base rows x five idiosyncratic settings = 20. Data, the fixed 10-factor
 # PCA alpha basis, the backtest defaults and the evaluation block are those of
-# `specs/frame_compare.yaml`; the frame block is pinned to the *current* default
+# `specs/archive/frame_compare.yaml`; the frame block is pinned to the *current* default
 # (`enabled: true, rank: mp, shrink: jse_pc1`) explicitly, so a later change to
 # `FrameSpec`'s defaults leaves this comparison meaning what it says.
 #

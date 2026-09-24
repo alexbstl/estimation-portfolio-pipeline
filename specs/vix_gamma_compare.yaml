@@ -122,7 +122,6 @@ experiment:
         exposure_timing: contemporaneous
       idiosyncratic:
         refit_freq: 13
-      frame: { enabled: false }
       # Pinned: see the note at the top of this file.
       factor_cov:
         corr_shrink: 0.0

@@ -156,16 +156,11 @@ here. Add to this file rather than to the README or the math notes.
   constant vector `z = 1_N/sqrt(N)` by `c = max(0, 1 - nu^2 / var_cs(q_1))` with
   `nu^2 = sin^2(theta)/N` the noise's share of a component's cross-sectional variance —
   equivalently `c = max(0, 1 - sin^2(theta) / (1 - <q_1,z>^2))`, "give up the share of the
-  vector's off-`z` dispersion that isotropic noise alone accounts for". Implemented on the
-  k-frame's leading direction as `covariance.frame.shrink: jse_pc1`
-  (`pipeline/estimation/frame.py::_jse_pc1`, which carries the derivation), where `l^2` comes from
-  D: in a factor model the trailing spectrum *is* the specific block. GPS's bulk is isotropic, so
-  they never have to say *which* summary of it; ours is a per-name GARCH forecast, and the level
-  used is the corrected direction's own, `l^2 = q_1' D q_1`, with the flat `mean(D)` kept as the
-  literal-GPS fallback (both recorded). The James-Stein
-  algebra itself — `jse_shrink_eigenvector` — lives in `pipeline/estimation/shrinkage.py`, and
-  the PCA factor model applies the same rule to its own PC1 under
-  `covariance.factor_model.jse_pc1`.
+  vector's off-`z` dispersion that isotropic noise alone accounts for". The algebra —
+  `jse_shrink_eigenvector` — lives in `pipeline/estimation/shrinkage.py`, and the PCA factor model
+  applies it to its own PC1 under `covariance.factor_model.jse_pc1`. (It was also implemented on
+  the k-frame's leading direction, `covariance.frame.shrink: jse_pc1`, which was scored and
+  removed; see `docs/decisions.md`.)
 - DeMiguel, V., Garlappi, L. and Uppal, R. (2009). "Optimal Versus Naive Diversification: How
   Inefficient is the 1/N Portfolio Strategy?" *Review of Financial Studies* 22(5). The
   equal-weight benchmark.
@@ -206,8 +201,8 @@ here. Add to this file rather than to the README or the math notes.
   eigenvalue separately and does not preserve the diagonal.
 - Marchenko, V. A. and Pastur, L. A. (1967). "Distribution of Eigenvalues for Some Sets of Random
   Matrices." *Matematicheskii Sbornik* 72(4). The noise eigenvalue edge
-  `sigma^2 (1 + sqrt(N/T))^2` that `covariance.frame.rank: mp` keeps directions above
-  (`pipeline/estimation/frame.py`).
+  `sigma^2 (1 + sqrt(N/T))^2`; the k-frame's `rank: mp` rule kept directions above it until
+  it was removed (see `docs/decisions.md`).
 - Baik, J., Ben Arous, G. and Peche, S. (2005). "Phase Transition of the Largest Eigenvalue for
   Non-null Complex Sample Covariance Matrices." *Annals of Probability* 33(5). The spiked
   covariance model behind `factor_model.pca_variance: debiased`

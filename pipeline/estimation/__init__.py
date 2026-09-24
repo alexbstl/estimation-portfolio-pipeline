@@ -8,7 +8,6 @@ Components (each with its own registry):
   idio           -> IdioVarEstimator  (garch, sample) + SectorStress
   residual       -> ResidualStructure (poet)
   calibration    -> Calibration       (vra)
-  frame          -> EigenFrame        (k-frame presentation; off by default)
 
 ``composite.FactorCovarianceEstimator`` chains them; ``presets`` registers the
 named estimators used in specs; ``build_covariance_estimator(spec)`` is the
@@ -25,9 +24,6 @@ from .factor_cov import FactorCovEstimator, register_factor_cov, list_factor_cov
 from .idio import IdioVarEstimator, SectorStress, register_idio_estimator, list_idio_estimators
 from .residual import ResidualStructure, register_residual_structure, list_residual_structures
 from .calibration import Calibration, register_calibration, list_calibrations
-from .frame import (
-    EigenFrame, register_frame_shrinkage, build_frame_shrinkage, list_frame_shrinkages,
-)
 # noqa: F401 — registers pca / pca_kalman / pca_kalman_consistent / poet /
 # hybrid_fwl / characteristic / factor_model
 from . import presets  # noqa: F401
@@ -42,6 +38,4 @@ __all__ = [
     "IdioVarEstimator", "SectorStress", "register_idio_estimator", "list_idio_estimators",
     "ResidualStructure", "register_residual_structure", "list_residual_structures",
     "Calibration", "register_calibration", "list_calibrations",
-    "EigenFrame", "register_frame_shrinkage", "build_frame_shrinkage",
-    "list_frame_shrinkages",
 ]

@@ -498,41 +498,6 @@ class CalibrationSpec:
 
 
 @dataclass
-class FrameSpec:
-    """Optional k-frame presentation of the finished factor block.
-
-    On by default (2026-09), with ``rank: mp`` and ``shrink: jse_pc1``:
-    ``B F B'`` is rewritten in its own orthonormal eigenframe ``Q Lambda Q'``
-    — the same matrix to machine precision — after which:
-
-    ``rank: mp``   drops the frame directions whose eigenvalue falls below the
-                   Marchenko-Pastur noise edge ``mean(D) (1 + sqrt(N/T))^2 *
-                   mp_scale`` and folds their variance into D, so trace(Sigma)
-                   is preserved and the active factor count varies per window.
-                   ``rank: none`` keeps every direction.
-    ``shrink``     names a registered frame shrinkage — ``none`` or ``jse_pc1``
-                   (James-Stein on the leading frame vector), or one registered
-                   from a notebook. It runs after rank selection. The leading
-                   frame vector is the leading direction of the *whole model's*
-                   eigenframe — the market-like direction of ``B F B'`` as a
-                   whole, not a PCA eigenvector living inside the residual
-                   block of a hybrid model.
-
-    Off by default (2026-09-17): the jse_pc1 hook estimates the eigenvector
-    noise from the retained frame eigenvalues only, with no bulk, so its
-    coefficient sits near one and the measured MP + JSE gain is not the
-    shrinkage working as intended. ``frame: {enabled: true, rank: mp,
-    shrink: jse_pc1}`` turns the presentation on explicitly.
-
-    See ``pipeline/estimation/frame.py``.
-    """
-    enabled: bool = False
-    rank: str = "mp"              # none | mp
-    shrink: str = "jse_pc1"       # registered frame shrinkage name
-    mp_scale: float = 1.0         # multiplier on the MP noise edge
-
-
-@dataclass
 class SectorStressSpec:
     enabled: bool = False
     lookback: int = 52
@@ -565,7 +530,6 @@ class CovarianceSpec:
     idiosyncratic: IdiosyncraticSpec = field(default_factory=IdiosyncraticSpec)
     residual: ResidualSpec = field(default_factory=ResidualSpec)
     calibration: CalibrationSpec = field(default_factory=CalibrationSpec)
-    frame: FrameSpec = field(default_factory=FrameSpec)
     sector_stress: SectorStressSpec = field(default_factory=SectorStressSpec)
 
     # Extra params passed through to custom (registered) estimators

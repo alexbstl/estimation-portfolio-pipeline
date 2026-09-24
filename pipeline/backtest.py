@@ -362,62 +362,6 @@ def factor_forecast_row(date, step, basis, f_hat, forward_returns) -> dict:
     return row
 
 
-def direction_diagnostics(est, w, r_next) -> dict:
-    """Split the predicted and realized portfolio variance over the frame directions.
-
-    Only for an estimate presented as a k-frame
-    (``covariance.frame.enabled``, see ``pipeline/estimation/frame.py``), where
-    ``B`` is an orthonormal Q and ``F`` is ``diag(lambda)``. For any other model
-    ``B`` has no orthogonal directions to decompose along and this is not
-    computed, which is also what keeps the default frame's columns unchanged.
-
-    With ``a_j = w' q_j`` the portfolio's exposure to direction j and
-    ``b_j = q_j' r_next`` that direction's realized return over the following
-    week:
-
-        pred_dir_j  = a_j^2 lambda_j          what the model said direction j
-                                              would contribute to w' Sigma w
-        real_dir_j  = (a_j b_j)^2             what it did contribute
-        pred_spec   = sum_i w_i^2 D_i         the specific block's prediction
-        real_spec   = (w' (r - Q Q' r))^2     the part of the realized return
-                                              orthogonal to every direction
-        real_cross  = (w' r)^2 - sum_j real_dir_j - real_spec
-
-    The three realized pieces add up to the realized portfolio variance by
-    construction: ``w' r = sum_j a_j b_j + w' e`` and squaring it leaves the
-    cross products, which is what ``real_cross`` collects. The predicted pieces
-    add up to ``w' Sigma w`` exactly, there being no cross term in a diagonal
-    F. So the gap between the two is attributable direction by direction, which
-    is the decomposition ``risk_diagnostics.direction_bias`` reports.
-
-    ``lambda`` is read as ``diag(F)`` and Q as the first ``n_active`` columns of
-    ``B``, so an adaptive controller's stacked ``Sigma_correction`` (extra
-    columns after the frame) is excluded and an ``F_correction``'s off-diagonal
-    part is ignored — the frame directions are still scored against what the
-    optimizer saw on the diagonal.
-    """
-    k = int(est.meta["frame"]["n_active"])
-    Q = np.asarray(est.B, dtype=float)[:, :k]
-    lam = np.diag(est.F)[:k]
-
-    a = w @ Q                                        # (k,) portfolio exposures
-    row = {f"pred_dir_{j + 1}": float(a[j] ** 2 * lam[j]) for j in range(k)}
-    row["pred_spec"] = float(np.sum(w ** 2 * est.D_diag))
-
-    if r_next is None:
-        row.update({f"real_dir_{j + 1}": np.nan for j in range(k)})
-        row["real_spec"] = np.nan
-        row["real_cross"] = np.nan
-        return row
-
-    b = Q.T @ r_next                                 # (k,) realized direction returns
-    real_dir = (a * b) ** 2
-    row.update({f"real_dir_{j + 1}": float(real_dir[j]) for j in range(k)})
-    row["real_spec"] = float((w @ (r_next - Q @ b)) ** 2)
-    row["real_cross"] = float((w @ r_next) ** 2 - real_dir.sum() - row["real_spec"])
-    return row
-
-
 def risk_diagnostics_row(date, step, n_active, est, Sigma_t, w_opt_active,
                          r_next_active) -> dict:
     """One row of the per-step risk summary written to risk_diagnostics.parquet.
@@ -445,14 +389,6 @@ def risk_diagnostics_row(date, step, n_active, est, Sigma_t, w_opt_active,
                                 ``r2_char`` (the weekly cross-sectional
                                 regression) and ``r2_total`` (after the residual
                                 PCA). Absent for models that report neither.
-      * ``pred_dir_j`` / ``real_dir_j`` / ``pred_spec`` / ``real_spec`` /
-                                ``real_cross``  the per-direction split of the
-                                predicted and realized portfolio variance, only
-                                when the estimate was presented as a k-frame
-                                (see ``direction_diagnostics``). The number of
-                                direction columns is the window's active rank,
-                                so it varies from step to step and the missing
-                                ones are NaN.
       * ``vra_*``               whatever a calibration step recorded in
                                 ``est.meta`` — the volatility regime
                                 adjustment's ``vra_lambda`` (``mode: total``) or
@@ -473,14 +409,7 @@ def risk_diagnostics_row(date, step, n_active, est, Sigma_t, w_opt_active,
                                 coefficient and the cross-sectional mean it
                                 shrinks toward. Absent unless
                                 ``covariance.factor_model.jse_pc1`` is on,
-                                which is not the default. The *frame's*
-                                ``shrink: jse_pc1`` is a separate step and
-                                writes its own ``jse_*`` set here — ``jse_c``,
-                                ``jse_hz``, ``jse_ell_sq``, ``jse_lambda_1``,
-                                ``jse_sin_sq``, ``jse_angle_moved`` (see
-                                ``pipeline/estimation/frame.py::_jse_pc1``);
-                                it runs last, so if both are on the frame's
-                                ``jse_c`` is the one in the row.
+                                which is not the default.
       * ``vix_*``               where the VIX stood at this step and what it did
                                 to F, when the factor covariance is the ``vix``
                                 estimator: ``vix_ratio`` and the log multiplier
@@ -544,10 +473,6 @@ def risk_diagnostics_row(date, step, n_active, est, Sigma_t, w_opt_active,
     exposure timing — the exposures are the window's last, not the ones the
     model would estimate at the following date — and, in the FWL fallback where
     the next week's ETF returns are missing, the ETF factor returns themselves.
-    A k-frame estimate is the exception that needs no model: its loadings are
-    orthonormal by construction and its factors are the frame's directions, so
-    the realized return of direction j is ``q_j' r_next``, the same projection
-    the direction rows below use.
 
     Predicted variances are weekly, in squared decimal return units. The
     realized *portfolio* variance is not computed here: it comes from the saved
@@ -582,8 +507,6 @@ def risk_diagnostics_row(date, step, n_active, est, Sigma_t, w_opt_active,
         row[f"realized_var_factor_{k}"] = (
             float(realized[k - 1] ** 2) if realized is not None and k <= len(realized)
             else np.nan)
-    if "frame" in est.meta:
-        row.update(direction_diagnostics(est, w_opt_active, r_next_active))
     for key, value in est.meta.items():
         if key.startswith(("vra_", "r2_", "dshrink_", "jse_", "pc1_", "vix_",
                            "eig_", "corr_")):

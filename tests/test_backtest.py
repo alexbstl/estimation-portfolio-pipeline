@@ -11,10 +11,9 @@ from pipeline.backtest import run_walk_forward
 from pipeline.estimation import build_covariance_estimator
 from pipeline.estimation.factor_models import build_factor_model
 from pipeline.returns import build_return_estimator
-from pipeline.risk_diagnostics import direction_bias, has_directions
 from pipeline.specs.schema import (
     BacktestSpec, ConstraintsSpec, CovarianceSpec, DynamicRASpec, FactorCovSpec,
-    FactorModelSpec, FrameSpec, IdiosyncraticSpec,
+    FactorModelSpec, IdiosyncraticSpec,
 )
 
 N_TICKERS = 40
@@ -52,12 +51,9 @@ def cov_estimator():
 
     Explicit ``method="pca"``: the ``data`` fixture below carries no
     ``benchmark_weekly_ret``, which the ``characteristic`` default requires.
-    ``frame`` is pinned off: most tests using this fixture exercise the plain
-    named model, and ``FrameSpec.enabled`` now defaults to true.
     """
     return build_covariance_estimator(
-        CovarianceSpec(method="pca", idiosyncratic=IdiosyncraticSpec(method="sample"),
-                       frame=FrameSpec(enabled=False)))
+        CovarianceSpec(method="pca", idiosyncratic=IdiosyncraticSpec(method="sample")))
 
 
 def _backtest_spec(**overrides):
@@ -219,8 +215,7 @@ class TestAlphaBasis:
         cov = build_covariance_estimator(CovarianceSpec(
             method="characteristic",
             factor_model=FactorModelSpec(method="characteristic", n_factors=3),
-            idiosyncratic=IdiosyncraticSpec(method="sample"),
-            frame=FrameSpec(enabled=False)))
+            idiosyncratic=IdiosyncraticSpec(method="sample")))
         alpha = build_factor_model("pca", FactorModelSpec(method="pca", n_factors=3))
 
         bt = _backtest_spec(
@@ -280,8 +275,7 @@ class TestAlphaBasis:
         cov = build_covariance_estimator(CovarianceSpec(
             method="characteristic",
             factor_model=FactorModelSpec(method="characteristic", n_factors=3),
-            idiosyncratic=IdiosyncraticSpec(method="sample"),
-            frame=FrameSpec(enabled=False)))
+            idiosyncratic=IdiosyncraticSpec(method="sample")))
 
         bt = _backtest_spec(
             # As above: the market column of ones makes any finite limit infeasible.
@@ -336,8 +330,7 @@ class TestAlphaBasis:
         cov = build_covariance_estimator(CovarianceSpec(
             method="characteristic",
             factor_model=FactorModelSpec(method="characteristic", n_factors=3),
-            idiosyncratic=IdiosyncraticSpec(method="sample"),
-            frame=FrameSpec(enabled=False)))
+            idiosyncratic=IdiosyncraticSpec(method="sample")))
 
         bt = _backtest_spec(
             constraints=ConstraintsSpec(max_position=MAX_POSITION,
@@ -406,8 +399,7 @@ class TestSolverFallbacks:
         cov = build_covariance_estimator(CovarianceSpec(
             method="pca", factor_model=FactorModelSpec(n_factors=3),
             idiosyncratic=IdiosyncraticSpec(method="sample"),
-            factor_cov=FactorCovSpec(method="sample"),
-            frame=FrameSpec(enabled=False)))
+            factor_cov=FactorCovSpec(method="sample")))
         with pytest.warns(UserWarning, match="Every solver failed"):
             result = run_walk_forward(
                 self._infeasible_spec(), market_data, tmp_path, cov,
@@ -424,77 +416,6 @@ class TestSolverFallbacks:
         assert result["n_solver_fallbacks"] == 0
 
 
-class TestFramePresentation:
-    """``covariance.frame`` on: the per-direction columns reach the parquet."""
-
-    @staticmethod
-    def _frame_estimator(**frame_kw):
-        return build_covariance_estimator(CovarianceSpec(
-            method="pca",
-            factor_model=FactorModelSpec(method="pca", n_factors=6),
-            idiosyncratic=IdiosyncraticSpec(method="sample"),
-            frame=FrameSpec(enabled=True, **frame_kw)))
-
-    def test_the_direction_columns_are_written(self, data, tmp_path):
-        bt = _backtest_spec()
-        estimator = self._frame_estimator(rank="mp")
-        result = _run(bt, data, estimator, tmp_path, "risk_only", label="Frame")
-        risk = pd.read_parquet(tmp_path / "backtest" / "risk_diagnostics.parquet")
-
-        assert len(risk) == len(result["oos_weights"])
-        assert {"pred_spec", "real_spec", "real_cross"} <= set(risk.columns)
-        numbers = sorted(int(c.rsplit("_", 1)[1]) for c in risk.columns
-                         if c.startswith("pred_dir_"))
-        assert numbers == list(range(1, len(numbers) + 1))
-        assert 1 <= len(numbers) <= 6            # never more than the named K
-        for j in numbers:
-            assert f"real_dir_{j}" in risk.columns
-
-        # The predicted pieces add up to the portfolio variance the optimizer saw.
-        pred = risk[[f"pred_dir_{j}" for j in numbers]].sum(axis=1) + risk["pred_spec"]
-        assert pred.values == pytest.approx(risk["pred_var_port"].values, rel=1e-8)
-
-    def test_the_active_rank_never_exceeds_the_named_factor_count(self, data, tmp_path):
-        """``rank: mp`` varies K per window; ``n_active`` tracks the columns present."""
-        estimator = self._frame_estimator(rank="mp")
-        _run(_backtest_spec(), data, estimator, tmp_path, "risk_only", label="Frame")
-        risk = pd.read_parquet(tmp_path / "backtest" / "risk_diagnostics.parquet")
-
-        active = risk[[c for c in risk.columns
-                       if c.startswith("pred_dir_")]].notna().sum(axis=1)
-        assert (active >= 1).all()
-        assert (active <= 6).all()
-
-    def test_direction_bias_reads_the_written_frame(self, data, tmp_path):
-        estimator = self._frame_estimator(rank="none", shrink="jse_pc1")
-        result = _run(_backtest_spec(), data, estimator, tmp_path, "risk_only",
-                      label="Frame")
-        risk = pd.read_parquet(tmp_path / "backtest" / "risk_diagnostics.parquet")
-
-        assert has_directions(risk)
-        table = direction_bias(risk)
-        assert list(table.index)[-2:] == ["Specific", "Cross"]
-        assert table["Gap Share"].sum() == pytest.approx(1.0)
-        assert result["oos_returns"].notna().any().any()
-
-    def test_no_direction_columns_when_the_frame_is_off(self, data, cov_estimator, tmp_path):
-        """``cov_estimator`` pins ``frame: {enabled: false}`` explicitly."""
-        _run(_backtest_spec(), data, cov_estimator, tmp_path, "risk_only", label="Plain")
-        risk = pd.read_parquet(tmp_path / "backtest" / "risk_diagnostics.parquet")
-        assert not any(c.startswith(("pred_dir_", "real_dir_")) for c in risk.columns)
-        assert "pred_spec" not in risk.columns
-
-    def test_the_frame_is_off_by_default_for_a_bare_spec(self, data, tmp_path):
-        """No ``frame:`` override at all — the schema default is off, so no direction columns."""
-        cov = build_covariance_estimator(CovarianceSpec(
-            method="pca", factor_model=FactorModelSpec(method="pca", n_factors=6),
-            idiosyncratic=IdiosyncraticSpec(method="sample")))
-        _run(_backtest_spec(), data, cov, tmp_path, "risk_only", label="BareDefault")
-        risk = pd.read_parquet(tmp_path / "backtest" / "risk_diagnostics.parquet")
-        assert not any(c.startswith("pred_dir_") for c in risk.columns)
-        assert "pred_spec" not in risk.columns
-
-
 # ---------------------------------------------------------------------------
 # What the VIX-scaled factor covariance records per step
 # ---------------------------------------------------------------------------
@@ -507,8 +428,7 @@ class TestVixDiagnostics:
         return build_covariance_estimator(CovarianceSpec(
             method="pca", factor_model=FactorModelSpec(method="pca", n_factors=6),
             factor_cov=FactorCovSpec(method="vix", gamma=gamma),
-            idiosyncratic=IdiosyncraticSpec(method="sample"),
-            frame=FrameSpec(enabled=False)))
+            idiosyncratic=IdiosyncraticSpec(method="sample")))
 
     def test_the_ratio_and_the_log_scale_are_written(self, data, tmp_path):
         _run(_backtest_spec(), data, self._cov(0.5), tmp_path, "risk_only", label="Vix")
@@ -525,8 +445,7 @@ class TestVixDiagnostics:
                                                           tmp_path):
         cov = build_covariance_estimator(CovarianceSpec(
             method="pca", factor_cov=FactorCovSpec(method="sample"),
-            idiosyncratic=IdiosyncraticSpec(method="sample"),
-            frame=FrameSpec(enabled=False)))
+            idiosyncratic=IdiosyncraticSpec(method="sample")))
         _run(_backtest_spec(), data, cov, tmp_path, "risk_only", label="Sample")
         risk = pd.read_parquet(tmp_path / "backtest" / "risk_diagnostics.parquet")
         assert not any(c.startswith("vix_") for c in risk.columns)

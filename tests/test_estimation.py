@@ -43,16 +43,6 @@ from pipeline.estimation.factor_cov import (
     vix_log_scale,
 )
 from pipeline.estimation.shrinkage import nonlinear_eigenvalue_shrinkage
-from pipeline.estimation.frame import (
-    EigenFrame,
-    build_frame_shrinkage,
-    dispersion_noise_variance,
-    eigenframe,
-    list_frame_shrinkages,
-    mp_noise_edge,
-    mp_rank,
-    register_frame_shrinkage,
-)
 from pipeline.estimation.garch import fit_garch_single, forecast_next_variance
 from pipeline.estimation.idio import (
     POOLED_GROUP,
@@ -67,7 +57,6 @@ from pipeline.specs import (
     ExposureSpec,
     FactorCovSpec,
     FactorModelSpec,
-    FrameSpec,
     IdiosyncraticSpec,
     ResidualSpec,
     SectorStressSpec,
@@ -224,12 +213,8 @@ def _plain_fc(**kwargs):
 def _spec(method, **kw):
     """CovarianceSpec with the fast (non-GARCH) idiosyncratic estimator.
 
-    ``frame`` defaults off: most tests here build the plain named model, and
-    ``FrameSpec.enabled`` now defaults to true. Pass ``frame=FrameSpec(...)``
-    explicitly to test the k-frame presentation itself.
     """
     kw.setdefault("idiosyncratic", IdiosyncraticSpec(method="sample"))
-    kw.setdefault("frame", FrameSpec(enabled=False))
     return CovarianceSpec(method=method, **kw)
 
 
@@ -352,8 +337,7 @@ class TestPresets:
         est = build_covariance_estimator(CovarianceSpec(
             method="characteristic",
             factor_model=FactorModelSpec(n_factors=k),
-            idiosyncratic=IdiosyncraticSpec(method="sample"),
-            frame=FrameSpec(enabled=False)))
+            idiosyncratic=IdiosyncraticSpec(method="sample")))
         est.prepare_walk_forward(data)
         tw, td, date = _window(data)
         out = est.fit_window(tw, td, date, 0)
@@ -624,8 +608,7 @@ def _characteristic(k=3, **factor_model):
         method="characteristic",
         factor_model=FactorModelSpec(n_factors=k, **factor_model),
         factor_cov=_plain_fc(method="sample"),
-        idiosyncratic=IdiosyncraticSpec(method="sample"),
-        frame=FrameSpec(enabled=False)))
+        idiosyncratic=IdiosyncraticSpec(method="sample")))
 
 
 class TestSpikedOosVariance:
@@ -1343,8 +1326,7 @@ class TestGarchIdio:
 
         spec = CovarianceSpec(method="pca_kalman",
                               factor_model=FactorModelSpec(n_factors=2),
-                              idiosyncratic=IdiosyncraticSpec(method="garch", refit_freq=1),
-                              frame=FrameSpec(enabled=False))
+                              idiosyncratic=IdiosyncraticSpec(method="garch", refit_freq=1))
         cache = {}
 
         est_a = build_covariance_estimator(spec)
@@ -1382,8 +1364,7 @@ class TestGarchIdio:
 
         spec = CovarianceSpec(method="pca_kalman",
                               factor_model=FactorModelSpec(n_factors=2),
-                              idiosyncratic=IdiosyncraticSpec(method="garch", refit_freq=1),
-                              frame=FrameSpec(enabled=False))
+                              idiosyncratic=IdiosyncraticSpec(method="garch", refit_freq=1))
         cache = DiskCache(tmp_path)
 
         est_a = build_covariance_estimator(spec)
@@ -1444,8 +1425,7 @@ class TestGarchIdio:
         est = build_covariance_estimator(CovarianceSpec(
             method="pca_kalman",
             factor_model=FactorModelSpec(n_factors=2),
-            idiosyncratic=IdiosyncraticSpec(method="garch", refit_freq=13),
-            frame=FrameSpec(enabled=False)))
+            idiosyncratic=IdiosyncraticSpec(method="garch", refit_freq=13)))
         est.prepare_walk_forward(small, cache=None)
         est.fit_window(tw, td, date, 0)
         params = est.idio._params
@@ -1460,8 +1440,7 @@ class TestGarchIdio:
         est = build_covariance_estimator(CovarianceSpec(
             method="hybrid_fwl",
             factor_model=FactorModelSpec(n_factors=3),
-            idiosyncratic=IdiosyncraticSpec(method="garch", refit_freq=13, n_jobs=1),
-            frame=FrameSpec(enabled=False)))
+            idiosyncratic=IdiosyncraticSpec(method="garch", refit_freq=13, n_jobs=1)))
         est.prepare_walk_forward(small, cache=None)
         out = est.fit_window(tw, td, date, 0)
 
@@ -2669,329 +2648,3 @@ class TestVolatilityRegimeAdjustment:
         assert lambdas[:5] == [1.0] * 5
         assert all(0.5 <= lam <= 2.0 for lam in lambdas)
 
-
-# ---------------------------------------------------------------------------
-# The k-frame presentation
-# ---------------------------------------------------------------------------
-
-class TestEigenFrame:
-    """Sigma = Q Lambda Q' + D is the same matrix, written in its own directions."""
-
-    @staticmethod
-    def _fitted(data, method, **kw):
-        """One window of a real composite, with the frame step off."""
-        estimator = build_covariance_estimator(_spec(method, **kw))
-        estimator.prepare_walk_forward(data)
-        train_weekly, train_daily, date = _window(data)
-        est = estimator.fit_window(train_weekly, train_daily, date, step=0)
-        return est, train_weekly
-
-    @pytest.mark.parametrize("method,kw", [
-        ("pca", {"factor_model": FactorModelSpec(method="pca", n_factors=6)}),
-        ("characteristic", {"factor_model": FactorModelSpec(method="characteristic",
-                                                            n_factors=3)}),
-    ])
-    def test_the_rotation_reproduces_the_factor_block(self, data, method, kw):
-        est, _ = self._fitted(data, method, **kw)
-        Q, lam = eigenframe(est.B, est.F)
-        assert Q.T @ Q == pytest.approx(np.eye(Q.shape[1]), abs=1e-10)
-        assert Q @ np.diag(lam) @ Q.T == pytest.approx(est.B @ est.F @ est.B.T, abs=1e-10)
-        assert np.all(np.diff(lam) <= 0)          # descending
-
-    def test_the_whole_sigma_is_unchanged(self, data):
-        """The frame step with ``rank: none`` rewrites Sigma without moving it."""
-        est, train_weekly = self._fitted(
-            data, "characteristic",
-            factor_model=FactorModelSpec(method="characteristic", n_factors=3))
-        Sigma_named = est.B @ est.F @ est.B.T + np.diag(est.D_diag)
-
-        EigenFrame().apply(est, train_weekly)
-        Sigma_frame = est.B @ est.F @ est.B.T + np.diag(est.D_diag)
-        assert Sigma_frame == pytest.approx(Sigma_named, abs=1e-10)
-        assert est.F == pytest.approx(np.diag(np.diag(est.F)))     # diagonal
-        assert est.meta["named"]["B"].shape == Sigma_named.shape[:1] + (est.meta["frame"]["frame_K_named"],)
-
-    def test_frame_factor_returns_have_covariance_lambda(self, data):
-        """In-window, cov(f_frame) is exactly Lambda when F is the sample covariance."""
-        est, train_weekly = self._fitted(
-            data, "pca",
-            factor_model=FactorModelSpec(method="pca", n_factors=6),
-            factor_cov=_plain_fc(method="sample"))
-        EigenFrame().apply(est, train_weekly)
-        cov = np.cov(est.factor_returns, rowvar=False, ddof=1)
-        assert cov == pytest.approx(est.F, abs=1e-12)
-
-    def test_the_frame_reproduces_the_systematic_return(self, data):
-        """Q f_frame is the same systematic return as B f_named, week by week."""
-        est, train_weekly = self._fitted(
-            data, "pca", factor_model=FactorModelSpec(method="pca", n_factors=6))
-        B_named, f_named = est.B.copy(), np.asarray(est.factor_returns).copy()
-        EigenFrame().apply(est, train_weekly)
-        assert est.factor_returns @ est.B.T == pytest.approx(f_named @ B_named.T, abs=1e-12)
-
-    def test_mp_drops_the_noise_directions_and_keeps_the_trace(self):
-        """Two strong factors and three at the noise level: MP keeps two."""
-        rng = np.random.RandomState(11)
-        N, T = 120, 104
-        d = 4e-4                                  # specific variance level
-        B = rng.randn(N, 5) / np.sqrt(N)
-        # Two factors well above the MP edge, three well below it.
-        edge = mp_noise_edge(d, N, T)
-        lam_true = np.array([50.0, 20.0, 0.3, 0.2, 0.1]) * edge
-        F = np.diag(lam_true)
-        D = np.full(N, d)
-
-        Q, lam = eigenframe(B, F)
-        trace_before = float(np.sum(lam) + D.sum())
-        Q_keep, lam_keep, D_new, info = mp_rank(Q, lam, D, T)
-
-        assert Q_keep.shape[1] == 2
-        assert len(info["dropped"]) == 3
-        assert info["mp_edge"] == pytest.approx(edge)
-        assert float(np.sum(lam_keep) + D_new.sum()) == pytest.approx(trace_before, rel=1e-12)
-        assert np.all(D_new >= D)
-
-    def test_rank_none_keeps_every_direction(self, data):
-        est, train_weekly = self._fitted(
-            data, "pca", factor_model=FactorModelSpec(method="pca", n_factors=6))
-        K = est.F.shape[0]
-        EigenFrame(rank="none").apply(est, train_weekly)
-        assert est.meta["frame"]["n_active"] == K
-        assert est.K_primary == K
-        assert "mp_edge" not in est.meta["frame"]
-
-    def test_jse_pc1_keeps_the_frame_orthonormal_and_the_trace(self):
-        rng = np.random.RandomState(3)
-        N, T = 80, 104
-        Q, lam = eigenframe(rng.randn(N, 6), np.diag(np.linspace(1.0, 0.2, 6) * 1e-3))
-        D = np.full(N, 1e-4)
-
-        Q_shrunk, lam_shrunk, info = build_frame_shrinkage("jse_pc1")(Q, lam, T, N, D)
-        assert Q_shrunk.T @ Q_shrunk == pytest.approx(np.eye(6), abs=1e-10)
-        # Lambda is untouched, so the factor block's trace is too: the
-        # correction is about the direction of the leading risk, not its size.
-        assert lam_shrunk is lam
-        assert np.trace(Q_shrunk @ np.diag(lam_shrunk) @ Q_shrunk.T) == pytest.approx(
-            np.trace(Q @ np.diag(lam) @ Q.T), rel=1e-12)
-        assert not np.allclose(Q_shrunk[:, 0], Q[:, 0])
-        # Shrinkage pulls the leading vector toward the uniform direction.
-        assert abs(Q_shrunk[:, 0].std()) < abs(Q[:, 0].std())
-        # The other directions are Gram-Schmidted against the new leading one
-        # and so move only by what orthogonality demands.
-        assert np.abs(np.sum(Q_shrunk[:, 1:] * Q[:, 1:], axis=0)).min() > 0.99
-        assert 0.0 < info["jse_c"] < 1.0
-
-    def test_jse_pc1_finds_the_true_beta_better_than_the_sample_eigenvector(self):
-        """A dispersed one-factor panel, T=104: the JSE direction is closer to beta.
-
-        This is the Goldberg-Papanicolaou-Shkolnik setup — one spike on an
-        isotropic bulk, N large against a fixed T — so the sample leading
-        eigenvector carries the dispersion bias the correction is for.
-        """
-        rng = np.random.RandomState(0)
-        N, T = 660, 104
-        beta = 1.0 + 0.35 * rng.randn(N)                 # genuinely dispersed
-        delta = 0.035 * np.exp(0.25 * rng.randn(N))      # specific vol
-        f = 0.022 * rng.randn(T)
-        X = np.outer(f, beta) + rng.randn(T, N) * delta
-
-        values, vectors = np.linalg.eigh(X.T @ X / T)
-        sample = vectors[:, -1] * np.sign(vectors[:, -1].mean())
-        B = sample.reshape(N, 1) * np.sqrt(values[-1])
-        Q, lam = eigenframe(B, np.eye(1))
-        D = delta ** 2
-
-        Q_shrunk, _, info = build_frame_shrinkage("jse_pc1")(Q, lam, T, N, D)
-
-        def angle(u, v):
-            return np.degrees(np.arccos(abs(np.clip(u @ v, -1.0, 1.0))))
-
-        truth = beta / np.linalg.norm(beta)
-        assert 0.0 < info["jse_c"] < 1.0
-        assert angle(Q_shrunk[:, 0], truth) < angle(Q[:, 0], truth)
-        # And the noise model is not only directionally right: the predicted
-        # misalignment is the one the panel actually shows.
-        assert info["jse_sin_sq"] == pytest.approx(
-            1.0 - (Q[:, 0] @ truth) ** 2, rel=0.25)
-
-    def test_jse_pc1_acts_when_the_uniform_direction_is_inside_the_frame(self):
-        """The characteristic model's case — B has an all-ones market column.
-
-        Then ``z = 1/sqrt(N)`` lies in the frame's span, and re-orthonormalising
-        by projecting the shrunk vector off the *other* columns returns exactly
-        ``q_1`` again: the correction is a no-op. Rebuilding the frame around
-        the corrected direction instead is what makes it bite, and this is the
-        regression test for it.
-        """
-        rng = np.random.RandomState(7)
-        N, T, K = 300, 104, 8
-        B = np.column_stack([np.ones(N), rng.randn(N, K - 1)])
-        F = np.diag(np.linspace(5e-4, 5e-5, K))
-        D = (0.035 * np.exp(0.25 * rng.randn(N))) ** 2
-        Q, lam = eigenframe(B, F)
-        z = np.ones(N) / np.sqrt(N)
-        assert np.linalg.norm(z - Q @ (Q.T @ z)) < 1e-10      # z is in the span
-
-        Q_shrunk, lam_shrunk, info = build_frame_shrinkage("jse_pc1")(Q, lam, T, N, D)
-        stuck = build_frame_shrinkage("jse_pc1_frame_eigs")(
-            Q, lam, T, N, D)[2]["jse_angle_moved"]
-        assert info["jse_angle_moved"] > 0.1                  # degrees
-        assert stuck == pytest.approx(0.0, abs=1e-6)
-        # With z in the span the corrected frame spans the same subspace, so
-        # trace(Sigma) is preserved twice over — by Lambda and by the span.
-        assert Q_shrunk @ Q_shrunk.T == pytest.approx(Q @ Q.T, abs=1e-10)
-        assert np.trace(Q_shrunk @ np.diag(lam_shrunk) @ Q_shrunk.T) == pytest.approx(
-            np.trace(Q @ np.diag(lam) @ Q.T), rel=1e-12)
-
-    def test_dispersion_noise_variance_is_the_two_formulas(self):
-        """``nu^2 = sin^2(theta)/N`` and ``sin^2 = N l^2 / (T lam + N l^2)``."""
-        nu_sq, sin_sq = dispersion_noise_variance(0.25, 1.2e-3, 660, 104)
-        assert sin_sq == pytest.approx(660 * 1.2e-3 / (104 * 0.25 + 660 * 1.2e-3))
-        assert nu_sq == pytest.approx(sin_sq / 660)
-        # No bulk, no noise; a spike that vanishes into the bulk is all noise.
-        assert dispersion_noise_variance(0.25, 0.0, 660, 104) == (0.0, 0.0)
-        assert dispersion_noise_variance(1e-12, 1.2e-3, 660, 104)[1] == pytest.approx(1.0)
-
-    def test_shrink_none_leaves_the_frame_exactly_as_the_rotation_built_it(self, data):
-        """``shrink: none`` is bit-identical to the plain rotation, and to no frame."""
-        est, train_weekly = self._fitted(
-            data, "characteristic",
-            factor_model=FactorModelSpec(method="characteristic", n_factors=3))
-        Sigma_named = est.B @ est.F @ est.B.T + np.diag(est.D_diag)
-        Q_plain, lam_plain = eigenframe(est.B, est.F)
-
-        EigenFrame(rank="none", shrink="none").apply(est, train_weekly)
-        assert np.array_equal(est.B, Q_plain)
-        assert np.array_equal(np.diag(est.F), lam_plain)
-        assert est.B @ est.F @ est.B.T + np.diag(est.D_diag) == pytest.approx(
-            Sigma_named, abs=1e-14)
-        assert not any(k.startswith("jse_") for k in est.meta)
-
-    def test_jse_pc1_records_what_it_did(self, data):
-        """The ``jse_*`` keys reach ``est.meta``, which is what puts them in the row."""
-        est, train_weekly = self._fitted(
-            data, "characteristic",
-            factor_model=FactorModelSpec(method="characteristic", n_factors=3))
-        EigenFrame(rank="none", shrink="jse_pc1").apply(est, train_weekly)
-        expected = {"jse_c", "jse_hz", "jse_ell_sq", "jse_ell_sq_dir",
-                    "jse_ell_sq_mean", "jse_lambda_1", "jse_nu_sq", "jse_sin_sq",
-                    "jse_lambda1_noise", "jse_angle_moved"}
-        assert expected <= set(est.meta)
-        assert expected <= set(est.meta["frame"])
-        assert all(isinstance(float(est.meta[k]), float) for k in expected)
-        assert 0.0 <= est.meta["jse_c"] <= 1.0
-        # The level used is the leading direction's own, not the flat mean.
-        assert est.meta["jse_ell_sq"] == est.meta["jse_ell_sq_dir"]
-        assert est.meta["jse_ell_sq_mean"] == pytest.approx(float(np.mean(est.D_diag)))
-
-    def test_jse_pc1_uses_the_leading_directions_own_specific_level(self):
-        """``ell^2 = q_1' D q_1``, which is ``mean(D)`` only when D is flat."""
-        rng = np.random.RandomState(5)
-        N, T, K = 200, 104, 5
-        B = np.column_stack([1.0 + 0.5 * rng.randn(N), rng.randn(N, K - 1) * 0.3])
-        F = np.diag(np.linspace(6e-4, 4e-5, K))
-        Q, lam = eigenframe(B, F)
-        jse = build_frame_shrinkage("jse_pc1")
-
-        flat = np.full(N, 1.2e-3)
-        info = jse(Q, lam, T, N, flat)[2]
-        assert info["jse_ell_sq_dir"] == pytest.approx(info["jse_ell_sq_mean"])
-        assert 0.0 < info["jse_c"] < 1.0
-
-        # Load the volatile names exactly where the leading direction is
-        # largest: the flat mean is unchanged, the direction's own level is not.
-        heavy = np.full(N, 1.2e-3)
-        loud = np.argsort(np.abs(Q[:, 0]))[-N // 4:]
-        heavy[loud] *= 4.0
-        heavy *= flat.sum() / heavy.sum()                 # same mean(D)
-        info_h = jse(Q, lam, T, N, heavy)[2]
-        assert info_h["jse_ell_sq_mean"] == pytest.approx(info["jse_ell_sq_mean"])
-        assert info_h["jse_ell_sq_dir"] > info_h["jse_ell_sq_mean"]
-        # More noise on the direction means more of its dispersion given up.
-        assert info_h["jse_c"] < info["jse_c"]
-
-    def test_a_custom_hook_registered_in_a_test_is_invoked(self, data):
-        calls = []
-
-        @register_frame_shrinkage("test_double_lambda")
-        def _double(Q, lam, T, N, D):
-            calls.append((Q.shape, len(lam), T, N, len(D)))
-            return Q, lam * 2.0
-
-        assert "test_double_lambda" in list_frame_shrinkages()
-        est, train_weekly = self._fitted(
-            data, "pca", factor_model=FactorModelSpec(method="pca", n_factors=4))
-        plain = eigenframe(est.B, est.F)[1]
-        EigenFrame(shrink="test_double_lambda").apply(est, train_weekly)
-
-        assert len(calls) == 1
-        assert calls[0][2:] == (len(train_weekly), N_TICKERS, N_TICKERS)
-        assert np.diag(est.F) == pytest.approx(plain * 2.0)
-
-    def test_the_spec_does_not_build_the_frame_by_default(self, data):
-        """``FrameSpec()`` on a bare spec — no override — is off; enabling it gives mp/jse_pc1."""
-        estimator = build_covariance_estimator(
-            CovarianceSpec(method="pca", idiosyncratic=IdiosyncraticSpec(method="sample")))
-        assert estimator.frame is None
-        estimator = build_covariance_estimator(
-            CovarianceSpec(method="pca", idiosyncratic=IdiosyncraticSpec(method="sample"),
-                           frame=FrameSpec(enabled=True)))
-        assert isinstance(estimator.frame, EigenFrame)
-        assert (estimator.frame.rank, estimator.frame.shrink_name) == ("mp", "jse_pc1")
-
-    def test_the_frame_can_be_turned_off_or_customised(self, data):
-        # ``_spec`` pins frame off explicitly for the rest of this test module.
-        assert build_covariance_estimator(_spec("pca")).frame is None
-
-        estimator = build_covariance_estimator(_spec(
-            "pca", frame=FrameSpec(enabled=True, rank="mp", shrink="jse_pc1",
-                                   mp_scale=2.0)))
-        assert isinstance(estimator.frame, EigenFrame)
-        assert (estimator.frame.rank, estimator.frame.mp_scale) == ("mp", 2.0)
-        assert "frame=rank:mp/shrink:jse_pc1" in estimator.describe()
-
-    def test_an_unknown_rank_rule_raises(self):
-        with pytest.raises(ValueError, match="none.*mp"):
-            EigenFrame(rank="tracy_widom")
-
-    def test_an_unknown_shrinkage_raises(self):
-        with pytest.raises(ValueError, match="Unknown frame shrinkage"):
-            EigenFrame(shrink="nope")
-
-    def test_it_runs_inside_the_composite(self, data):
-        """The whole composite with the frame on still produces a valid estimate."""
-        estimator = build_covariance_estimator(_spec(
-            "characteristic",
-            factor_model=FactorModelSpec(method="characteristic", n_factors=3),
-            frame=FrameSpec(enabled=True, rank="mp")))
-        estimator.prepare_walk_forward(data)
-        train_weekly, train_daily, date = _window(data)
-        est = estimator.fit_window(train_weekly, train_daily, date, step=0)
-
-        k = est.meta["frame"]["n_active"]
-        assert 1 <= k <= est.meta["frame"]["frame_K_named"]
-        _assert_valid(est, N_TICKERS, k, k, T_WEEKLY)
-        assert est.B.T @ est.B == pytest.approx(np.eye(k), abs=1e-10)
-        # The daily projection follows the rotation, so it is k-wide too.
-        assert est.get_daily_factor_returns(train_daily).shape[1] == k
-
-    def test_a_realized_week_is_projected_through_the_frame(self, data):
-        """Not the named model's factor returns: those are in other coordinates.
-
-        The characteristic model has its own answer for a week's factor returns
-        (17 named columns), which says nothing about ``diag(lambda)``. Under the
-        frame the realized return of direction j is the direction's own,
-        ``q_j' r`` — Q being orthonormal, which was the whole point of it.
-        """
-        estimator = build_covariance_estimator(_spec(
-            "characteristic",
-            factor_model=FactorModelSpec(method="characteristic", n_factors=3),
-            frame=FrameSpec(enabled=True, rank="mp")))
-        estimator.prepare_walk_forward(data)
-        train_weekly, train_daily, date = _window(data)
-        est = estimator.fit_window(train_weekly, train_daily, date, step=0)
-
-        r_next = data["weekly_ret"].iloc[-1][est.universe].values
-        realized = est.realize_factor_returns(r_next)
-        assert realized.shape == (est.K_primary,)
-        assert realized == pytest.approx(np.asarray(est.loadings).T @ r_next)

@@ -52,7 +52,7 @@ from pipeline.backtest import ALPHA_HORIZON_WEEKS, run_walk_forward
 from pipeline.estimation import build_covariance_estimator
 from pipeline.returns import build_return_estimator
 from pipeline.specs.schema import (
-    BacktestSpec, ConstraintsSpec, CovarianceSpec, FrameSpec, IdiosyncraticSpec,
+    BacktestSpec, ConstraintsSpec, CovarianceSpec, IdiosyncraticSpec,
 )
 
 N_NAMES = 60
@@ -556,8 +556,7 @@ def backtest_output(tmp_path_factory):
             "macro": macro, "hist_constituents": None}
 
     cov = build_covariance_estimator(
-        CovarianceSpec(method="pca", idiosyncratic=IdiosyncraticSpec(method="sample"),
-                       frame=FrameSpec(enabled=False)))
+        CovarianceSpec(method="pca", idiosyncratic=IdiosyncraticSpec(method="sample")))
     bt = BacktestSpec(window_weeks=52, rebalance_freq=4, risk_aversion=5.0,
                       constraints=ConstraintsSpec(max_position=0.10))
     out = tmp_path_factory.mktemp("alpha")

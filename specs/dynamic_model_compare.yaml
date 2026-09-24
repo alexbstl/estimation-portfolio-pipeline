@@ -57,10 +57,6 @@ experiment:
         n_factors: 10
       idiosyncratic:
         refit_freq: 13
-      # Pinned explicitly: FrameSpec.enabled now defaults to true. This is a
-      # historical comparison baseline (dynamic factor models), so it stays
-      # off to keep reproducing what it produced.
-      frame: { enabled: false }
       # Pinned explicitly: FactorCovSpec.method now defaults to "vix". This is
       # a historical comparison baseline (dynamic factor models) whose rows
       # all mean sample F, so it stays "sample" here to keep reproducing what

@@ -73,10 +73,9 @@
 # WHAT IS PINNED AND WHAT IS NOT
 #
 # No `covariance:` block: the schema default, whatever it is when this runs.
-# That default is the characteristic model with `frame.enabled: false`, which
-# is what makes the named factor premia possible — a frame-on estimate rotates
-# into an eigenframe whose directions are mixtures of the named columns, and
-# `factor_premia` refuses to run on it rather than guess.
+# That default is the characteristic model, whose named columns are what make
+# the factor premia possible; `factor_premia` refuses to run on a basis whose
+# columns carry no names rather than guess.
 #
 # THE TIMING, AND WHY THIS FILE IS NOT PINNED (2026-09-21). Every number this
 # file reported on 2026-09-21 was produced under

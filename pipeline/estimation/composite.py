@@ -7,9 +7,6 @@ Composable factor-model covariance estimator.
     exposures     ->  B_t                                    (uses the panel as obs noise)
     factor cov    ->  F_t
     residual      ->  optional stacking of extra factors (POET)
-    frame         ->  optional k-frame presentation: B F B' rewritten as
-                      Q Lambda Q' with Q orthonormal, with an optional
-                      Marchenko-Pastur rank rule and eigenvector shrinkage
     calibration   ->  optional rescaling of F and D by the model's own recent
                       forecast bias (volatility regime adjustment)
 
@@ -27,7 +24,6 @@ from .calibration import Calibration
 from .exposures import ExposureEstimator
 from .factor_cov import FactorCovEstimator, apply_factor_var_scale
 from .factor_models import FactorModel
-from .frame import EigenFrame
 from .idio import (IdioVarEstimator, SectorStress, SpecificRiskShrinkage,
                    apply_variance_shift)
 from .residual import ResidualStructure
@@ -39,7 +35,6 @@ class FactorCovarianceEstimator(CovarianceEstimator):
                  residual: Optional[ResidualStructure] = None,
                  idio_shrinkage: Optional[SpecificRiskShrinkage] = None,
                  sector_stress: Optional[SectorStress] = None,
-                 frame: Optional[EigenFrame] = None,
                  calibration: Optional[Calibration] = None):
         self.factor_model = factor_model
         self.exposures = exposures
@@ -48,7 +43,6 @@ class FactorCovarianceEstimator(CovarianceEstimator):
         self.residual = residual
         self.idio_shrinkage = idio_shrinkage
         self.sector_stress = sector_stress
-        self.frame = frame
         self.calibration = calibration
 
     @property
@@ -104,10 +98,6 @@ class FactorCovarianceEstimator(CovarianceEstimator):
             _daily_factor_fn=fit.daily_factor_fn,
             _realized_factor_fn=fit.realize_factor_returns,
         )
-        # The frame presentation rewrites the finished factor block in its own
-        # eigenframe; the calibration then scales what the optimizer will see.
-        if self.frame is not None:
-            self.frame.apply(est, train_weekly, names=fit.names)
         # Last, on the finished estimate: the calibration measures its own past
         # predictions against what the window has since realised.
         if self.calibration is not None:
@@ -126,8 +116,6 @@ class FactorCovarianceEstimator(CovarianceEstimator):
                          f"{self.idio_shrinkage.groups}")
         if self.sector_stress is not None:
             parts.append("sector_stress=on")
-        if self.frame is not None:
-            parts.append(f"frame=rank:{self.frame.rank}/shrink:{self.frame.shrink_name}")
         if self.calibration is not None:
             parts.append(f"calibration={type(self.calibration).__name__}")
         return ", ".join(parts)

@@ -61,10 +61,6 @@ experiment:
         exposure_timing: contemporaneous
       idiosyncratic:
         refit_freq: 13
-      # Pinned explicitly: FrameSpec.enabled now defaults to true. This is a
-      # frame-off comparison baseline against specs/champions.yaml, so it
-      # stays off here to keep reproducing what it produced.
-      frame: { enabled: false }
       # Pinned explicitly: FactorCovSpec.method now defaults to "vix". This is
       # a comparison baseline against specs/champions.yaml meant to isolate
       # the characteristic-vs-pca risk model, so it stays "sample" here to

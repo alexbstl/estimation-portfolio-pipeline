@@ -22,7 +22,6 @@ from .schema import (
     ExperimentSpec,
     ExposureSpec,
     FactorCovSpec,
-    FrameSpec,
     FactorModelSpec,
     IdiosyncraticSpec,
     ResidualSpec,
@@ -93,6 +92,21 @@ _COV_METHOD_ALIASES = {"data_factor_model": "pca"}
 _EXPOSURE_ALIASES = {"pca_raw": "raw"}
 
 
+def _refuse_removed_frame(frame) -> None:
+    """``covariance.frame`` (the k-frame presentation) was removed on 2026-09-25.
+
+    A block that turns it on is refused, since dropping it would run a
+    different model from the one the spec describes; ``frame: {enabled:
+    false}`` — the pin every older spec carries — is exactly what now runs, so
+    it is accepted and ignored.
+    """
+    enabled = frame is True or (isinstance(frame, dict) and frame.get("enabled"))
+    if enabled:
+        raise ValueError("covariance.frame (the k-frame presentation) was removed on "
+                         "2026-09-25; see docs/decisions.md. Specs that use it are "
+                         "kept, not runnable, under specs/archive/.")
+
+
 def _build_covariance_spec(d: dict) -> CovarianceSpec:
     """Build a CovarianceSpec, translating legacy flat keys into component sub-specs.
 
@@ -137,9 +151,7 @@ def _build_covariance_spec(d: dict) -> CovarianceSpec:
 
     idio = d.pop("idiosyncratic", None) or {}
     calib = d.pop("calibration", None) or {}
-    frame = d.pop("frame", None) or {}
-    if frame is True:
-        frame = {"enabled": True}
+    _refuse_removed_frame(d.pop("frame", None))
     stress = d.pop("sector_stress", None) or {}
     if stress is True:
         stress = {"enabled": True}
@@ -158,7 +170,6 @@ def _build_covariance_spec(d: dict) -> CovarianceSpec:
         idiosyncratic=_with_params(IdiosyncraticSpec, idio),
         residual=_with_params(ResidualSpec, res),
         calibration=_with_params(CalibrationSpec, calib),
-        frame=_filtered(FrameSpec, frame),
         sector_stress=_filtered(SectorStressSpec, stress),
         params=params,
     )

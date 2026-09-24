@@ -64,9 +64,7 @@ class CovEstimate:
 
     # The factor model's own names for the K columns of B, or None when the
     # estimate has no names to give. A composed estimator passes
-    # ``FactorFit.names`` through; the eigenframe presentation clears it again,
-    # because its directions are mixtures of the named columns and none of them
-    # is any one of them. What reads the names: ``AlphaBasis.from_cov_estimate``
+    # ``FactorFit.names`` through. What reads the names: ``AlphaBasis.from_cov_estimate``
     # and, through it, ``AlphaBasis.primary_factor_names`` — the column labels
     # of ``backtest/factor_forecast.parquet``, the keys an adaptive
     # controller's per-factor state is carried on, and the identities
@@ -80,9 +78,7 @@ class CovEstimate:
     # member threshold at this date has an all-zero exposure column, so F's
     # entry for it is a forecast about a factor that does not exist here and
     # its realized return is a structural zero. The risk diagnostics report
-    # both as NaN rather than scoring one artefact against the other. A
-    # rotation into the eigenframe drops it — the frame's directions are
-    # mixtures and none of them is any one dummy.
+    # both as NaN rather than scoring one artefact against the other.
     factor_live: np.ndarray = None
 
     # What a post-processing step did to this estimate, for the diagnostics —

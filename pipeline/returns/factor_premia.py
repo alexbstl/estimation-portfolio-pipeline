@@ -250,7 +250,7 @@ class FactorPremiaEstimator(ReturnEstimator):
         names = basis.primary_factor_names()
         # Raises on a basis whose columns are not named characteristic factors,
         # naming the spec settings that fix it. Deliberately the first thing
-        # that happens: a PCA or eigenframe basis has no window-independent
+        # that happens: a PCA basis has no window-independent
         # factors to average, and a store seeded from one would be nonsense.
         groups = [factor_group(name) for name in names]
 

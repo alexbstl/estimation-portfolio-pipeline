@@ -2,7 +2,7 @@
 # the CURRENT default risk model (38 sub-industries + rate_beta, K_char 56,
 # k=5 residual PCA, factor_cov: vix gamma_named 1.25 / gamma_pca 0.75)?
 #
-# specs/dshrink_compare.yaml priced this question under the *old* 17-column
+# specs/archive/dshrink_compare.yaml priced this question under the *old* 17-column
 # characteristic model (industries: false, four styles, factor_cov: sample)
 # and found shrinkage helped the minvar rows without a clear read on the
 # per-stock decile shape (no decile tool existed yet). Since then,

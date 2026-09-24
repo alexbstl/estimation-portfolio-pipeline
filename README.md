@@ -342,11 +342,6 @@ experiment:
                        turnover_limit: null, factor_exp_limit: null }
 ```
 
-Neither block above sets `covariance.frame`, so both `covariance` defaults inherit the schema
-default: the k-frame presentation on, with `rank: mp` and `shrink: jse_pc1` (see *The k-frame
-presentation* below) — the live deployment trades the framed champion, not the plain named
-characteristic model.
-
 The file on disk uses current-style keys throughout, as above. Older specs under `specs/` still use
 the pre-rework spelling (`method: data_factor_model`, `factors: { n_factors: 10 }`), which the loader
 maps. The legacy keys it still accepts are `method: data_factor_model` -> `pca`, `factors.n_factors`
@@ -377,7 +372,6 @@ only what differs.
 | `covariance.idiosyncratic` | `method: "garch"`, `p: 1`, `o: 1`, `q: 1`, `refit_freq: 13`, `weekly_scale: null`, `scale_shrink: 0.5`, `n_jobs: -1`, `shrink: "none"`, `shrink_q: 0.1`, `shrink_groups: "sector_vol"`, `params: {}` — `shrink: group` turns on the cross-sectional shrinkage of D described below; `none` (the default) leaves D exactly as the estimator produced it. `scale_shrink` is how much of the measured daily -> weekly variance scale is the stock's own ratio rather than the panel's median (a declared field since 2026-09-20; it was reachable as `params.scale_shrink` before, at the same default) |
 | `covariance.residual` | `method: "none"`, `C: 0.5`, `n_factors: null`, `params: {}` |
 | `covariance.calibration` | `method: "none"`, `window: 26`, `mode: "total"`, `floor: 0.5`, `cap: 2.0`, `params: {}` |
-| `covariance.frame` | `enabled: false`, `rank: "mp"`, `shrink: "jse_pc1"`, `mp_scale: 1.0` — the k-frame presentation; `rank: mp` picks the active factor count per window off the Marchenko-Pastur edge, `shrink` names a registered frame shrinkage (`jse_pc1` is the dispersion-bias correction of the leading frame vector, `jse_pc1_frame_eigs` its broken pre-2026-09-20 form, kept only for reproducibility). **Off by default**; set `frame: {enabled: true}` to turn it on. The 2026-09-17 note that the jse_pc1 hook was not working as intended is fixed as of 2026-09-20 — the noise level now comes from the bulk (`mean(D)`) and the frame is rebuilt around the corrected direction rather than projected back onto the old one; see [*The k-frame presentation*](#the-k-frame-presentation) |
 | `covariance.sector_stress` | `enabled: false`, `lookback: 52`, `scale: 1.0`, `cap: 3.0` |
 | `returns` | `method: "bl"`, `frequency: "weekly"`, `basis: null`, `params: {}` |
 | `returns.basis` | `null` = the risk model's own factors. Otherwise a `FactorModelSpec`, same keys as `covariance.factor_model` |
@@ -448,7 +442,6 @@ Each has its own registry and its own block in `CovarianceSpec`.
 | `FactorCovEstimator` | `factor_cov` | `sample`, `macro`, `vix` | Estimates `F` |
 | `IdioVarEstimator` | `idiosyncratic` | `garch`, `sample` | Estimates `D_diag` and the weekly residual-variance panel; `shrink: group` then shrinks `D_diag` across the cross-section |
 | `ResidualStructure` | `residual` | `none`, `poet` | Optionally absorbs residual structure into extra stacked factors |
-| `EigenFrame` | `frame` | shrink: `none`, `jse_pc1`, `jse_pc1_frame_eigs` | Optionally rewrites the finished factor block as `Q Lambda Q'` with Q orthonormal, with a per-window rank rule and a shrinkage hook — see [*The k-frame presentation*](#the-k-frame-presentation) |
 | `Calibration` | `calibration` | `none`, `vra` | Optionally rescales `F` and `D` by the model's own recent forecast bias |
 
 - **`pca`** runs PCA on demeaned weekly returns and keeps `n_factors` components, optionally with
@@ -714,7 +707,7 @@ eigenvalue (`h_j = h lam_j`, because the spacing of a sample spectrum scales wit
 an Epanechnikov kernel, and its Hilbert transform in closed form — which is why it is that kernel
 and not a Gaussian. Here it is applied to the sub-spectrum `lam_2 .. lam_K` at
 `q = (K-1)/(T-1)` = 17/103: the leading eigenvalue is **kept exactly** (it is the market direction,
-the one already calibrated, and the one the k-frame's James-Stein step is aimed at), and removing
+the one already calibrated, and the one James-Stein shrinkage of the leading eigenvector is aimed at), and removing
 it before estimating the bulk keeps a spike an order of magnitude clear of everything else from
 smearing the kernel density across it. It is not trace-preserving — nothing in the per-eigenvalue
 oracle constrains the trace, and rescaling to enforce it would put back the uniform correction the
@@ -792,7 +785,9 @@ the next section), and it improves `QLIKE` on every row it has been scored on. T
 attribution says why: in the stress bucket the bottom-10 directions carry 0.34 of `LO minvar`'s
 4.59 predicted characteristic variance, so even correcting them completely cannot close a gap of
 5.0, and ~70% of that gap is the cross-direction remainder. **The next move is the eigenvectors,
-not the eigenvalues** — see [*The k-frame presentation*](#the-k-frame-presentation) and `TODO.md`.
+not the eigenvalues** — see `TODO.md`. (The k-frame presentation with James-Stein shrinkage of the
+leading frame vector was one attempt at that; it was scored and removed, see
+[`docs/decisions.md`](docs/decisions.md).)
 
 #### The two constant errors of the named block: `corr_shrink` and `gamma_calm` (measured 2026-09-20)
 
@@ -1465,7 +1460,7 @@ nothing else. What that buys, and what it does not:
 [`scripts/stock_bias_deciles.py`](scripts/stock_bias_deciles.py) is the instrument for deciding
 whether it earns its place: it rebuilds the covariance along a strategy's walk-forward and reports
 the per-stock bias of `diag(Sigma)`, `D` and `(B F B')_ii` by within-step decile of predicted D, for
-all active names and for the ones the strategy held. `specs/dshrink_compare.yaml` is the comparison.
+all active names and for the ones the strategy held. `specs/archive/dshrink_compare.yaml` is the comparison.
 
 ### Presets
 
@@ -2400,130 +2395,6 @@ the market and sector columns are constant and the standardized styles drift slo
 differ only in the style columns, and that is the one place the model's exposures are treated as
 static.
 
-### The k-frame presentation
-
-**Off by default.** The jse_pc1 noise estimator that the 2026-09-17 note was waiting on was fixed
-on 2026-09-20 (see *Shrinkage hook* below); whether the presentation goes back on by default is
-what `specs/archive/sys_jse_compare.yaml` is measuring. When enabled, `rank: mp` and `shrink: jse_pc1` are the settings — every covariance estimator gets
-the k-frame presentation, MP rank selection and James-Stein shrinkage of the leading frame vector
-unless a spec says otherwise. Set `covariance.frame.enabled: false` to fall back to the plain named
-model (Sigma exactly what the components built, `B`/`loadings` the named exposures, `K_primary` the
-named factor count); `rank: none` keeps every direction while still presenting the frame; `shrink:
-none` skips the James-Stein step. Every historical comparison spec under `specs/` that predates this
-default (`frame_compare.yaml`, `jse_ra_sweep.yaml`, `characteristic_compare*.yaml`,
-`champions_characteristic.yaml`, `exposure_compare.yaml`, `dynamic_model_compare.yaml`,
-`minvar_cov_compare.yaml`, `vra_compare.yaml`) pins `frame: {enabled: false}` explicitly so its
-numbers keep meaning what they meant; `specs/champions.yaml` and `specs/regression_small.yaml`'s
-`"char macro"` row take the new default.
-
-`covariance.frame.enabled: true` rewrites the finished factor block in the coordinates the matrix
-itself picks out. It is a *presentation*, not a different model: with `rank: none` and
-`shrink: none` the covariance is the same matrix to machine precision, and the point of the step is
-what the presentation then makes possible.
-
-```
-Sigma = B F B' + diag(D)   ->   Sigma = Q Lambda Q' + diag(D),   Q'Q = I_k
-```
-
-**The rotation, without an N x N matrix.** `B F B'` is (N, N) with N in the hundreds, but its rank
-is at most K, so its eigenstructure can be read off a K x K matrix. Write `F = C C'` (Cholesky, or
-an eigen square root when F is singular). The nonzero eigenvalues of `(B C)(B C)'` are those of the
-K x K Gram matrix `M = C' B' B C`; with `M = V Lambda V'`,
-
-```
-Q = B C V Lambda^{-1/2}        Q'Q = Lambda^{-1/2} V' M V Lambda^{-1/2} = I
-                               Q Lambda Q' = B C C' B' = B F B'
-```
-
-Only K x K work, never N x N. The factor returns move to the new coordinates as
-`f_frame = f_named @ (B' Q)`, i.e. `f_frame_t = Q' (B f_named_t)`: the projection of the model's own
-systematic return onto each frame direction. That transform reproduces the same systematic return
-(`Q f_frame_t = B f_named_t`) and has in-window covariance exactly Lambda when F is the sample
-covariance, so `AlphaBasis.from_cov_estimate` and every downstream estimator still see a consistent
-factor space. `loadings` becomes Q, `K_primary` becomes the active count k, the daily projection is
-the model's own composed with the same map, and the named `(B, F, names)` is kept in
-`CovEstimate.meta["named"]` so nothing is lost.
-
-**Rank rule (`rank: mp`).** Named factor models fix K by construction — the characteristic model's
-K is `K_char + k`, one column per sector and style whether or not the window has evidence for it.
-On the frame the question becomes answerable per window: a direction whose eigenvalue falls below
-the Marchenko-Pastur upper edge for a pure-noise panel of the same shape is one that noise alone
-would have produced (Marchenko & Pastur 1967),
-
-```
-lambda_+ = sigma^2 (1 + sqrt(N / T))^2 * mp_scale,      sigma^2 = mean(D)
-```
-
-with T the window length in weeks. `sigma^2` is the *specific* variance level, which is the only
-noise scale the model itself states — the level the factor block sits on. Sub-edge directions are
-dropped and their variance folded back into D as `D += diag(Q_drop Lambda_drop Q_drop')`, so
-`trace(Sigma)` is preserved exactly and each asset keeps its total variance; what is given up is
-the correlation those directions implied. The active count, the edge and the dropped eigenvalues
-are recorded in `meta["frame"]`, and `K_primary` follows, so the CVXPY problem cache simply keys a
-new (N, k). The leading direction is never dropped.
-
-**Shrinkage hook (`shrink`).** A registry of callables `(Q, Lambda, T, N, D) -> (Q', Lambda')` —
-or `(Q', Lambda', info)`, whose `jse_*` keys land on the per-rebalance `risk_diagnostics.parquet`
-row — run after rank selection, so a research function can act on the frame directly rather than
-on whatever eigenvectors happened to exist inside one block of the named model. `none` leaves the
-frame exactly as the rotation built it. Registering one from a notebook is three lines — see
-[`EXTENDING.md`](EXTENDING.md#5-add-a-frame-shrinkage).
-
-`jse_pc1` is the **dispersion-bias correction** of the leading direction (Goldberg, Papanicolaou &
-Shkolnik 2022; Goldberg & Kercheval 2023). In their asymptotics — N large against a fixed T, ours
-being N ~ 660 against T = 104 — an estimated leading direction is the true one plus *isotropic*
-noise, and isotropic noise has the same cross-sectional spread in every direction, so the estimate
-is systematically **more dispersed** than the truth. A minimum-variance portfolio built on it
-hedges a market that is not quite there and under-forecasts its own risk. The misalignment and the
-noise's share of a component's cross-sectional variance are
-
-```
-sin^2(theta) = N l^2 / (T lambda_1 + N l^2),        nu^2 = sin^2(theta) / N
-```
-
-and the James-Stein rule shrinks `q_1` toward the constant vector `z = 1_N/sqrt(N)`:
-
-```
-q_1 <- <q_1,z> z + c (q_1 - <q_1,z> z)
-c   = max(0, 1 - nu^2 / var_cs(q_1)) = max(0, 1 - sin^2(theta) / (1 - <q_1,z>^2))
-```
-
-— give up exactly the share of `q_1`'s off-`z` dispersion that isotropic noise alone accounts for.
-`l^2` is the level of the bulk the spike sits on: in a full-spectrum PCA setting the mean of the
-trailing sample eigenvalues, and here it comes from D, because in a factor model the trailing
-spectrum *is* the specific block — the same noise level the MP edge above is measured against.
-GPS's bulk is isotropic and every direction sits on the same noise; ours is a per-name GJR-GARCH
-forecast, so the level used is the leading direction's own, `l^2 = q_1' D q_1 = sum_i q_1i^2 D_i`
-(D is diagonal, so it is a dot product). It is `mean(D)` exactly when D is flat, and larger
-whenever the direction loads on the volatile names — which it does, so the flat mean understates
-the noise and under-shrinks. `mean(D)`, the literal GPS reading, is the documented fallback; both
-are recorded (`jse_ell_sq_dir`, `jse_ell_sq_mean`) and `jse_ell_sq` is the one used. Lambda is
-left alone: the sample-eigenvalue inflation `N l^2 / T` that the same asymptotics give is not
-present in a `B F B'` whose B is observed and whose F is the covariance of cross-sectionally
-estimated factor returns, and it is recorded but not applied (`jse_lambda1_noise`). `jse_c`,
-`jse_hz` (`<q_1,z>`), `jse_ell_sq`, `jse_lambda_1`, `jse_sin_sq` and `jse_angle_moved` are written
-to every `risk_diagnostics.parquet` row. On the real universe (N ~ 490, T = 104) the
-direction's own level runs about 1.3x the flat mean, `c` sits at 0.89–0.99 (median 0.95), the
-leading direction moves 0.1°–2.1° (median 1.2°), and `N l^2 / T` is about 1% of `lambda_1`.
-
-The frame is then rebuilt **around** the corrected direction: it is kept exactly and the other
-columns are Gram-Schmidted against it, which preserves the span (and so the trace) and moves them
-as little as orthogonality allows. The other order — project the shrunk vector off the other
-columns and keep them — is what the hook did before 2026-09-20, and for the characteristic model
-it is an exact no-op: B has an all-ones market column, so the target `z` lies *inside* the frame's
-span and that projection returns `q_1` unchanged. That, together with a `nu^2` taken from the k
-retained frame eigenvalues with no bulk in it, is what made the old hook measure as nothing; it is
-kept as `shrink: jse_pc1_frame_eigs` only so the runs that used it stay reproducible.
-
-**Per-direction bias.** With Q orthonormal and Lambda diagonal the portfolio's predicted variance
-splits with no cross terms, so the forecast error is attributable direction by direction. Writing
-`a_j = w' q_j` and `b_j = q_j' r_next`, each rebalance row of `risk_diagnostics.parquet` carries
-`pred_dir_j = a_j^2 lambda_j`, `real_dir_j = (a_j b_j)^2`, `pred_spec = sum_i w_i^2 D_i`,
-`real_spec = (w'(r - Q Q' r))^2` and `real_cross`, the remainder of `(w' r)^2`. The evaluation step
-turns them into `backtest/direction_bias.parquet` and a **Frame directions** line under the
-calibration block. See *Risk-forecast diagnostics* below. The columns only appear when the frame is
-on, which is what keeps the default run byte-identical.
-
 ### Stacked factors and `K_primary`
 
 A residual step increases K without adding anything with return dynamics. `K_primary` records how
@@ -2652,9 +2523,8 @@ and are aligned once at the top of a step:
   never moves, but the characteristic model's columns follow the cross-section: a sub-industry below
   `industry_min_members` at this date is simply not there. A surviving factor keeps its adaptation
   state, a new one starts at zero with zero error covariance. A basis taken from a `CovEstimate` has
-  no names to offer — the estimate does not carry them, and a rotation into the eigenframe would
-  have invalidated them anyway — so its columns are labelled by position, which is the identity they
-  always had.
+  no names to offer when the estimate does not carry them, so its columns are labelled by position,
+  which is the identity they always had.
 
 When nothing moves, both alignments are exact no-ops and change no number. Holding the per-asset
 state positionally is what used to raise `operands could not be broadcast together with shapes
@@ -2701,7 +2571,7 @@ mu = horizon_weeks * X_T @ pi_hat
 ```
 
 `X_T` is the characteristic exposure matrix at the window end, and `pi_hat` is one shrunk long-run
-premium per named factor. With `frame` off a composed characteristic estimate has `B = [X_T | L]` —
+premium per named factor. A composed characteristic estimate has `B = [X_T | L]` —
 window-end exposures, then the residual-PCA loadings — so `basis.loadings @ mu_factor` with the
 residual entries zeroed *is* `X_T pi`, exactly. That is the point: the pre-rework family forecast
 ten PCA factors refitted every window in a space the risk model does not use, so most of what it bet
@@ -2743,9 +2613,9 @@ Four things that are easy to get wrong here:
   by construction. The measurements that apply are the asset-level IC and `premium_accuracy` (see
   *Alpha-signal diagnostics*), which compare levels.
 
-The basis must be a named, window-independent one — `returns.basis: null`, a characteristic
-covariance, `frame.enabled: false`. On a PCA or eigenframe basis the estimator raises at the first
-factor name, and names the three settings, rather than averaging quantities that mean a different
+The basis must be a named, window-independent one — `returns.basis: null` and a characteristic
+covariance. On a PCA basis the estimator raises at the first factor name, and names the two
+settings, rather than averaging quantities that mean a different
 thing every window. The premium store checks every overlapping week between consecutive windows for
 exactly that reason. `specs/alpha_stageA.yaml` is the pre-registered protocol.
 
@@ -3548,20 +3418,6 @@ backtest wrote is never rewritten, which is what keeps the regression gate on it
 `run_experiment.py` prints the same four numbers as a one-line-per-strategy **Calibration** block
 under the risk table, on the cached path as well as after a live run.
 
-**Per-direction decomposition** (k-frame models only). A model presented as a k-frame
-(`covariance.frame.enabled`, see above) writes `pred_dir_j` / `real_dir_j` per frame direction plus
-`pred_spec` / `real_spec` / `real_cross` into `risk_diagnostics.parquet`. Because Q is orthonormal
-and Lambda diagonal, the predicted pieces sum to `w' Sigma w` with no cross term and the realized
-pieces sum to `(w' r)^2`, so the gap between them is attributable direction by direction.
-`direction_bias(risk_diag)` reports, per direction and for the specific and cross parts, the bias
-`sqrt(mean(real) / mean(pred))` and that piece's share of the total gap; the shares sum to 1 and a
-negative one is a direction that was over-forecast and is offsetting the others. It is written to
-`backtest/direction_bias.parquet` next to the rolling frame, and `run_experiment.py` prints the top
-three directions plus the specific and cross parts as a **Frame directions** line under the
-calibration block. The minvar rows are the ones to read: with no return signal, every weight came
-from Sigma. Under `rank: mp` the active rank varies from window to window, so a direction column is
-NaN on the steps that did not have it and is averaged over the steps that did (`n` counts them).
-
 **Horizon convention.** `pred_var_port` is a *one-week* variance formed at a rebalance date, but the
 weights are held for `rebalance_freq` weeks. It is scored against the first held week — the week
 immediately following the rebalance date — which is the only week it was a forecast for; the later
@@ -3579,10 +3435,7 @@ variance of one cross-sectional regression coefficient. Each factor model now an
 characteristic model re-runs its own constrained weighted cross-sectional regression on the week's
 returns with the window-end exposures held fixed. So `Factor Bias` is a real forecast error of
 `diag(F)` under every factor model. What stays approximate is the exposure *timing* — the exposures
-are the window's last, not the ones the model would estimate at the following date. A model
-presented as a k-frame is the exception that needs no model of its own: its factors are the frame's
-directions and its loadings Q are orthonormal by construction, so the realized return of direction
-j is `q_j' r_next`, exactly as in the per-direction decomposition above. And the
+are the window's last, not the ones the model would estimate at the following date. And the
 diagnostics measure the corrected `Sigma_t`, after an adaptive controller's `F_correction` /
 `D_correction` — deliberately, since that is what the optimizer used.
 

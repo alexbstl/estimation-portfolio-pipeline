@@ -14,12 +14,9 @@ from scripts.stock_bias_deciles import add_deciles, bias, decile_table, tables
 from pipeline.risk_diagnostics import (
     add_rolling_calibration,
     bias_statistic,
-    direction_bias,
-    direction_summary,
     factor_bias_summary,
     factor_risk_metrics,
     first_held_week,
-    has_directions,
     log_variance_ratio,
     mincer_zarnowitz,
     portfolio_risk_metrics,
@@ -320,76 +317,6 @@ class TestQlike:
     def test_no_shared_dates_is_nan(self):
         empty = pd.Series(dtype=float)
         assert np.isnan(qlike(empty, empty))
-
-
-class TestDirectionBias:
-    """A frame with one deliberately under-forecast direction."""
-
-    N_STEPS = 200
-    K = 3
-
-    @pytest.fixture
-    def risk_diag(self):
-        """Three directions; direction 2's realized variance is 4x its forecast.
-
-        Each step's contribution is built directly in the units the backtest
-        writes: ``pred_dir_j`` a variance, ``real_dir_j`` a squared return drawn
-        with that variance (times four for direction 2).
-        """
-        rng = np.random.RandomState(21)
-        dates = DATES[:self.N_STEPS]
-        pred = np.array([4e-4, 1e-4, 2.5e-5])
-        realized_scale = np.array([1.0, 4.0, 1.0])
-        columns = {}
-        for j in range(self.K):
-            columns[f"pred_dir_{j + 1}"] = pred[j]
-            columns[f"real_dir_{j + 1}"] = (
-                rng.randn(self.N_STEPS) * np.sqrt(pred[j] * realized_scale[j])) ** 2
-        columns["pred_spec"] = 1e-4
-        columns["real_spec"] = (rng.randn(self.N_STEPS) * np.sqrt(1e-4)) ** 2
-        columns["real_cross"] = rng.randn(self.N_STEPS) * 1e-5
-        return pd.DataFrame(columns, index=dates)
-
-    def test_it_identifies_the_under_forecast_direction(self, risk_diag):
-        table = direction_bias(risk_diag)
-        assert list(table.index) == ["Direction 1", "Direction 2", "Direction 3",
-                                     "Specific", "Cross"]
-        assert table.loc["Direction 2", "Bias"] == pytest.approx(2.0, abs=0.2)
-        for label in ("Direction 1", "Direction 3", "Specific"):
-            assert table.loc[label, "Bias"] == pytest.approx(1.0, abs=0.2)
-        # The whole gap is direction 2's, so it takes essentially all the share.
-        assert table["Gap Share"].sum() == pytest.approx(1.0)
-        assert table.loc["Direction 2", "Gap Share"] > 0.8
-        assert table["Gap Share"].idxmax() == "Direction 2"
-
-    def test_the_cross_term_has_no_prediction_and_no_bias(self, risk_diag):
-        table = direction_bias(risk_diag)
-        assert table.loc["Cross", "Pred"] == 0.0
-        assert np.isnan(table.loc["Cross", "Bias"])
-        assert table.loc["Cross", "Gap"] == pytest.approx(
-            risk_diag["real_cross"].mean())
-
-    def test_a_direction_absent_on_some_steps_is_averaged_over_the_rest(self, risk_diag):
-        """Under ``rank: mp`` the active rank varies, so columns carry NaNs."""
-        partial = risk_diag.copy()
-        partial.loc[partial.index[:50], ["pred_dir_3", "real_dir_3"]] = np.nan
-        table = direction_bias(partial)
-        assert table.loc["Direction 3", "n"] == self.N_STEPS - 50
-        assert table.loc["Direction 1", "n"] == self.N_STEPS
-
-    def test_no_direction_columns_gives_an_empty_frame(self):
-        assert direction_bias(pd.DataFrame({"pred_var_port": [1e-4]},
-                                           index=DATES[:1])).empty
-        assert not has_directions(pd.DataFrame({"pred_var_port": [1e-4]},
-                                               index=DATES[:1]))
-
-    def test_the_summary_line_names_the_worst_direction_first(self, risk_diag):
-        line = direction_summary(direction_bias(risk_diag))
-        assert line.startswith("Direction 2")
-        assert "Specific" in line and "Cross" in line
-
-    def test_an_empty_table_summarises_to_an_empty_string(self):
-        assert direction_summary(pd.DataFrame()) == ""
 
 
 # ---------------------------------------------------------------------------

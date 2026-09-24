@@ -376,20 +376,16 @@ FACTOR_BASIS_ESTIMATORS = [
 ]
 
 
-def _characteristic_cov_estimate(n_resid_pcs=3, n_tickers=36, t_window=60,
-                                 frame=False):
+def _characteristic_cov_estimate(n_resid_pcs=3, n_tickers=36, t_window=60):
     """A CovEstimate from the characteristic model — 1 + sectors + styles + k factors.
 
     The point of the fixture is that its factor space is nothing like a
     10-factor PCA: a different K, non-orthonormal loadings, a market column of
     ones, and its own daily projection.
-
-    ``frame=True`` turns the eigenframe presentation on, which is the one way a
-    composed estimate comes back *without* factor names.
     """
     from pipeline.estimation import build_covariance_estimator
     from pipeline.specs.schema import (
-        CovarianceSpec, FactorCovSpec, FactorModelSpec, FrameSpec, IdiosyncraticSpec,
+        CovarianceSpec, FactorCovSpec, FactorModelSpec, IdiosyncraticSpec,
     )
     from tests.test_characteristics import _make_data
 
@@ -398,10 +394,6 @@ def _characteristic_cov_estimate(n_resid_pcs=3, n_tickers=36, t_window=60,
         method="characteristic",
         factor_model=FactorModelSpec(method="characteristic", n_factors=n_resid_pcs),
         idiosyncratic=IdiosyncraticSpec(method="sample"),
-        # Pinned off by default: the point of this fixture is the named
-        # characteristic model's own (non-orthonormal) loadings, and
-        # FrameSpec.enabled now defaults to true.
-        frame=FrameSpec(enabled=frame),
         # _make_data carries no macro/vix data; pin explicitly since the
         # schema default (vix) requires it.
         factor_cov=FactorCovSpec(method="sample"),
@@ -450,15 +442,6 @@ class TestAlphaBasis:
         assert names[1:1 + len(SECTOR_COLUMNS)] == [f"sector_{s}" for s in SECTOR_COLUMNS]
         assert set(STYLE_ORDER) & set(names)
         assert names[-3:] == ["ResidPC1", "ResidPC2", "ResidPC3"]
-
-    def test_a_framed_estimate_has_no_names(self):
-        """The eigenframe's directions are mixtures, so they fall back to f0.."""
-        cov_est, _, _ = _characteristic_cov_estimate(frame=True)
-        assert cov_est.factor_names is None
-        names = AlphaBasis.from_cov_estimate(cov_est).primary_factor_names()
-        assert names == [f"f{i}" for i in range(cov_est.K_primary)]
-        # The named model itself is not lost, only its claim on these columns.
-        assert cov_est.meta["named"]["names"][0] == "market"
 
     def test_a_nameless_estimate_falls_back_to_positions(self, setup):
         cov_est, weekly, daily, N, K = setup
@@ -939,17 +922,11 @@ class TestFactorPremia:
         assert est.history.last_date == later
 
     def test_a_nameless_basis_raises_with_the_fix_named(self):
-        """A PCA or eigenframe basis has no window-independent factors to average."""
+        """A PCA basis has no window-independent factors to average."""
         cov_est = _make_cov_estimate(N=20, K=4, T_w=60)
         weekly, daily = _make_train_data(N=20, T_w=60)
         est = build_return_estimator("factor_premia", self.PARAMS)
-        with pytest.raises(ValueError, match="covariance.frame.enabled"):
-            est.estimate(cov_est, weekly, daily, weekly.index[-1], 0)
-
-    def test_a_framed_estimate_raises_too(self):
-        cov_est, weekly, daily = _characteristic_cov_estimate(frame=True)
-        est = build_return_estimator("factor_premia", self.PARAMS)
-        with pytest.raises(ValueError, match="not a characteristic-model factor"):
+        with pytest.raises(ValueError, match="covariance.method: characteristic"):
             est.estimate(cov_est, weekly, daily, weekly.index[-1], 0)
 
 

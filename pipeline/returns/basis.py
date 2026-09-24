@@ -114,11 +114,9 @@ class AlphaBasis:
 
         A basis from a ``FactorFit`` has the model's own names, and so does one
         from a ``CovEstimate`` a composed estimator produced: that estimate
-        carries ``factor_names`` through from the fit. Two cases have none and
-        fall back to positional labels ``f0..fk`` — an eigenframe estimate,
-        whose directions are mixtures of the named columns and so cannot
-        inherit their names, and an estimate assembled by hand (a test, a
-        whole-estimator plug-in that sets no names).
+        carries ``factor_names`` through from the fit. An estimate assembled by
+        hand (a test, a whole-estimator plug-in that sets no names) has none
+        and falls back to positional labels ``f0..fk``.
 
         The names matter to three readers: the column labels of
         ``backtest/factor_forecast.parquet``, the keys an adaptive controller

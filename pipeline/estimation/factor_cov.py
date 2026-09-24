@@ -109,10 +109,9 @@ def shrink_block_eigenvalues(S: np.ndarray, T: int) -> tuple:
     direction of the named block, and it is the one direction of F the
     diagnostics say is already calibrated (a per-bucket bias of 0.99 in
     stress, against 1.36 on the bottom-ten directions). It is also the
-    direction that other corrections in the pipeline are aimed at — the
-    k-frame's James-Stein shrinkage of the leading vector, the dispersion-bias
-    literature generally — so leaving it to them keeps the two from competing
-    over the same number. Everything here is about the *bulk*: the 17
+    direction the dispersion-bias literature (James-Stein shrinkage of the
+    leading eigenvector) is aimed at, so leaving it alone keeps two
+    corrections from competing over the same number. Everything here is about the *bulk*: the 17
     directions whose sample eigenvalues are spread by estimation noise and
     which a minimum-variance optimizer deliberately loads on.
 
@@ -202,9 +201,8 @@ def shrink_block_correlation_eigenvalues(S: np.ndarray, T: int,
     all-factors-together direction, which for the named block is the market and
     what moves with it — and it is the one direction the per-bucket diagnostics
     say is already calibrated (the market factor's stress bias is 0.99). It is
-    also, as for F, the direction the k-frame's James-Stein step and the
-    dispersion-bias literature are aimed at, so leaving it alone keeps two
-    corrections from competing over one number. And it is the same argument
+    also, as for F, the direction the dispersion-bias literature is aimed at,
+    so leaving it alone keeps two corrections from competing over one number. And it is the same argument
     the kernel density makes: a spike well clear of the bulk is not part of the
     limiting spectral distribution the oracle formula assumes, and left in it
     widens the bandwidth ``h lam_1`` enough to smear mass across everything
