@@ -265,21 +265,24 @@ def _rolling_paths(compare_dir: Path, labels) -> dict:
 
 
 def _backtest_frames(compare_dir: Path, labels):
-    """Per-strategy weights, holding stats and risk diagnostics, keyed by label.
+    """Per-strategy weights, pre-trade weights, holding stats and risk diagnostics.
 
-    Frames a strategy did not write (benchmark columns write none at all) are
-    simply absent from the dicts.
+    Each is a dict keyed by label. Frames a strategy did not write (benchmark
+    columns write none at all; runs saved before 2026-09-24 have no
+    pre-trade weights) are simply absent from the dicts.
     """
-    weights, holding_stats, risk_diag = {}, {}, {}
+    weights, pre_trade, holding_stats, risk_diag = {}, {}, {}, {}
     for label in labels:
         bt_dir = compare_dir / _label_to_dirname(label) / "backtest"
         if (bt_dir / "oos_weights.parquet").exists():
             weights[label] = pd.read_parquet(bt_dir / "oos_weights.parquet")
+        if (bt_dir / "pre_trade_weights.parquet").exists():
+            pre_trade[label] = pd.read_parquet(bt_dir / "pre_trade_weights.parquet")
         if (bt_dir / "holding_stats.parquet").exists():
             holding_stats[label] = pd.read_parquet(bt_dir / "holding_stats.parquet")
         if (bt_dir / "risk_diagnostics.parquet").exists():
             risk_diag[label] = pd.read_parquet(bt_dir / "risk_diagnostics.parquet")
-    return weights, holding_stats, risk_diag
+    return weights, pre_trade, holding_stats, risk_diag
 
 
 def _rebalance_freqs(spec, strategy_names) -> dict:
@@ -311,10 +314,12 @@ def _evaluate_and_save(spec, strategy_names, all_series, data, compare_dir: Path
     same three files it always did; with one, the selection and holdout tables
     are written beside them under their own suffixes.
     """
-    weights, holding_stats, risk_diag = _backtest_frames(compare_dir, all_series.columns)
+    weights, pre_trade, holding_stats, risk_diag = _backtest_frames(compare_dir,
+                                                                    all_series.columns)
     windows = evaluate_windows(
         all_series, spec.evaluation, data,
         weights_by_strategy=weights,
+        pre_trade_by_strategy=pre_trade,
         holding_stats_by_strategy=holding_stats,
         risk_diag_by_strategy=risk_diag,
         rebalance_freq_by_strategy=_rebalance_freqs(spec, strategy_names),

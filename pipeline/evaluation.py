@@ -410,14 +410,15 @@ def _sliced(frames_by_label, start, end) -> dict:
 
 def _tables(all_returns, eval_spec, data, rf, weights_by_strategy,
             holding_stats_by_strategy, risk_diag_by_strategy,
-            rebalance_freq_by_strategy, rolling_paths):
+            rebalance_freq_by_strategy, rolling_paths, pre_trade_by_strategy):
     """The three unranked tables for one window. See ``evaluate`` for what they hold."""
     absolute_rows = {}
     for label in all_returns.columns:
         series = all_returns[label].dropna()
         row = performance_metrics(series,
                                   weights=weights_by_strategy.get(label),
-                                  holding_stats=holding_stats_by_strategy.get(label))
+                                  holding_stats=holding_stats_by_strategy.get(label),
+                                  pre_trade_weights=pre_trade_by_strategy.get(label))
         absolute_rows[label] = _insert_after(row, "Sharpe", "Excess Sharpe",
                                              _excess_sharpe(series, rf))
     absolute = pd.DataFrame(absolute_rows).T
@@ -441,7 +442,8 @@ def _tables(all_returns, eval_spec, data, rf, weights_by_strategy,
 
 def evaluate_windows(all_returns, eval_spec, data, weights_by_strategy=None,
                      holding_stats_by_strategy=None, risk_diag_by_strategy=None,
-                     rebalance_freq_by_strategy=None, rolling_paths=None) -> dict:
+                     rebalance_freq_by_strategy=None, rolling_paths=None,
+                     pre_trade_by_strategy=None) -> dict:
     """``{window: (absolute, relative, risk)}`` for each window of the spec.
 
     Without ``eval_spec.holdout_start`` there is one window, ``FULL``, and this
@@ -464,6 +466,7 @@ def evaluate_windows(all_returns, eval_spec, data, weights_by_strategy=None,
     holding_stats_by_strategy = holding_stats_by_strategy or {}
     risk_diag_by_strategy = risk_diag_by_strategy or {}
     rebalance_freq_by_strategy = rebalance_freq_by_strategy or {}
+    pre_trade_by_strategy = pre_trade_by_strategy or {}
     rf = risk_free_weekly((data or {}).get("macro"), eval_spec.risk_free)
 
     windows = {}
@@ -481,7 +484,8 @@ def evaluate_windows(all_returns, eval_spec, data, weights_by_strategy=None,
             _sliced(holding_stats_by_strategy, start, end),
             _sliced(risk_diag_by_strategy, start, end),
             rebalance_freq_by_strategy,
-            rolling_paths if window == FULL else None)
+            rolling_paths if window == FULL else None,
+            _sliced(pre_trade_by_strategy, start, end))
 
     ranked_on = SELECTION if SELECTION in windows else FULL
     absolute, relative, risk = windows[ranked_on]
@@ -497,7 +501,8 @@ def evaluate_windows(all_returns, eval_spec, data, weights_by_strategy=None,
 
 def evaluate(all_returns, eval_spec, data, weights_by_strategy=None,
              holding_stats_by_strategy=None, risk_diag_by_strategy=None,
-             rebalance_freq_by_strategy=None, rolling_paths=None):
+             rebalance_freq_by_strategy=None, rolling_paths=None,
+             pre_trade_by_strategy=None):
     """Score every column of ``all_returns``; return ``(absolute, relative, risk)``.
 
     ``absolute`` is ``performance_metrics`` per column with ``Excess Sharpe``
@@ -538,4 +543,5 @@ def evaluate(all_returns, eval_spec, data, weights_by_strategy=None,
         holding_stats_by_strategy=holding_stats_by_strategy,
         risk_diag_by_strategy=risk_diag_by_strategy,
         rebalance_freq_by_strategy=rebalance_freq_by_strategy,
-        rolling_paths=rolling_paths)[FULL]
+        rolling_paths=rolling_paths,
+        pre_trade_by_strategy=pre_trade_by_strategy)[FULL]

@@ -23,7 +23,16 @@ def _cornish_fisher_z(alpha, skew, excess_kurt):
 
 
 def performance_metrics(returns, freq=52, var_level=0.05, garch_p=1, garch_o=0, garch_q=1,
-                        weights=None, holding_stats=None):
+                        weights=None, holding_stats=None, pre_trade_weights=None):
+    """Annualised return/vol/Sharpe, drawdown, tail risk, turnover and concentration.
+
+    Turnover is two-sided, ``sum_i |w_i - w_prev_i|`` per rebalance. With
+    ``pre_trade_weights`` (the book just before each rebalance, drifted since
+    the last one) ``w_prev`` is that book, so the number is the trades
+    actually made; without it (a run saved before the backtest recorded it)
+    it falls back to target minus previous target. Either way the first
+    rebalance, which builds the book from nothing, is not counted.
+    """
     ann_ret = returns.mean() * freq
     ann_vol = returns.std() * np.sqrt(freq)
     sharpe = ann_ret / ann_vol if ann_vol > 0 else 0.0
@@ -71,7 +80,12 @@ def performance_metrics(returns, freq=52, var_level=0.05, garch_p=1, garch_o=0, 
     avg_turnover = np.nan
     med_turnover = np.nan
     if weights is not None:
-        turnover = weights.diff().abs().sum(axis=1).iloc[1:]
+        if pre_trade_weights is not None:
+            trades = weights - pre_trade_weights.reindex(index=weights.index,
+                                                         columns=weights.columns)
+            turnover = trades.abs().sum(axis=1, min_count=1).dropna()
+        else:
+            turnover = weights.diff().abs().sum(axis=1).iloc[1:]
         if len(turnover) > 0:
             avg_turnover = turnover.mean()
             med_turnover = turnover.median()

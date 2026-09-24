@@ -53,8 +53,9 @@ DEFAULT_SRC = REPO_ROOT / "output" / "backtest_compare" / "regression_small"
 DEFAULT_BASELINE = REPO_ROOT / "output" / "regression_baseline" / "regression_small"
 DEFAULT_SPEC = "specs/regression_small.yaml"
 
-# The per-strategy frames that are compared. holding_stats is derived from
-# oos_weights, so it adds nothing a weights diff would not already catch, and
+# The per-strategy frames that are compared. holding_stats and
+# pre_trade_weights are derived from oos_weights (and the returns), so they add
+# nothing a weights diff would not already catch, and
 # risk_diagnostics_rolling is derived from risk_diagnostics plus oos_returns —
 # both of which are frozen here — so it is not frozen either.
 STRATEGY_FILES = ("oos_weights.parquet", "oos_returns.parquet",

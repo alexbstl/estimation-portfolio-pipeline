@@ -7,7 +7,9 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from pipeline.backtest import run_walk_forward
+from pipeline.backtest import (backtest_returns, drift_between, drift_weights,
+                               run_walk_forward)
+from pipeline.metrics import performance_metrics
 from pipeline.estimation import build_covariance_estimator
 from pipeline.estimation.factor_models import build_factor_model
 from pipeline.returns import (RankKCorrection, ReturnEstimate, ReturnEstimator,
@@ -395,6 +397,69 @@ def market_data():
                          index=daily_idx, columns=tickers)
     return {"universe": pd.Index(tickers), "weekly_ret": weekly, "daily_ret": daily,
             "macro": None, "hist_constituents": None}
+
+
+class TestHoldingsLedger:
+    """Between rebalances the book holds shares; its weights drift (audit A01)."""
+
+    def test_buy_and_hold_earns_the_buy_and_hold_return(self):
+        """50/50; A rises 10% in week one, B in week two: $0.55 + $0.55 = $1.10."""
+        dates = pd.date_range("2020-01-03", periods=3, freq="W-FRI")
+        w = pd.DataFrame([[.5, .5]], index=dates[:1], columns=["A", "B"])
+        r = pd.DataFrame([[0, 0], [.1, 0], [0, .1]], index=dates, columns=["A", "B"])
+        got = float((1 + backtest_returns(w, r)).prod() - 1)
+        assert got == pytest.approx(.10, abs=1e-15)   # not the 10.25% of a weekly re-trade
+
+    def test_a_target_every_week_reproduces_the_forward_filled_returns(self):
+        rng = np.random.default_rng(1)
+        dates = pd.date_range("2020-01-03", periods=30, freq="W-FRI")
+        r = pd.DataFrame(rng.normal(0, .03, (30, 5)), index=dates, columns=list("ABCDE"))
+        w = pd.DataFrame(rng.dirichlet(np.ones(5), 25), index=dates[3:28], columns=r.columns)
+        old = (w.reindex(r.loc[dates[3]:].index).ffill().shift(1) * r.loc[dates[3]:]) \
+            .sum(axis=1, min_count=1).dropna()
+        new = backtest_returns(w, r)
+        # Identical up to the last target (to summation-order rounding, ~1e-18);
+        # past it the new book drifts.
+        assert list(new.index) == list(old.index)
+        np.testing.assert_allclose(new.loc[:dates[28]], old.loc[:dates[28]],
+                                   rtol=0, atol=1e-15)
+
+    def test_drift_formula(self):
+        w = np.array([.6, .5, -.1])       # net 1, gross 1.2
+        r = np.array([.1, -.2, .3])
+        R = w @ r
+        np.testing.assert_allclose(drift_weights(w, r), w * (1 + r) / (1 + R))
+        assert drift_weights(w, r).sum() == pytest.approx(1.0)
+
+    def test_a_name_without_a_return_is_liquidated_to_cash(self):
+        w = np.array([.5, .5])
+        drifted = drift_weights(w, np.array([.1, np.nan]))
+        # A earned 10%, B left at its last price: NAV 1.05, B's 0.5 is now cash.
+        np.testing.assert_allclose(drifted, [.55 / 1.05, 0.0])
+        assert 1 - drifted.sum() == pytest.approx(.5 / 1.05)
+
+    def test_the_solve_sees_the_drifted_book(self, data, cov_estimator, tmp_path):
+        result = _run(_backtest_spec(strategy="minvar"), data, cov_estimator,
+                      tmp_path, "risk_only")
+        targets, pre = result["oos_weights"], result["pre_trade_weights"]
+        saved = pd.read_parquet(tmp_path / "backtest" / "pre_trade_weights.parquet")
+        pd.testing.assert_frame_equal(saved, pre, check_freq=False)
+
+        assert pre.iloc[0].isna().all()                    # nothing held before the first trade
+        weekly = data["weekly_ret"]
+        for k in range(1, len(targets)):
+            expected = drift_between(targets.iloc[k - 1].to_numpy(dtype=float), weekly,
+                                     targets.index[k - 1], targets.index[k])
+            np.testing.assert_allclose(pre.iloc[k].to_numpy(dtype=float), expected)
+
+        # The turnover limit binds on the trades actually made.
+        assert result["n_solver_fallbacks"] == 0
+        trades = (targets - pre).abs().sum(axis=1).iloc[1:]
+        assert trades.max() <= ConstraintsSpec().turnover_limit + 1e-4
+        # And the reported turnover is the same trades.
+        metrics = performance_metrics(result["oos_returns"].iloc[:, 0], weights=targets,
+                                      pre_trade_weights=pre)
+        assert metrics["Avg Turnover"] == pytest.approx(round(trades.mean() * 100, 2))
 
 
 class TestSolverFallbacks:

@@ -563,18 +563,72 @@ def wide_by_date(series_by_date: dict, universe) -> pd.DataFrame:
     return frame
 
 
-def backtest_returns(weights_df, returns_df) -> pd.Series:
-    """Weights forward-filled to every week, applied to next week's returns.
+def book_return(w: np.ndarray, r: np.ndarray) -> float:
+    """One week's return of a book holding weights ``w``: ``sum_i w_i r_i``.
 
-    The first rebalance week itself has no return: nothing was held going into
-    it. ``min_count=1`` makes its all-NaN row NaN rather than a sum of zero,
-    and ``dropna`` removes it.
+    A name with no return that week (NaN) contributes nothing; cash, the
+    ``1 - sum(w)`` the weights do not cover, earns nothing either.
     """
-    first_rebal = weights_df.index[0]
-    all_weekly = returns_df.loc[first_rebal:].index
-    w = weights_df.reindex(all_weekly).ffill()
-    r = returns_df.loc[all_weekly]
-    return (w.shift(1) * r).sum(axis=1, min_count=1).dropna()
+    return float(w @ np.nan_to_num(r, nan=0.0))
+
+
+def drift_weights(w: np.ndarray, r: np.ndarray) -> np.ndarray:
+    """The weights a book holds after one week of returns ``r``, with no trade.
+
+    Self-financing drift: each position grows by ``1 + r_i`` and the book by
+    ``1 + R``, ``R = book_return(w, r)``, so
+
+        w_i' = w_i (1 + r_i) / (1 + R)
+
+    **A name with no return that week** (NaN: no price, it has left the data)
+    is liquidated at its last available price: it earns nothing that week and
+    its value moves to cash, ``w_i' = 0``. Delisting returns are not in the
+    data, so a name that ended in bankruptcy exits at its last traded price
+    rather than at zero, and a name with a gap in its prices is sold at the
+    gap and not bought back until the next rebalance.
+    """
+    has_return = np.isfinite(r)
+    grown = np.where(has_return, w * (1.0 + np.nan_to_num(r, nan=0.0)), 0.0)
+    return grown / (1.0 + book_return(w, r))
+
+
+def drift_between(w_target: np.ndarray, weekly_ret: pd.DataFrame, traded_at, through) -> np.ndarray:
+    """``w_target``, traded to at ``traded_at``, drifted up to the close of ``through``.
+
+    The week ending ``traded_at`` was earned by the book before the trade, so
+    the drift runs over the weeks strictly after it, up to and including
+    ``through``. At the next rebalance date these are the pre-trade weights.
+    """
+    w = w_target
+    for r in weekly_ret.loc[traded_at:through].iloc[1:].to_numpy(dtype=float):
+        w = drift_weights(w, r)
+    return w
+
+
+def backtest_returns(weights_df, returns_df) -> pd.Series:
+    """Weekly returns of a book that trades to ``weights_df`` on its dates and holds between.
+
+    Each row of ``weights_df`` is a target the book trades to at the close of
+    that date. Until the next row the book holds its shares, so its weights
+    drift (``drift_weights``); it is not traded back to target every week,
+    which is what forward-filling the targets used to imply without recording
+    the trades. With a target every week the two are the same thing.
+
+    ``returns_df`` may hold NaN for a name with no return that week (see
+    ``drift_weights`` for what happens to a position in it). The first
+    rebalance week has no return: nothing was held going into it.
+    """
+    dates = returns_df.loc[weights_df.index[0]:].index
+    targets = weights_df.reindex(columns=returns_df.columns).fillna(0.0)
+    returns = returns_df.loc[dates].to_numpy(dtype=float)
+    held, out = None, {}
+    for date, r in zip(dates, returns):
+        if held is not None:
+            out[date] = book_return(held, r)
+            held = drift_weights(held, r)
+        if date in targets.index:
+            held = targets.loc[date].to_numpy(dtype=float)
+    return pd.Series(out, dtype=float)
 
 
 def equal_weight_benchmark(weekly_ret, weekly_ret_raw, dates) -> pd.Series:
@@ -621,8 +675,13 @@ def run_walk_forward(bt: BacktestSpec, data: dict, output_dir: Path,
         ``pipeline.cache.DiskCache`` to share fits across processes/runs)
     label : str or None — name used for the strategy return column
 
-    Returns dict with keys: oos_weights, oos_weights_smoothed, oos_returns,
-    metrics, holding_stats, n_solver_fallbacks.
+    Returns dict with keys: oos_weights, pre_trade_weights, oos_weights_smoothed,
+    oos_returns, metrics, holding_stats, n_solver_fallbacks.
+
+    Between rebalances the book holds its shares and its weights drift
+    (``backtest_returns``); the solve at each rebalance is handed those drifted
+    weights as ``w_prev``, so the turnover limit and the trading penalties
+    measure the trades actually made.
     """
     if ret_estimator is None:
         raise ValueError("run_walk_forward requires a return estimator (ret_estimator=None)")
@@ -639,6 +698,9 @@ def run_walk_forward(bt: BacktestSpec, data: dict, output_dir: Path,
     if max_weekly_return > 0:  # clip penny-stock artifacts and data errors
         weekly_ret_full = weekly_ret_full.clip(-max_weekly_return, max_weekly_return)
         daily_ret_full = daily_ret_full.clip(-max_weekly_return, max_weekly_return)
+    # What the book earns: the clipped returns, NaN where a name has no price
+    # that week, so a held position in it is liquidated (``drift_weights``).
+    weekly_ret_held = weekly_ret_full.where(weekly_ret_raw.notna())
     # An estimator that reads the *raw* panels out of the data dict rather than
     # the window it is handed — the characteristic factor model, whose per-date
     # panels are deliberately window-independent — has to apply the same clip,
@@ -685,8 +747,12 @@ def run_walk_forward(bt: BacktestSpec, data: dict, output_dir: Path,
         alpha_factor_model.prepare(data, cache)
 
     # Storage — w_prev and holding_age are indexed by ticker, since the active
-    # sub-universe changes from step to step.
+    # sub-universe changes from step to step. ``pre_trade_weights`` is the book
+    # just before each rebalance: the previous target, drifted by the weeks
+    # held since. Its first row stays NaN — nothing is held before the first
+    # trade, and building the first book is not counted as turnover.
     oos_weights = pd.DataFrame(index=rebalance_dates, columns=universe, dtype=float)
+    pre_trade_weights = pd.DataFrame(index=rebalance_dates, columns=universe, dtype=float)
     rp_weights = pd.DataFrame(index=rebalance_dates, columns=universe, dtype=float)
     mu_diagnostics = []
     risk_diagnostics = []
@@ -701,10 +767,15 @@ def run_walk_forward(bt: BacktestSpec, data: dict, output_dir: Path,
     st_turnover_frac = []   # fraction of turnover from positions held < threshold
     st_weight_frac = []     # fraction of |portfolio weight| in positions held < threshold
     n_active_history = []
-    w_prev_series = None
+    w_prev_series = None    # the book just before this step's trade
+    last_target, last_date = None, None
 
     for step, date in enumerate(tqdm(rebalance_dates, desc="Walk-forward",
                                      disable=not verbose)):
+        if last_target is not None:
+            w_prev_series = pd.Series(
+                drift_between(last_target, weekly_ret_held, last_date, date), index=universe)
+            pre_trade_weights.loc[date] = w_prev_series
         window = select_window(date, bt, universe, weekly_ret_raw, weekly_ret_full,
                                daily_ret_full, hist_constituents)
         n_active_history.append(window.n_active)
@@ -760,10 +831,11 @@ def run_walk_forward(bt: BacktestSpec, data: dict, output_dir: Path,
             update_holding_stats(w_prev_series, w_opt_full, holding_age,
                                  bt.rebalance_freq, bt.holding_threshold_weeks,
                                  st_turnover_frac, st_weight_frac)
-        w_prev_series = pd.Series(w_opt_full, index=universe)
+        last_target, last_date = np.asarray(w_opt_full, dtype=float), date
 
     # --- Save per-step outputs -------------------------------------------------
     oos_weights.to_parquet(bt_dir / "oos_weights.parquet")
+    pre_trade_weights.to_parquet(bt_dir / "pre_trade_weights.parquet")
 
     if mu_diagnostics:
         pd.DataFrame(mu_diagnostics).set_index("date").to_parquet(
@@ -815,14 +887,14 @@ def run_walk_forward(bt: BacktestSpec, data: dict, output_dir: Path,
               f"{len(rebalance_dates)} steps kept the previous weights")
 
     strategy_col = f"{label}_OOS" if label else f"{bt.strategy}_OOS"
-    ret_raw = backtest_returns(oos_weights, weekly_ret_full)
+    ret_raw = backtest_returns(oos_weights, weekly_ret_held)
     results_dict = {
         strategy_col: ret_raw,
         "EW_Bench": equal_weight_benchmark(weekly_ret_full, weekly_ret_raw, ret_raw.index),
     }
     if rp_weights.notna().any().any():
         results_dict["RP_Bench"] = backtest_returns(rp_weights.dropna(how="all"),
-                                                    weekly_ret_full)
+                                                    weekly_ret_held)
 
     results = pd.DataFrame(results_dict).dropna()
     results.to_parquet(bt_dir / "oos_returns.parquet")
@@ -836,6 +908,7 @@ def run_walk_forward(bt: BacktestSpec, data: dict, output_dir: Path,
 
     return {
         "oos_weights":          oos_weights,
+        "pre_trade_weights":    pre_trade_weights,
         "oos_weights_smoothed": None,
         "oos_returns":          results,
         "metrics":              metrics,
