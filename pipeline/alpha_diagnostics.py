@@ -925,21 +925,27 @@ def calendar_masks(dates) -> dict:
     return {f"pre-{cut.year}": before, f"{cut.year}+": ~before}
 
 
-def window_masks(dates, holdout_start) -> dict:
+def window_masks(dates, holdout_start, horizon: int = 1) -> dict:
     """``{"selection": ..., "holdout": ...}``, or ``{}`` without a holdout date.
 
-    The same cut ``pipeline/evaluation.py`` makes, so an IC reported per window
-    is on exactly the sample the ranking was made on and the sample it was not.
+    The cut ``pipeline/evaluation.py`` makes, on the forecast date, with one
+    purge. A forecast made at ``d`` and scored at ``horizon`` weeks is
+    realized on the returns dated ``d + 1 .. d + horizon`` weeks, and when the
+    last of those falls on or after ``holdout_start`` that label is holdout
+    returns. So a selection date is kept only if ``d + horizon`` weeks is
+    before the cut; the dates purged are in neither window. The holdout mask
+    is the plain ``d >= holdout_start``, unchanged.
     """
     if not holdout_start:
         return {}
     index = pd.DatetimeIndex(dates)
     cut = pd.Timestamp(holdout_start)
-    before = pd.Series(index < cut, index=index)
-    return {"selection": before, "holdout": ~before}
+    selection = index + pd.Timedelta(weeks=int(horizon)) < cut
+    return {"selection": pd.Series(selection, index=index),
+            "holdout": pd.Series(index >= cut, index=index)}
 
 
-def window_halves(dates, holdout_start) -> dict:
+def window_halves(dates, holdout_start, horizon: int = 1) -> dict:
     """``{"selection H1": ..., "selection H2": ...}`` — the selection window, halved.
 
     The pre-registered bar for a new signal is a t-statistic above 2 in **two
@@ -949,29 +955,33 @@ def window_halves(dates, holdout_start) -> dict:
     halves" would be partly a statement about the holdout — which is the one
     sample a pre-registered bar may not be tuned on.
 
-    The cut is at the *midpoint by count* of the selection rows rather than at
-    a calendar midpoint, so the two halves carry the same number of rebalances
+    The halves split ``window_masks``' selection, so they carry the same
+    purge: no date whose ``horizon``-week label reaches the holdout. The cut
+    is at the *midpoint by count* of the selection rows rather than at a
+    calendar midpoint, so the two halves carry the same number of rebalances
     and their t-statistics are comparable. ``{}`` without a holdout date, or
     with fewer than six selection rows to split.
     """
     if not holdout_start:
         return {}
-    index = pd.DatetimeIndex(dates)
-    selection = index[index < pd.Timestamp(holdout_start)]
+    in_selection = window_masks(dates, holdout_start, horizon)["selection"]
+    selection = in_selection.index[in_selection.to_numpy()]
     if len(selection) < 6:
         return {}
     cut = selection[len(selection) // 2]
-    return {"selection H1": pd.Series((index < cut), index=index),
-            "selection H2": pd.Series((index >= cut) & (index < pd.Timestamp(holdout_start)),
-                                      index=index)}
+    return {"selection H1": in_selection & (in_selection.index < cut),
+            "selection H2": in_selection & (in_selection.index >= cut)}
 
 
-def group_masks(dates, macro=None, weekly_index=None, holdout_start=None) -> dict:
+def group_masks(dates, macro=None, weekly_index=None, holdout_start=None,
+                horizon: int = 1) -> dict:
     """``{dimension: {label: mask}}`` — every conditioning cut, in one place.
 
     ``VIX`` is present only when a ``vix`` column and a weekly index were
     passed; ``Window`` and ``Window halves`` only when the spec set
-    ``evaluation.holdout_start``. ``Calendar`` is always there.
+    ``evaluation.holdout_start``. ``Calendar`` is always there. ``horizon``
+    is the horizon the groups will be scored at, which the selection window
+    needs for its purge (``window_masks``).
     """
     groups = {}
     if macro is not None and weekly_index is not None and "vix" in macro.columns:
@@ -980,10 +990,10 @@ def group_masks(dates, macro=None, weekly_index=None, holdout_start=None) -> dic
         if masks:
             groups["VIX"] = masks
     groups["Calendar"] = calendar_masks(dates)
-    windows = window_masks(dates, holdout_start)
+    windows = window_masks(dates, holdout_start, horizon)
     if windows:
         groups["Window"] = windows
-    halves = window_halves(dates, holdout_start)
+    halves = window_halves(dates, holdout_start, horizon)
     if halves:
         groups["Window halves"] = halves
     return groups

@@ -463,7 +463,33 @@ class TestGrouping:
 
         assert window_masks(DATES, None) == {}
         windows = window_masks(DATES, "2018-01-01")
-        assert windows["selection"].sum() + windows["holdout"].sum() == len(DATES)
+        assert not (windows["selection"] & windows["holdout"]).any()
+        # At h = 1 only the last selection date is purged: its one-week label
+        # is the first holdout week.
+        assert windows["selection"].sum() + windows["holdout"].sum() == len(DATES) - 1
+
+    def test_selection_labels_never_reach_the_holdout(self):
+        """Purge a selection date whose h-week label ends inside the holdout."""
+        dates = pd.date_range("2020-01-03", periods=6, freq="W-FRI")
+        realized = pd.DataFrame({"A": [0., 0., 0., .5, .5, .5]}, index=dates)
+        cut = dates[3]
+        for horizon in (1, 2, 3):
+            windows = window_masks(dates, cut, horizon)
+            labels = forward_returns(realized, dates, horizon)
+            kept = labels[windows["selection"].to_numpy()]
+            # Every selection label is complete, and none contains a holdout week.
+            assert kept.notna().all().all()
+            assert (kept["A"] == 0.0).all(), (horizon, kept)
+            assert windows["selection"].sum() == 3 - horizon
+            # The holdout window is the plain date cut whatever the horizon.
+            assert list(windows["holdout"]) == [False] * 3 + [True] * 3
+
+    def test_selection_halves_carry_the_same_purge(self):
+        halves = window_halves(DATES, "2018-01-01", horizon=4)
+        selection = window_masks(DATES, "2018-01-01", horizon=4)["selection"]
+        assert (halves["selection H1"] | halves["selection H2"]).equals(selection)
+        last_kept = selection.index[selection.to_numpy()][-1]
+        assert last_kept + pd.Timedelta(weeks=4) < pd.Timestamp("2018-01-01")
 
     def test_group_masks_omits_what_it_cannot_build(self):
         groups = group_masks(DATES, macro=None, weekly_index=None, holdout_start=None)
@@ -612,7 +638,8 @@ class TestEndToEnd:
         assert {"Factor Corr", "IC", "t-stat"} <= set(horizons.columns)
 
         groups = group_masks(signals["mu"].index, macro=data["macro"],
-                             weekly_index=weekly.index, holdout_start="2018-01-01")
+                             weekly_index=weekly.index, holdout_start="2018-01-01",
+                             horizon=4)
         table = by_group(signals, weekly, groups, horizon=4)
         assert set(table["Dimension"]) == {"VIX", "Calendar", "Window",
                                            "Window halves"}

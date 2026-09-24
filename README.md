@@ -3415,8 +3415,13 @@ The halves exist because a pre-registered bar wants a t-statistic above 2 in two
 that are *both inside* the selection window, and the 2020 calendar split cannot serve: with a 2023
 holdout the `2020+` half straddles the cut, so "both calendar halves" would be partly a statement
 about the one sample a bar may not be tuned on. The cut is at the midpoint by count, so the two
-halves rest on the same number of rebalances. `by_horizon` asks the decay question: the same
-forecast scored against a longer and longer realization, `h = 1..8` weeks.
+halves rest on the same number of rebalances. Both selection cuts are **purged** at the horizon
+being scored: a forecast made at `d` and scored over `h` weeks is realized on the returns dated up
+to `d + h` weeks, so a selection date is kept only when `d + h` weeks is before `holdout_start`,
+and the dates in between belong to neither window (for a biweekly book scored at its holding
+horizon, the last rebalance before the cut). Without it the last selection labels were partly
+holdout returns. The holdout window itself is the plain date cut. `by_horizon` asks the decay
+question: the same forecast scored against a longer and longer realization, `h = 1..8` weeks.
 
 `run_experiment.py` writes `alpha_metrics.parquet` in the evaluation step — on the cached path as
 well as after a live run — and prints one compact line per strategy under the risk block; a

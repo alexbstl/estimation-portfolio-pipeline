@@ -257,7 +257,7 @@ def score_strategy(bt_dir: Path, weekly_returns, macro, holdout_start) -> dict:
     freq = rebalance_weeks(mu)
     groups = ad.group_masks(mu.index, macro=macro,
                             weekly_index=weekly_returns.index,
-                            holdout_start=holdout_start)
+                            holdout_start=holdout_start, horizon=freq)
     forecast = signals.get("factor_forecast")
     return {
         "freq": freq,
