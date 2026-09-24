@@ -2,8 +2,15 @@
 Spec loader: YAML/JSON → ExperimentSpec.
 
 Handles deep merge of defaults + per-strategy overrides.
+
+Unknown keys are refused, not dropped: a misspelt ``risk_aversoin: 20`` used
+to run the default risk aversion without a word. The exceptions are the
+covariance and returns blocks, whose undeclared keys are passed through to
+the estimator as ``params`` by design (``estimation.base.instantiate`` warns
+when the estimator does not take them).
 """
 import copy
+import difflib
 import json
 import warnings
 from pathlib import Path
@@ -60,8 +67,20 @@ def _load_raw(path: Union[str, Path]) -> dict:
 # Dict → dataclass builders
 # ---------------------------------------------------------------------------
 
-def _filtered(cls, d: dict):
-    return cls(**{k: v for k, v in (d or {}).items() if k in cls.__dataclass_fields__})
+def _refuse_unknown(keys, known, section: str) -> None:
+    """Raise on the first key not in ``known``, naming the nearest known one."""
+    for key in keys:
+        if key not in known:
+            nearest = difflib.get_close_matches(str(key), sorted(known), n=1, cutoff=0)
+            hint = f"; the nearest known field is {nearest[0]!r}" if nearest else ""
+            raise ValueError(f"unknown key {key!r} in spec section {section!r}{hint}")
+
+
+def _strict(cls, d: dict, section: str):
+    """Build ``cls`` from ``d``, refusing any key it does not declare."""
+    d = dict(d or {})
+    _refuse_unknown(d, cls.__dataclass_fields__, section)
+    return cls(**d)
 
 
 def _with_params(cls, d: dict):
@@ -79,12 +98,13 @@ def _with_params(cls, d: dict):
 
 
 def _build_data_spec(d: dict) -> DataSpec:
-    """Build a DataSpec; unknown keys (e.g. the removed ``ibkr_base_url``) are dropped."""
+    """Build a DataSpec. The removed ``ibkr_base_url`` is still dropped quietly."""
     d = dict(d or {})
+    d.pop("ibkr_base_url", None)
     if d.get("price_source") == "ibkr":
         warnings.warn("price_source 'ibkr' is no longer supported — using 'yfinance'.")
         d["price_source"] = "yfinance"
-    return _filtered(DataSpec, d)
+    return _strict(DataSpec, d, "data")
 
 
 _COV_METHOD_ALIASES = {"data_factor_model": "pca"}
@@ -181,7 +201,7 @@ def _build_covariance_spec(d: dict) -> CovarianceSpec:
         factor_cov=_with_params(FactorCovSpec, fc),
         idiosyncratic=_with_params(IdiosyncraticSpec, idio),
         residual=_with_params(ResidualSpec, res),
-        sector_stress=_filtered(SectorStressSpec, stress),
+        sector_stress=_strict(SectorStressSpec, stress, "covariance.sector_stress"),
         params=params,
     )
 
@@ -230,16 +250,19 @@ def _build_return_spec(d: dict) -> ReturnSpec:
 
 def _build_backtest_spec(d: dict) -> BacktestSpec:
     d = dict(d or {})
-    constraints = _filtered(ConstraintsSpec, d.pop("constraints", {}))
-    dynamic_ra = _filtered(DynamicRASpec, d.pop("dynamic_ra", {}))
-    known = {k for k in BacktestSpec.__dataclass_fields__ if k not in ("constraints", "dynamic_ra")}
-    return BacktestSpec(constraints=constraints, dynamic_ra=dynamic_ra,
-                        **{k: v for k, v in d.items() if k in known})
+    constraints = _strict(ConstraintsSpec, d.pop("constraints", {}), "backtest.constraints")
+    dynamic_ra = _strict(DynamicRASpec, d.pop("dynamic_ra", {}), "backtest.dynamic_ra")
+    return _strict(BacktestSpec, {**d, "constraints": constraints, "dynamic_ra": dynamic_ra},
+                   "backtest")
 
 
 # ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
+
+_EXPERIMENT_KEYS = {"name", "output_subdir", "data", "defaults", "evaluation", "strategies"}
+_BLOCK_KEYS = {"covariance", "returns", "backtest"}
+
 
 def load_spec(path: Union[str, Path]) -> ExperimentSpec:
     """Load an experiment spec from a YAML or JSON file.
@@ -261,65 +284,38 @@ def load_spec(path: Union[str, Path]) -> ExperimentSpec:
               returns: { ... }
               backtest: { ... }
 
-    Or flat (no 'experiment' wrapper — auto-detected).
+    Or flat (no 'experiment' wrapper — auto-detected). With the wrapper, keys
+    beside it (a ``standing_test:`` block, say) belong to other scripts and
+    are not read here.
     """
-    raw = _load_raw(path)
-
-    # Unwrap optional top-level 'experiment' key
-    if "experiment" in raw and isinstance(raw["experiment"], dict):
-        raw = raw["experiment"]
-
-    name = raw.get("name", Path(path).stem)
-    output_subdir = raw.get("output_subdir", name)
-
-    # Data spec
-    data = _build_data_spec(raw.get("data", {}))
-
-    # Defaults
-    defaults = raw.get("defaults", {})
-    cov_dict = copy.deepcopy(defaults.get("covariance") or {})
-    bt_dict = copy.deepcopy(defaults.get("backtest") or {})
-    _lift_legacy_warmup(cov_dict, bt_dict)
-    covariance = _build_covariance_spec(cov_dict)
-    returns = _build_return_spec(defaults.get("returns", {}))
-    backtest = _build_backtest_spec(bt_dict)
-
-    # Evaluation: experiment-wide, not per strategy
-    evaluation = _filtered(EvaluationSpec, raw.get("evaluation", {}))
-
-    # Strategies: raw dicts to be deep-merged at runtime
-    strategies = raw.get("strategies", {})
-
-    return ExperimentSpec(
-        name=name,
-        output_subdir=output_subdir,
-        data=data,
-        covariance=covariance,
-        returns=returns,
-        backtest=backtest,
-        evaluation=evaluation,
-        strategies=strategies,
-    )
+    return load_spec_from_dict(_load_raw(path), default_name=Path(path).stem)
 
 
-def load_spec_from_dict(d: dict) -> ExperimentSpec:
+def load_spec_from_dict(d: dict, default_name: str = "experiment") -> ExperimentSpec:
     """Build an ExperimentSpec from an in-memory dict (same schema as YAML)."""
     if "experiment" in d and isinstance(d["experiment"], dict):
         d = d["experiment"]
+    _refuse_unknown(d, _EXPERIMENT_KEYS, "experiment")
 
-    name = d.get("name", "experiment")
+    name = d.get("name", default_name)
     output_subdir = d.get("output_subdir", name)
 
     data = _build_data_spec(d.get("data", {}))
-    defaults = d.get("defaults", {})
+    defaults = d.get("defaults") or {}
+    _refuse_unknown(defaults, _BLOCK_KEYS, "defaults")
     cov_dict = copy.deepcopy(defaults.get("covariance") or {})
     bt_dict = copy.deepcopy(defaults.get("backtest") or {})
     _lift_legacy_warmup(cov_dict, bt_dict)
     covariance = _build_covariance_spec(cov_dict)
     returns = _build_return_spec(defaults.get("returns", {}))
     backtest = _build_backtest_spec(bt_dict)
-    evaluation = _filtered(EvaluationSpec, d.get("evaluation", {}))
-    strategies = d.get("strategies", {})
+    evaluation = _strict(EvaluationSpec, d.get("evaluation", {}), "evaluation")
+
+    # Strategies stay raw dicts, deep-merged at runtime by ``resolve_strategy``
+    # (which is where a bad key inside one of their blocks is refused).
+    strategies = d.get("strategies") or {}
+    for strategy_name, overrides in strategies.items():
+        _refuse_unknown(overrides or {}, _BLOCK_KEYS, f"strategies.{strategy_name}")
 
     return ExperimentSpec(
         name=name,

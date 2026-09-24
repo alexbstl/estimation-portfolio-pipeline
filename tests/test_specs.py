@@ -1,5 +1,6 @@
 """Tests for the specs module: schema + loader (including legacy key mapping)."""
 import json
+from pathlib import Path
 
 import pytest
 
@@ -121,11 +122,10 @@ experiment:
         assert spec.evaluation.benchmark == "equal"
         assert spec.evaluation.rank_by == "Info Ratio"
 
-    def test_unknown_keys_are_dropped(self):
-        spec = load_spec_from_dict({"name": "t",
-                                    "evaluation": {"benchmark": "equal", "nope": 1}})
-        assert spec.evaluation.benchmark == "equal"
-        assert not hasattr(spec.evaluation, "nope")
+    def test_unknown_keys_are_refused(self):
+        with pytest.raises(ValueError, match="'nope' in spec section 'evaluation'"):
+            load_spec_from_dict({"name": "t",
+                                 "evaluation": {"benchmark": "equal", "nope": 1}})
 
 
 class TestLegacyPriceSource:
@@ -545,6 +545,51 @@ class TestLoadFromDict:
 # ---------------------------------------------------------------------------
 # Component params pass-through (undeclared keys reach custom implementations)
 # ---------------------------------------------------------------------------
+
+class TestUnknownKeys:
+    """A key the schema does not declare is refused, never silently dropped."""
+
+    def test_misspelled_risk_aversion_is_rejected_with_the_nearest_field(self):
+        with pytest.raises(ValueError, match="'risk_aversoin'.*'backtest'.*'risk_aversion'"):
+            load_spec_from_dict({"defaults": {"backtest": {"risk_aversoin": 20.0}}})
+
+    @pytest.mark.parametrize("spec, section", [
+        ({"defaults": {"backtest": {"constraints": {"max_postion": 0.02}}}},
+         "backtest.constraints"),
+        ({"defaults": {"backtest": {"dynamic_ra": {"gama": 2.0}}}}, "backtest.dynamic_ra"),
+        ({"data": {"start_dat": "2010-01-01"}}, "data"),
+        ({"evaluation": {"holdout_stat": "2023-01-01"}}, "evaluation"),
+        ({"defaults": {"covariance": {"sector_stress": {"lookbak": 52}}}},
+         "covariance.sector_stress"),
+        ({"stratgies": {}}, "experiment"),
+        ({"defaults": {"backtst": {}}}, "defaults"),
+        ({"strategies": {"A": {"backtst": {}}}}, "strategies.A"),
+    ])
+    def test_every_strict_section_names_itself(self, spec, section):
+        with pytest.raises(ValueError, match=f"in spec section '{section}'"):
+            load_spec_from_dict(spec)
+
+    def test_a_strategy_override_is_checked_when_resolved(self):
+        spec = load_spec_from_dict({"strategies": {"A": {"backtest": {"rebalance_frq": 2}}}})
+        with pytest.raises(ValueError, match="'rebalance_freq'"):
+            resolve_strategy(spec, "A")
+
+    def test_keys_beside_the_experiment_block_are_not_read(self):
+        spec = load_spec_from_dict({"experiment": {"name": "x"},
+                                    "standing_test": {"floor": "LO"}})
+        assert spec.name == "x"
+
+    def test_the_removed_ibkr_base_url_is_still_tolerated(self):
+        spec = load_spec_from_dict({"data": {"ibkr_base_url": "https://localhost"}})
+        assert spec.data == DataSpec()
+
+    @pytest.mark.parametrize("path", sorted(Path(__file__).resolve().parents[1]
+                                            .glob("specs/*.yaml")), ids=lambda p: p.name)
+    def test_every_live_spec_loads_and_resolves(self, path):
+        spec = load_spec(path)
+        for name in spec.strategies:
+            resolve_strategy(spec, name)
+
 
 class TestComponentParams:
     def test_undeclared_key_goes_to_component_params(self):
