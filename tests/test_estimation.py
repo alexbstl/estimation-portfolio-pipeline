@@ -1383,37 +1383,61 @@ class TestGarchIdio:
         from pipeline.estimation.idio import GarchIdioVar
 
         small = _make_data(n_tickers=6, t_weekly=60, t_daily=400, seed=1)
-        tw, td, _ = _window(small)
-        universe = list(tw.columns)
+        _, td, _ = _window(small)   # any (T_d, N) frame stands in for residuals
 
-        key = GarchIdioVar()._cache_key(td, universe)
-        assert key == GarchIdioVar()._cache_key(td, list(universe))
+        key = GarchIdioVar()._cache_key(td)
+        assert key == GarchIdioVar()._cache_key(td.copy())
         assert all(isinstance(part, (str, int, pd.Timestamp)) for part in key)
-        assert key != GarchIdioVar()._cache_key(td, universe[::-1])
+        assert key != GarchIdioVar()._cache_key(td[td.columns[::-1]])
         # What was fitted is part of the key, so entries written when the models
         # were fitted on total returns are never read back.
         assert "resid" in key
 
-    def test_cache_key_moves_when_the_returns_do(self):
+    def test_cache_key_moves_when_the_residuals_do(self):
         """A price refresh must invalidate the fits made from the old numbers.
 
-        Same window dates, same universe, one daily return changed — which is
-        what a vendor re-adjustment leaves behind, and what the key could not
-        see before 2026-09-21.
+        Same window dates, same universe, one daily residual changed — which is
+        what a vendor re-adjustment leaves behind.
         """
         from pipeline.estimation.idio import GarchIdioVar
 
         small = _make_data(n_tickers=6, t_weekly=60, t_daily=400, seed=1)
-        tw, td, _ = _window(small)
-        universe = list(tw.columns)
+        _, td, _ = _window(small)
 
         refreshed = td.copy()
         refreshed.iloc[10, 0] += 1e-6
+        assert GarchIdioVar()._cache_key(refreshed) != GarchIdioVar()._cache_key(td)
 
-        assert refreshed.index.equals(td.index)
-        assert list(refreshed.columns) == list(td.columns)
-        assert GarchIdioVar()._cache_key(refreshed, universe) \
-            != GarchIdioVar()._cache_key(td, universe)
+    def test_cache_distinguishes_residuals_of_different_factor_models(self, monkeypatch):
+        """Two factor models on the same raw returns leave different residuals.
+
+        The key used to digest the raw daily returns, so the second model was
+        served the first one's GARCH parameters (audit 2026-09-24, A03).
+        """
+        import pipeline.estimation.idio as idio_module
+        from pipeline.estimation.idio import GarchIdioVar
+
+        dates = pd.bdate_range("2020-01-01", periods=120)
+        raw = pd.DataFrame(np.random.default_rng(2).normal(0, .02, (120, 2)),
+                           index=dates, columns=["A", "B"])
+        fitted = []
+
+        def fake_fit(names, residuals, **kwargs):
+            fitted.append(residuals.copy())
+            return pd.DataFrame(), {n: np.array([0., residuals[n].var(), .1, .1, .8])
+                                    for n in names}
+
+        monkeypatch.setattr(idio_module, "fit_garch_parallel", fake_fit)
+        cache = {}
+        first, second = GarchIdioVar(n_jobs=1), GarchIdioVar(n_jobs=1)
+        first.prepare({}, cache)
+        second.prepare({}, cache)
+        first._refit(raw * .1, ["A", "B"])
+        second._refit(raw * .9, ["A", "B"])
+
+        assert len(fitted) == 2
+        assert len(cache) == 2
+        assert first._params["A"][1] != second._params["A"][1]
 
     def test_no_refit_between_intervals(self):
         small = _make_data(n_tickers=6, t_weekly=60, t_daily=400, seed=1)
