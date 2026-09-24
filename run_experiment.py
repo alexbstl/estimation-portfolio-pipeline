@@ -6,7 +6,7 @@ estimator per strategy, and runs a walk-forward backtest for each. Strategies
 are independent, so they can be run across processes with ``--jobs``.
 
 Usage:
-    python run_experiment.py specs/example_experiment.yaml
+    python run_experiment.py specs/champions.yaml
     python run_experiment.py specs/my_experiment.yaml --force-redownload
     python run_experiment.py specs/my_experiment.yaml --force-backtest
     python run_experiment.py specs/my_experiment.yaml --update-data

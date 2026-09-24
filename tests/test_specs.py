@@ -201,7 +201,7 @@ class TestLegacyPriceSource:
 
     def test_return_spec_defaults(self):
         r = ReturnSpec()
-        assert r.method == "bl"
+        assert r.method == "risk_only"
         assert r.frequency == "weekly"
         assert r.params == {}
 
@@ -249,7 +249,7 @@ experiment:
         q: 1
         refit_freq: 13
     returns:
-      method: robust_kalman
+      method: macro_kalman
       frequency: daily
       params:
         q_scale: 1.0e-6
@@ -314,7 +314,7 @@ class TestLoadYAML:
 
     def test_return_defaults(self, spec_path):
         spec = load_spec(spec_path)
-        assert spec.returns.method == "robust_kalman"
+        assert spec.returns.method == "macro_kalman"
         assert spec.returns.frequency == "daily"
         assert spec.returns.params["df"] == 3
 
@@ -354,7 +354,7 @@ class TestResolveStrategy:
         assert bt.risk_aversion == 18.0
         # Other defaults preserved
         assert bt.window_weeks == 104
-        assert ret.method == "robust_kalman"
+        assert ret.method == "macro_kalman"
 
     def test_3yr_deep_merge(self, spec):
         with pytest.warns(UserWarning, match="exposure.burn_in"):
@@ -506,7 +506,7 @@ class TestLoadJSON:
                 "name": "json_test",
                 "data": {"source": "parquet_dir", "path": "./data"},
                 "defaults": {
-                    "returns": {"method": "bl"},
+                    "returns": {"method": "risk_only"},
                     "backtest": {"risk_aversion": 5.0},
                 },
                 "strategies": {"Only": {}},
@@ -517,7 +517,7 @@ class TestLoadJSON:
         spec = load_spec(p)
         assert spec.name == "json_test"
         assert spec.data.source == "parquet_dir"
-        assert spec.returns.method == "bl"
+        assert spec.returns.method == "risk_only"
         assert spec.backtest.risk_aversion == 5.0
 
 

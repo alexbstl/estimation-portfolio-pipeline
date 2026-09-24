@@ -17,7 +17,7 @@ from run_experiment import run_strategy
 
 N_TICKERS = 30
 N_WEEKS = 180
-STRATEGIES = ["bl", "risk_only"]
+STRATEGIES = ["macro", "risk_only"]
 
 SPEC_YAML = """
 experiment:
@@ -35,8 +35,9 @@ experiment:
       factor_model: { n_factors: 3 }
       idiosyncratic: { method: sample }
     returns:
-      method: bl
+      method: macro_kalman
       frequency: weekly
+      params: { burn_in: 10, macro_cols: [vix, treasury_10y] }
     backtest:
       strategy: meanvar
       window_weeks: 60
@@ -46,7 +47,7 @@ experiment:
       constraints: { long_only: true, max_position: 0.2 }
 
   strategies:
-    bl: {}
+    macro: {}
     risk_only:
       returns: { method: risk_only, params: {} }
 """
@@ -115,15 +116,15 @@ class TestWorker:
 
     def test_worker_result_shape(self, experiment):
         spec_path, output_dir, flags = experiment
-        result = run_strategy(spec_path, "bl", output_dir, flags)
+        result = run_strategy(spec_path, "macro", output_dir, flags)
 
-        assert result["name"] == "bl"
-        assert result["returns"].name == "bl"
+        assert result["name"] == "macro"
+        assert result["returns"].name == "macro"
         assert len(result["returns"]) > 0
         assert result["ew_bench"].name == "EW Benchmark"
         assert result["elapsed"] > 0
 
-        weights = _weights(output_dir, "bl")
+        weights = _weights(output_dir, "macro")
         assert weights.shape[1] == N_TICKERS
         assert not weights.isna().any().any()
 

@@ -77,7 +77,7 @@
 # step's mu as a bare (N,) array, so the first rebalance where the S&P
 # membership changed raised "operands could not be broadcast together with
 # shapes (329,) (330,)". That is fixed (the per-asset state is keyed by ticker
-# now) and the rows were scored through `specs/reselection_af.yaml`, which
+# now) and the rows were scored through `specs/archive/reselection_af.yaml`, which
 # carries them plus the `LO minvar tradable` floor and this file's evaluation
 # block — `run_experiment.py` runs a whole spec and cannot run a subset of one.
 # Their numbers are in output/backtest_compare/reselection_af, and they do not
@@ -319,7 +319,7 @@ experiment:
     # error signal and nothing else.
     #
     # `alpha` 0.98 and `cov_correction_scale` 3.0 are the fullest variant of
-    # `specs/adaptive_filter_experiment.yaml`, this estimator's only prior
+    # `specs/archive/adaptive_filter_experiment.yaml`, this estimator's only prior
     # sweep. `rebalance_freq: 2` is not from that spec: it is how many weeks of
     # realized return `_prediction_error` averages, and it should be the
     # horizon the forecast was actually held for, which on this grid is

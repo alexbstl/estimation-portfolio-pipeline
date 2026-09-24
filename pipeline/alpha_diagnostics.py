@@ -57,9 +57,7 @@ the table reports two breadth assumptions rather than one.
 
 **mu and the factor forecast are the same statement.** Every estimator that
 fills ``ReturnEstimate.factor_forecast`` builds its mu as ``loadings @ f_hat``
-with the stacked residual factors zeroed, and the adaptive controllers add
-their correction inside the same factor space
-(``adaptive_channels.forwarded_factor_forecast``). So the "IC of the factor
+with the stacked residual factors zeroed. So the "IC of the factor
 part" and the IC of the full mu are not two numbers here — they are one, and
 the asset-level IC is exactly the factor forecast seen through L. They would
 separate only for an estimator that added an asset-space term on top of the
@@ -835,7 +833,7 @@ def grinold_kahn(ic: float, tc: float, n_names: float, n_factors: int,
     ``ic`` is the *per-rebalance* mean IC and ``tc`` the mean transfer
     coefficient; ``rebalance_freq`` is in weeks, so rebalances per year is
     ``52 / rebalance_freq``. ``n_factors`` of zero or None is a strategy that
-    does not forecast in factor space at all (``bl``), and then only the names
+    does not forecast in factor space at all (``risk_only``), and then only the names
     row is reported — there are no factors to count.
     """
     per_year = WEEKLY_FREQ / rebalance_freq

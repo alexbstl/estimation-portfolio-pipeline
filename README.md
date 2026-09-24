@@ -50,7 +50,7 @@ keys can still reach, and `--prune` deletes the rest.
 ### Tests and the regression gate
 
 ```bash
-.venv/bin/python -m pytest tests -q            # 124 tests, no network
+.venv/bin/python -m pytest tests -q            # no network
 ```
 
 The pipeline has no analytic ground truth, so the guard against an accidental behaviour change is a
@@ -61,9 +61,10 @@ python run_experiment.py specs/regression_small.yaml --force-backtest --jobs 4
 python scripts/regression.py compare           # -> RESULT: PASS / FAIL, exit 0/1
 ```
 
-`specs/regression_small.yaml` runs seven strategies on a coarse rebalance grid (minutes, not hours)
-and touches every covariance preset, every exposure method, POET, FWL, sector stress and the
-adaptive-controller correction path. `scripts/regression.py save` freezes the current run as the new
+`specs/regression_small.yaml` runs eight strategies on a coarse rebalance grid (minutes, not hours):
+every live return estimator (`macro_kalman`, `risk_only`, `factor_premia`), the default
+characteristic risk model, the deployed `LO minvar tradable` floor, raw and OLS exposures, POET, FWL
+and sector stress. `scripts/regression.py save` freezes the current run as the new
 baseline. The baseline lives in `output/regression_baseline/` and so is **not** committed — it is a
 local artefact, re-created by running the suite on a commit whose behaviour you trust.
 
@@ -234,7 +235,7 @@ returns:
 
 Anything `covariance.factor_model` accepts works here. The default is `null`, which means "use the
 risk model's own factors" — bit-for-bit what every estimator did before the key existed, so no
-existing spec changes. `bl` and `risk_only` work in asset space and ignore the basis entirely.
+existing spec changes. `risk_only` works in asset space and ignores the basis entirely.
 The dataclass is [`AlphaBasis`](pipeline/returns/basis.py).
 
 **Why the risk default and the alpha basis differ.** `covariance.method` defaults to `characteristic`
@@ -373,7 +374,7 @@ only what differs.
 | `covariance.residual` | `method: "none"`, `C: 0.5`, `n_factors: null`, `params: {}` |
 | `covariance.calibration` | `method: "none"`, `window: 26`, `mode: "total"`, `floor: 0.5`, `cap: 2.0`, `params: {}` |
 | `covariance.sector_stress` | `enabled: false`, `lookback: 52`, `scale: 1.0`, `cap: 3.0` |
-| `returns` | `method: "bl"`, `frequency: "weekly"`, `basis: null`, `params: {}` |
+| `returns` | `method: "risk_only"`, `frequency: "weekly"`, `basis: null`, `params: {}` — the default was `bl` until it was removed (2026-09-25); no spec relied on it |
 | `returns.basis` | `null` = the risk model's own factors. Otherwise a `FactorModelSpec`, same keys as `covariance.factor_model` |
 | `backtest` | `strategy: "meanvar"`, `window_type: "rolling"`, `window_weeks: 260`, `rebalance_freq: 1`, `warmup_weeks: 104`, `risk_aversion: 3.0`, `tc_penalty: 0.0`, `l2_reg: 0.0`, `tax_multiplier: 1.0`, `holding_threshold_weeks: 52` |
 | `backtest.constraints` | `long_only: true`, `dollar_neutral: false`, `max_position: 0.05`, `min_position: null`, `gross_exposure: null`, `factor_exp_limit: null`, `turnover_limit: 0.3` — `factor_exp_limit` is off by default (meaningless for a factor model with a market intercept column, see below); set it explicitly for a PCA-family model that wants it |
@@ -408,7 +409,7 @@ the schema but are not read by `run_experiment.py`: `source`, `path`, `fred_api_
 lives on `FactorFit` as `daily_factor_returns(train_daily)`, which is what a `factor_cov` estimator
 calls when it fits dynamics on daily data — 104 weeks of history is about 520 daily observations.
 A weekly variance is 5 x the daily one throughout, the convention
-[`pipeline/returns/factor_state.py`](pipeline/returns/factor_state.py) already uses.
+[`macro_kalman`](pipeline/returns/macro_kalman.py) also uses.
 
 ### Sigma must come from one estimate
 
@@ -1557,9 +1558,8 @@ object being forecast is week T+1, so under `lagged` reporting it is the model's
 step forward, not an exception to it. `realize_factor_returns` regresses `r_{T+1}` on `X_T` for the
 same reason. What *does* move is `exposure_path[t]`, which records what the regression at t used and
 is therefore one week behind `loadings` under `lagged` — deliberately: the path is what the factor
-returns are coefficients of (`RawExposures` hands it to the Luenberger observer and to
-`AlphaBasis.exposures`, both of which pair it with the same week's factor returns), while `loadings`
-is what `Sigma` is applied to. The forecast panel also supplies `FactorFit.factor_live_now`, so
+returns are coefficients of (`RawExposures` passes it through as `CovEstimate.exposures`, to be
+paired with the same week's factor returns), while `loadings` is what `Sigma` is applied to. The forecast panel also supplies `FactorFit.factor_live_now`, so
 "which columns exist now" is asked of `X_T` rather than of the last regression.
 
 **What the contamination was worth**, on the model's own panels over all 813 weekly dates it can
@@ -2369,7 +2369,7 @@ static.
 A residual step increases K without adding anything with return dynamics. `K_primary` records how
 many of the K factors are "real": the optimizer always sees all K, but return estimators that filter
 a state model only over the first `K_primary`, zero-pad the result to K, and project through the
-full `B`. Estimators that do not model dynamics (`bl`, `risk_only`) are blind to the distinction.
+full `B`. An estimator that does not model dynamics (`risk_only`) is blind to the distinction.
 
 POET is the reason this exists. With K=10 PCA factors on roughly 660 names, about 41% of residual
 pairs still have `|correlation| > 0.1` — structure that does not go away by adding more principal
@@ -2386,41 +2386,24 @@ Every estimator subclasses `ReturnEstimator` and registers with
 
 | Name | Needs factors | What it does |
 | --- | :---: | --- |
-| `bl` | No | Black-Litterman equilibrium prior, no views: `mu = lambda_ra * Sigma @ w_eq` |
-| `risk_only` | No | `mu = 0` — pure variance minimisation |
-| `factor_kalman` | Yes | Linear Kalman filter on factor returns |
-| `robust_kalman` | Yes | Same, with a Student-t variational-Bayes gain that shrinks on outliers |
-| `dual_kalman` | Yes | EKF on the augmented state `[mu; vec(C)]`; output is `C_T @ mu_T` |
-| `robust_dual_kalman` | Yes | `dual_kalman` with the Student-t gain |
-| `luenberger` | Yes | Fixed-gain observer on asset returns; needs `cov_est.exposures` |
-| `macro_kalman` | Yes | Kalman on factor returns with a macro driving term |
+| `risk_only` | No | `mu = 0` — pure variance minimisation (the default `returns.method`) |
+| `macro_kalman` | Yes | Kalman on factor returns with a macro driving term — the deployed alpha |
 | `factor_premia` | Yes | `mu = X_T @ pi_hat` from shrunk long-run premia on the risk model's *named* factors |
 | `conditional_premia` | Yes | `factor_premia` plus `beta_k' z_t` from a ridge on a macro/VIX state (or a premium per VIX regime); `lam: .inf` is `factor_premia` exactly |
-| `adaptive_filter` | inherited | Controller wrapping any inner estimator, driven by its own forecast error |
-| `l1_adaptive` | inherited | Controller wrapping any inner estimator, driven by macro surprises |
+
+The earlier family — `bl`, `factor_kalman`, `robust_kalman`, `dual_kalman`, `robust_dual_kalman`,
+`luenberger` and the two adaptive controllers `adaptive_filter` / `l1_adaptive` — was scored and
+removed; see [`docs/decisions.md`](docs/decisions.md).
 
 Every factor-space estimator takes its factor returns, loadings, `K_primary`, daily projection and
 observation noise from the [`AlphaBasis`](pipeline/returns/basis.py) it is handed, never from the
 `CovEstimate` — that is the decoupling described in [*Why the alpha basis is separate*](#why-the-alpha-basis-is-separate).
-With the default basis those are the risk model's own, so a Kalman-family estimator still reads only
-`diag(F)` as observation noise: a richer factor covariance reaches the optimizer in full but reaches
-`mu` only through its variances, and `F`'s correlations never affect the filtered state. With an
-explicit `returns.basis` the observation noise is the sample variance of *that* model's factor
-returns instead (see [`factor_state.py`](pipeline/returns/factor_state.py) and
-[`macro_kalman.py`](pipeline/returns/macro_kalman.py)).
+With the default basis those are the risk model's own, so `macro_kalman` reads only `diag(F)` as
+observation noise: a richer factor covariance reaches the optimizer in full but reaches `mu` only
+through its variances. With an explicit `returns.basis` the observation noise is the sample variance
+of *that* model's factor returns instead (see [`macro_kalman.py`](pipeline/returns/macro_kalman.py)).
 
-### The `FactorStateEstimator` boilerplate rule
-
-`factor_kalman`, `robust_kalman`, `dual_kalman` and `robust_dual_kalman` differ only in which filter
-they run. Everything around the filter lives once in
-[`factor_state.py`](pipeline/returns/factor_state.py): pick weekly or daily observations
-(`frequency`), slice to `K_primary`, take `diag(F)` as observation noise divided by the frequency
-scale (a daily observation carries 1/5 of a week's variance), run the filter, rescale to weekly,
-zero-pad to K, and project `mu = B @ mu_factor`. A subclass is an `__init__` plus a three-line
-`_filter_factor_state` hook and nothing else. The numba filter cores are in
-[`cores.py`](pipeline/returns/cores.py).
-
-Every estimator in this family also reports the `K_primary`-long filtered state as
+A factor-space estimator also reports its `K_primary`-long forecast as
 `ReturnEstimate.factor_forecast` — the `f_hat` of `mu = L f_hat`, in the order of
 `AlphaBasis.primary_factor_names()`. Nothing in the pipeline reads it; it is written to
 `backtest/factor_forecast.parquet` and scored against the factor returns the following weeks
@@ -2428,82 +2411,11 @@ actually delivered (see *Alpha-signal diagnostics*), which is the only way to as
 factor-timing signal is wrong at the forecast or only at the implementation. An estimator that
 does not forecast in factor space leaves it None and no file is written.
 
-The state-space model behind the first two is
-
-```
-State:    mu_{t+1} = a * mu_t + eta_t,   eta ~ N(0, q_scale * I)
-Observed: f_t      = mu_t + eps_t,       eps ~ N(0, diag(F))
-```
-
-and the robust variant scales the gain by `nu_t = (df + K) / (df + maha^2_t)`, so an outlier week
-barely moves the state. `dual_kalman` makes the observation map `C_t` part of the state
-(`f_t = C_t mu_t`, linearised by an EKF), giving a state of dimension `K + K^2`.
-
-### Adaptive controllers
-
-`adaptive_filter` and `l1_adaptive` wrap an inner estimator and correct it. They differ only in how
-they measure the error:
-
-- **`adaptive_filter`** compares last step's mu against what actually happened, cross-sectionally
-  demeaned: `e_asset = demean(mu_{t-1}) - demean(r_realized)`, then `e_factor = lstsq(L_primary,
-  e_asset)` with `L_primary` the alpha basis's loadings. Demeaning is the point — the level of a PCA factor return is a rotation artifact, the
-  relative ranking is not, so the error reads like an information coefficient.
-  [`docs/adaptive_filter_math.md`](docs/adaptive_filter_math.md).
-- **`l1_adaptive`** compares the standardized macro state against a diagonal AR(1) reference model
-  and maps the innovation into factor space: `e_macro = z_t - A_m z_{t-1}`, `e_factor = Phi e_macro`.
-  `A_m` and `Phi` are fit on the burn-in window and refit every `burn_in` steps.
-  [`docs/l1_adaptive_math.md`](docs/l1_adaptive_math.md).
-
-From `e_factor` onward they are the same controller,
-[`AdaptiveChannels`](pipeline/returns/adaptive_channels.py), with three channels off one state:
-
-1. **Return** — an integral adaptation law with projection bounds, smoothed by a first-order
-   low-pass filter: `sigma_hat_t = clip(sigma_hat_{t-1} - Gamma e_factor_t, +/- sigma_max)`,
-   `c_t = alpha c_{t-1} + (1 - alpha) sigma_hat_t`. The caller adds `L_primary @ c_t` to the inner
-   mu. `alpha` is the bandwidth knob; stability wants `Gamma * (1 - alpha)` below roughly 0.1.
-2. **Covariance** — an EMA of the error outer product is estimation risk, so it inflates the factor
-   covariance and its asset-space image inflates the idiosyncratic variances: `F += scale * Sigma_e`,
-   `D += diag(L scale Sigma_e L')`, with `L` the alpha basis's loadings. Emitted as `F_correction` /
-   `D_correction` when the alpha basis *is* the risk model's factor space. When it is not, the same
-   statement cannot be added to `F`, so it travels as `Sigma_correction` — the rank-K asset-space
-   term `L C L'`, which the loop stacks into `(B, F)`. Either way the total added to Sigma is
-   `L C L' + diag(L C L')`.
-3. **Risk aversion** — current error energy against its own EMA baseline:
-   `ra_multiplier = clip((||e_factor||^2 / baseline)^ra_sensitivity, ra_floor, ra_cap)`, so risk
-   aversion rises exactly when the model has started getting things wrong.
-
-All three switch on only after `burn_in` steps (and, for `l1_adaptive`, once the reference model is
-fitted).
-
-#### Carrying state across a changing cross-section
-
-These are the only alpha estimators that remember anything from one rebalance to the next, and the
-things they remember are indexed by objects that come and go. `select_window` re-picks the active
-sub-universe at every step from point-in-time index membership and data coverage, and the factor
-model is refitted on that window. So both kinds of state are keyed by **name**, never by position,
-and are aligned once at the top of a step:
-
-- **Per-asset**, by ticker. `adaptive_filter` keeps last step's mu as a `pd.Series` and reindexes it
-  onto the current universe. A name that has left the index is forgotten; a name that has just
-  joined has no forecast to be scored and contributes no error term until it has been through one
-  step (rather than being handed a fabricated mu of zero, which would show up as a real error).
-- **Per-factor**, by factor name — `AdaptiveChannels.start`, on
-  [`AlphaBasis.primary_factor_names()`](pipeline/returns/basis.py). A fixed-K model such as PCA
-  never moves, but the characteristic model's columns follow the cross-section: a sub-industry below
-  `industry_min_members` at this date is simply not there. A surviving factor keeps its adaptation
-  state, a new one starts at zero with zero error covariance. A basis taken from a `CovEstimate` has
-  no names to offer when the estimate does not carry them, so its columns are labelled by position,
-  which is the identity they always had.
-
-When nothing moves, both alignments are exact no-ops and change no number. Holding the per-asset
-state positionally is what used to raise `operands could not be broadcast together with shapes
-(329,) (330,)` at the first membership change, which kept `adaptive_filter` out of the re-selection
-sweep until 2026-09-21.
-
-*Historical (pre-rework spec)*: the `l1_adaptive` configuration recorded in
-[`docs/l1_adaptive_math.md`](docs/l1_adaptive_math.md) — plain Lasso 0.01, `alpha=0.95`, `Gamma=0.1`,
-all three channels on, RA=18, inner `robust_dual_kalman` (daily) — reported Sharpe 0.937 and max
-drawdown -38.36%, against 0.833 / -46.32% for the same inner estimator with no controller.
+`ReturnEstimate` also carries optional correction channels — `F_correction`, `D_correction`,
+`Sigma_correction` (a rank-K asset-space term the loop stacks into `(B, F)`) and `ra_multiplier` —
+through which an estimator can steer the other inputs of the optimizer objective. They were built
+for the adaptive controllers; no built-in estimator emits one now, and they remain as an extension
+point (see [EXTENDING.md](EXTENDING.md)).
 
 ### Macro Kalman
 
@@ -2986,7 +2898,7 @@ daily form.
   claims), and CPI. The implied-vol block is there for the *risk* side — per-factor VIX gammas and
   sector implied-vol regressors.
   What the alpha estimators read is a separate decision from what is downloaded:
-  `macro_kalman` and `l1_adaptive` default to `DEFAULT_MACRO_COLS`
+  `macro_kalman` defaults to `DEFAULT_MACRO_COLS`
   ([`pipeline/returns/macro_cols.py`](pipeline/returns/macro_cols.py)), a pinned 30-column
   whitelist — the panel as it stood before the implied-vol block, minus monthly CPI. Columns
   outside it (the implied-vol series, CPI) are ignored by default, so a series added for the
@@ -3328,7 +3240,7 @@ Two rules make the split mean something:
 
 Why it exists: every champion this project has picked was picked on the full sample, which is also
 the sample its hyperparameters were tuned on, so the winning row's margin over the field mixes signal
-with selection luck and there is nothing left over to separate them. `specs/reselection.yaml` is the
+with selection luck and there is nothing left over to separate them. `specs/archive/reselection.yaml` is the
 first spec to use it (selection 2014-01 to 2023-03, holdout 2023-04 onward).
 
 Two mechanical notes. Every per-strategy frame the evaluation reads is dated — returns by week,
@@ -3405,8 +3317,8 @@ characteristic model re-runs its own constrained weighted cross-sectional regres
 returns with the window-end exposures held fixed. So `Factor Bias` is a real forecast error of
 `diag(F)` under every factor model. What stays approximate is the exposure *timing* — the exposures
 are the window's last, not the ones the model would estimate at the following date. And the
-diagnostics measure the corrected `Sigma_t`, after an adaptive controller's `F_correction` /
-`D_correction` — deliberately, since that is what the optimizer used.
+diagnostics measure the corrected `Sigma_t`, after any `F_correction` / `D_correction` the return
+estimator emitted — deliberately, since that is what the optimizer used.
 
 ### Alpha-signal diagnostics
 
@@ -3415,7 +3327,7 @@ above pull Sigma out of that; `alpha_metrics.parquet`
 ([`pipeline/alpha_diagnostics.py`](pipeline/alpha_diagnostics.py)) pulls mu out of it. The question
 it exists to answer is the one a portfolio-level ranking cannot: when a re-selection has *zero* rank
 correlation between its selection and its holdout window — which is what
-`specs/reselection.yaml` produced — is that because the signals have no edge, or because they have
+`specs/archive/reselection.yaml` produced — is that because the signals have no edge, or because they have
 one and the implementation throws it away?
 
 Its inputs are three per-step files the walk-forward loop writes next to the risk ones:
@@ -3423,13 +3335,12 @@ Its inputs are three per-step files the walk-forward loop writes next to the ris
 | File | What it holds |
 | --- | --- |
 | `mu.parquet` | rebalance date x universe: the mu the optimizer was handed, NaN for a name that was not active that step (absence, not a forecast of zero) |
-| `sigma.parquet` | the same shape: `sqrt(diag(Sigma_t))` *after* an adaptive controller's corrections — the per-name volatility mu was actually priced against |
+| `sigma.parquet` | the same shape: `sqrt(diag(Sigma_t))` *after* any correction the return estimator emitted — the per-name volatility mu was actually priced against |
 | `factor_forecast.parquet` | one row per step: `f_hat_<factor>`, and `f_real_w<h>_<factor>` for `h = 1..8`, the realized factor returns of the following weeks measured in **the alpha basis as it stood at that date** |
 
 The last one is written only by an estimator that forecasts in factor space
-(`ReturnEstimate.factor_forecast`) — the Kalman family and the two adaptive controllers, which
-report the sum of the inner forecast and their own factor-space correction. `bl`, `risk_only` and
-`luenberger` write none, and are simply absent from the factor tables. Holding the loadings fixed
+(`ReturnEstimate.factor_forecast`) — `macro_kalman` and the two premia estimators. `risk_only`
+writes none, and is simply absent from the factor tables. Holding the loadings fixed
 across the eight weeks is what makes the horizon-`h` realization the simple sum of the stored
 weeks: the basis is refit every window and a PCA eigenvector can rotate or flip sign between steps,
 so a realization taken from a later window's basis would be a different factor.

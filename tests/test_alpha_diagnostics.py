@@ -561,9 +561,10 @@ def backtest_output(tmp_path_factory):
                       constraints=ConstraintsSpec(max_position=0.10))
     out = tmp_path_factory.mktemp("alpha")
     run_walk_forward(bt, data, out, cov,
-                     build_return_estimator("factor_kalman", {}),
+                     build_return_estimator("macro_kalman", {
+                         "burn_in": 10, "frequency": "weekly", "macro_cols": ["vix"]}),
                      warmup_weeks=0, suppress_dpp_warning=True,
-                     label="FK", verbose=False)
+                     label="MK", verbose=False)
     return out / "backtest", data
 
 

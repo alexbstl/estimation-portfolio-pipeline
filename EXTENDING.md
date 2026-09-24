@@ -7,7 +7,7 @@ Five extension points, each a decorator registry. Nothing else needs editing: no
 | --- | --- | --- | --- |
 | One covariance component | `FactorModel`, `ExposureEstimator`, `FactorCovEstimator`, `IdioVarEstimator`, `ResidualStructure` | `@register_factor_model`, `@register_exposure_estimator`, `@register_factor_cov`, `@register_idio_estimator`, `@register_residual_structure` | `covariance.<section>.method` |
 | A whole covariance estimator | `CovarianceEstimator` | `@register_estimator` | `covariance.method` |
-| A return estimator | `ReturnEstimator` (or `FactorStateEstimator`) | `@register_return_estimator` | `returns.method` |
+| A return estimator | `ReturnEstimator` | `@register_return_estimator` | `returns.method` |
 | A named preset | — | `@register_estimator` in `presets.py` | `covariance.method` |
 
 The contract the whole pipeline is built on:
@@ -123,8 +123,7 @@ onto `CovEstimate.meta` — the backtest writes its `r2_*` keys into the risk di
 `exposure_path` is **what each week's factor returns are the coefficients of**, which is not always
 what `loadings` is. The characteristic model under its default `exposure_timing: lagged` regresses
 week t on the exposures of t-1, so `exposure_path[-1]` is one week behind `loadings` on purpose:
-the path is paired with the factor returns (the Luenberger observer and `AlphaBasis.exposures`
-both do that), while `loadings` is the matrix `Sigma` is applied to and is always the window-end
+the path is paired with the factor returns, while `loadings` is the matrix `Sigma` is applied to and is always the window-end
 exposures, known at T and forecasting T+1. A model in that position also sets `factor_live_now`
 (below), because "which columns exist now" is then a question about `loadings`, not about the last
 regression. A model whose regression and forecast read the same matrix reports neither and nothing
@@ -238,7 +237,7 @@ single `spec` argument therefore raises `TypeError` at build time. The function 
 whole question, and is what the built-in presets use.
 
 An estimator without real factors must be paired with a return estimator whose `requires_factors` is
-`False` (`bl`, `risk_only`); the factor-space estimators need `B` and `factor_returns` populated.
+`False` (`risk_only`); the factor-space estimators need `B` and `factor_returns` populated.
 
 ### Stacking: absorbing non-diagonal D
 
@@ -283,7 +282,7 @@ class ExpMomentumEstimator(ReturnEstimator):
 
     @property
     def requires_factors(self) -> bool:
-        return True          # False for asset-space estimators (bl, risk_only)
+        return True          # False for asset-space estimators (risk_only)
 
     def estimate(self, cov_est, train_weekly, train_daily=None, date=None, step=0, **kwargs):
         basis = basis_for(cov_est, kwargs)               # the factor space to forecast in
@@ -333,41 +332,6 @@ Things that bite:
   and the residual block sits *inside* `K_primary` — should raise on `f0` and name the settings that
   fix it rather than guess.
 
-### The `FactorStateEstimator` route
-
-If your estimator filters a latent state on factor returns, subclass `FactorStateEstimator` instead.
-It owns the weekly/daily selection, the `K_primary` slice, the observation-noise scaling, the
-zero-padding and the `B @ mu_factor` projection. You write one hook.
-
-```python
-# pipeline/returns/ema_state.py
-import numpy as np
-from pipeline.returns import register_return_estimator
-from pipeline.returns.factor_state import FactorStateEstimator
-
-
-@register_return_estimator("ema_state")
-class EMAStateEstimator(FactorStateEstimator):
-    """Toy filter: an EMA of the last `lookback` factor-return observations."""
-
-    def __init__(self, alpha=0.2, lookback=52, frequency="weekly"):
-        self.alpha = alpha
-        self.lookback = lookback
-        self.frequency = frequency          # "weekly" or "daily"
-
-    def _filter_factor_state(self, factor_arr, F_diag, freq_scale):
-        """factor_arr: (T, K_primary) observations. Return (K_primary,) weekly mu."""
-        obs = factor_arr[-self.lookback:]
-        state = np.zeros(factor_arr.shape[1])
-        for row in obs:
-            state = (1 - self.alpha) * state + self.alpha * row
-        return state * freq_scale           # daily observations -> weekly units
-```
-
-`F_diag` is `diag(F)` for the primary factors, already divided by `freq_scale`; use it as observation
-noise if your filter needs one. `freq_scale` is 5.0 for daily observations and 1.0 for weekly —
-divide process noise by it and multiply the filtered state by it, as above.
-
 ### Emitting corrections
 
 A return estimator may also steer the covariance and the risk aversion, through **named fields** on
@@ -395,8 +359,10 @@ return ReturnEstimate(
 forecast in that space — `basis.is_risk_model`. Otherwise the same estimation risk has to be stated
 in asset space as `Sigma_correction=RankKCorrection(L=basis.loadings[:, :K], C=error_cov)`; emit one
 or the other, never both. `D_correction` is asset-space already and is the same either way.
-[`adaptive_channels.py`](pipeline/returns/adaptive_channels.py) is the reference implementation —
-`covariance_channel(channels, L_primary, basis.is_risk_model)` returns the right triple.
+No built-in estimator emits a correction since the adaptive controllers were removed
+(`docs/decisions.md`); `_ToyCorrections` in `tests/test_backtest.py` is the minimal working
+example, and the pre-removal reference implementation is `pipeline/returns/adaptive_channels.py`
+in git history.
 
 ---
 

@@ -2,7 +2,7 @@
 
 Why this list is written out instead of derived from the frame
 --------------------------------------------------------------
-``macro_kalman`` and ``l1_adaptive`` used to default to "every column of
+``macro_kalman`` (and the since-removed ``l1_adaptive``) used to default to "every column of
 ``macro.parquet`` except ``cpi``". That made the alpha model's input set a
 side effect of ``DataConfig.fred_series``: adding a FRED series for the *risk*
 side (per-factor VIX gammas, sector implied-vol regressors) silently widened
@@ -11,7 +11,7 @@ or the diff to say so.
 
 So the default is pinned here, in one place, and it is a *whitelist*: a column
 present in the macro frame but absent from this list is ignored by default.
-Both estimators still accept an explicit ``macro_cols`` (several specs pin a
+``macro_kalman`` still accepts an explicit ``macro_cols`` (several specs pin a
 six-column subset for reproducibility), which overrides this entirely.
 
 These are the 30 daily/weekly series of the 2026-09 macro panel — the 31 FRED

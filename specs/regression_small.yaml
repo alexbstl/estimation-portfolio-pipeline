@@ -1,8 +1,17 @@
-# Small, fast regression suite: exercises every covariance estimator, every
-# exposure method, POET, FWL, sector stress, and the adaptive-controller
-# correction path, with a coarse rebalance grid so it runs in minutes.
-# Used to check that refactors of the estimation pipeline are numerically
-# neutral: run before and after, then diff oos_weights.parquet per strategy.
+# Small, fast regression suite, with a coarse rebalance grid so it runs in
+# minutes. Used to check that refactors of the estimation pipeline are
+# numerically neutral: run before and after, then `scripts/regression.py
+# compare`. It covers every *live* return estimator (macro_kalman, risk_only,
+# factor_premia), the current default risk model (the "char" rows) and the
+# legacy PCA-family pieces that are still registered: raw and OLS exposures,
+# POET, the FWL hybrid and sector stress.
+#
+# 2026-09-25: the rows that ran removed estimators (factor_kalman,
+# robust_kalman, bl, l1_adaptive — see docs/decisions.md) were dropped. The
+# covariance pieces three of them covered are kept under new names with a live
+# return estimator ("pk ols minvar", "poet macro", "fwl macro"), and two rows
+# were added for the deployed floor and the Stage A estimator ("LO minvar
+# tradable", "char premia").
 experiment:
   name: regression_small
   output_subdir: regression_small
@@ -81,7 +90,7 @@ experiment:
     # before) — which is exactly what makes that default change visible here
     # and nowhere else in this file.
     "char macro":
-      covariance:
+      covariance: &char_cov
         method: characteristic
         # `pca_variance: debiased` is the schema default since 2026-09-20 and
         # is restated here because the defaults block above pins the legacy
@@ -112,53 +121,41 @@ experiment:
       backtest:
         constraints: { factor_exp_limit: null }
 
-    "pk ols bl":
+    "pk ols minvar":
       covariance: { exposure: { method: ols } }
-      returns: { method: bl, frequency: weekly, params: {} }
+      returns: { method: risk_only }
+      backtest: { strategy: minvar }
 
-    "pk raw robust":
-      covariance: { exposure: { method: pca_raw } }
-      returns:
-        method: robust_kalman
-        frequency: weekly
-        params: { q_scale: 1.0e-6, a_diag: 0.99, burn_in: 26, df: 3 }
-
-    "poet robust":
+    "poet macro":
       covariance: { method: poet, poet_C: 0.5, poet_n_resid_factors: 10 }
-      returns:
-        method: robust_kalman
-        frequency: daily
-        params: { q_scale: 1.0e-6, a_diag: 0.99, burn_in: 26, df: 3 }
 
-    "fwl fk":
+    "fwl macro":
       covariance: { method: hybrid_fwl, factors: { n_factors: 5 } }
-      returns:
-        method: factor_kalman
-        frequency: daily
-        params: { q_scale: 1.0e-6, a_diag: 0.99, burn_in: 26 }
 
     "stress minvar":
       covariance: { sector_stress: { enabled: true, lookback: 52, scale: 1.0 } }
       returns: { method: risk_only, params: {} }
       backtest: { strategy: minvar }
 
-    "l1 adaptive":
-      returns:
-        method: l1_adaptive
-        frequency: weekly
-        params:
-          inner_method: robust_dual_kalman
-          inner_params: { a_diag: 0.99, q_mu: 1.0e-6, q_C: 1.0e-8, r_scale: 1.0, df: 3.0, frequency: daily }
-          alpha: 0.95
-          adaptation_gain: 0.1
-          sigma_max: 0.15
-          burn_in: 26
-          lasso_alpha: 0.01
-          adaptive_lasso: false
-          cov_correction: true
-          cov_correction_scale: 1.0
-          adaptive_ra: true
-          macro_cols: ["treasury_10y", "treasury_2y", "inflation_breakeven", "vix", "wti_oil", "ovx"]
+    # The deployed floor: the default risk model, no return signal, the live
+    # long-only constraint set (`LO minvar tradable` in specs/champions.yaml).
+    "LO minvar tradable":
+      covariance: *char_cov
+      returns: { method: risk_only }
       backtest:
-        risk_aversion: 18.0
-        constraints: { long_only: true, max_position: 0.03, min_position: null, gross_exposure: null, turnover_limit: 0.3 }
+        strategy: minvar
+        constraints: { long_only: true, max_position: 0.02, min_position: null,
+                       gross_exposure: null, factor_exp_limit: null }
+
+    # Stage A (`specs/alpha_stageA.yaml`): factor premia in the default risk
+    # model's own named factor space.
+    "char premia":
+      covariance: *char_cov
+      returns:
+        method: factor_premia
+        frequency: weekly
+        basis: null
+        params: { prior: zero, horizon_weeks: 1, include_market: false,
+                  min_history_weeks: 104 }
+      backtest:
+        constraints: { factor_exp_limit: null }

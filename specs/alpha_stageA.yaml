@@ -3,7 +3,7 @@
 # WHY THIS EXISTS
 #
 # The alpha-signal diagnostics (commit e6b515e, `scripts/alpha_signal.py` over
-# `specs/reselection.yaml`) found no measurable forecast power anywhere in the
+# `specs/archive/reselection.yaml`) found no measurable forecast power anywhere in the
 # existing alpha family — macro_kalman, l1_adaptive, factor_kalman,
 # adaptive_filter, bl. Pooled factor-forecast correlation within one standard
 # error of zero for every model; asset-level IC between 0.003 and 0.013 with t
@@ -264,11 +264,10 @@ experiment:
       backtest: { strategy: minvar, constraints: { gross_exposure: 1.5 } }
 
     # Equal weight, so the 0.364 bar sits in the table next to the rows it
-    # judges. `bl` with `strategy: equal` is the reverse-optimized equal-weight
-    # prior; with `meanvar` it would collapse to minimum variance under
-    # sum(w) = 1 (see reselection.yaml's header).
+    # judges. `strategy: equal` never calls the return estimator; this row
+    # read `method: bl` until bl was removed (2026-09-25), with identical weights.
     "EW":
-      returns: { method: bl, params: { lambda_ra: 3.0, tau: 0.05, strategy: equal } }
+      returns: { method: risk_only }
       backtest: { strategy: equal, constraints: { long_only: true, max_position: 0.02, gross_exposure: null } }
 
     # The incumbent, verbatim from reselection.yaml — same alpha, same PCA(10)

@@ -8,6 +8,7 @@ from pipeline.estimation import CovEstimate
 from pipeline.portfolio import factor_model_cov
 from pipeline.returns import (
     AlphaBasis,
+    RankKCorrection,
     ReturnEstimate,
     ReturnEstimator,
     build_return_estimator,
@@ -51,16 +52,13 @@ def _make_train_data(N=50, T_w=100, T_d=500):
 
 class TestRegistry:
     def test_all_registered(self):
-        names = list_return_estimators()
-        assert len(names) == 12
-        expected = {"adaptive_filter", "bl", "conditional_premia", "dual_kalman",
-                    "factor_kalman", "factor_premia", "l1_adaptive", "luenberger",
-                    "macro_kalman", "risk_only", "robust_dual_kalman",
-                    "robust_kalman"}
-        assert set(names) == expected
+        # "toy_*" are registered by other test modules (tests/test_backtest.py).
+        builtin = {n for n in list_return_estimators() if not n.startswith("toy_")}
+        assert builtin == {"conditional_premia", "factor_premia", "macro_kalman",
+                           "risk_only"}
 
     def test_build_with_params(self):
-        est = build_return_estimator("robust_kalman", {"df": 5, "frequency": "daily"})
+        est = build_return_estimator("macro_kalman", {"df": 5, "frequency": "daily"})
         assert est.df == 5
         assert est.frequency == "daily"
 
@@ -69,14 +67,8 @@ class TestRegistry:
             build_return_estimator("nonexistent")
 
     def test_requires_factors(self):
-        for name in ["factor_kalman", "robust_kalman", "dual_kalman",
-                      "robust_dual_kalman", "luenberger"]:
-            est = build_return_estimator(name)
-            assert est.requires_factors is True, f"{name} should require factors"
-
-        for name in ["bl", "risk_only"]:
-            est = build_return_estimator(name)
-            assert est.requires_factors is False, f"{name} should not require factors"
+        assert build_return_estimator("macro_kalman").requires_factors is True
+        assert build_return_estimator("risk_only").requires_factors is False
 
 
 # ---------------------------------------------------------------------------
@@ -99,55 +91,6 @@ class TestEstimation:
         assert result.mu.shape == (N,)
         assert np.allclose(result.mu, 0.0)
 
-    def test_bl(self, setup):
-        cov_est, weekly, daily, N = setup
-        est = build_return_estimator("bl", {"lambda_ra": 3.0})
-        result = est.estimate(cov_est, weekly)
-        assert result.mu.shape == (N,)
-        assert not np.allclose(result.mu, 0.0)
-
-    def test_factor_kalman_weekly(self, setup):
-        cov_est, weekly, daily, N = setup
-        est = build_return_estimator("factor_kalman", {"frequency": "weekly"})
-        result = est.estimate(cov_est, weekly, daily)
-        assert result.mu.shape == (N,)
-
-    def test_factor_kalman_daily(self, setup):
-        cov_est, weekly, daily, N = setup
-        est = build_return_estimator("factor_kalman", {"frequency": "daily"})
-        result = est.estimate(cov_est, weekly, daily)
-        assert result.mu.shape == (N,)
-
-    def test_robust_kalman_weekly(self, setup):
-        cov_est, weekly, daily, N = setup
-        est = build_return_estimator("robust_kalman")
-        result = est.estimate(cov_est, weekly)
-        assert result.mu.shape == (N,)
-
-    def test_robust_kalman_daily(self, setup):
-        cov_est, weekly, daily, N = setup
-        est = build_return_estimator("robust_kalman", {"frequency": "daily", "df": 3})
-        result = est.estimate(cov_est, weekly, daily)
-        assert result.mu.shape == (N,)
-
-    def test_dual_kalman_weekly(self, setup):
-        cov_est, weekly, daily, N = setup
-        est = build_return_estimator("dual_kalman")
-        result = est.estimate(cov_est, weekly)
-        assert result.mu.shape == (N,)
-
-    def test_robust_dual_kalman_weekly(self, setup):
-        cov_est, weekly, daily, N = setup
-        est = build_return_estimator("robust_dual_kalman")
-        result = est.estimate(cov_est, weekly)
-        assert result.mu.shape == (N,)
-
-    def test_luenberger(self, setup):
-        cov_est, weekly, daily, N = setup
-        est = build_return_estimator("luenberger", {"observer_gain": 0.3})
-        result = est.estimate(cov_est, weekly)
-        assert result.mu.shape == (N,)
-
 
 # ---------------------------------------------------------------------------
 # Correction channels (named fields on ReturnEstimate)
@@ -168,211 +111,21 @@ class TestCorrectionChannels:
         assert result.D_correction is None
         assert result.ra_multiplier is None
 
-    @pytest.mark.parametrize("inner", ["risk_only", "bl"])
-    def test_adaptive_filter_populates_named_fields(self, setup, inner):
-        cov_est, weekly, daily, N, K = setup
-        est = build_return_estimator("adaptive_filter", {
-            "inner_method": inner,
-            "burn_in": 0,
-            "cov_correction": True,
-            "adaptive_ra": True,
-        })
-
-        # Step 0 has no previous prediction to compare against yet.
-        first = est.estimate(cov_est, weekly, daily, weekly.index[-1], 0)
-        assert first.ra_multiplier is None
-
-        second = est.estimate(cov_est, weekly, daily, weekly.index[-1], 1)
-        assert second.mu.shape == (N,)
-        assert second.F_correction.shape == (K, K)
-        assert second.D_correction.shape == (N,)
-        assert np.any(second.F_correction != 0.0)
-        assert isinstance(second.ra_multiplier, float)
-        assert second.ra_multiplier >= 1.0  # ra_floor default
-        # meta stays diagnostics-only
-        assert "F_correction" not in second.meta
-        assert "ra_multiplier" not in second.meta
-
-    def test_corrections_off_leaves_fields_none(self, setup):
-        cov_est, weekly, daily, N, K = setup
-        est = build_return_estimator("adaptive_filter", {
-            "inner_method": "risk_only",
-            "burn_in": 0,
-            "cov_correction": False,
-            "adaptive_ra": False,
-        })
-        est.estimate(cov_est, weekly, daily, weekly.index[-1], 0)
-        result = est.estimate(cov_est, weekly, daily, weekly.index[-1], 1)
-        assert result.F_correction is None
-        assert result.D_correction is None
-        assert result.ra_multiplier is None
-
 
 # ---------------------------------------------------------------------------
 # Carrying state across a changing cross-section
 # ---------------------------------------------------------------------------
-
-def _restrict(cov_est: CovEstimate, weekly, daily, tickers) -> tuple:
-    """The same estimate and data seen on a sub-universe, in ``tickers`` order.
-
-    What the backtest does every step: ``select_window`` re-picks the active
-    names from point-in-time index membership and data coverage, and everything
-    downstream — the covariance fit, the basis, mu — lives in that sub-universe.
-    """
-    rows = [cov_est.universe.index(t) for t in tickers]
-    restricted = CovEstimate(
-        B=cov_est.B[rows],
-        F=cov_est.F,
-        D_diag=cov_est.D_diag[rows],
-        factor_returns=cov_est.factor_returns,
-        loadings=cov_est.loadings[rows],
-        exposures=cov_est.exposures[:, rows],
-        universe=list(tickers),
-        K_primary=cov_est.K_primary,
-    )
-    return restricted, weekly[list(tickers)], daily[list(tickers)]
-
-
-class TestDynamicUniverse:
-    """Per-asset state is keyed by ticker, so membership changes are survivable.
-
-    The controller remembers last step's mu and scores this step's realized
-    returns against it. The cross-section is not fixed, so that memory has to be
-    aligned by name; held positionally it used to raise a broadcast error at the
-    first S&P membership change.
-    """
-
-    @pytest.fixture
-    def setup(self):
-        N, K, T_w = 50, 5, 100
-        return _make_cov_estimate(N, K, T_w), *_make_train_data(N, T_w), N, K
-
-    def _controller(self):
-        return build_return_estimator("adaptive_filter", {
-            "inner_method": "robust_kalman", "burn_in": 0,
-            "cov_correction": True, "adaptive_ra": True,
-        })
-
-    def test_a_name_added_and_a_name_dropped(self, setup):
-        cov_est, weekly, daily, N, K = setup
-        date = weekly.index[-1]
-        all_names = list(cov_est.universe)
-        # Step 0 holds TICK0 and not TICK49; step 1 the other way round. The
-        # 48 names in between survive and must keep their state.
-        first = all_names[:-1]
-        second = all_names[1:]
-
-        est = self._controller()
-        for step, names in enumerate([first, second, second]):
-            sub_est, sub_weekly, sub_daily = _restrict(cov_est, weekly, daily, names)
-            result = est.estimate(sub_est, sub_weekly, sub_daily, date, step)
-            assert result.mu.shape == (len(names),)
-            assert np.isfinite(result.mu).all()
-
-        # Dropped names are forgotten, added ones are carried from now on.
-        assert list(est._prev_mu.index) == second
-        # The membership change did not silence the controller: it still scored
-        # the 48 survivors and the channels moved.
-        assert result.meta["l1_prediction_error_norm"] > 0.0
-
-    def test_state_follows_the_ticker_not_the_position(self, setup):
-        """Permuting the cross-section permutes the answer and nothing else.
-
-        The sharpest statement of the convention: two runs that share step 0 and
-        differ at step 1 only in the *order* of the same names must give the
-        same mu, in each run's own order. Positional state would score each name
-        against a different name's forecast and give something else entirely.
-        """
-        cov_est, weekly, daily, N, K = setup
-        date = weekly.index[-1]
-        names = list(cov_est.universe)
-        shuffled = list(np.random.RandomState(0).permutation(names))
-        order = [names.index(t) for t in shuffled]
-        shuffled_inputs = _restrict(cov_est, weekly, daily, shuffled)
-
-        plain, reordered = self._controller(), self._controller()
-        # Step 0 is identical for both: the natural order.
-        plain.estimate(cov_est, weekly, daily, date, 0)
-        reordered.estimate(cov_est, weekly, daily, date, 0)
-
-        a = plain.estimate(cov_est, weekly, daily, date, 1)
-        b = reordered.estimate(*shuffled_inputs, date, 1)
-        np.testing.assert_allclose(a.mu[order], b.mu, rtol=1e-9, atol=1e-15)
-
-    def test_constant_universe_is_the_positional_arithmetic(self, setup):
-        """Aligning is a no-op when nothing moves — bit for bit, not nearly.
-
-        On a fixed cross-section ``reindex`` returns the same values in the same
-        order, so the prediction error must be exactly what the pre-fix bare
-        ``(N,)`` arithmetic computed. Checked against that formula written out.
-        """
-        from pipeline.returns.adaptive_filter import _demean
-
-        cov_est, weekly, daily, N, K = setup
-        date = weekly.index[-1]
-        L_primary = cov_est.B[:, :K]
-        realized = weekly.iloc[-1:].mean().to_numpy()
-
-        est = self._controller()
-        prev_mu = None
-        for step in range(4):
-            expected = None
-            if prev_mu is not None and step > 0:
-                e_asset = _demean(prev_mu) - _demean(realized)
-                expected = np.linalg.lstsq(L_primary, e_asset, rcond=None)[0]
-
-            result = est.estimate(cov_est, weekly, daily, date, step)
-
-            if expected is not None:
-                assert (result.meta["l1_prediction_error_norm"]
-                        == float(np.linalg.norm(expected)))
-            prev_mu = result.meta["l1_base_mu"]
-
-    def test_factor_state_follows_the_factor_name(self, setup):
-        """The same convention one level down, for the per-factor state.
-
-        The basis is refitted every window and a model whose columns depend on
-        the cross-section can gain and lose factors. The channels' state is
-        keyed on the factor names, so a surviving factor keeps its adaptation
-        state when a neighbour disappears, and a new factor starts neutral.
-        """
-        from pipeline.returns.adaptive_channels import AdaptiveChannels
-
-        channels = AdaptiveChannels(alpha=0.5, adaptation_gain=1.0, sigma_max=1.0,
-                                    cov_error_alpha=0.5, cov_correction_scale=1.0,
-                                    ra_sensitivity=0.5, ra_floor=1.0, ra_cap=3.0)
-        channels.start(["mkt", "energy", "tech"])
-        channels.update(np.array([0.1, 0.2, 0.3]))
-        before = dict(zip(channels.factor_names, channels.sigma_hat))
-
-        # "energy" empties out, "health" appears.
-        channels.start(["mkt", "tech", "health"])
-        assert channels.sigma_hat.shape == (3,)
-        assert channels.error_cov.shape == (3, 3)
-        after = dict(zip(channels.factor_names, channels.sigma_hat))
-        assert after["mkt"] == before["mkt"]
-        assert after["tech"] == before["tech"]
-        assert after["health"] == 0.0
-        # A new factor has no measured covariance with anything yet.
-        assert np.all(channels.error_cov[2] == 0.0)
-        assert np.all(channels.error_cov[:, 2] == 0.0)
 
 
 # ---------------------------------------------------------------------------
 # The alpha basis
 # ---------------------------------------------------------------------------
 
-# Every estimator that forecasts in factor space. bl and risk_only are absent
-# on purpose: they work in asset space and take no basis.
+# The factor-timing estimator that forecasts in a factor basis. risk_only is
+# absent on purpose: it works in asset space and takes no basis; the premia
+# estimators have their own tests below.
 FACTOR_BASIS_ESTIMATORS = [
-    ("factor_kalman", {}),
-    ("robust_kalman", {}),
-    ("dual_kalman", {}),
-    ("robust_dual_kalman", {}),
-    ("luenberger", {}),
     ("macro_kalman", {"burn_in": 0}),
-    ("adaptive_filter", {"inner_method": "robust_kalman", "burn_in": 0}),
-    ("l1_adaptive", {"inner_method": "robust_kalman", "burn_in": 0}),
 ]
 
 
@@ -497,47 +250,23 @@ class TestAlphaBasis:
         assert np.isfinite(result.mu).all()
         assert result.meta["mu_factor"].shape == (10,)
 
-    @pytest.mark.parametrize("method", ["adaptive_filter", "l1_adaptive"])
-    def test_controller_emits_F_correction_on_the_risk_basis(self, setup, method):
-        cov_est, weekly, daily, N, K = setup
-        est = build_return_estimator(method, {
-            "inner_method": "risk_only", "burn_in": 1, "macro_cols": ["treasury_10y"]})
-        macro = pd.DataFrame({"treasury_10y": np.linspace(1, 3, len(weekly))},
-                             index=weekly.index)
-        for step in range(4):
-            result = est.estimate(cov_est, weekly, daily, weekly.index[-1], step,
-                                  macro=macro)
-        assert result.F_correction is not None
-        assert result.F_correction.shape == (K, K)
-        assert result.Sigma_correction is None
+    def test_a_sigma_correction_in_another_basis_is_stacked_exactly(self):
+        """A correction stated in a different alpha basis reaches Sigma as L C L'.
 
-    @pytest.mark.parametrize("method", ["adaptive_filter", "l1_adaptive"])
-    def test_controller_emits_Sigma_correction_on_a_different_basis(self, method):
-        """A different alpha basis moves the covariance channel into asset space."""
+        No built-in estimator emits one since the adaptive controllers were
+        removed; the channel is an extension point, and this is its contract.
+        """
         from pipeline.estimation.factor_models import PCAFactorModel
 
         cov_est, weekly, daily = _characteristic_cov_estimate()
         N, K_risk = len(weekly.columns), cov_est.F.shape[0]
         basis = AlphaBasis.from_fit(PCAFactorModel(n_factors=3).fit(weekly), name="pca")
-        macro = pd.DataFrame({"treasury_10y": np.linspace(1, 3, len(weekly))},
-                             index=weekly.index)
-
-        est = build_return_estimator(method, {
-            "inner_method": "risk_only", "burn_in": 1, "macro_cols": ["treasury_10y"]})
-        for step in range(4):
-            result = est.estimate(cov_est, weekly, daily, weekly.index[-1], step,
-                                  macro=macro, basis=basis)
-
-        assert result.F_correction is None          # would be the wrong space
-        assert result.Sigma_correction is not None
-        assert result.Sigma_correction.L.shape == (N, 3)
-        assert result.Sigma_correction.C.shape == (3, 3)
-        assert result.D_correction.shape == (N,)
-        # PSD, and the dense form is the rank-3 term itself.
-        assert np.linalg.eigvalsh(result.Sigma_correction.C).min() >= -1e-12
+        L = np.asarray(basis.loadings)[:, :3]
+        C = np.array([[2.0, 0.5, 0.0], [0.5, 1.0, 0.0], [0.0, 0.0, 0.5]]) * 1e-4
+        result = ReturnEstimate(mu=np.zeros(N), Sigma_correction=RankKCorrection(L=L, C=C),
+                                D_correction=np.full(N, 1e-6))
         dense = result.Sigma_correction.to_dense()
         assert dense.shape == (N, N)
-        np.testing.assert_allclose(np.diag(dense), result.D_correction, rtol=1e-10)
 
         # The backtest's stacking reproduces Sigma + L C L' exactly.
         Sigma_before = factor_model_cov(cov_est.B, cov_est.F, cov_est.D_diag)

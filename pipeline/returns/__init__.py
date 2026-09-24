@@ -7,7 +7,10 @@ Provides:
   - AlphaBasis: the factor space an estimator forecasts in, a separate input
     from the risk model's CovEstimate (see ``basis.py``)
   - Registry: @register_return_estimator / build_return_estimator
-  - Concrete implementations for all mu_source types
+  - The estimators: ``macro_kalman`` (the deployed alpha), ``risk_only``
+    (zero mu), ``factor_premia`` and ``conditional_premia``. The earlier
+    Kalman / Black-Litterman / adaptive-controller family was scored and
+    removed; see ``docs/decisions.md``.
 """
 import warnings
 from abc import ABC, abstractmethod
@@ -103,11 +106,10 @@ class ReturnEstimate:
         It is a named field rather than a ``meta`` key because it has a
         contract: the entries are in the order of
         ``AlphaBasis.primary_factor_names()``, and they are the forecast the
-        estimator's own mu was built from — an adaptive controller that adds a
-        factor-space correction on top reports the *sum*, not the inner
-        estimator's half. An estimator that does not forecast in factor space
-        (``bl``, ``risk_only``, ``luenberger``) leaves it None and no file is
-        written for that strategy.
+        estimator's own mu was built from — an estimator that adds a
+        factor-space correction on top reports the *sum*. An estimator that
+        does not forecast in factor space (``risk_only``) leaves it None and no
+        file is written for that strategy.
     """
     mu: np.ndarray
     meta: Dict[str, Any] = field(default_factory=dict)
@@ -140,7 +142,7 @@ class ReturnEstimator(ABC):
         """Whether this estimator needs factor structure (B, factor_returns).
 
         If True, incompatible with factorless covariance estimators (e.g., sample_covariance).
-        Override to False for asset-space estimators (BL, risk_only).
+        Override to False for asset-space estimators (``risk_only``).
         """
         return True
 
@@ -210,8 +212,8 @@ def build_return_estimator(name: str, params: dict = None) -> ReturnEstimator:
     Unlike ``pipeline.estimation.base.instantiate``, this does not warn about the
     drop: a single ``returns.params`` block is the whole parameter set for the
     estimator, so a strategy that switches method (``macro_kalman`` defaults
-    inherited by a ``bl`` strategy, say) legitimately carries a block of keys
-    meant for a different estimator, and warning on those would be noise.
+    inherited by a ``risk_only`` strategy, say) legitimately carries a block of
+    keys meant for a different estimator, and warning on those would be noise.
     """
     import inspect
 
@@ -247,16 +249,7 @@ def list_return_estimators() -> list:
 
 from .basis import AlphaBasis, basis_for
 from .macro_cols import DEFAULT_MACRO_COLS
-from .factor_state import FactorStateEstimator
-from .factor_kalman import FactorKalmanEstimator
-from .robust_kalman import RobustKalmanEstimator
-from .dual_kalman import DualKalmanEstimator
-from .robust_dual_kalman import RobustDualKalmanEstimator
-from .luenberger import LuenbergerEstimator
-from .black_litterman import BLEstimator
 from .risk_only import RiskOnlyEstimator
-from .adaptive_filter import AdaptiveFilterEstimator
-from .l1_adaptive import L1AdaptiveEstimator
 from .macro_kalman import MacroKalmanEstimator
 from .factor_premia import FactorPremiaEstimator
 from .conditional_premia import ConditionalPremiaEstimator
@@ -271,16 +264,7 @@ __all__ = [
     "register_return_estimator",
     "build_return_estimator",
     "list_return_estimators",
-    "FactorStateEstimator",
-    "FactorKalmanEstimator",
-    "RobustKalmanEstimator",
-    "DualKalmanEstimator",
-    "RobustDualKalmanEstimator",
-    "LuenbergerEstimator",
-    "BLEstimator",
     "RiskOnlyEstimator",
-    "AdaptiveFilterEstimator",
-    "L1AdaptiveEstimator",
     "MacroKalmanEstimator",
     "FactorPremiaEstimator",
     "ConditionalPremiaEstimator",

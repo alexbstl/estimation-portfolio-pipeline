@@ -234,13 +234,16 @@ where $T$ is the last observation in the training window. This $\mu_t \in \mathb
 
 ## Relationship to Other Estimators
 
+The estimators below were the macro Kalman's relatives until they were scored and removed on
+2026-09-25 (`docs/decisions.md`); the comparison is kept because it says what the macro term adds.
+
 | Estimator | State | Driving term | Complexity |
 | --- | --- | --- | --- |
-| `factor_kalman` | $\mu_f$ | None (pure AR) | Simplest |
-| `robust_kalman` | $\mu_f$ | None (pure AR, Student-t) | + robustness |
+| `factor_kalman` (removed) | $\mu_f$ | None (pure AR) | Simplest |
+| `robust_kalman` (removed) | $\mu_f$ | None (pure AR, Student-t) | + robustness |
 | **`macro_kalman`** | $\mu_f$ | $\Phi \, z_t$ (macro) | + exogenous signal |
-| `dual_kalman` | $(\mu_f, C)$ | None (AR on both) | + time-varying loadings |
-| `l1_adaptive` | correction to $\mu$ | macro innovation $e_t$ | + adaptive control |
+| `dual_kalman` (removed) | $(\mu_f, C)$ | None (AR on both) | + time-varying loadings |
+| `l1_adaptive` (removed) | correction to $\mu$ | macro innovation $e_t$ | + adaptive control |
 
 The macro Kalman is structurally simpler than the L1 adaptive controller: instead of a separate correction loop on top of a base estimator, the macro signal is integrated directly into the state dynamics. There is no adaptation gain, no low-pass filter, and no projection bound — the Kalman gain handles the signal/noise tradeoff automatically via $P_t$ and $S_t$.
 

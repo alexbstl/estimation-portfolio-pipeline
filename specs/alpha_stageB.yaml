@@ -249,11 +249,11 @@ experiment:
       backtest: { strategy: minvar }
 
     # Equal weight, so the portfolio bar sits in the table next to the rows it
-    # judges rather than in a comment. `bl` with `strategy: equal` is the
-    # reverse-optimized equal-weight prior; with `meanvar` it would collapse to
-    # minimum variance under sum(w) = 1.
+    # judges rather than in a comment. `strategy: equal` never calls the return
+    # estimator; this row read `method: bl` until bl was removed (2026-09-25),
+    # with identical weights.
     "EW":
-      returns: { method: bl, params: { lambda_ra: 3.0, tau: 0.05, strategy: equal } }
+      returns: { method: risk_only }
       backtest: { strategy: equal, constraints: { long_only: true, max_position: 0.02, gross_exposure: null } }
 
     # The incumbent, verbatim from reselection.yaml.

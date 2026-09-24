@@ -56,8 +56,6 @@ class AlphaBasis:
         residual step (POET) or a hybrid model stacks extra columns that get
         ``mu_factor = 0``.
     universe : tickers in the row order of ``loadings``, or None.
-    exposures : (T_w, N, K) path of loadings, or None. Only ``luenberger``
-        needs it.
     name : ``"risk"`` for the risk model's own factor space, otherwise the
         configured alpha factor model's method name — what the mu diagnostics
         record and what ``is_risk_model`` tests.
@@ -70,7 +68,6 @@ class AlphaBasis:
     factor_var: np.ndarray
     K_primary: int
     universe: Optional[list] = None
-    exposures: Optional[np.ndarray] = None
     name: str = RISK_MODEL_BASIS
     factor_names: Optional[list] = None
 
@@ -106,8 +103,7 @@ class AlphaBasis:
         """Names for the ``K_primary`` factors that carry modelled dynamics.
 
         These are the keys an estimator's factor-space state is carried on from
-        one step to the next (``adaptive_channels.AdaptiveChannels.start``): the
-        basis is refitted every window, and a model whose columns depend on the
+        one step to the next: the basis is refitted every window, and a model whose columns depend on the
         cross-section — the characteristic model's sectors and sub-industries —
         gains and loses some as names come and go. Aligning on the names keeps
         each factor's state with that factor instead of with its old position.
@@ -119,8 +115,8 @@ class AlphaBasis:
         and falls back to positional labels ``f0..fk``.
 
         The names matter to three readers: the column labels of
-        ``backtest/factor_forecast.parquet``, the keys an adaptive controller
-        carries its per-factor state on, and ``factor_premia``, which has to
+        ``backtest/factor_forecast.parquet``, the keys an estimator carries
+        per-factor state on, and ``factor_premia``, which has to
         know which column is a style, which a sector and which a residual PC —
         and refuses to run on positional labels rather than guess.
         """
@@ -174,7 +170,6 @@ class AlphaBasis:
             factor_var=np.diag(est.F).copy(),
             K_primary=est.K_primary if est.K_primary is not None else K_total,
             universe=est.universe,
-            exposures=est.exposures,
             name=RISK_MODEL_BASIS,
             factor_names=est.factor_names,
             daily_factor_fn=est.get_daily_factor_returns,
@@ -196,7 +191,6 @@ class AlphaBasis:
             factor_var=np.var(factor_returns, axis=0, ddof=1),
             K_primary=fit.K_primary,
             universe=fit.universe,
-            exposures=fit.exposure_path,
             name=name,
             factor_names=list(fit.names),
             daily_factor_fn=fit.daily_factor_returns,

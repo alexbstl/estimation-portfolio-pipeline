@@ -2,7 +2,7 @@
 #
 # WHY THIS IS A SEPARATE FILE
 #
-# `specs/reselection.yaml` is the re-selection sweep and it had no
+# `specs/archive/reselection.yaml` is the re-selection sweep and it had no
 # `adaptive_filter` rows: the estimator could not run on a dynamic universe
 # (it kept last step's mu as a bare `(N,)` array and subtracted this step's
 # realized returns from it, so the first S&P membership change raised a shape
@@ -27,7 +27,7 @@
 # THE CONFIGURATION
 #
 # `adaptive_filter` has no recorded result under the current risk model — the
-# only spec that exercised it, `specs/adaptive_filter_experiment.yaml`, is
+# only spec that exercised it, `specs/archive/adaptive_filter_experiment.yaml`, is
 # pinned to the pre-2026-09-20 model and swept at risk aversion 18. So these
 # rows take that spec's fullest variant ("L1 a98 cov3": alpha 0.98,
 # `cov_correction_scale` 3.0, all three channels on) over the same inner

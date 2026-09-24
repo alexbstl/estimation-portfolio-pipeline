@@ -261,9 +261,11 @@ here. Add to this file rather than to the README or the math notes.
 ## Return estimation and filtering
 
 - Black, F. and Litterman, R. (1992). "Global Portfolio Optimization." *Financial Analysts
-  Journal* 48(5). Equilibrium prior (`returns: bl`).
+  Journal* 48(5). Equilibrium prior (`returns: bl`, scored and removed 2026-09-25; see
+  `docs/decisions.md`).
 - Roth, M., Ozkan, E. and Gustafsson, F. (2013). "A Student's t Filter for Heavy Tailed Process
-  and Measurement Noise." *ICASSP*. The robust Kalman update.
+  and Measurement Noise." *ICASSP*. The robust (Student-t) Kalman update `macro_kalman` uses
+  under `robust: true`.
 - Agamennoni, G., Nieto, J. I. and Nebot, E. M. (2012). "Approximate Inference in State-Space
   Models with Heavy-Tailed Noise." *IEEE Transactions on Signal Processing* 60(10).
 

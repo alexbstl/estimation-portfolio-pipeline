@@ -10,7 +10,9 @@ import pytest
 from pipeline.backtest import run_walk_forward
 from pipeline.estimation import build_covariance_estimator
 from pipeline.estimation.factor_models import build_factor_model
-from pipeline.returns import build_return_estimator
+from pipeline.returns import (RankKCorrection, ReturnEstimate, ReturnEstimator,
+                              basis_for, build_return_estimator,
+                              register_return_estimator)
 from pipeline.specs.schema import (
     BacktestSpec, ConstraintsSpec, CovarianceSpec, DynamicRASpec, FactorCovSpec,
     FactorModelSpec, IdiosyncraticSpec,
@@ -64,6 +66,29 @@ def _backtest_spec(**overrides):
     return spec
 
 
+@register_return_estimator("toy_corrections")
+class _ToyCorrections(ReturnEstimator):
+    """Emits every correction channel, so the loop's handling of them is tested.
+
+    No built-in estimator emits a correction since the adaptive controllers were
+    removed; the channels are an extension point (see ``ReturnEstimate``). In
+    the risk model's own basis the covariance correction is a factor-space
+    ``F_correction``; in a separate alpha basis it can only be stated in asset
+    space, as a ``RankKCorrection`` the loop stacks into ``(B, F)``.
+    """
+
+    def estimate(self, cov_est, train_weekly, train_daily, date, step, **kwargs):
+        basis = basis_for(cov_est, kwargs)
+        L = np.asarray(basis.loadings, dtype=float)[:, :basis.K_primary]
+        f_hat = np.full(basis.K_primary, 1e-3)
+        correction = {"F_correction": 1e-4 * np.eye(np.asarray(cov_est.F).shape[0])} \
+            if basis.is_risk_model else \
+            {"Sigma_correction": RankKCorrection(L=L, C=1e-4 * np.eye(L.shape[1]))}
+        return ReturnEstimate(mu=L @ f_hat, factor_forecast=f_hat,
+                              D_correction=np.full(L.shape[0], 1e-6),
+                              ra_multiplier=1.2, **correction)
+
+
 def _run(bt, data, cov_estimator, tmp_path, method, params=None, label="test"):
     return run_walk_forward(bt, data, tmp_path, cov_estimator,
                             build_return_estimator(method, params or {}),
@@ -72,10 +97,9 @@ def _run(bt, data, cov_estimator, tmp_path, method, params=None, label="test"):
 
 
 class TestWalkForward:
-    def test_bl_end_to_end(self, data, cov_estimator, tmp_path):
+    def test_end_to_end(self, data, cov_estimator, tmp_path):
         bt = _backtest_spec()
-        result = _run(bt, data, cov_estimator, tmp_path, "bl", {"lambda_ra": 3.0},
-                      label="BL")
+        result = _run(bt, data, cov_estimator, tmp_path, "risk_only", label="RO")
 
         n_steps = len(range(bt.window_weeks, N_WEEKS, bt.rebalance_freq))
         weights = result["oos_weights"]
@@ -84,13 +108,13 @@ class TestWalkForward:
         assert result["holding_stats"].shape == (n_steps - 1, 2)
 
         returns = result["oos_returns"]
-        assert list(returns.columns) == ["BL_OOS", "EW_Bench", "RP_Bench"]
+        assert list(returns.columns) == ["RO_OOS", "EW_Bench", "RP_Bench"]
         assert len(returns) > 0
         assert result["metrics"].shape[1] == 3
         assert result["oos_weights_smoothed"] is None
 
     def test_weights_sum_to_one_and_respect_bounds(self, data, cov_estimator, tmp_path):
-        result = _run(_backtest_spec(), data, cov_estimator, tmp_path, "bl")
+        result = _run(_backtest_spec(), data, cov_estimator, tmp_path, "risk_only")
         weights = result["oos_weights"]
 
         assert not weights.isna().any().any()
@@ -99,7 +123,7 @@ class TestWalkForward:
         assert weights.values.min() >= -1e-6   # long_only by default
 
     def test_parquet_files_written(self, data, cov_estimator, tmp_path):
-        result = _run(_backtest_spec(), data, cov_estimator, tmp_path, "bl")
+        result = _run(_backtest_spec(), data, cov_estimator, tmp_path, "risk_only")
         bt_dir = tmp_path / "backtest"
 
         expected = {"oos_weights.parquet", "oos_returns.parquet",
@@ -119,7 +143,7 @@ class TestWalkForward:
     def test_risk_diagnostics_written(self, data, cov_estimator, tmp_path):
         """One row per non-degenerate step, with the predicted and realized pieces."""
         bt = _backtest_spec()
-        result = _run(bt, data, cov_estimator, tmp_path, "bl")
+        result = _run(bt, data, cov_estimator, tmp_path, "risk_only")
         risk = pd.read_parquet(tmp_path / "backtest" / "risk_diagnostics.parquet")
 
         assert risk.index.name == "date"
@@ -156,7 +180,7 @@ class TestWalkForward:
     def test_realized_factor_variance_is_nan_without_a_following_week(
             self, data, cov_estimator, tmp_path):
         """A 51-week window puts the last rebalance on the last weekly date."""
-        _run(_backtest_spec(window_weeks=51), data, cov_estimator, tmp_path, "bl")
+        _run(_backtest_spec(window_weeks=51), data, cov_estimator, tmp_path, "risk_only")
         risk = pd.read_parquet(tmp_path / "backtest" / "risk_diagnostics.parquet")
 
         realized = risk[[c for c in risk.columns if c.startswith("realized_var_")]]
@@ -172,17 +196,10 @@ class TestWalkForward:
         # the equal benchmark never produces risk-parity weights
         assert "RP_Bench" not in result["oos_returns"].columns
 
-    def test_adaptive_filter_with_corrections(self, data, cov_estimator, tmp_path):
-        """The correction channels run through the loop: F/D inflation and RA."""
+    def test_correction_channels_run_through_the_loop(self, data, cov_estimator, tmp_path):
+        """F/D inflation and the RA multiplier, composed with the dynamic RA."""
         bt = _backtest_spec(dynamic_ra=DynamicRASpec(enabled=True))
-        result = _run(bt, data, cov_estimator, tmp_path, "adaptive_filter", {
-            "inner_method": "robust_kalman",
-            "inner_params": {"frequency": "weekly"},
-            "burn_in": 2,
-            "rebalance_freq": bt.rebalance_freq,
-            "cov_correction": True,
-            "adaptive_ra": True,
-        }, label="AF")
+        result = _run(bt, data, cov_estimator, tmp_path, "toy_corrections", label="TC")
 
         weights = result["oos_weights"]
         assert weights.shape == (len(range(52, N_WEEKS, 4)), N_TICKERS)
@@ -201,7 +218,7 @@ class TestAlphaBasis:
     def test_pca_basis_on_a_characteristic_risk_model(self, tmp_path):
         """The comparison this exists for: the same 3-PCA alpha, a char Sigma.
 
-        The controller's covariance channel then cannot reach ``F`` (wrong
+        An estimator's covariance channel then cannot reach ``F`` (wrong
         space), so it travels as ``Sigma_correction`` and the loop stacks it.
         """
         from tests.test_characteristics import _make_data
@@ -225,11 +242,9 @@ class TestAlphaBasis:
                                         factor_exp_limit=None))
         result = run_walk_forward(
             bt, data, tmp_path, cov,
-            build_return_estimator("adaptive_filter", {
-                "inner_method": "robust_kalman", "burn_in": 2,
-                "cov_correction": True, "adaptive_ra": True}),
+            build_return_estimator("toy_corrections"),
             alpha_factor_model=alpha, alpha_basis_name="pca",
-            warmup_weeks=0, suppress_dpp_warning=True, label="AF", verbose=False)
+            warmup_weeks=0, suppress_dpp_warning=True, label="TC", verbose=False)
 
         weights = result["oos_weights"]
         assert np.allclose(weights.sum(axis=1).values, 1.0, atol=1e-6)
@@ -354,7 +369,7 @@ class TestAlphaBasis:
 
     def test_default_basis_is_recorded_as_nothing(self, data, cov_estimator, tmp_path):
         """With no alpha basis the mu diagnostics keep exactly their old columns."""
-        _run(_backtest_spec(), data, cov_estimator, tmp_path, "bl")
+        _run(_backtest_spec(), data, cov_estimator, tmp_path, "risk_only")
         mu_diag = pd.read_parquet(tmp_path / "backtest" / "mu_diagnostics.parquet")
         assert "alpha_basis" not in mu_diag.columns
 
@@ -412,7 +427,7 @@ class TestSolverFallbacks:
         assert np.allclose(result["oos_weights"].sum(axis=1).values, 1.0, atol=1e-6)
 
     def test_feasible_problem_reports_no_fallbacks(self, data, cov_estimator, tmp_path):
-        result = _run(_backtest_spec(), data, cov_estimator, tmp_path, "bl")
+        result = _run(_backtest_spec(), data, cov_estimator, tmp_path, "risk_only")
         assert result["n_solver_fallbacks"] == 0
 
 

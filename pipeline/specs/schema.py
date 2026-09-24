@@ -542,7 +542,7 @@ class ReturnSpec:
     The sub-spec is a ``FactorModelSpec``, so anything ``covariance.factor_model``
     accepts works here too. See ``pipeline/returns/basis.py``.
     """
-    method: str = "bl"
+    method: str = "risk_only"
     frequency: Literal["weekly", "daily"] = "weekly"
     basis: Optional[FactorModelSpec] = None
     params: Dict[str, Any] = field(default_factory=dict)

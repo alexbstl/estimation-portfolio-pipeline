@@ -49,7 +49,7 @@ VIX bucket, calendar half and evaluation window. See the README's *Alpha-signal 
 - [x] **Information Coefficient (IC)**: `ic_series` / `ic_summary`, Spearman and Pearson, with a Newey-West (lag 4) t-statistic and per-regime / per-window cuts.
 - [x] **Hit rate**: reported for the factor forecast (`Hit`, sign agreement excluding zero forecasts) and for the IC (`Hit %`, share of rebalances with a positive IC).
 - [x] **IC decay**: `by_horizon`, h = 1..8 weeks, forecast held fixed against a lengthening realization.
-- [x] **Compare return estimators head-to-head**: `specs/alpha_signal_rows.yaml` does it for macro_kalman (two parameterisations), l1_adaptive, factor_kalman and bl on the reselection grid's own rows and split.
+- [x] **Compare return estimators head-to-head**: `specs/archive/alpha_signal_rows.yaml` does it for macro_kalman (two parameterisations), l1_adaptive, factor_kalman and bl on the reselection grid's own rows and split.
 
 **What the first run said (2026-09-21, eight rows, see the run log).** Nobody has a signal. Over
 331 biweekly rebalances the pooled factor-forecast correlation is within one bootstrap standard
@@ -204,9 +204,6 @@ Follow-ups this opens:
       composition of the eigenvector over time), whether the correlation survives the holdout
       window alone, and whether a mu built from PC3 only beats the ten-factor mu. If the answer is
       yes, the other nine factors are noise being added to a signal.
-- [ ] **Why the pooled correlation is *negative* for factor_kalman** (-0.030, and -0.163 on PC10):
-      a plain AR(1) filter on factor returns forecasting the wrong sign systematically is weekly
-      mean reversion, not noise. Worth a direct test of the sign.
 - [ ] **Signal-to-noise decomposition**: what fraction of mu variation is persistent vs noise?
 - [ ] **A breadth that is not a guess**: the Grinold-Kahn table reports both `BR = N x 26` and
       `BR = K x 26` because neither is right. The honest number is the effective rank of the
@@ -563,27 +560,25 @@ Follow-ups this opens:
 
 ### Return estimation (mu)
 
-- [ ] **Robust Kalman tuning**: sweep `df`, `q_scale`, `a_diag` on IC metric rather than portfolio Sharpe
+- [ ] **Robust update tuning in `macro_kalman`**: sweep `df`, `q_scale` on the IC metric rather than portfolio Sharpe
 - [ ] **Kalman burn-in sensitivity**: 26 vs 52 vs 78 weeks
-- [ ] **Ensemble mu**: weighted average of multiple return estimators (e.g., 0.5*robust_kalman + 0.5*dual_kalman)
+- [ ] **Ensemble mu**: weighted average of multiple return estimators (e.g., `macro_kalman` + `factor_premia`)
 - [ ] **Cross-sectional normalization**: z-score mu across assets before feeding to optimizer
 - [ ] **Macro-conditioned mu**: condition return estimates on macro regime (VIX level, yield curve slope, credit spreads) → *See Part C above.*
-- [ ] **Adaptive filter tuning**: sweep alpha (0.95-0.99) and cov_correction_scale; current best is alpha=0.98, cov_correction_scale=3.0
-- [x] **L1 adaptive (macro state predictor)**: true L1-style controller using FRED macro data as observable plant state, diagonal AR(1) reference model, Lasso-regularized Phi mapping. Champion: Sharpe 0.937, DD -38.36% (plain Lasso 0.01, alpha=0.95, RA=18).
 
 ### Controller abstraction (return + covariance feedback)
 
 - [x] **Named correction fields**: the meta-dict channel is gone. `ReturnEstimate` now carries
   `F_correction`, `D_correction`, `Sigma_correction` and `ra_multiplier` as declared fields, `meta`
   is diagnostics only, and `pipeline/backtest.py::apply_cov_corrections` applies them in the loop.
-  Both controllers share `pipeline/returns/adaptive_channels.py::AdaptiveChannels`. The *other*
-  direction is decoupled too since the alpha-basis rework — see the Completed entry.
+  The two adaptive controllers that emitted them were removed on 2026-09-25 (`docs/decisions.md`);
+  the fields stay as an extension point. The *other* direction is decoupled too since the
+  alpha-basis rework — see the Completed entry.
 
 The remaining coupling is conceptual, not structural: a return estimator still has to know covariance
 semantics to emit an F/D correction at all.
 
 - [ ] **Controller ABC**: new abstraction that wraps both covariance and return estimation, returning a unified `ControlOutput(mu, B, F, D_diag)`. The backtest loop would call `controller.step()` instead of separate estimator calls. This cleanly supports any feedback between return and covariance estimation in one object rather than as corrections passed between two.
-- [ ] **Migrate adaptive_filter**: reimplement as a Controller once the abstraction exists, replacing the correction-field path in backtest.py.
 - [ ] **Model-predictive control (MPC)**: multi-step lookahead controller that jointly optimizes current weights and anticipated future rebalances. Natural fit for the Controller interface.
 
 #### Calibration of the finished Sigma
@@ -880,35 +875,6 @@ not keep yet.
   that floor in the selection window, so a champion that cannot beat 0.364 there is not earning its
   machinery. `specs/champions.yaml` is not to be changed without the owner's call — the deployment
   trades it.
-- [x] **`adaptive_filter` cannot run on a dynamic universe — fixed 2026-09-21.** The controller kept
-  last step's mu as a bare `(N,)` array and subtracted this step's realized returns from it, so the
-  first rebalance at which S&P membership changed raised `operands could not be broadcast together
-  with shapes (329,) (330,)`. State is now keyed by name and aligned at the top of each step: the
-  per-asset memory is a `pd.Series` indexed by ticker (`_prev_mu`), and a name with no forecast from
-  last step contributes no error term rather than a fabricated mu of zero. The same convention was
-  applied one level down to the shared controller state, which had the same latent failure by a
-  different route: `AdaptiveChannels.start` now takes the basis's factor names
-  (`AlphaBasis.primary_factor_names()`) and reindexes `sigma_hat` / `correction` / `error_cov` onto
-  them, because `K_primary` is not constant for a factor model whose columns follow the
-  cross-section — the characteristic model's `K_char` is `len(panels[-1].f.index)`, so a
-  sub-industry dropping below `industry_min_members` changes it. Both alignments are exact no-ops on
-  a fixed cross-section: `specs/regression_small.yaml` is PASS at 0 diff, `l1_adaptive` included.
-  Nine `adaptive_filter` rows added to `specs/reselection.yaml` and scored through
-  `specs/reselection_af.yaml` (a subset spec: `run_experiment.py` runs a whole spec); the
-  `LO minvar tradable` floor reproduces the full run's bit for bit, so the two tables compare
-  directly. **It does not change the re-selection**: all nine rows have a *negative* information
-  ratio against the floor on the selection window (-0.21 to -0.33) where equal weight earns 0.364
-  and the deployed row 0.278, and Sharpe 0.35-0.42 against the floor's own 0.718. The diagnosis is
-  in the risk table — `Vol Bias` 0.79-0.81 against the floor's 1.055, i.e. it over-forecasts risk
-  badly and holds a book that is too defensive to earn anything. That is the `cov_correction_scale:
-  3.0` channel, inherited from `specs/adaptive_filter_experiment.yaml` where it was tuned at RA 18,
-  `max_position` 0.03 and the pre-2026-09-20 risk model; on this grid it triple-counts estimation
-  risk on top of a risk aversion that is already doing the work. Its *holdout* numbers are strong
-  (IR vs floor 0.90-1.06 against EW's 0.743 and the deployed row's 0.881) — noted and not acted on,
-  because re-opening the choice on the holdout is the one thing the split exists to prevent. If the
-  controller is worth another look, the honest next step is a `cov_correction_scale` variation added
-  to the grid as a configuration in its own right (as `MKw52` / `MKL05` are for macro_kalman) and
-  re-ranked on the selection window.
 - [ ] **Freeze mu experiment**: save mu predictions, then sweep RA/constraints with frozen signal
 - [ ] **Capacity analysis**: at what AUM does market impact eat the alpha?
 - [ ] **Sector/industry attribution**: which GICS sectors drive returns?
@@ -1163,8 +1129,6 @@ not keep yet.
       `performance_metrics` moved to `pipeline/metrics.py`; `portfolio.py` is the optimizer only.
 - [x] **Readable walk-forward loop**: the per-step body is ~40 lines in the order of the
       `pipeline/backtest.py` module docstring, each concern a module-level helper.
-- [x] **FactorStateEstimator base**: `factor_kalman` / `robust_kalman` / `dual_kalman` /
-      `robust_dual_kalman` are now an `__init__` plus a three-line `_filter_factor_state` hook.
 - [x] **Data-layer split**: `pipeline/data.py` became `pipeline/data/` (config, constituents,
       prices, macro, etf, universe, store). yfinance is the default price source; the IBKR download
       path is gone. `update_data` / `--update-data` refreshes constituents and backfills newly-added
@@ -1175,7 +1139,7 @@ not keep yet.
 - [x] Spec-driven experiments (YAML/JSON) with deep merge of defaults + strategy overrides
 - [x] `run_experiment.py` entry point replacing legacy run scripts
 - [x] Decoupled CovEstimate (no mu fields) + ReturnEstimate interface
-- [x] All 7 return estimators as pluggable classes (factor_kalman, robust_kalman, dual_kalman, robust_dual_kalman, luenberger, bl, risk_only)
+- [x] All 7 return estimators as pluggable classes (factor_kalman, robust_kalman, dual_kalman, robust_dual_kalman, luenberger, bl, risk_only; all but risk_only since removed)
 - [x] DataSpec / CovarianceSpec / ReturnSpec / BacktestSpec / ExperimentSpec dataclasses
 - [x] Parameter filtering in `build_return_estimator()` (inspect-based)
 - [x] Pluggable B_t estimation (kalman/ols/pca_raw)

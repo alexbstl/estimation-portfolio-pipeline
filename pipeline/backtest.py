@@ -15,10 +15,12 @@ One step of ``run_walk_forward``, in the order the loop reads:
    set it is a factor model of the alpha model's own, fitted on the same window.
 5. ``ret_estimator.estimate`` produces mu from the basis. It never learns how
    the covariance was made.
-6. ``apply_cov_corrections`` folds in the F/D/Sigma corrections an adaptive
-   controller may have emitted, and returns Sigma_t = B F B' + diag(D).
-7. ``risk_aversion_for_step`` conditions RA on VIX and applies the controller's
-   ra_multiplier on top.
+6. ``apply_cov_corrections`` folds in any F/D/Sigma corrections the return
+   estimator emitted (no built-in estimator emits one since the adaptive
+   controllers were removed; the channels are an extension point), and
+   returns Sigma_t = B F B' + diag(D).
+7. ``risk_aversion_for_step`` conditions RA on VIX and applies the estimator's
+   ra_multiplier, if any, on top.
 8. ``solve_step`` maps last step's weights onto the active names, builds the
    tax-aware sell penalty, and solves the cached CVXPY problem.
 9. The step records weights, the risk-parity benchmark, a mu diagnostic row, a

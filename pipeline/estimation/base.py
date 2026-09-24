@@ -66,8 +66,8 @@ class CovEstimate:
     # estimate has no names to give. A composed estimator passes
     # ``FactorFit.names`` through. What reads the names: ``AlphaBasis.from_cov_estimate``
     # and, through it, ``AlphaBasis.primary_factor_names`` — the column labels
-    # of ``backtest/factor_forecast.parquet``, the keys an adaptive
-    # controller's per-factor state is carried on, and the identities
+    # of ``backtest/factor_forecast.parquet``, the keys an estimator's
+    # per-factor state is carried on, and the identities
     # ``factor_premia`` needs to know which column is a style and which is a
     # residual PC.
     factor_names: list = None
@@ -135,8 +135,8 @@ class CovEstimate:
 # A weekly variance is five daily variances *if* daily returns are serially
 # uncorrelated. That is the fixed reference scale, used directly wherever a
 # daily quantity has to be reported weekly with no window to measure on — the
-# return estimators (``pipeline/returns/factor_state.py``, ``macro_kalman``,
-# which scale a mean, not a variance) and as the fallback below.
+# return estimators (``macro_kalman``, which scales a mean, not a variance) and
+# as the fallback below.
 DAILY_TO_WEEKLY = 5.0
 
 # Bounds on a *measured* daily-to-weekly variance scale. Real daily returns are

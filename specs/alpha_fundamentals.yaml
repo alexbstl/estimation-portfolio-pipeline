@@ -196,7 +196,7 @@ experiment:
       backtest: { strategy: minvar, constraints: { long_only: true, max_position: 0.02, gross_exposure: null } }
 
     "EW":
-      returns: { method: bl, params: { lambda_ra: 3.0, tau: 0.05, strategy: equal } }
+      returns: { method: risk_only }
       backtest: { strategy: equal, constraints: { long_only: true, max_position: 0.02, gross_exposure: null } }
 
     "GE 1.25 RA3 (deployed)":

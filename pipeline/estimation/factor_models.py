@@ -180,9 +180,8 @@ class FactorFit:
         projects through its ETF block), otherwise
         ``train_daily[universe].fillna(0) @ loadings``.
 
-        Factor covariance estimators that fit dynamics on daily data call this;
-        a weekly variance is 5 x the daily one, the convention
-        ``pipeline/returns/factor_state.py`` also uses.
+        Estimators that fit dynamics on daily data call this; a weekly variance
+        is 5 x the daily one, the convention ``macro_kalman`` also uses.
         """
         if self.daily_factor_fn is not None:
             return self.daily_factor_fn(train_daily)
@@ -820,9 +819,8 @@ class CharacteristicFactorModel(FactorModel):
     ``exposure_path[-1]`` and ``loadings`` are one week apart, deliberately:
     the first is what the factor returns are coefficients of, the second is
     what the covariance is applied to. (``RawExposures`` passes the path
-    through to the Luenberger observer and to ``AlphaBasis.exposures``, both
-    of which pair it with the factor returns of the same week, which is the
-    reading that stays correct.)
+    through as ``CovEstimate.exposures``; a consumer should pair it with the
+    factor returns of the same week, which is the reading that stays correct.)
 
     **The sub-industry block** (``industries``, on by default since
     2026-09-19) adds one dummy per GICS sub-industry with at least

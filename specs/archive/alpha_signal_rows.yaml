@@ -2,7 +2,7 @@
 #
 # WHY THIS EXISTS
 #
-# `specs/reselection.yaml` ranked 66 rows on a selection window and read the
+# `specs/archive/reselection.yaml` ranked 66 rows on a selection window and read the
 # holdout once. The rank correlation between the two windows was zero, and
 # nothing in the record says whether that is the signals (the alpha family has
 # no edge to rank) or the implementation (it has one and the optimizer throws
@@ -20,7 +20,7 @@
 # other alpha families. Six rows, ~1 min each, rather than all 66.
 #
 # Everything below — the evaluation block, the defaults, the row definitions —
-# is copied verbatim from `specs/reselection.yaml`, so each row here is bit for
+# is copied verbatim from `specs/archive/reselection.yaml`, so each row here is bit for
 # bit the row of that name there. In particular `holdout_start: 2023-04-01` is
 # the same split, which is what lets the IC be reported per window on the same
 # sample the ranking was made on. Nothing here is ranked or tuned: the rows
