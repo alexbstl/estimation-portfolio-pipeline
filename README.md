@@ -135,7 +135,8 @@ configured `risk_aversion`: VIX relative to its in-window median raised to `dyna
 clipped to `[floor, cap]`, and the return estimator's own `ra_multiplier`. With both off it returns
 `None` and the optimizer keeps its default.
 
-**7. Solve** — `solve_step` reindexes the previous step's weights onto the current active names,
+**7. Solve** — `solve_step` reindexes the book held going into this step — the previous target,
+drifted by the weeks held since (see below) — onto the current active names,
 builds the per-asset sell penalty when the strategy is tax-aware, and solves the cached CVXPY
 problem ([`pipeline/portfolio.py`](pipeline/portfolio.py)). Problems are cached by
 `(n_active, k_actual)` and rebuilt only when those change — `k_actual` can exceed the nominal factor
@@ -145,14 +146,15 @@ count when a residual step has stacked extra factors. The problem is
 max   mu'w  -  (ra/2) * ( ||F_chol B' w||^2 + ||sqrt(D) * w||^2 )
               -  l2_reg * ||w - 1/N||^2                      (when l2_reg > 0)
               -  transaction-cost term                        (when tc_penalty > 0)
-s.t.  sum(w) = 1
+s.t.  sum(w) = 1                  (sum(w) = 0 instead when dollar_neutral)
       w <= max_position           (per-asset upper bound, a Parameter)
       w >= 0                      (long_only) or w >= min_position
       ||B'w||_inf <= factor_exp_limit
       ||w||_1 <= gross_exposure
       ||w - w_prev||_1 <= turnover_limit
-      sum(w) = 0                  (dollar_neutral)
 ```
+
+`dollar_neutral` needs `long_only: false`; the loader refuses the pair.
 
 The quadratic form is written as two `sum_squares` terms rather than a `quad_form`, which is exactly
 why the contract is `(B, F, D_diag)` with `D_diag` a vector. The transaction-cost term is
@@ -160,7 +162,7 @@ why the contract is `(B, F, D_diag)` with `D_diag` a vector. The transaction-cos
 penalty plus a per-asset sell penalty that decays linearly from `tc_penalty * tax_multiplier` at
 age 0 to plain `tc_penalty` once a position has been held `holding_threshold_weeks`. Risk aversion
 is a `cp.Parameter`, updated per step. Solver order is CLARABEL warm-started, CLARABEL cold, SCS;
-if all three fail the step falls back to the previous weights (1/N on the first step), and says so:
+if all three fail the step keeps the book it holds (1/N on the first step), and says so:
 each distinct failure warns once with the step's N/K and the active constraint set, the count comes
 back as `n_solver_fallbacks`, and the runner prints a per-strategy `SOLVER FALLBACKS` block. An
 infeasible constraint set — `factor_exp_limit` against a factor model with a market column, say —
@@ -172,9 +174,17 @@ predicted for the chosen weights, for equal weight and per factor, plus the real
 the following week), and holding-age statistics (how much of the turnover and of the portfolio weight
 sits in positions younger than `holding_threshold_weeks`).
 
-After the loop, weights are forward-filled from rebalance dates to every week and multiplied by the
-following week's realized returns; the equal-weight and risk-parity benchmark series are built the
-same way, and [`pipeline/metrics.py`](pipeline/metrics.py) turns each series into the metrics table.
+After the loop, `backtest_returns` turns the targets into a weekly return series. Between two
+rebalances the book holds its shares, so its weights drift: after a trade to `w` and a week of
+returns `r`, `w_i <- w_i (1 + r_i) / (1 + w'r)`. A name with no return that week (no price) is sold
+at its last price and its value held as cash; delisting returns are not in the data. The first
+rebalance week has no return, since nothing was held going into it. The drifted book at each
+rebalance date is the `w_prev` the solve sees and is saved as `pre_trade_weights.parquet`, so the
+turnover limit, the trading penalties and the reported turnover all measure real trades (before
+2026-09-24 the targets were forward-filled and re-applied every week, an unrecorded weekly
+rebalance). The risk-parity benchmark is built the same way; `EW_Bench` is each week's mean return
+over the names that have one. [`pipeline/metrics.py`](pipeline/metrics.py) turns each series into
+the metrics table.
 
 ### Data flow
 
@@ -202,7 +212,7 @@ ExperimentSpec (YAML)  ->  resolve_strategy  ->  (CovarianceSpec, ReturnSpec, Ba
   |
   +--> solve_step -> weights on the active sub-universe -> scattered to the full universe
          |
-         +--> forward-filled weights x realized returns -> OOS series -> performance_metrics
+         +--> targets held and drifted between rebalances -> OOS series -> performance_metrics
 ```
 
 The alpha basis is an *input* to the return estimator, not something it reads off the risk model.
@@ -3147,7 +3157,8 @@ output/                                  (gitignored in full)
     └── <Strategy_Name>/
         ├── stock_bias_deciles.parquet   # only if scripts/stock_bias_deciles.py was run
         └── backtest/
-            ├── oos_weights.parquet      # rebalance dates x full universe
+            ├── oos_weights.parquet      # rebalance dates x full universe: the targets
+            ├── pre_trade_weights.parquet # the same shape: the drifted book just before each trade
             ├── oos_returns.parquet      # strategy + EW_Bench + RP_Bench
             ├── mu_diagnostics.parquet   # one row per step
             ├── risk_diagnostics.parquet # one row per step: predicted vs realized risk
@@ -3171,7 +3182,7 @@ Strategy directory names are the strategy label with spaces and punctuation repl
 | CF VaR / ES (5%) | Cornish-Fisher quantile, adjusted for skew and excess kurtosis |
 | t VaR / ES (5%) | Parametric Student-t, MLE fit |
 | FHS VaR / ES (5%) | Filtered historical simulation: GARCH(1,1) standardised residuals rescaled by current vol |
-| Avg / Med Turnover | Weekly L1 turnover (needs the weights frame) |
+| Avg / Med Turnover | Two-sided L1 turnover per rebalance, target minus the drifted pre-trade book (target minus previous target for a run saved without `pre_trade_weights.parquet`); the first rebalance is not counted |
 | ST Turnover %, ST Weight % | Share of turnover and of weight in positions younger than the holding threshold |
 | Avg HHI, Avg Gini, Eff N | Concentration of the weight vector |
 
