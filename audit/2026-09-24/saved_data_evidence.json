@@ -1,0 +1,48 @@
+{
+  "pandas": "3.0.5",
+  "clean_universe": 665,
+  "latest_prices": "2026-09-18 00:00:00",
+  "latest_macro_frame": "2026-09-17 00:00:00",
+  "classification": {
+    "2014-01-03": {
+      "active": 328,
+      "unknown": 59
+    },
+    "2020-01-03": {
+      "active": 438,
+      "unknown": 48
+    },
+    "2025-01-03": {
+      "active": 489,
+      "unknown": 17
+    },
+    "2026-01-02": {
+      "active": 496,
+      "unknown": 6
+    }
+  },
+  "strategies": {
+    "GE 1.25 RA3": {
+      "same_targets_only_not_a_fixed_backtest": true,
+      "weeks": 662,
+      "latest_target": "2026-09-18 00:00:00",
+      "net_weight_min": 0.9999999999320858,
+      "net_weight_max": 1.000000000074304,
+      "weekly_return_difference_max_bps": 138.21737270260482,
+      "annual_arithmetic_return_difference_bps": -9.081611068871064,
+      "target_diff_turnover_mean": 0.30187078887600943,
+      "drift_aware_turnover_mean": 0.3467919544351126
+    },
+    "LO minvar tradable": {
+      "same_targets_only_not_a_fixed_backtest": true,
+      "weeks": 662,
+      "latest_target": "2026-09-18 00:00:00",
+      "net_weight_min": 0.9999999999999982,
+      "net_weight_max": 1.000000000000002,
+      "weekly_return_difference_max_bps": 63.06777264845215,
+      "annual_arithmetic_return_difference_bps": -8.608874578415133,
+      "target_diff_turnover_mean": 0.2926653410196891,
+      "drift_aware_turnover_mean": 0.29770314183763
+    }
+  }
+}

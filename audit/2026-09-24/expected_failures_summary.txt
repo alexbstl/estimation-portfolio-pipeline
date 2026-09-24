@@ -1,0 +1,8 @@
+xxxxxxxxxxxxxxxxxxx                                                      [100%]
+=============================== warnings summary ===============================
+audit/2026-09-24/test_correctness.py::test_dollar_neutral_problem_is_feasible
+  pipeline/portfolio.py:208: UserWarning: You are solving a parameterized problem that is not DPP. Because the problem is not DPP, subsequent solves will not be faster than the first one. For more information, see the documentation on Disciplined Parametrized Programming, at https://www.cvxpy.org/tutorial/dpp/index.html
+    prob.solve(solver=cp.SCS, warm_start=False, max_iters=10_000)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+19 xfailed, 1 warning in 1.55s

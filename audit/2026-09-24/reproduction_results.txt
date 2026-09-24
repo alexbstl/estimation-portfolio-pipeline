@@ -1,0 +1,234 @@
+FFFFFFFFFFFFFFFFFFF                                                      [100%]
+=================================== FAILURES ===================================
+_____________________ test_hold_shares_between_rebalances ______________________
+audit/2026-09-24/test_correctness.py:44: in test_hold_shares_between_rebalances
+    assert got == pytest.approx(.10), f'actual={got}; self-financing buy-and-hold=.10'
+E   AssertionError: actual=0.10250000000000004; self-financing buy-and-hold=.10
+E   assert 0.10250000000000004 == 0.1 ± 1.0e-07
+E     
+E     comparison failed
+E     Obtained: 0.10250000000000004
+E     Expected: 0.1 ± 1.0e-07
+__________________ test_no_return_before_first_holding_period __________________
+audit/2026-09-24/test_correctness.py:52: in test_no_return_before_first_holding_period
+    assert dates[0] not in backtest_returns(w, r).index
+E   AssertionError: assert Timestamp('2020-01-03 00:00:00') not in DatetimeIndex(['2020-01-03', '2020-01-10'], dtype='datetime64[us]', freq='W-FRI')
+E    +  where DatetimeIndex(['2020-01-03', '2020-01-10'], dtype='datetime64[us]', freq='W-FRI') = 2020-01-03    0.0\n2020-01-10    0.2\nFreq: W-FRI, dtype: float64.index
+E    +    where 2020-01-03    0.0\n2020-01-10    0.2\nFreq: W-FRI, dtype: float64 = backtest_returns(              A\n2020-01-03  1.0,               A\n2020-01-03  0.1\n2020-01-10  0.2)
+___________ test_garch_cache_distinguishes_different_residual_models ___________
+audit/2026-09-24/test_correctness.py:70: in test_garch_cache_distinguishes_different_residual_models
+    assert len(calls) == 2, f'expected two distinct fits; actual calls={len(calls)}'
+E   AssertionError: expected two distinct fits; actual calls=1
+E   assert 1 == 2
+E    +  where 1 = len([                   A         B\n2020-01-01  0.000378 -0.001045\n2020-01-02 -0.000826 -0.004883\n2020-01-03  0.003599  0....7\n2020-06-12 -0.000911  0.001299\n2020-06-15 -0.004563  0.000213\n2020-06-16 -0.001520 -0.002571\n\n[120 rows x 2 columns]])
+_____________ test_macro_forecast_invariant_to_pca_sign_convention _____________
+audit/2026-09-24/test_correctness.py:93: in test_macro_forecast_invariant_to_pca_sign_convention
+    np.testing.assert_allclose(mu1, mu2, err_msg='equivalent current bases need identical asset forecasts')
+E   AssertionError: 
+E   Not equal to tolerance rtol=1e-07, atol=0
+E   equivalent current bases need identical asset forecasts
+E   Mismatched elements: 1 / 1 (100%)
+E   Mismatch at index:
+E    [0]: 0.01 (ACTUAL), -0.01 (DESIRED)
+E   Max absolute difference among violations: 0.02
+E   Max relative difference among violations: 2.
+E    ACTUAL: array([0.01])
+E    DESIRED: array([-0.01])
+_______ test_zero_persistence_zero_macro_implies_zero_next_week_forecast _______
+audit/2026-09-24/test_correctness.py:102: in test_zero_persistence_zero_macro_implies_zero_next_week_forecast
+    np.testing.assert_allclose(result.factor_forecast, [0.], atol=1e-12)
+E   AssertionError: 
+E   Not equal to tolerance rtol=1e-07, atol=1e-12
+E   
+E   Mismatched elements: 1 / 1 (100%)
+E   Mismatch at index:
+E    [0]: 0.005 (ACTUAL), 0.0 (DESIRED)
+E   Max absolute difference among violations: 0.005
+E   Max relative difference among violations: inf
+E    ACTUAL: array([0.005])
+E    DESIRED: array([0.])
+____________ test_daily_filter_receives_daily_observation_variance _____________
+audit/2026-09-24/test_correctness.py:116: in test_daily_filter_receives_daily_observation_variance
+    np.testing.assert_allclose(captured['R'], np.diag(basis.factor_var / 5.))
+E   AssertionError: 
+E   Not equal to tolerance rtol=1e-07, atol=0
+E   
+E   Mismatched elements: 1 / 1 (100%)
+E   Mismatch at index:
+E    [0, 0]: 0.02 (ACTUAL), 0.004 (DESIRED)
+E   Max absolute difference among violations: 0.016
+E   Max relative difference among violations: 4.
+E    ACTUAL: array([[0.02]])
+E    DESIRED: array([[0.004]])
+___________________ test_dollar_neutral_problem_is_feasible ____________________
+audit/2026-09-24/test_correctness.py:125: in test_dollar_neutral_problem_is_feasible
+    assert got.sum() == pytest.approx(0., abs=1e-7), f'status={prob.status}, weights={got}'
+E   AssertionError: status=infeasible, weights=[0.5 0.5]
+E   assert np.float64(1.0) == 0.0 ± 1.0e-07
+E     
+E     comparison failed
+E     Obtained: 1.0
+E     Expected: 0.0 ± 1.0e-07
+____________________ test_poet_preserves_residual_diagonal _____________________
+audit/2026-09-24/test_correctness.py:141: in test_poet_preserves_residual_diagonal
+    np.testing.assert_allclose(np.diag(actual), np.diag(expected), rtol=1e-5)
+E   AssertionError: 
+E   Not equal to tolerance rtol=1e-05, atol=0
+E   
+E   Mismatched elements: 3 / 3 (100%)
+E   Mismatch at indices:
+E    [0]: 0.00018882926879296687 (ACTUAL), 9.441463439648345e-05 (DESIRED)
+E    [1]: 0.00021030671365962651 (ACTUAL), 0.00010515335682981324 (DESIRED)
+E    [2]: 0.00015831192060581267 (ACTUAL), 7.915596030290634e-05 (DESIRED)
+E   Max absolute difference among violations: 0.00010515
+E   Max relative difference among violations: 1.
+E    ACTUAL: array([0.000189, 0.00021 , 0.000158])
+E    DESIRED: array([9.441463e-05, 1.051534e-04, 7.915596e-05])
+__________ test_future_only_price_changes_do_not_change_past_universe __________
+audit/2026-09-24/test_correctness.py:152: in test_future_only_price_changes_do_not_change_past_universe
+    assert list(u1) == list(u2), f'same first 30 days; full histories select {list(u1)} vs {list(u2)}'
+E   AssertionError: same first 30 days; full histories select ['A'] vs []
+E   assert ['A'] == []
+E     
+E     Left contains one more item: 'A'
+E     Use -v to get more diff
+______________ test_weekly_returns_do_not_include_unfinished_bar _______________
+audit/2026-09-24/test_correctness.py:160: in test_weekly_returns_do_not_include_unfinished_bar
+    assert weekly.index.max() <= dates[-1], f'latest daily={dates[-1]}, weekly={weekly.index.max()}'
+E   AssertionError: latest daily=2020-01-16 00:00:00, weekly=2020-01-17 00:00:00
+E   assert Timestamp('2020-01-17 00:00:00') <= Timestamp('2020-01-16 00:00:00')
+E    +  where Timestamp('2020-01-17 00:00:00') = max()
+E    +    where max = DatetimeIndex(['2020-01-17'], dtype='datetime64[us]', freq='W-FRI').max
+E    +      where DatetimeIndex(['2020-01-17'], dtype='datetime64[us]', freq='W-FRI') =                    A\n2020-01-17  0.038462.index
+_______________ test_fwl_second_week_uses_second_week_etf_return _______________
+audit/2026-09-24/test_correctness.py:175: in test_fwl_second_week_uses_second_week_etf_return
+    assert row['f_real_w2_ETF'] == pytest.approx(.07), row
+E   AssertionError: {'date': Timestamp('2020-10-02 00:00:00'), 'step': 0, 'f_hat_ETF': 0.0, 'f_hat_ResidPC1': 0.0, ...}
+E   assert 0.01 == 0.07 ± 7.0e-08
+E     
+E     comparison failed
+E     Obtained: 0.01
+E     Expected: 0.07 ± 7.0e-08
+__________________ test_misspelled_risk_aversion_is_rejected ___________________
+audit/2026-09-24/test_correctness.py:180: in test_misspelled_risk_aversion_is_rejected
+    with pytest.raises((ValueError, TypeError)):
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   Failed: DID NOT RAISE any of (ValueError, TypeError)
+_________________ test_fractional_long_can_be_fully_liquidated _________________
+audit/2026-09-24/test_correctness.py:188: in test_fractional_long_can_be_fully_liquidated
+    assert len(orders) == 1 and orders[0]['traded_shares'] == -.5, orders
+E   AssertionError: []
+E   assert (0 == 1)
+E    +  where 0 = len([])
+_________________ test_equal_strategy_matches_equal_benchmark __________________
+audit/2026-09-24/test_correctness.py:203: in test_equal_strategy_matches_equal_benchmark
+    np.testing.assert_allclose(r['equal_OOS'], r['EW_Bench'])
+E   AssertionError: 
+E   Not equal to tolerance rtol=1e-07, atol=0
+E   
+E   Mismatched elements: 9 / 9 (100%)
+E   First 5 mismatches are at indices:
+E    [0]: 0.1 (ACTUAL), 0.05 (DESIRED)
+E    [1]: 0.1 (ACTUAL), 0.05 (DESIRED)
+E    [2]: 0.1 (ACTUAL), 0.05 (DESIRED)
+E    [3]: 0.1 (ACTUAL), 0.05 (DESIRED)
+E    [4]: 0.1 (ACTUAL), 0.05 (DESIRED)
+E   Max absolute difference among violations: 0.05
+E   Max relative difference among violations: 1.
+E    ACTUAL: array([0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1])
+E    DESIRED: array([0.05, 0.05, 0.05, 0.05, 0.05, 0.05, 0.05, 0.05, 0.05])
+______________ test_selection_alpha_does_not_use_holdout_returns _______________
+audit/2026-09-24/test_correctness.py:216: in test_selection_alpha_does_not_use_holdout_returns
+    assert not selection[crossing].any(), forward
+E   AssertionError:                A
+E     date            
+E     2020-01-03  0.50
+E     2020-01-10  1.25
+E   assert not np.True_
+E    +  where np.True_ = any()
+E    +    where any = 2020-01-03    True\n2020-01-10    True\nFreq: W-FRI, dtype: bool.any
+_________________ test_regression_gate_fails_on_removed_dates __________________
+audit/2026-09-24/test_correctness.py:228: in test_regression_gate_fails_on_removed_dates
+    assert compare(new, base, 1e-6) != 0
+E   AssertionError: assert 0 != 0
+E    +  where 0 = <function compare at 0x12c965260>(PosixPath('/private/var/folders/09/m6948pyn6x3c5vx74h33q_r80000gn/T/pytest-of-alex/pytest-433/test_regression_gate_fails_on_0/run'), PosixPath('/private/var/folders/09/m6948pyn6x3c5vx74h33q_r80000gn/T/pytest-of-alex/pytest-433/test_regression_gate_fails_on_0/baseline'), 1e-06)
+----------------------------- Captured stdout call -----------------------------
+Comparing /private/var/folders/09/m6948pyn6x3c5vx74h33q_r80000gn/T/pytest-of-alex/pytest-433/test_regression_gate_fails_on_0/run
+      vs /private/var/folders/09/m6948pyn6x3c5vx74h33q_r80000gn/T/pytest-of-alex/pytest-433/test_regression_gate_fails_on_0/baseline
+      tol 1e-06
+
+strategy  file               max|diff|    n>1e-06  note
+------------------------------------------------------------
+strategy  oos_weights        0.000e+00          0  index differs (2 vs 1)
+strategy  oos_returns           ABSENT             not in baseline
+strategy  mu_diagnostics        ABSENT             not in baseline
+strategy  risk_diagnostics      ABSENT             not in baseline
+
+metrics.parquet: absent — not in baseline
+risk_metrics.parquet: absent — not in baseline
+
+WORST max|diff| across all frames: 0.000e+00
+RESULT: PASS
+____________ test_result_cache_invalidated_by_changed_risk_aversion ____________
+audit/2026-09-24/test_correctness.py:247: in test_result_cache_invalidated_by_changed_risk_aversion
+    with pytest.raises(RuntimeError, match='fresh backtest requested'):
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   Failed: DID NOT RAISE RuntimeError
+----------------------------- Captured stdout call -----------------------------
+Experiment: audit
+  Strategies: 1
+  A                               ret=risk_only            window=260w  RA=99.0
+
+Universe: 1 tickers, 2020-01-03 -> 2020-01-10
+All backtest parquets exist and <1d old — skipping.
+________ test_zero_clip_setting_means_disabled_for_characteristic_model ________
+audit/2026-09-24/test_correctness.py:261: in test_zero_clip_setting_means_disabled_for_characteristic_model
+    np.testing.assert_allclose(reconstructed, r.iloc[-1].to_numpy())
+E   AssertionError: 
+E   Not equal to tolerance rtol=1e-07, atol=0
+E   
+E   Mismatched elements: 20 / 20 (100%)
+E   First 5 mismatches are at indices:
+E    [0]: 0.0 (ACTUAL), 0.054533062317662015 (DESIRED)
+E    [1]: 0.0 (ACTUAL), 8.042141977347428e-05 (DESIRED)
+E    [2]: 0.0 (ACTUAL), 0.01616466318190356 (DESIRED)
+E    [3]: 0.0 (ACTUAL), 0.03289366942294608 (DESIRED)
+E    [4]: 0.0 (ACTUAL), 0.026078567573236767 (DESIRED)
+E   Max absolute difference among violations: 0.05453306
+E   Max relative difference among violations: 1.
+E    ACTUAL: array([0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0.,
+E          0., 0., 0.])
+E    DESIRED: array([ 5.453306e-02,  8.042142e-05,  1.616466e-02,  3.289367e-02,
+E           2.607857e-02, -5.020626e-03,  8.278808e-03,  3.018391e-03,
+E          -1.841822e-02,  6.736679e-03,  2.980501e-02,  1.632798e-02,...
+____________ test_load_data_honors_disabled_historical_constituents ____________
+audit/2026-09-24/test_correctness.py:277: in test_load_data_honors_disabled_historical_constituents
+    assert data['hist_constituents'] is None
+E   assert         date ticker\n0 2020-01-01      A is None
+=============================== warnings summary ===============================
+audit/2026-09-24/test_correctness.py::test_dollar_neutral_problem_is_feasible
+  pipeline/portfolio.py:208: UserWarning: You are solving a parameterized problem that is not DPP. Because the problem is not DPP, subsequent solves will not be faster than the first one. For more information, see the documentation on Disciplined Parametrized Programming, at https://www.cvxpy.org/tutorial/dpp/index.html
+    prob.solve(solver=cp.SCS, warm_start=False, max_iters=10_000)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED audit/2026-09-24/test_correctness.py::test_hold_shares_between_rebalances
+FAILED audit/2026-09-24/test_correctness.py::test_no_return_before_first_holding_period
+FAILED audit/2026-09-24/test_correctness.py::test_garch_cache_distinguishes_different_residual_models
+FAILED audit/2026-09-24/test_correctness.py::test_macro_forecast_invariant_to_pca_sign_convention
+FAILED audit/2026-09-24/test_correctness.py::test_zero_persistence_zero_macro_implies_zero_next_week_forecast
+FAILED audit/2026-09-24/test_correctness.py::test_daily_filter_receives_daily_observation_variance
+FAILED audit/2026-09-24/test_correctness.py::test_dollar_neutral_problem_is_feasible
+FAILED audit/2026-09-24/test_correctness.py::test_poet_preserves_residual_diagonal
+FAILED audit/2026-09-24/test_correctness.py::test_future_only_price_changes_do_not_change_past_universe
+FAILED audit/2026-09-24/test_correctness.py::test_weekly_returns_do_not_include_unfinished_bar
+FAILED audit/2026-09-24/test_correctness.py::test_fwl_second_week_uses_second_week_etf_return
+FAILED audit/2026-09-24/test_correctness.py::test_misspelled_risk_aversion_is_rejected
+FAILED audit/2026-09-24/test_correctness.py::test_fractional_long_can_be_fully_liquidated
+FAILED audit/2026-09-24/test_correctness.py::test_equal_strategy_matches_equal_benchmark
+FAILED audit/2026-09-24/test_correctness.py::test_selection_alpha_does_not_use_holdout_returns
+FAILED audit/2026-09-24/test_correctness.py::test_regression_gate_fails_on_removed_dates
+FAILED audit/2026-09-24/test_correctness.py::test_result_cache_invalidated_by_changed_risk_aversion
+FAILED audit/2026-09-24/test_correctness.py::test_zero_clip_setting_means_disabled_for_characteristic_model
+FAILED audit/2026-09-24/test_correctness.py::test_load_data_honors_disabled_historical_constituents
+19 failed, 1 warning in 1.57s
