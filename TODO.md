@@ -589,7 +589,10 @@ semantics to emit an F/D correction at all.
 
 ### New covariance estimators
 
-- [x] **Shrunk sample covariance**: implemented in Tutorial notebook as demo.
+- [x] **Shrunk sample covariance**: built into `sample` / `vix` as `eig_shrink: nonlinear` +
+      `corr_shrink` (both default); Ledoit-Wolf linear was scored and removed (`docs/decisions.md`).
+      The Tutorial notebook's extending section registers a correlation-free `diag_sample` F as its
+      worked example of a custom `factor_cov` component.
 - [x] **Structural factor model**: named/economic factors loaded externally. → *`covariance: { method: characteristic }` — market + GICS sector dummies + beta/momentum/reversal/volatility styles, factor returns by constrained weighted cross-sectional regression. See the README's "characteristic (small Barra) model" and `pipeline/estimation/characteristics.py`; compared against the default in `specs/characteristic_compare.yaml`.*
 - [x] **Hybrid factor model**: structural factors + PCA on residuals. → *Two of them: `hybrid_fwl` (ETF block) and `characteristic` (known characteristic block), both `Sigma = X F_x X' + L F_pca L' + D` with the blocks orthogonal by construction.*
 
