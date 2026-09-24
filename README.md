@@ -3472,6 +3472,20 @@ All citations live in [`docs/sources.md`](docs/sources.md), organized by topic.
 
 ---
 
-See [`EXTENDING.md`](EXTENDING.md) for how to add a component, an estimator or a preset, and
-[`Notebooks/Tutorial.ipynb`](Notebooks/Tutorial.ipynb) for an executable walkthrough of one
-rebalance step.
+See [`EXTENDING.md`](EXTENDING.md) for how to add a component, an estimator or a preset. Three
+notebooks sit under [`Notebooks/`](Notebooks/):
+
+- [`Tutorial.ipynb`](Notebooks/Tutorial.ipynb) goes through the default model one piece at a time
+  at a single rebalance date. It covers the spec key by key; `B` block by block; `F` before and after
+  shrinkage and VIX scaling; `D`; `Sigma`; `mu` from `risk_only` and `factor_premia`; and the solve.
+  It then runs a short walk-forward (about two minutes) with its risk diagnostics, and closes with a
+  worked custom `factor_cov` component and a worked custom return estimator. It is committed with its
+  outputs.
+- [`sector_analysis.ipynb`](Notebooks/sector_analysis.ipynb) breaks down a strategy's saved
+  `oos_weights.parquet` by GICS sector and sub-industry (default `LO minvar tradable` from
+  `specs/champions.yaml`).
+- [`Macro_Data.ipynb`](Notebooks/Macro_Data.ipynb) examines the macro panel: stationarity,
+  distributions, autocorrelation and seasonality, plus the VIX ratio the risk model reads.
+
+The last two are committed without outputs. All three read only what is on disk, and they run in the
+repo's venv (`source .venv/bin/activate`, then `jupyter lab` or `jupyter nbconvert --execute`).
