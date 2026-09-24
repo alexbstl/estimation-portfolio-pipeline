@@ -20,7 +20,9 @@ mu_diagnostics,risk_diagnostics}.parquet`` plus the top-level
 
 ``compare`` aligns each pair of frames on index and columns and reports the
 maximum absolute difference and how many entries exceed ``--tol``. A strategy
-present on one side only is a failure, as is any difference above ``--tol``. A
+present on one side only is a failure, as is any difference above ``--tol``,
+and so is any difference in a frame's index or columns: a dropped weights row
+or a lost column is a changed output, not a detail. A
 frame the baseline does not have yet is reported as *added* — that is what a
 baseline saved before a new output file looks like, and the next ``save`` makes
 it required. The reporting tables (``metrics.parquet``,
@@ -90,7 +92,10 @@ def compare_frames(a: pd.DataFrame, b: pd.DataFrame, tol: float):
     """Align on index/columns and return (max_abs_diff, n_over_tol, note).
 
     A NaN on one side and a number on the other counts as an infinite
-    difference, so a silently dropped value cannot pass.
+    difference, so a silently dropped value cannot pass. ``note`` is empty
+    exactly when the two frames have the same index and the same columns in
+    the same order; ``compare`` fails on a non-empty one, because the values
+    are compared only on the rows and columns both sides share.
     """
     notes = []
     if not a.index.equals(b.index):
@@ -262,6 +267,9 @@ def compare(src: Path, baseline: Path, tol: float) -> int:
             b = _normalize(pd.read_parquet(np_), fname)
             m, n, note = compare_frames(a, b, tol)
             worst = max(worst, m)
+            if note:
+                failed = True
+                note = "SHAPE: " + note
             rows.append((name, fname.replace(".parquet", ""), f"{m:.3e}", str(n), note))
 
     for name in missing_in_base:
