@@ -60,24 +60,29 @@ class TestClipOff:
         assert np.abs(panel.f.to_numpy()).max() > 0
 
 
+def _cached_store(tmp_path):
+    """A minimal ``output/`` with every parquet ``load_data`` reads, membership included."""
+    d = tmp_path / "data"
+    d.mkdir()
+    dates = pd.bdate_range("2020-01-01", periods=30)
+    prices = pd.DataFrame(10., index=dates, columns=["A", "B"])
+    daily, weekly = compute_returns(prices)
+    for frame, name in [(prices, "prices"), (daily, "returns_daily"),
+                        (weekly, "returns_weekly"),
+                        (pd.DataFrame({"vix": np.ones(30)}, index=dates), "macro"),
+                        (pd.DataFrame({"ticker": ["A", "B"]}), "constituents"),
+                        (pd.DataFrame({"date": [dates[0]], "ticker": ["A"]}),
+                         "sp500_historical_constituents")]:
+        frame.to_parquet(d / f"{name}.parquet")
+    return tmp_path
+
+
 class TestHistoricalConstituentsFlag:
     """A19: the cached membership file was loaded even with the flag off."""
 
     @pytest.fixture
     def store(self, tmp_path):
-        d = tmp_path / "data"
-        d.mkdir()
-        dates = pd.bdate_range("2020-01-01", periods=30)
-        prices = pd.DataFrame(10., index=dates, columns=["A", "B"])
-        daily, weekly = compute_returns(prices)
-        for frame, name in [(prices, "prices"), (daily, "returns_daily"),
-                            (weekly, "returns_weekly"),
-                            (pd.DataFrame({"vix": np.ones(30)}, index=dates), "macro"),
-                            (pd.DataFrame({"ticker": ["A", "B"]}), "constituents"),
-                            (pd.DataFrame({"date": [dates[0]], "ticker": ["A"]}),
-                             "sp500_historical_constituents")]:
-            frame.to_parquet(d / f"{name}.parquet")
-        return tmp_path
+        return _cached_store(tmp_path)
 
     def test_flag_off_loads_no_membership(self, store):
         data = load_data(store, DataConfig(use_historical_constituents=False, min_weeks=1))
@@ -108,3 +113,28 @@ class TestFirstReturn:
         out = backtest_returns(w, r)
         assert list(out.index) == list(dates[1:])
         np.testing.assert_allclose(out, [.2, .3])
+
+
+class TestFredKey:
+    """The FRED key comes from the environment only; no credential in the code."""
+
+    def test_the_key_is_read_from_the_environment(self, monkeypatch):
+        monkeypatch.setenv("FRED_API_KEY", "from-env")
+        assert DataConfig().fred_api_key == "from-env"
+        monkeypatch.delenv("FRED_API_KEY")
+        assert DataConfig().fred_api_key is None
+
+    def test_downloading_without_a_key_fails_before_any_request(self, monkeypatch):
+        from pipeline.data import macro as macro_mod
+
+        def no_network(*args, **kwargs):
+            raise AssertionError("no request may be made without a key")
+
+        monkeypatch.setattr(macro_mod.requests, "get", no_network)
+        with pytest.raises(RuntimeError, match="FRED_API_KEY"):
+            macro_mod.download_macro({"VIXCLS": "vix"}, "2020-01-01", None)
+
+    def test_cached_macro_loads_without_a_key(self, monkeypatch, tmp_path):
+        monkeypatch.delenv("FRED_API_KEY", raising=False)
+        data = load_data(_cached_store(tmp_path), DataConfig(min_weeks=1))
+        assert "vix" in data["macro"].columns

@@ -1,15 +1,16 @@
 """Data collection configuration."""
 import os
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Literal, Optional
 
 
 @dataclass
 class DataConfig:
-    # The fallback is the legacy key that used to be committed in the old config module.
-    # It should be rotated; set FRED_API_KEY in the environment to override it.
-    fred_api_key: str = field(
-        default_factory=lambda: os.environ.get("FRED_API_KEY", "REDACTED")
+    # Read from the FRED_API_KEY environment variable only; there is no default.
+    # Downloading macro data without one fails with a clear error
+    # (``macro.download_macro``); loading the cached macro.parquet never needs it.
+    fred_api_key: Optional[str] = field(
+        default_factory=lambda: os.environ.get("FRED_API_KEY")
     )
     fred_series: dict = field(default_factory=lambda: {
         # Rates (daily)

@@ -80,7 +80,15 @@ def download_macro(series_dict, start, api_key, timeout=30, stale_after_days=90)
     all-null column. After assembling the frame, warns about any all-null
     or stale (older than ``stale_after_days``) column. Returns the frame
     regardless — callers decide what to do about flagged columns.
+
+    Raises at once, before any request, when ``api_key`` is empty: every
+    series would otherwise fail and be warned about one by one.
     """
+    if not api_key:
+        raise RuntimeError(
+            "No FRED API key: set the FRED_API_KEY environment variable to download "
+            "macro data (a free key from https://fred.stlouisfed.org). The cached "
+            "output/data/macro.parquet loads without one.")
     frames = {}
     for series_id, name in tqdm(series_dict.items(), desc="Fetching macro"):
         obs = _fetch_observations(series_id, start, api_key, timeout)
