@@ -95,7 +95,7 @@ strategy, get 1/N over the actives and skip the rest.
 
 **3. `CovEstimate`** — `cov_estimator.fit_window(train_weekly, train_daily, date, step)` produces
 `B`, `F`, `D_diag` plus the factor returns the mu estimators need. Under the composite estimator
-([`pipeline/estimation/composite.py`](pipeline/estimation/composite.py)) that is six components run
+([`pipeline/estimation/composite.py`](pipeline/estimation/composite.py)) that is five components run
 in this order:
 
 1. [`FactorModel`](pipeline/estimation/factor_models.py) -> a `FactorFit`: factor returns (T, K),
@@ -108,8 +108,6 @@ in this order:
 4. [`FactorCovEstimator`](pipeline/estimation/factor_cov.py) -> `F` (K, K).
 5. An optional [`ResidualStructure`](pipeline/estimation/residual.py) stacks M extra factors into
    `B` and `F`.
-6. An optional [`Calibration`](pipeline/estimation/calibration.py) rescales `F` and `D_diag` by the
-   model's own recent forecast bias, and records the multiplier in `CovEstimate.meta`.
 
 The idiosyncratic step runs before exposures on purpose: its variance panel is the per-period
 observation noise for the Kalman exposure filter.
@@ -352,8 +350,8 @@ maps. The legacy keys it still accepts are `method: data_factor_model` -> `pca`,
 `backtest.warmup_weeks` (with a deprecation warning, unless `backtest.warmup_weeks` is already set
 explicitly), and `price_source: ibkr` -> `yfinance` with a warning. Unrecognised keys under
 `covariance:` are collected into `covariance.params`, and
-those under each of its six component blocks (`factor_model`, `exposure`, `factor_cov`,
-`idiosyncratic`, `residual`, `calibration`) into that block's own `params` — both are handed to the custom
+those under each of its five component blocks (`factor_model`, `exposure`, `factor_cov`,
+`idiosyncratic`, `residual`) into that block's own `params` — both are handed to the custom
 implementation's `__init__`, and a key it does not accept is dropped with a warning naming it.
 Unrecognised keys under `returns:` are folded into `returns.params`; unrecognised keys anywhere else
 are dropped silently (`factors.selection` in `specs/champion_sweep.yaml`, for instance, does nothing).
@@ -372,7 +370,6 @@ only what differs.
 | `covariance.factor_cov` | `method: "vix"`, `eig_shrink: "nonlinear"`, `corr_shrink: 0.15`, `corr_eig_shrink: "none"`, `corr_eig_exempt_leading: true`, `window: 63`, `n_factors: null`, `ridge_alpha: 0.0`, `half_life: null`, `gamma: 1.0`, `gamma_named: 1.25`, `gamma_pca: 0.75`, `gamma_calm: null`, `gamma_calm_named: 2.5`, `gamma_calm_pca: null`, `knot_calm: 1.0`, `width_calm: 0.1`, `industry_cov: "diagonal"`, `params: {}` — **`vix` at `gamma_named: 1.25` / `gamma_pca: 0.75` is the default since 2026-09-18**; `method: "sample"` restores the plain sample covariance. `vix`'s exponents on the VIX ratio are one per *block of F*: `gamma_named` over the named characteristic factors (and the sub-industry block), `gamma_pca` over the residual PCA factors (`gamma_pca` was `gamma_resid` until 2026-09-18; the loader still accepts the old name with a warning). Neither touches `D`, which the VIX never scales. `gamma` is what a factor model with no blocks (plain PCA) uses, and what either block exponent falls back to when `null`. `gamma_calm` (all blocks) / `gamma_calm_named` / `gamma_calm_pca` with `knot_calm` and `width_calm` steepen the response below a calm knot — **on by default since 2026-09-20 at `gamma_calm_named: 2.5`, over the named block only**: the sub-industry block never takes `gamma_calm_named` and `gamma_calm_pca` stays `null`, so those two keep one straight line on both sides of the knot. `eig_shrink: nonlinear` (Ledoit-Wolf 2020 on a full block's eigenvalues, the leading one kept) and `corr_shrink: 0.15` (the same block's correlations pulled toward the identity, variances untouched) are **on by default since 2026-09-20**; `eig_shrink: "none"` with `corr_shrink: 0.0` is the pre-2026-09-20 estimator bit for bit. `corr_eig_shrink: "nonlinear"` is the per-direction version of `corr_shrink` and an **instrument that stays off** (see "Per-direction correlation shrinkage" below). `corr_shrink` and `corr_eig_shrink` reach `sample` and `vix`; `eig_shrink` also reaches `macro`; the exponents are `vix`-only. Every exponent, the calm hinge and `corr_shrink` were **re-scored as one family on 2026-09-21** after the exposure-timing fix and **none of them moved** — see [the exponent refit](#the-post-timing-fix-exponent-refit-the-family-re-scored-and-nothing-moves-2026-09-21). `half_life: null` on `vix` means no decay at all (a plain sample base `F`); it is a hand-set constant wherever it is set and has never been fitted. `industry_cov` is the shape of `F` over the characteristic model's sub-industry block: `diagonal` gives the sub-industries their own diagonal-only block, `full` folds them into the named block and was priced on 2026-09-19 and rejected (`Factor Bias Max` 21.6 against 2.0). Removed options (`ledoit_wolf`, `ewma` / `ogarch` / `dcc`, `gamma_tail*`, `gamma_market`, `gamma_industry`, `regime_*`) are in [`docs/decisions.md`](docs/decisions.md) |
 | `covariance.idiosyncratic` | `method: "garch"`, `p: 1`, `o: 1`, `q: 1`, `refit_freq: 13`, `weekly_scale: null`, `scale_shrink: 0.5`, `n_jobs: -1`, `shrink: "none"`, `shrink_q: 0.1`, `shrink_groups: "sector_vol"`, `params: {}` — `shrink: group` turns on the cross-sectional shrinkage of D described below; `none` (the default) leaves D exactly as the estimator produced it. `scale_shrink` is how much of the measured daily -> weekly variance scale is the stock's own ratio rather than the panel's median (a declared field since 2026-09-20; it was reachable as `params.scale_shrink` before, at the same default) |
 | `covariance.residual` | `method: "none"`, `C: 0.5`, `n_factors: null`, `params: {}` |
-| `covariance.calibration` | `method: "none"`, `window: 26`, `mode: "total"`, `floor: 0.5`, `cap: 2.0`, `params: {}` |
 | `covariance.sector_stress` | `enabled: false`, `lookback: 52`, `scale: 1.0`, `cap: 3.0` |
 | `returns` | `method: "risk_only"`, `frequency: "weekly"`, `basis: null`, `params: {}` — the default was `bl` until it was removed (2026-09-25); no spec relied on it |
 | `returns.basis` | `null` = the risk model's own factors. Otherwise a `FactorModelSpec`, same keys as `covariance.factor_model` |
@@ -385,6 +382,37 @@ only what differs.
 the schema but are not read by `run_experiment.py`: `source`, `path`, `fred_api_key` and
 `fred_series` — the FRED key and series list come from `DataConfig`
 ([`pipeline/data/config.py`](pipeline/data/config.py)) instead.
+
+
+### What runs, what is an instrument, and what was removed
+
+The **defaults** are what `specs/champions.yaml` deploys: the characteristic risk model with the
+VIX-scaled "simple model" factor covariance, GARCH specific risk, and `macro_kalman` (or
+`risk_only` for the minimum-variance floor). Everything below the defaults falls into one of two
+groups.
+
+**Instruments** — built, scored, *not* adopted, and kept because they answer a question the
+defaults cannot. Each is off unless a spec turns it on:
+
+| Option | What it is for |
+| --- | --- |
+| `factor_cov.corr_eig_shrink: nonlinear` | per-direction shrinkage of the named block's correlations (see "Per-direction correlation shrinkage") |
+| `idiosyncratic.shrink: group` | Barra USE4 specific-risk shrinkage of D toward its sector x volatility group |
+| `sector_stress` | per-sector macro stress on D |
+| `factor_model.styles`: `size`, `value`, and the six annual 10-K styles | optional fundamental styles from the EDGAR slice |
+| `residual: poet` | POET residual factors stacked on the factor block |
+| `factor_model.jse_pc1` / `shrink_all_pcs` | James-Stein shrinkage of a PCA model's own eigenvectors |
+| `factor_cov.method: sample \| macro`, `exposure: ols \| kalman`, `pca`, `pca_kalman`, `hybrid_fwl` | the earlier risk models, kept registered as comparison baselines |
+| alpha diagnostics, standing tests, `evaluation.holdout_start`, `scripts/` | the evaluation machinery (see *Outputs*) |
+
+**Removed** (2026-09-25) — built, scored and rejected, then deleted so that what is left is what
+runs: Ledoit-Wolf linear shrinkage, the `ewma` / `ogarch` / `dcc` factor covariances, the VIX tail
+hinge, the market / industry exponent splits, the regime layer, the k-frame presentation, the SIC
+sector fallback, the `vra` calibration, and the `bl`, Kalman-family, `luenberger`,
+`adaptive_filter` and `l1_adaptive` return estimators. [`docs/decisions.md`](docs/decisions.md)
+has one line per option: what it was, the number that rejected it, and the commit where it was
+scored. The specs that scored them are under [`specs/archive/`](specs/archive/README.md) and are
+not runnable.
 
 ---
 
@@ -443,7 +471,6 @@ Each has its own registry and its own block in `CovarianceSpec`.
 | `FactorCovEstimator` | `factor_cov` | `sample`, `macro`, `vix` | Estimates `F` |
 | `IdioVarEstimator` | `idiosyncratic` | `garch`, `sample` | Estimates `D_diag` and the weekly residual-variance panel; `shrink: group` then shrinks `D_diag` across the cross-section |
 | `ResidualStructure` | `residual` | `none`, `poet` | Optionally absorbs residual structure into extra stacked factors |
-| `Calibration` | `calibration` | `none`, `vra` | Optionally rescales `F` and `D` by the model's own recent forecast bias |
 
 - **`pca`** runs PCA on demeaned weekly returns and keeps `n_factors` components, optionally with
   James-Stein eigenvector shrinkage (`jse_pc1`, `shrink_all_pcs`). Following Goldberg & Kercheval
@@ -639,31 +666,6 @@ Each has its own registry and its own block in `CovarianceSpec`.
 - **`poet`** soft-thresholds the residual *correlation* matrix (Fan, Liao & Mincheva 2013, matching
   the R CRAN POET defaults) and absorbs the surviving structure into M extra factors. See
   [`docs/poet_math.md`](docs/poet_math.md).
-- **`vra`** is Barra's volatility regime adjustment, the last step and the only one that looks at
-  how the model has actually been doing ([`calibration.py`](pipeline/estimation/calibration.py)).
-  Every rebalance the estimator records what it forecast; one step later the week it forecast has
-  happened and the record is scored against the training window's own returns. Over the trailing
-  `window` realised steps, `lambda = sqrt(mean(realized^2 / predicted))` — Barra's bias statistic,
-  as a root mean square because each ratio is already a squared return — clipped to `[floor, cap]`
-  and applied as `F *= lambda^2`, `D *= lambda^2`. `mode: total` measures one lambda on the
-  reference portfolio's total return `w' r` against `w' Sigma w`, so only the *level* of risk moves
-  and a mean-variance portfolio sees it as a time-varying risk aversion. `mode: blocks` measures
-  `lambda_F` on the reference portfolio's factor return `(w' B)(L' r)` against `w' B F B' w` and
-  `lambda_D` on the pooled standardised residuals `mean_i((r - L L' r)_i^2 / D_i)`, so the balance
-  between systematic and idiosyncratic risk moves too. Until `window` records have been realised
-  lambda is 1. The forecast recorded is always the *unadjusted* one, so lambda measures the raw
-  model's bias rather than the bias of its own previous correction.
-
-  The reference portfolio is equal weight over the step's active names — a *model-level* choice, not
-  the optimizer's. Scoring the model on the weights the optimizer picked would be circular: those
-  weights were chosen by minimising this very covariance, so its errors would be measured on exactly
-  the portfolio its errors produced. Equal weight depends on the universe and on nothing else, so
-  lambda describes the covariance rather than the strategy. The residual half of `blocks` is
-  cross-sectional for a related reason: the equal-weight portfolio lies almost entirely inside the
-  factor span (the leading principal component is close to uniform), so the projection absorbs most
-  of its idiosyncratic return and a residual-of-the-portfolio bias would sit on its floor whatever
-  D did.
-
 #### Shrinking a full block of F: linear vs nonlinear (measured 2026-09-20)
 
 These settings shrink a *full* block of `F` — under the default characteristic model that is the
@@ -1437,8 +1439,7 @@ the ~150 names that have since left the index are all unclassified and are shrun
 rather than toward their sector. `Delta_g` is floored at 5% of the group's mean volatility so
 that a nearly homogeneous group cannot collapse onto its mean. `shrink_groups: sector` keeps every
 sector whole instead. Each step records `dshrink_v_mean`, `dshrink_dlogd_mean`,
-`dshrink_trace_ratio` and `dshrink_n_groups` in `risk_diagnostics.parquet`, the way a calibration
-records `vra_*`.
+`dshrink_trace_ratio` and `dshrink_n_groups` in `risk_diagnostics.parquet`.
 
 **D is purely idiosyncratic**, and this step removes cross-sectional *estimation noise* from it and
 nothing else. What that buys, and what it does not:
@@ -1446,8 +1447,8 @@ nothing else. What that buys, and what it does not:
 - **It can fix** GARCH sampling noise in the cross-section of D; the winner's curse an optimizer
   inflicts on it (a minimum-variance portfolio buys the names whose D came out lowest, which are low
   partly because they are wrong); the step-to-step stability of D, since a group mean moves far less
-  than a single fit; and the *level* of D, but only together with the specific-risk bias adjustment
-  (`calibration: {method: vra, mode: blocks}`).
+  than a single fit. It cannot set the *level* of D on its own (a specific-risk bias adjustment,
+  the `vra` calibration, was scored and removed — `docs/decisions.md`).
 - **It cannot fix** the cross term between the factor block and the residuals; correlation *between*
   residuals, which a diagonal D cannot represent at all (that is `residual: poet`); anything inside
   `B F B'`; or timing — the step sees only the current cross-section, never the regime.

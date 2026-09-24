@@ -81,10 +81,10 @@ class CovEstimate:
     # both as NaN rather than scoring one artefact against the other.
     factor_live: np.ndarray = None
 
-    # What a post-processing step did to this estimate, for the diagnostics —
-    # e.g. the volatility regime adjustment's ``vra_lambda`` (see
-    # ``calibration.py``). The backtest copies the ``vra_*`` keys into the risk
-    # diagnostics row.
+    # What the components did to this estimate, for the diagnostics — e.g. the
+    # VIX estimator's ``vix_*`` keys or the specific-risk shrinkage's
+    # ``dshrink_*``. The backtest copies the known prefixes into the risk
+    # diagnostics row (``backtest.risk_diagnostics_row``).
     meta: dict = field(default_factory=dict)
 
     # Optional custom daily projection (e.g. FWL: ETF daily returns + residual PCA).

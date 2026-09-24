@@ -7,8 +7,6 @@ Composable factor-model covariance estimator.
     exposures     ->  B_t                                    (uses the panel as obs noise)
     factor cov    ->  F_t
     residual      ->  optional stacking of extra factors (POET)
-    calibration   ->  optional rescaling of F and D by the model's own recent
-                      forecast bias (volatility regime adjustment)
 
 Any component can be swapped by name in the spec.
 """
@@ -20,7 +18,6 @@ import numpy as np
 import pandas as pd
 
 from .base import CovarianceEstimator, CovEstimate
-from .calibration import Calibration
 from .exposures import ExposureEstimator
 from .factor_cov import FactorCovEstimator, apply_factor_var_scale
 from .factor_models import FactorModel
@@ -34,8 +31,7 @@ class FactorCovarianceEstimator(CovarianceEstimator):
                  factor_cov: FactorCovEstimator, idio: IdioVarEstimator,
                  residual: Optional[ResidualStructure] = None,
                  idio_shrinkage: Optional[SpecificRiskShrinkage] = None,
-                 sector_stress: Optional[SectorStress] = None,
-                 calibration: Optional[Calibration] = None):
+                 sector_stress: Optional[SectorStress] = None):
         self.factor_model = factor_model
         self.exposures = exposures
         self.factor_cov = factor_cov
@@ -43,7 +39,6 @@ class FactorCovarianceEstimator(CovarianceEstimator):
         self.residual = residual
         self.idio_shrinkage = idio_shrinkage
         self.sector_stress = sector_stress
-        self.calibration = calibration
 
     @property
     def n_factors(self) -> int:
@@ -57,8 +52,6 @@ class FactorCovarianceEstimator(CovarianceEstimator):
             self.idio_shrinkage.prepare(data)
         if self.sector_stress is not None:
             self.sector_stress.prepare(data)
-        if self.calibration is not None:
-            self.calibration.prepare(data)
 
     def fit_window(self, train_weekly: pd.DataFrame, train_daily: pd.DataFrame,
                    date, step: int) -> CovEstimate:
@@ -98,10 +91,6 @@ class FactorCovarianceEstimator(CovarianceEstimator):
             _daily_factor_fn=fit.daily_factor_fn,
             _realized_factor_fn=fit.realize_factor_returns,
         )
-        # Last, on the finished estimate: the calibration measures its own past
-        # predictions against what the window has since realised.
-        if self.calibration is not None:
-            self.calibration.apply(est, train_weekly, date)
         return est
 
     def describe(self) -> str:
@@ -116,6 +105,4 @@ class FactorCovarianceEstimator(CovarianceEstimator):
                          f"{self.idio_shrinkage.groups}")
         if self.sector_stress is not None:
             parts.append("sector_stress=on")
-        if self.calibration is not None:
-            parts.append(f"calibration={type(self.calibration).__name__}")
         return ", ".join(parts)

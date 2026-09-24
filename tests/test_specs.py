@@ -1,13 +1,10 @@
 """Tests for the specs module: schema + loader (including legacy key mapping)."""
 import json
-from dataclasses import replace
 
 import pytest
 
-from pipeline.estimation.factor_cov import build_factor_cov
 from pipeline.specs import (
     BacktestSpec,
-    CalibrationSpec,
     ConstraintsSpec,
     CovarianceSpec,
     DataSpec,
@@ -191,7 +188,6 @@ class TestLegacyPriceSource:
         # number would pin it (5.0 is the i.i.d. convention).
         assert c.idiosyncratic.weekly_scale is None
         assert c.residual.method == "none"
-        assert c.calibration.method == "none"
         assert c.sector_stress.enabled is False
 
     def test_covariance_sub_specs_are_independent(self):
@@ -381,6 +377,12 @@ def _cov_from(d: dict) -> CovarianceSpec:
 
 
 class TestLegacyCovarianceKeys:
+    def test_a_removed_calibration_is_refused_only_when_it_names_a_method(self):
+        """``covariance.calibration`` (``vra``) was removed; ``method: none`` loads."""
+        assert _cov_from({"calibration": {"method": "none"}}).params == {}
+        with pytest.raises(ValueError, match="docs/decisions.md"):
+            _cov_from({"calibration": {"method": "vra", "window": 26}})
+
     def test_a_removed_frame_is_refused_only_when_it_is_on(self):
         """``covariance.frame`` was removed; its old off-pin still loads."""
         assert _cov_from({"frame": {"enabled": False}}).params == {}
@@ -738,62 +740,6 @@ experiment:
 # ---------------------------------------------------------------------------
 # Calibration block
 # ---------------------------------------------------------------------------
-
-class TestCalibrationSpec:
-    def test_defaults_are_a_no_op(self):
-        c = CalibrationSpec()
-        assert c.method == "none"
-        assert c.window == 26
-        assert c.mode == "total"
-        assert (c.floor, c.cap) == (0.5, 2.0)
-        assert c.params == {}
-
-    def test_it_is_a_covariance_sub_spec(self):
-        assert CovarianceSpec().calibration == CalibrationSpec()
-
-    def test_round_trip_from_yaml(self, tmp_path):
-        p = tmp_path / "vra.yaml"
-        p.write_text("""
-experiment:
-  name: vra_test
-  defaults:
-    covariance:
-      method: pca
-      calibration:
-        method: vra
-        window: 52
-        mode: blocks
-        floor: 0.7
-        cap: 1.8
-  strategies:
-    "Adjusted": {}
-    "Plain":
-      covariance:
-        calibration: { method: none }
-""")
-        spec = load_spec(p)
-        assert spec.covariance.calibration.method == "vra"
-
-        adjusted = resolve_strategy(spec, "Adjusted")[0].calibration
-        assert adjusted.method == "vra"
-        assert adjusted.window == 52
-        assert adjusted.mode == "blocks"
-        assert (adjusted.floor, adjusted.cap) == (0.7, 1.8)
-
-        # An override deep-merges, so switching the method off keeps the rest.
-        plain = resolve_strategy(spec, "Plain")[0].calibration
-        assert plain.method == "none"
-        assert plain.window == 52
-
-    def test_an_absent_block_gives_the_defaults(self):
-        spec = load_spec_from_dict({"name": "t",
-                                    "defaults": {"covariance": {"method": "pca"}}})
-        assert spec.covariance.calibration == CalibrationSpec()
-
-    def test_undeclared_keys_go_to_params(self):
-        spec = load_spec_from_dict({"name": "t", "defaults": {"covariance": {
-            "calibration": {"method": "vra", "something_custom": 3}}}})
-        assert spec.covariance.calibration.params == {"something_custom": 3}
 
 
 # ---------------------------------------------------------------------------

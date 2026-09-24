@@ -5,7 +5,6 @@ Built-in covariance estimators, assembled from components according to a
 from dataclasses import replace
 
 from .base import register_estimator
-from .calibration import build_calibration
 from .composite import FactorCovarianceEstimator
 from .exposures import build_exposure_estimator
 from .factor_cov import build_factor_cov
@@ -76,9 +75,6 @@ def compose(spec) -> FactorCovarianceEstimator:
     residual = None
     if spec.residual.method not in (None, "none"):
         residual = build_residual_structure(spec.residual.method, spec.residual)
-    calibration = None
-    if spec.calibration.method not in (None, "none"):
-        calibration = build_calibration(spec.calibration.method, spec.calibration)
     stress = None
     if spec.sector_stress.enabled:
         ss = spec.sector_stress
@@ -93,7 +89,6 @@ def compose(spec) -> FactorCovarianceEstimator:
         residual=residual,
         idio_shrinkage=idio_shrinkage,
         sector_stress=stress,
-        calibration=calibration,
     )
 
 

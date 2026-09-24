@@ -391,13 +391,6 @@ def risk_diagnostics_row(date, step, n_active, est, Sigma_t, w_opt_active,
                                 ``r2_char`` (the weekly cross-sectional
                                 regression) and ``r2_total`` (after the residual
                                 PCA). Absent for models that report neither.
-      * ``vra_*``               whatever a calibration step recorded in
-                                ``est.meta`` — the volatility regime
-                                adjustment's ``vra_lambda`` (``mode: total``) or
-                                ``vra_lambda_F`` / ``vra_lambda_D``
-                                (``mode: blocks``). Absent when no calibration
-                                ran, so the frame's columns are unchanged by
-                                default.
       * ``dshrink_*``           what the specific-risk shrinkage did to D at
                                 this step (``covariance.idiosyncratic.shrink``):
                                 the mean weight left on the stocks' own
@@ -510,7 +503,7 @@ def risk_diagnostics_row(date, step, n_active, est, Sigma_t, w_opt_active,
             float(realized[k - 1] ** 2) if realized is not None and k <= len(realized)
             else np.nan)
     for key, value in est.meta.items():
-        if key.startswith(("vra_", "r2_", "dshrink_", "jse_", "pc1_", "vix_",
+        if key.startswith(("r2_", "dshrink_", "jse_", "pc1_", "vix_",
                            "eig_", "corr_")):
             row[key] = float(value)
     return row

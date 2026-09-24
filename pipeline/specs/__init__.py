@@ -5,7 +5,6 @@ Provides dataclasses and loaders for spec-driven experiment configuration.
 """
 from .schema import (
     BacktestSpec,
-    CalibrationSpec,
     ConstraintsSpec,
     CovarianceSpec,
     DataSpec,
@@ -30,7 +29,6 @@ from .loader import (
 __all__ = [
     # Schema
     "BacktestSpec",
-    "CalibrationSpec",
     "ConstraintsSpec",
     "CovarianceSpec",
     "DataSpec",

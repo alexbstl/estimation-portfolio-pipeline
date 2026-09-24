@@ -106,7 +106,8 @@ here. Add to this file rather than to the README or the math notes.
 
 - Menchero, J., Orr, D. J. and Wang, J. (2011). "The Barra US Equity Model (USE4): Methodology
   Notes." MSCI. Bias statistics with confidence bands (about 1 +/- sqrt(2/T)), the volatility
-  regime adjustment (`calibration: vra`), Bayesian shrinkage of specific risk
+  regime adjustment (`calibration: vra`, scored and removed 2026-09-25 — see `docs/decisions.md`),
+  Bayesian shrinkage of specific risk
   (`idiosyncratic: {shrink: group}` — the weight `v = 1/(1 + q |sigma - sigma_bar|/Delta)` on a
   stock's own estimate, over sector x volatility groups), and the factor list the characteristic
   model follows. Also the **timing convention of the cross-sectional regression**: exposures are

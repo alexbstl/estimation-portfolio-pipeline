@@ -460,14 +460,12 @@ class SpecificRiskShrinkage:
     * the trace of Sigma is not preserved: shrinking volatilities toward a group
       mean is a contraction in ``sigma`` and so lowers ``sum(D)`` a little
       (Jensen: the mean of the squares exceeds the square of the mean). The
-      recorded ``dshrink_trace_ratio`` is how much, and a calibration step
-      (``calibration: {method: vra, mode: blocks}``) is what puts the level
-      back.
+      recorded ``dshrink_trace_ratio`` is how much.
     * a sector prior and a tuning constant ``q`` enter the covariance, neither
       of which the returns themselves chose.
 
     Sits where ``SectorStress`` sits — after the idiosyncratic estimator and
-    before the sector stress and the calibration — so everything downstream sees
+    before the sector stress — so everything downstream sees
     the posterior D, the exposure filter's observation-noise panel excepted
     (that is the estimator's own output and is left alone).
     """
@@ -506,7 +504,7 @@ class SpecificRiskShrinkage:
         no-op and records nothing — the same thing ``SectorStress`` does.
 
         ``meta`` carries four flat floats, which the backtest copies into the
-        risk diagnostics row (``dshrink_*``, as it does ``vra_*``):
+        risk diagnostics row (``dshrink_*``):
 
         ``dshrink_v_mean``       mean weight left on the stocks' own estimates
                                  (1.0 = no shrinkage at all)

@@ -207,7 +207,7 @@ def rebuild_records(spec_path, strategy: str, every: int = 4, horizon: int = 8,
 
     ``fit_window`` is called at *every* rebalance date even though only every
     ``every``-th is recorded: the estimators carry state from step to step (the
-    GARCH refit schedule, a calibration's pending records), so skipping a step
+    GARCH refit schedule), so skipping a step
     would change the estimate at the next one. Only the recording is subsampled.
     """
     spec = load_spec(spec_path)

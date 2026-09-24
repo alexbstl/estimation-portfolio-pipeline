@@ -45,8 +45,6 @@ from pipeline.estimation.characteristic_panel import compute_panel, fundamentals
 from pipeline.estimation.characteristics import (
     FUNDAMENTAL_STYLES,
     MAX_FILING_AGE_DAYS,
-    SECTOR_COLUMNS,
-    UNKNOWN_SECTOR,
     weekly_fundamental_values,
 )
 

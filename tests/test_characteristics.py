@@ -10,7 +10,6 @@ covers the per-date layer underneath it (``characteristic_panel.py``): that a
 date is computed once, cached, shared between overlapping windows, and stacked
 back into a window unchanged.
 """
-import warnings
 
 import numpy as np
 import pandas as pd

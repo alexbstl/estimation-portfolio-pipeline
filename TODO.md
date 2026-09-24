@@ -382,9 +382,8 @@ Follow-ups this opens:
       `v = 1/(1 + q |sigma - sigma_bar|/Delta)`. Built as an **option**; the default stays
       `shrink: none`. See the README's "Specific-risk shrinkage", `specs/archive/dshrink_compare.yaml` and
       `scripts/stock_bias_deciles.py`.
-- [ ] **Decide the D-shrinkage default**: whether `shrink: group` (and at which `q`, with or without
-      `calibration: {method: vra, mode: blocks}` behind it) should become the default, or stay an
-      option. Owner's call; see the Completed entry for what the comparison measured.
+- [ ] **Decide the D-shrinkage default**: whether `shrink: group` (and at which `q`) should become
+      the default, or stay an option. Owner's call; see the Completed entry for what the comparison measured.
 - [x] **Decide `factor_model.pca_variance`** (built 2026-09-20; **`debiased` by default since
       2026-09-20**, as one of the four fields of the "simple model"). Block D of
       `scripts/residual_structure.py` says the residual side of Sigma is calibrated in *total* and
@@ -583,10 +582,9 @@ semantics to emit an F/D correction at all.
 
 #### Calibration of the finished Sigma
 
-- [x] **Volatility regime adjustment**: `covariance: { calibration: { method: vra } }` — see the
-      Completed entry.
 - [ ] **Model switching**: pick the covariance model per step (or blend two) on the rolling
-      calibration rather than rescaling one model's output. VRA corrects the *level*; a model whose
+      calibration rather than rescaling one model's output. A trailing rescale (the `vra`
+      calibration, scored and removed — `docs/decisions.md`) corrects the *level*; a model whose
       Mincer-Zarnowitz slope is 0.3-0.5 is wrong about the *timing*, and no scalar fixes that.
 
 ### New covariance estimators
@@ -1021,7 +1019,7 @@ not keep yet.
       the tilt (10% on the held names);
       *the level dominates the tilt* — D under-forecasts realised residual variance by ~1.58x in
       volatility at **every** decile, which the shrinkage makes slightly worse (pred D vol 14.54% ->
-      14.45% annualised) and only the calibration can fix: `calibration: {method: vra, mode: blocks}`
+      14.45% annualised) and only a level calibration could fix: the (since removed) `vra` blocks mode
       measures `lambda_D = 1.42`, `lambda_F = 0.99`, and with it the `Specific` share of the frame
       direction gap goes from bias 1.71 to 1.17 — at the cost of the portfolio-level bias (`LO
       minvar` Vol Bias 1.168 -> 1.278, % of steps outside [0.8, 1.25] 20.4 -> 59.9), because
@@ -1089,10 +1087,9 @@ not keep yet.
 - [x] **Risk-forecast calibration (2026-09)**: the risk table now carries `Roll Bias
       Last/Min/Max` and `% Out [0.8,1.25]` — the bias statistic over the trailing 52 rebalance rows,
       written per step to `backtest/risk_diagnostics_rolling.parquet` by the evaluation step and
-      printed as a per-strategy Calibration line — and `covariance.calibration` adds Barra's
-      volatility regime adjustment (`method: vra`, `mode: total | blocks`) as a scored covariance
-      option. Compared in `specs/vra_compare.yaml`. Measurement only by default:
-      `calibration.method` is `none` and the baseline is unchanged.
+      printed as a per-strategy Calibration line. The same commit added Barra's volatility regime
+      adjustment as `covariance.calibration: {method: vra}`, scored in
+      `specs/archive/vra_compare.yaml` and since removed (`docs/decisions.md`).
 - [x] **Sigma comes from one estimate (2026-09)**: `exposure.method` defaults to `raw` and
       `covariance.method` to `pca` (with `data_factor_model` now an alias of `pca`, so the champion
       spec switched with it). The old composition is still runnable as `pca_kalman`. Two consistent

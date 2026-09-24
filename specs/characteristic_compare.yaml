@@ -35,7 +35,7 @@
 #
 # Five covariance variants x (three tradable mean-variance families at RA 2 +
 # the two tradable minvar blocks) = 25 strategies. Data, returns, backtest
-# defaults and evaluation are copied from specs/vra_compare.yaml, so the `pca`
+# defaults and evaluation are copied from specs/archive/vra_compare.yaml, so the `pca`
 # rows reproduce its `none` rows exactly.
 
 # PINNED TO THE PRE-2026-09-20 RISK MODEL. On 2026-09-20 the schema default

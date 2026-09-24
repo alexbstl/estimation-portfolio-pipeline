@@ -102,7 +102,7 @@ apply is visible instead of mysterious. The one silent case is a declared sub-sp
 dataclass default: deep-merged specs always carry settings meant for other implementations (`q_scale`
 reaching `OLSExposures`, say), and those are noise, not mistakes.
 
-The other five components follow the same shape:
+The other components follow the same shape:
 
 | ABC | Method to implement |
 | --- | --- |
@@ -111,7 +111,6 @@ The other five components follow the same shape:
 | `FactorCovEstimator` | `estimate(fit, date, train_daily=None) -> F`, and optionally `meta(fit, date) -> dict` for what it did at this step (`vix` reports `vix_ratio` and its log scales) |
 | `IdioVarEstimator` | `estimate(train_weekly, train_daily, fit, date, step) -> (D_diag, panel_or_None)` |
 | `ResidualStructure` | `absorb(fit, B, F) -> (B_aug, F_aug, factor_returns_aug, loadings_aug)` |
-| `Calibration` | `apply(est, train_weekly, date) -> None` (rescales `est.F` / `est.D_diag` in place, records in `est.meta`) |
 
 A `FactorFit` may also carry `exposure_path` (T, N, K), the model's own path of loadings, which the
 `raw` exposure estimator passes through instead of broadcasting the final ones (`pca_kalman` and
@@ -390,7 +389,7 @@ def _fwl_poet(spec):
     ))
 ```
 
-`compose(spec)` builds a `FactorCovarianceEstimator` from the six sub-specs exactly as written, so a
+`compose(spec)` builds a `FactorCovarianceEstimator` from the sub-specs exactly as written, so a
 preset is just "the spec, with these fields forced". Everything the preset does not pin — factor
 count, exposure parameters, GARCH order, sector stress — still comes from the YAML.
 

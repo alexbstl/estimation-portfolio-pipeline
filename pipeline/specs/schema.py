@@ -461,30 +461,6 @@ class ResidualSpec:
 
 
 @dataclass
-class CalibrationSpec:
-    """Post-processing that rescales F and D by the model's own recent bias.
-
-    ``none`` (the default) leaves Sigma exactly as the components built it.
-    ``vra`` is Barra's volatility regime adjustment measured on the equal-weight
-    portfolio over each step's active names: the trailing ``window`` rebalance
-    steps give ``lambda = sqrt(mean(realized^2 / predicted))``, clipped to
-    ``[floor, cap]``, and then ``F *= lambda^2`` and ``D *= lambda^2``.
-    ``mode: total`` uses one lambda for both blocks (a pure level correction);
-    ``mode: blocks`` measures the factor part and the residual part separately.
-    See ``pipeline/estimation/calibration.py``.
-    """
-    method: str = "none"          # none | vra
-    window: int = 26              # past rebalance steps the bias is measured over
-    mode: str = "total"           # total | blocks
-    floor: float = 0.5
-    cap: float = 2.0
-
-    # Extra keyword arguments for custom implementations; built-in settings
-    # have their own fields above.
-    params: Dict[str, Any] = field(default_factory=dict)
-
-
-@dataclass
 class SectorStressSpec:
     enabled: bool = False
     lookback: int = 52
@@ -516,7 +492,6 @@ class CovarianceSpec:
     factor_cov: FactorCovSpec = field(default_factory=FactorCovSpec)
     idiosyncratic: IdiosyncraticSpec = field(default_factory=IdiosyncraticSpec)
     residual: ResidualSpec = field(default_factory=ResidualSpec)
-    calibration: CalibrationSpec = field(default_factory=CalibrationSpec)
     sector_stress: SectorStressSpec = field(default_factory=SectorStressSpec)
 
     # Extra params passed through to custom (registered) estimators

@@ -13,7 +13,6 @@ import yaml
 
 from .schema import (
     BacktestSpec,
-    CalibrationSpec,
     ConstraintsSpec,
     CovarianceSpec,
     DataSpec,
@@ -107,6 +106,19 @@ def _refuse_removed_frame(frame) -> None:
                          "kept, not runnable, under specs/archive/.")
 
 
+def _refuse_removed_calibration(calibration) -> None:
+    """``covariance.calibration`` (the ``vra`` rescaling) was removed on 2026-09-25.
+
+    Refused when it names a method, for the reason ``_refuse_removed_frame``
+    gives; ``method: none`` is what runs now and is accepted.
+    """
+    method = calibration.get("method", "none") if isinstance(calibration, dict) else None
+    if method not in (None, "none"):
+        raise ValueError(f"covariance.calibration (method {method!r}) was removed on "
+                         "2026-09-25; see docs/decisions.md. Specs that use it are "
+                         "kept, not runnable, under specs/archive/.")
+
+
 def _build_covariance_spec(d: dict) -> CovarianceSpec:
     """Build a CovarianceSpec, translating legacy flat keys into component sub-specs.
 
@@ -150,7 +162,7 @@ def _build_covariance_spec(d: dict) -> CovarianceSpec:
         exp["method"] = _EXPOSURE_ALIASES.get(exp["method"], exp["method"])
 
     idio = d.pop("idiosyncratic", None) or {}
-    calib = d.pop("calibration", None) or {}
+    _refuse_removed_calibration(d.pop("calibration", None))
     _refuse_removed_frame(d.pop("frame", None))
     stress = d.pop("sector_stress", None) or {}
     if stress is True:
@@ -169,7 +181,6 @@ def _build_covariance_spec(d: dict) -> CovarianceSpec:
         factor_cov=_with_params(FactorCovSpec, fc),
         idiosyncratic=_with_params(IdiosyncraticSpec, idio),
         residual=_with_params(ResidualSpec, res),
-        calibration=_with_params(CalibrationSpec, calib),
         sector_stress=_filtered(SectorStressSpec, stress),
         params=params,
     )

@@ -7,7 +7,6 @@ Components (each with its own registry):
   factor_cov     -> FactorCovEstimator (sample, macro, vix)
   idio           -> IdioVarEstimator  (garch, sample) + SectorStress
   residual       -> ResidualStructure (poet)
-  calibration    -> Calibration       (vra)
 
 ``composite.FactorCovarianceEstimator`` chains them; ``presets`` registers the
 named estimators used in specs; ``build_covariance_estimator(spec)`` is the
@@ -23,7 +22,6 @@ from .exposures import ExposureEstimator, register_exposure_estimator, list_expo
 from .factor_cov import FactorCovEstimator, register_factor_cov, list_factor_covs
 from .idio import IdioVarEstimator, SectorStress, register_idio_estimator, list_idio_estimators
 from .residual import ResidualStructure, register_residual_structure, list_residual_structures
-from .calibration import Calibration, register_calibration, list_calibrations
 # noqa: F401 — registers pca / pca_kalman / pca_kalman_consistent / poet /
 # hybrid_fwl / characteristic / factor_model
 from . import presets  # noqa: F401
@@ -37,5 +35,4 @@ __all__ = [
     "FactorCovEstimator", "register_factor_cov", "list_factor_covs",
     "IdioVarEstimator", "SectorStress", "register_idio_estimator", "list_idio_estimators",
     "ResidualStructure", "register_residual_structure", "list_residual_structures",
-    "Calibration", "register_calibration", "list_calibrations",
 ]
