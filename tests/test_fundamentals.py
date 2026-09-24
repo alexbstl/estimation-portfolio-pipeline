@@ -402,7 +402,7 @@ class TestFundamentalStyles:
                               fundamental_values=values)
 
         assert list(panel.X.columns[-2:]) == ["size", "value"]
-        for style in FUNDAMENTAL_STYLES:
+        for style in ["size", "value"]:
             column = panel.X[style].to_numpy()
             assert column.mean() == pytest.approx(0.0, abs=1e-10)
             assert column.std() == pytest.approx(1.0, abs=1e-10)
@@ -743,3 +743,226 @@ class TestPointInTimeJoin:
         weekly = pd.DatetimeIndex(pd.to_datetime(["2010-12-31"]))
         panel = cmod._asof_panel(frame, "shares", weekly)
         assert panel.loc[weekly[0], "RCY"] == 1.1e8
+
+
+# ---------------------------------------------------------------------------
+# The annual (10-K) columns and the six Stage C styles they feed
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def annual_facts():
+    """A calendar-year filer with four 10-Ks and every trap the extraction must skip.
+
+    FY2018 10-K (2019-02-21): assets only.
+    FY2019 10-K (2020-02-20): everything; a three-month Q4 operating-income fact
+        sharing the year's end date; a EUR net income; no comparative assets
+        (so asset growth falls back to the FY2018 10-K's own number).
+    FY2020 10-K (2021-02-18): no operating income (falls back to net income, a
+        loss); a *restated* comparative 2019 balance sheet; no LongTermDebt
+        (falls back to the noncurrent tag); buybacks but no dividends.
+    FY2021 10-K (2022-02-17): negative equity; total assets a unit error
+        (5,000 dollars); no payouts at all.
+    Plus a 10-Q (ignored) and a 10-K/A amending FY2020 net income (ignored).
+    """
+    return json.loads((FIXTURES / "edgar_annual_companyfacts.json").read_text())
+
+
+K19, K20, K21 = (pd.Timestamp(d) for d in ("2020-02-20", "2021-02-18", "2022-02-17"))
+
+
+class TestAnnualExtraction:
+    def test_one_row_per_10k_keyed_by_its_filing_date(self, annual_facts):
+        """Point-in-time by ``filed``; no 10-Q row, no 10-K/A row, no empty row."""
+        out = fmod.extract_annual_fundamentals(annual_facts)
+        assert list(out.index) == [K19, K20, K21]
+        assert list(out.columns) == fmod.ANNUAL_COLUMNS
+
+    def test_profitability_is_operating_income_over_equity(self, annual_facts):
+        """The Q4 three-month fact shares the year's end and must not be picked."""
+        out = fmod.extract_annual_fundamentals(annual_facts)
+        assert out.loc[K19, "profitability"] == pytest.approx(200e6 / 800e6)
+
+    def test_profitability_falls_back_to_net_income(self, annual_facts):
+        out = fmod.extract_annual_fundamentals(annual_facts)
+        assert out.loc[K20, "profitability"] == pytest.approx(-40e6 / 700e6)
+
+    def test_profitability_is_missing_on_negative_equity(self, annual_facts):
+        out = fmod.extract_annual_fundamentals(annual_facts)
+        assert np.isnan(out.loc[K21, "profitability"])
+
+    def test_investment_is_log_asset_growth_and_signed_by_growth(self, annual_facts):
+        """FY2019 has no comparative, so last year comes from the FY2018 10-K;
+        FY2020 uses its own restated comparative (1.9bn), not the 2.0bn the
+        FY2019 10-K reported — the like-for-like number public on that date."""
+        out = fmod.extract_annual_fundamentals(annual_facts)
+        assert out.loc[K19, "investment"] == pytest.approx(np.log(2.0 / 1.6))
+        assert out.loc[K19, "investment"] > 0           # the assets grew
+        assert out.loc[K20, "investment"] == pytest.approx(np.log(1.8 / 1.9))
+        assert out.loc[K20, "investment"] < 0           # the assets shrank
+
+    def test_accruals_are_earnings_not_backed_by_cash(self, annual_facts):
+        """Positive when net income exceeds operating cash flow."""
+        out = fmod.extract_annual_fundamentals(annual_facts)
+        assert out.loc[K19, "accruals"] == pytest.approx((120e6 - 100e6) / 2.0e9)
+        assert out.loc[K19, "accruals"] > 0
+        assert out.loc[K20, "accruals"] == pytest.approx((-40e6 - 60e6) / 1.8e9)
+
+    def test_leverage_prefers_long_term_debt_and_falls_back(self, annual_facts):
+        out = fmod.extract_annual_fundamentals(annual_facts)
+        assert out.loc[K19, "leverage"] == pytest.approx(500e6 / 2.0e9)
+        assert out.loc[K20, "leverage"] == pytest.approx(450e6 / 1.8e9)
+
+    def test_implausible_assets_blank_every_ratio_they_divide(self, annual_facts):
+        out = fmod.extract_annual_fundamentals(annual_facts)
+        for column in ("investment", "accruals", "leverage"):
+            assert np.isnan(out.loc[K21, column])
+        # ...but a number that does not divide by assets survives
+        assert out.loc[K21, "net_income"] == pytest.approx(250e6)
+
+    def test_net_income_is_usd_and_ignores_the_amendment(self, annual_facts):
+        out = fmod.extract_annual_fundamentals(annual_facts)
+        assert out.loc[K19, "net_income"] == pytest.approx(120e6)       # not EUR 7m
+        assert out.loc[K20, "net_income"] == pytest.approx(-40e6)       # not the 10-K/A
+
+    def test_payout_treats_one_missing_leg_as_zero_and_both_as_nan(self, annual_facts):
+        out = fmod.extract_annual_fundamentals(annual_facts)
+        assert out.loc[K19, "payout_amount"] == pytest.approx(30e6 + 50e6)
+        assert out.loc[K20, "payout_amount"] == pytest.approx(20e6)     # no dividends
+        assert np.isnan(out.loc[K21, "payout_amount"])                  # neither
+
+    def test_a_filer_without_10k_facts_gives_an_empty_frame(self, facts):
+        """The shares/equity fixture has no 10-K flows; nothing is invented."""
+        stripped = {"facts": {"us-gaap": {}}}
+        out = fmod.extract_annual_fundamentals(stripped)
+        assert out.empty and list(out.columns) == fmod.ANNUAL_COLUMNS
+
+    def test_the_long_frame_carries_the_annual_columns(
+            self, tmp_path, monkeypatch, annual_facts, submissions):
+        """A 10-K row carries them; a 10-Q-only filing date leaves them NaN."""
+        def fake_fetch(url, cache_path, max_age_days, timeout=30, missing_ok=False):
+            if "companyfacts" in url:
+                return annual_facts
+            return submissions
+        monkeypatch.setattr(fmod, "fetch_json", fake_fetch)
+        monkeypatch.setattr(fmod, "ticker_to_cik", lambda *a, **k: {"ANN": 9999999})
+        out = download_fundamentals(["ANN"], tmp_path, verbose=False)
+        assert list(out.columns) == fmod.COLUMNS
+        row = out.set_index("filed").loc[K20]
+        assert row["payout_amount"] == pytest.approx(20e6)
+        assert row["book_equity"] == pytest.approx(700e6)
+
+
+def _annual_fundamentals(tickers, filed=None):
+    """``_fundamentals`` plus the six annual columns, spread across names.
+
+    Drawn at random per name (fixed seed, the same number in every filing) so
+    that no two columns are collinear across the cross-section — a linear
+    ramp in the ticker index would make them all one column after the
+    Gram-Schmidt step, and the test of that step would be testing nothing.
+    """
+    frame = _fundamentals(tickers, filed=filed)
+    rng = np.random.default_rng(7)
+    draws = pd.DataFrame(rng.normal(size=(len(tickers), 6)), index=list(tickers),
+                         columns=fmod.ANNUAL_COLUMNS)
+    scale = {"profitability": (0.12, 0.05), "investment": (0.06, 0.08),
+             "accruals": (-0.03, 0.03), "leverage": (0.25, 0.08),
+             "net_income": (5e5, 2e5), "payout_amount": (3e5, 1e5)}
+    for column, (mean, sd) in scale.items():
+        frame[column] = frame["ticker"].map(mean + sd * draws[column])
+    return frame
+
+
+class TestAnnualStyles:
+    def test_the_yields_divide_by_the_same_market_cap_as_size(self):
+        weekly = _returns_panel()
+        prices = _prices_panel(weekly.index)
+        frame = _annual_fundamentals(TICKERS)
+        values = weekly_fundamental_values(frame, prices, weekly.index,
+                                           styles=cmod.ANNUAL_STYLES + ["size"])
+        date = weekly.index[-1]
+        cap = (10.0 + 3) * 4e6                      # T03: price 13, 4m shares
+        row = frame[frame["ticker"] == "T03"].iloc[-1]
+        assert values["size"].loc[date, "T03"] == pytest.approx(np.log(cap))
+        assert values["earnings_yield"].loc[date, "T03"] == \
+            pytest.approx(row["net_income"] / cap)
+        assert values["payout"].loc[date, "T03"] == \
+            pytest.approx(row["payout_amount"] / cap)
+        for style in ("profitability", "investment", "accruals", "leverage"):
+            assert values[style].loc[date, "T03"] == pytest.approx(row[style])
+
+    def test_only_the_named_styles_are_built(self):
+        weekly = _returns_panel()
+        values = weekly_fundamental_values(
+            _annual_fundamentals(TICKERS), _prices_panel(weekly.index),
+            weekly.index, styles=["accruals"])
+        assert set(values) == {"accruals"}
+
+    def test_an_annual_value_is_invisible_before_its_10k_is_filed(self):
+        weekly = _returns_panel()
+        filed = weekly.index[40]
+        values = weekly_fundamental_values(
+            _annual_fundamentals(TICKERS, filed=filed),
+            _prices_panel(weekly.index), weekly.index, styles=["profitability"])
+        column = values["profitability"]["T00"]
+        assert column.loc[:filed].iloc[:-1].isna().all()
+        assert column.loc[filed:].notna().all()
+
+    def test_a_parquet_without_the_annual_columns_raises_about_the_repull(self):
+        """``size`` and ``value`` still read from it; an annual style says why not."""
+        weekly = _returns_panel()
+        prices = _prices_panel(weekly.index)
+        old = _fundamentals(TICKERS)
+        assert set(weekly_fundamental_values(old, prices, weekly.index)) == \
+            {"size", "value"}
+        with pytest.raises(ValueError, match="Re-pull"):
+            weekly_fundamental_values(old, prices, weekly.index, styles=["payout"])
+
+    def test_the_six_are_standardized_and_orthogonalized_like_the_rest(self):
+        weekly = _returns_panel()
+        prices = _prices_panel(weekly.index)
+        date = weekly.index[-1]
+        styles = ["beta", "momentum", "reversal", "volatility"] + cmod.ANNUAL_STYLES
+        values = weekly_fundamental_values(_annual_fundamentals(TICKERS), prices,
+                                           weekly.index, styles=cmod.ANNUAL_STYLES)
+        panel = compute_panel(date, weekly, weekly, weekly["T00"],
+                              _constituents(TICKERS), styles=styles,
+                              fundamental_values=values)
+        assert list(panel.X.columns[-6:]) == cmod.ANNUAL_STYLES
+        block = panel.X[styles].to_numpy()
+        for j, style in enumerate(styles):
+            column = block[:, j]
+            if column.std() == 0:           # a column the earlier ones spanned
+                continue
+            assert column.mean() == pytest.approx(0.0, abs=1e-10)
+            assert column.std() == pytest.approx(1.0, abs=1e-10)
+            for k in range(j):              # Gram-Schmidt against its predecessors
+                assert column @ block[:, k] == pytest.approx(0.0, abs=1e-8)
+
+    def test_a_name_without_a_10k_gets_the_mean_exposure(self):
+        weekly = _returns_panel()
+        prices = _prices_panel(weekly.index)
+        date = weekly.index[-1]
+        frame = _annual_fundamentals(TICKERS)
+        frame.loc[frame["ticker"] == "T11", fmod.ANNUAL_COLUMNS] = np.nan
+        values = weekly_fundamental_values(frame, prices, weekly.index,
+                                           styles=["accruals"])
+        panel = compute_panel(date, weekly, weekly, weekly["T00"],
+                              _constituents(TICKERS), styles=["accruals"],
+                              fundamental_values=values)
+        assert panel.X.loc["T11", "accruals"] == pytest.approx(0.0, abs=1e-12)
+        assert panel.X.loc["T00", "accruals"] != pytest.approx(0.0, abs=1e-6)
+
+    def test_the_digest_covers_the_annual_columns(self):
+        """The panel cache key must move when only an annual number does."""
+        frame = _annual_fundamentals(TICKERS)
+        changed = frame.copy()
+        changed.loc[0, "accruals"] = 0.5
+        assert fundamentals_digest(changed) != fundamentals_digest(frame)
+
+    def test_every_annual_style_is_a_named_style_for_the_premia(self):
+        from pipeline.returns.factor_history import factor_group
+        for style in cmod.ANNUAL_STYLES:
+            assert style in cmod.STYLE_ORDER and style in FUNDAMENTAL_STYLES
+            assert factor_group(style) == "style"
+        assert cmod.DEFAULT_STYLES == ["beta", "momentum", "reversal",
+                                       "volatility", "rate_beta"]

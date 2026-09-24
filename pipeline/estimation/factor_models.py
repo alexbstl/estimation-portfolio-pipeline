@@ -1126,9 +1126,10 @@ class CharacteristicFactorModel(FactorModel):
             self._rate_changes = weekly_rate_changes(macro, self._weekly_ret.index)
             self._rate_digest = _series_digest(self._rate_changes)
 
-        # ``size`` and ``value`` get the same treatment for the same reason:
-        # they are the only styles that read a file rather than the return
-        # panel, so the file is resolved once -- into two (T, N) frames over the
+        # The fundamental styles (``size``, ``value`` and, since 2026-09-24, the
+        # six annual ones) get the same treatment for the same reason: they
+        # are the only styles that read a file rather than the return
+        # panel, so the file is resolved once -- into one (T, N) frame each over the
         # whole weekly index -- and a missing parquet is a sentence about the
         # spec here rather than a KeyError forty windows in. The digest goes
         # into the panel cache key, so a re-pull that actually changed a filing
@@ -1137,7 +1138,8 @@ class CharacteristicFactorModel(FactorModel):
         if any(style in self.styles for style in FUNDAMENTAL_STYLES):
             fundamentals = data.get("fundamentals")
             self._fundamental_values = weekly_fundamental_values(
-                fundamentals, data.get("prices"), self._weekly_ret.index)
+                fundamentals, data.get("prices"), self._weekly_ret.index,
+                styles=[s for s in self.styles if s in FUNDAMENTAL_STYLES])
             self._fundamentals_digest = fundamentals_digest(fundamentals)
 
         self._cache = cache

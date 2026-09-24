@@ -122,6 +122,11 @@ class FactorModelSpec:
     # date, so naming either means the slice must have been pulled;
     # `CharacteristicFactorModel.prepare` says so in one sentence if it has
     # not. They are priced in `specs/fundamentals_compare.yaml`.
+    # Six annual (10-K) styles joined them on 2026-09-24, also OFF by default
+    # and read from the same slice: `profitability`, `investment`,
+    # `accruals`, `earnings_yield`, `payout`, `leverage`
+    # (`characteristics.ANNUAL_STYLES`). Scored in
+    # `specs/alpha_fundamentals.yaml` (Stage C).
     styles: Optional[list] = None
     # characteristic only: how far the raw 52-week beta is shrunk toward 1
     # (0.5 = halfway, 0 = the raw regression slope).

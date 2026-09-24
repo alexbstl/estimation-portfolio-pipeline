@@ -1,0 +1,207 @@
+# Stage C — six fundamental premia from the annual report, pre-registered.
+#
+# PRE-REGISTRATION (2026-09-24)
+#
+# Written, with the candidate set, the expected signs, the bar and the
+# protocol below, before any backtest in this file was run and before any
+# premium, IC or return of the six styles had been computed.
+#
+# WHY THIS EXISTS
+#
+# Stage A (`specs/alpha_stageA.yaml`) asked whether the risk model's own
+# style premia — beta, momentum, reversal, volatility, rate beta, and the
+# sector and sub-industry contrasts — carry a detectable expected return in
+# this universe. Stage B asked whether conditioning them on a macro/VIX state
+# helps (it subtracted signal). Neither basis contained a single number from a
+# company's accounts: every style so far is a function of the return panel.
+# The published cross-sectional anomalies with the longest out-of-sample
+# records are accounting ones. Stage C asks the Stage A question of them.
+#
+# THE SIX CANDIDATES (fixed; n_signals = 6)
+#
+# Each is an annual number from the 10-K (`form == "10-K"`, `fp == "FY"`),
+# keyed point-in-time by the 10-K's *filing* date, carried forward at most
+# 400 days (`characteristics.MAX_FILING_AGE_DAYS`), and then winsorized,
+# standardized and orthogonalized (against the sector dummies and every
+# style before it, in this order) like every other style. A name without a
+# value at a date gets the cross-sectional mean exposure, 0. Extraction:
+# `pipeline/data/fundamentals.extract_annual_fundamentals`; weekly join:
+# `pipeline/estimation/characteristics.weekly_fundamental_values`.
+#
+#   #  style            definition                                   expected premium
+#   1  profitability    OperatingIncomeLoss / StockholdersEquity     positive
+#                       (NetIncomeLoss if no operating line;         (Novy-Marx 2013,
+#                       NaN if equity <= 0)                           FF 2015 RMW)
+#   2  investment       log(Assets_t / Assets_{t-1y})                NEGATIVE
+#                                                                    (HXZ 2015, FF 2015 CMA)
+#   3  accruals         (NetIncomeLoss - NetCashProvidedByUsedIn-    NEGATIVE
+#                       OperatingActivities) / Assets                (Sloan 1996)
+#   4  earnings_yield   NetIncomeLoss / market cap                   positive
+#   5  payout           (PaymentsOfDividendsCommonStock +            positive
+#                       PaymentsForRepurchaseOfCommonStock) /        (Boudoukh et al. 2007)
+#                       market cap (one leg missing -> 0; both -> NaN)
+#   6  leverage         LongTermDebt (else LongTermDebtNoncurrent)   no sign prior —
+#                       / Assets                                     a risk exposure
+#
+# USD only. Market cap = adjusted price at the weekly date x split-restated
+# shares from the latest filing, the same number `size` uses.
+#
+# THE BAR (n_signals = 6)
+#
+# Bonferroni at 0.05 / 6 two-sided: |t| > 2.64
+# (`alpha_diagnostics.multiple_comparison_bar(6)` = 2.638). The six are
+# scored together; a reader cannot pick the best one and hold it to 1.96.
+#
+# A ROW PASSES the source-level bar only if BOTH:
+#   (a) its asset-level IC at the holding horizon (h = 2) has Newey-West
+#       t > 2.64 in EACH of the two selection-window halves; and
+#   (b) its Timing IR has t > 2.64 on the selection window.
+# Per factor (the six), a premium "exists at the source" if its
+# `premium_accuracy` realized mean has NW t > 2.64 on the selection window
+# with the expected sign (leverage: either sign).
+#
+# THE PROTOCOL — read in this order, stop at nothing, report everything
+#
+#   1. Coverage of each style (share of constituent-weeks from 2012 with a
+#      value), the shrunk premia at the last date (m, se, w, pi, sign vs
+#      expected), and the risk model's calibration with the six added (Vol
+#      Bias / QLIKE of the FPfund rows and of `LO minvar tradable (fund
+#      risk)` against the default model's rows).
+#   2. SELECTION WINDOW (2014-01 -> 2023-03) source level: per-factor
+#      premium_accuracy; IC / ICIR / NW t at h = 1, 2, 4, 8, 13 by selection
+#      halves; cross-factor correlation; Timing IR + t; transfer coefficient;
+#      the bar above per row.
+#   3. Portfolio level on the selection window: IR against
+#      `LO minvar tradable` vs equal weight's IR against it on this run.
+#   4. HOLDOUT (2023-04 ->) read ONCE, after 1-3, and nothing is re-run or
+#      re-specified because of it.
+#
+# PRIMARY CELL: `FPfund GE1.25 RA3` — `factor_premia`, zero prior, market
+# excluded, horizon one week, on a characteristic model whose styles are the
+# five defaults plus the six. `FPfund-only` pins every premium except the
+# six to zero (tau 0), so its mu is the six and nothing else: that is the
+# row that answers "is there a fundamental premium", and `FPfund-only h13`
+# is the same at a thirteen-week horizon, since these are slow signals whose
+# exposure moves once a year. `FPz GE1.25 RA3` is Stage A's primary cell,
+# verbatim, for the side-by-side.
+#
+# WHAT CHANGES FOR THE RISK MODEL. The FPfund rows set
+# `covariance.factor_model.styles` to eleven styles, so both the alpha basis
+# and the risk model carry the six (K_char 56 -> 62). That is a different
+# risk model from the default; it is scored here only, and its Vol Bias is
+# reported so a broken calibration cannot hide behind a return number. The
+# default risk model is unchanged.
+
+experiment:
+  name: alpha_fundamentals
+  output_subdir: alpha_fundamentals
+
+  data:
+    source: sp500
+    start_date: "2010-01-01"
+    use_historical_constituents: true
+
+  evaluation:
+    benchmark: spy
+    extra_benchmarks: ["LO minvar tradable"]
+    # The same cut as Stages A and B: selection 2014-01 -> 2023-03, holdout
+    # 2023-04 on, read once.
+    holdout_start: "2023-04-01"
+
+  defaults:
+    returns:
+      method: factor_premia
+      basis: null
+      params:
+        prior: zero
+        horizon_weeks: 1
+        include_market: false
+        min_history_weeks: 104
+
+    backtest:
+      strategy: meanvar
+      window_weeks: 104
+      rebalance_freq: 2
+      risk_aversion: 3.0
+      constraints:
+        long_only: false
+        min_position: -0.01
+        max_position: 0.02
+        gross_exposure: 1.25
+        turnover_limit: 0.30
+        factor_exp_limit: null
+
+  strategies:
+    # --- the six in the risk model and the alpha basis ------------------------
+    "FPfund GE1.25 RA3":
+      covariance:
+        factor_model:
+          styles: [beta, momentum, reversal, volatility, rate_beta,
+                   profitability, investment, accruals, earnings_yield, payout, leverage]
+    "FPfund GE1.5 RA5":
+      covariance:
+        factor_model:
+          styles: [beta, momentum, reversal, volatility, rate_beta,
+                   profitability, investment, accruals, earnings_yield, payout, leverage]
+      backtest: { risk_aversion: 5.0, constraints: { gross_exposure: 1.5 } }
+    "FPfund LO RA3":
+      covariance:
+        factor_model:
+          styles: [beta, momentum, reversal, volatility, rate_beta,
+                   profitability, investment, accruals, earnings_yield, payout, leverage]
+      backtest: { constraints: { long_only: true, max_position: 0.02, gross_exposure: null } }
+
+    # --- only the six carry mu -------------------------------------------------
+    "FPfund-only GE1.25 RA3":
+      covariance:
+        factor_model:
+          styles: [beta, momentum, reversal, volatility, rate_beta,
+                   profitability, investment, accruals, earnings_yield, payout, leverage]
+      returns:
+        params:
+          tau: { beta: 0, momentum: 0, reversal: 0, volatility: 0, rate_beta: 0,
+                 sector: 0, industry: 0 }
+    # The same at a quarter's horizon: the six move once a year, so thirteen
+    # weeks of premium is not the overstatement it is for reversal (which is
+    # pinned to zero here anyway).
+    "FPfund-only h13":
+      covariance:
+        factor_model:
+          styles: [beta, momentum, reversal, volatility, rate_beta,
+                   profitability, investment, accruals, earnings_yield, payout, leverage]
+      returns:
+        params:
+          horizon_weeks: 13
+          tau: { beta: 0, momentum: 0, reversal: 0, volatility: 0, rate_beta: 0,
+                 sector: 0, industry: 0 }
+
+    # --- Stage A's primary cell, verbatim (five styles, default risk model) ---
+    "FPz GE1.25 RA3": {}
+
+    # --- floors and references -------------------------------------------------
+    "LO minvar tradable":
+      returns: { method: risk_only }
+      backtest: { strategy: minvar, constraints: { long_only: true, max_position: 0.02, gross_exposure: null } }
+    "LS minvar GE1.25":
+      returns: { method: risk_only }
+      backtest: { strategy: minvar }
+    # The tradable floor on the eleven-style risk model: the like-for-like
+    # calibration check (same book type, the only change is the six styles).
+    "LO minvar tradable (fund risk)":
+      covariance:
+        factor_model:
+          styles: [beta, momentum, reversal, volatility, rate_beta,
+                   profitability, investment, accruals, earnings_yield, payout, leverage]
+      returns: { method: risk_only }
+      backtest: { strategy: minvar, constraints: { long_only: true, max_position: 0.02, gross_exposure: null } }
+
+    "EW":
+      returns: { method: bl, params: { lambda_ra: 3.0, tau: 0.05, strategy: equal } }
+      backtest: { strategy: equal, constraints: { long_only: true, max_position: 0.02, gross_exposure: null } }
+
+    "GE 1.25 RA3 (deployed)":
+      returns:
+        method: macro_kalman
+        frequency: daily
+        basis: { method: pca, n_factors: 10 }
+        params: { q_scale: 1.0e-6, burn_in: 26, robust: true, df: 3.0, fit_a: true, lasso_alpha: 0.02, phi_window: 26, phi_decay: 0.05, refit_freq: 4 }

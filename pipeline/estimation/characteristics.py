@@ -18,8 +18,9 @@ window's universe, with the columns in this fixed order:
     styles          beta, momentum, reversal, volatility, rate_beta -- in that
                     order, all five by default since 2026-09-19, and a spec may
                     drop any of them (``factor_model.styles``). ``size`` and
-                    ``value`` exist too and are **off** by default; they come
-                    after the five and are described below.
+                    ``value`` and six annual fundamental styles exist too and are
+                    **off** by default; they come after the five and are
+                    described below.
     industries      GICS sub-industry dummies, **on by default** since
                     2026-09-19 (``factor_model.industries``): one column per
                     sub-industry, nested inside the sectors. See
@@ -63,7 +64,23 @@ period it covers:
     value       book-to-market, ``book equity / (price_t * shares)``, with book
                 equity from the same filing.
 
-Both are ``OPTIONAL_STYLES`` and ``FUNDAMENTAL_STYLES``: a spec that wants them
+And six more, added 2026-09-24 for Stage C (``ANNUAL_STYLES``), each from the
+latest *10-K* on or before t (the annual report only -- see
+``pipeline.data.fundamentals.extract_annual_fundamentals`` for the tags):
+
+    profitability   operating income / book equity (Novy-Marx 2013, FF 2015)
+    investment      log asset growth over the fiscal year (HXZ 2015, FF 2015);
+                    the premium is on *low* investment
+    accruals        (net income - operating cash flow) / assets (Sloan 1996)
+    earnings_yield  net income / (price_t * shares)
+    payout          (common dividends + buybacks) / (price_t * shares)
+                    (Boudoukh, Michaely, Richardson & Roberts 2007)
+    leverage        long-term debt / assets
+
+The two yields share ``size``'s market capitalisation; the other four are ratios
+of one filing's own numbers and do not move between 10-Ks.
+
+All eight are ``OPTIONAL_STYLES`` and ``FUNDAMENTAL_STYLES``: a spec that wants them
 names them (``styles: [beta, momentum, reversal, volatility, rate_beta, size,
 value]``), and ``CharacteristicFactorModel.prepare`` then demands the
 fundamentals panel and raises a sentence about the spec if it has never been
@@ -175,7 +192,8 @@ DEFAULT_STYLES = ["beta", "momentum", "reversal", "volatility", "rate_beta"]
 # default until the comparison in ``specs/fundamentals_compare.yaml`` says
 # otherwise. This is also where a future style lands while it is being priced,
 # and ``STYLE_ORDER`` below is built out of the two halves.
-OPTIONAL_STYLES = ["size", "value"]
+OPTIONAL_STYLES = ["size", "value", "profitability", "investment", "accruals",
+                   "earnings_yield", "payout", "leverage"]
 
 # Styles that need something other than the weekly return panel and SPY.
 # ``rate_beta`` needs the 10-year yield out of the macro panel, which is why
@@ -188,7 +206,31 @@ MACRO_STYLES = ["rate_beta"]
 # the daily price panel. Same treatment as ``MACRO_STYLES``: ``prepare``
 # resolves them once and raises a sentence about the spec if the parquet has
 # never been pulled.
-FUNDAMENTAL_STYLES = ["size", "value"]
+FUNDAMENTAL_STYLES = ["size", "value", "profitability", "investment", "accruals",
+                      "earnings_yield", "payout", "leverage"]
+
+# The six Stage C styles (2026-09-24), each an annual 10-K number. Split out
+# because they read the annual columns of the EDGAR frame, which a parquet
+# written before that date does not have -- ``weekly_fundamental_values`` builds
+# only the fundamental styles a spec asks for, so an old parquet still serves
+# ``size`` and ``value`` and fails with a sentence only if one of these is named.
+# Order is the pre-registration's (specs/alpha_fundamentals.yaml), and it is the
+# Gram-Schmidt order: each is orthogonalized against the ones before it.
+ANNUAL_STYLES = ["profitability", "investment", "accruals", "earnings_yield",
+                 "payout", "leverage"]
+
+# Which EDGAR column each annual style reads, and whether that column is a
+# dollar amount that the market capitalisation at the weekly date divides.
+# The four ratios are finished in ``pipeline.data.fundamentals``; the two
+# yields are not, because their denominator is a price that moves every week.
+ANNUAL_STYLE_COLUMNS = {
+    "profitability": ("profitability", False),
+    "investment": ("investment", False),
+    "accruals": ("accruals", False),
+    "earnings_yield": ("net_income", True),
+    "payout": ("payout_amount", True),
+    "leverage": ("leverage", False),
+}
 
 # Every style, in the fixed order they are orthogonalized in. A spec's
 # ``styles`` list is filtered and reordered to this (``resolve_styles``), since
@@ -382,14 +424,31 @@ def _mask_to_validity(panel: pd.DataFrame, fundamentals: pd.DataFrame) -> pd.Dat
 
 
 def weekly_fundamental_values(fundamentals: pd.DataFrame, prices: pd.DataFrame,
-                              weekly_index: pd.DatetimeIndex) -> dict:
-    """Raw ``size`` and ``value`` over the weekly index -> ``{style: (T, N) frame}``.
+                              weekly_index: pd.DatetimeIndex,
+                              styles=None) -> dict:
+    """Raw fundamental styles over the weekly index -> ``{style: (T, N) frame}``.
+
+    ``styles`` names which of ``FUNDAMENTAL_STYLES`` to build; ``None`` is
+    ``size`` and ``value``, what this function returned before the annual styles
+    existed. Only the named ones are built, so a ``fundamentals.parquet``
+    written before 2026-09-24 (no annual columns) still serves ``size`` and
+    ``value``, and naming an annual style against it raises a sentence saying
+    to re-pull.
 
     Both are a market capitalisation away from the EDGAR frame:
 
         market cap  = price(t) * shares as of the latest filing on or before t
         size        = log(market cap)
         value       = book equity / market cap          (book-to-market)
+
+    The six annual styles (``ANNUAL_STYLES``) are each the latest 10-K's
+    number, carried forward from its filing date by the same point-in-time join
+    and the same ``MAX_FILING_AGE_DAYS`` limit -- 400 days is also right for an
+    annual number, because a 10-K is due about 365 days after the last and a
+    company more than a month late on it has stopped being a normal filer.
+    ``earnings_yield`` and ``payout`` divide the 10-K's dollar amount by the
+    market capitalisation at the weekly date, so they move with the price every
+    week while the other four move only when a new 10-K is filed.
 
     ``prices`` is the *daily* close panel; the price used at a weekly date is
     the last close on or before it, so a Friday that is a market holiday takes
@@ -415,27 +474,55 @@ def weekly_fundamental_values(fundamentals: pd.DataFrame, prices: pd.DataFrame,
     """
     if fundamentals is None or getattr(fundamentals, "empty", True):
         raise ValueError(
-            "The 'size' and 'value' styles need data['fundamentals'] (the SEC "
+            "The fundamental styles (size, value, and the annual ones) need "
+            "data['fundamentals'] (the SEC "
             "EDGAR slice, output/data/fundamentals.parquet). Run "
             "`python run_experiment.py <spec> --update-data` with SEC_USER_AGENT "
             "set, or drop them from covariance.factor_model.styles."
         )
     if prices is None or getattr(prices, "empty", True):
         raise ValueError(
-            "The 'size' and 'value' styles need data['prices'] (the daily close "
+            "The fundamental styles need data['prices'] (the daily close "
             "panel) to turn shares outstanding into a market capitalisation."
         )
 
-    shares = _asof_panel(fundamentals, "shares", weekly_index)
-    equity = _asof_panel(fundamentals, "book_equity", weekly_index)
+    styles = ["size", "value"] if styles is None else list(styles)
+    unknown = [s for s in styles if s not in FUNDAMENTAL_STYLES]
+    if unknown:
+        raise ValueError(f"{unknown} are not fundamental styles; "
+                         f"those are {FUNDAMENTAL_STYLES}.")
+    missing = sorted({ANNUAL_STYLE_COLUMNS[s][0] for s in styles
+                      if s in ANNUAL_STYLE_COLUMNS}
+                     - set(fundamentals.columns))
+    if missing:
+        raise ValueError(
+            f"The annual fundamental style(s) {[s for s in styles if s in ANNUAL_STYLES]} "
+            f"need the column(s) {missing} of fundamentals.parquet, which a file "
+            f"written before 2026-09-24 does not have. Re-pull the EDGAR slice "
+            f"(`python run_experiment.py <spec> --update-data`; the cached "
+            f"company facts are enough, no network needed inside their age gate), "
+            f"or drop them from covariance.factor_model.styles."
+        )
 
+    shares = _asof_panel(fundamentals, "shares", weekly_index)
     close = prices.reindex(prices.index.union(weekly_index)).ffill() \
                   .reindex(weekly_index)
     close = close.reindex(columns=shares.columns)
-
     market_cap = (close * shares).where(lambda x: x > 0)
-    return {"size": np.log(market_cap),
-            "value": equity.reindex(columns=shares.columns) / market_cap}
+
+    out = {}
+    for style in styles:
+        if style == "size":
+            out[style] = np.log(market_cap)
+        elif style == "value":
+            equity = _asof_panel(fundamentals, "book_equity", weekly_index)
+            out[style] = equity.reindex(columns=shares.columns) / market_cap
+        else:
+            column, per_market_cap = ANNUAL_STYLE_COLUMNS[style]
+            annual = _asof_panel(fundamentals, column, weekly_index) \
+                .reindex(columns=shares.columns)
+            out[style] = annual / market_cap if per_market_cap else annual
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -760,7 +847,7 @@ def raw_styles(weekly_history: pd.DataFrame, benchmark_weekly: pd.Series,
     is SPY's weekly return over the same index, and ``rate_changes`` the weekly
     change in the 10-year yield over it (``weekly_rate_changes``), required
     only when ``rate_beta`` is asked for. ``fundamental_values`` is
-    ``weekly_fundamental_values``' ``{"size": ..., "value": ...}`` over the
+    ``weekly_fundamental_values``' ``{style: (T, N) frame}`` over the
     *whole* panel, required only when one of ``FUNDAMENTAL_STYLES`` is asked
     for; unlike every other style it is not computed from ``weekly_history``,
     so it arrives ready-made and is only sliced to this window's names and
@@ -816,8 +903,8 @@ def raw_styles(weekly_history: pd.DataFrame, benchmark_weekly: pd.Series,
 
     # The fundamental styles carry no return-history requirement: a name has a
     # size as soon as it has filed, however few weeks it has traded. The gates
-    # above are about estimating a moment from weekly returns, and these two
-    # estimate nothing -- they are a filed number divided by a price.
+    # above are about estimating a moment from weekly returns, and these
+    # estimate nothing -- they are a filed number, or one divided by a price.
     for name in FUNDAMENTAL_STYLES:
         if name not in styles:
             continue

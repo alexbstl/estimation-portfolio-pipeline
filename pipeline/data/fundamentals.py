@@ -36,6 +36,12 @@ Two facts are extracted per filing:
                   is only reached when the narrow concept is absent, so the
                   column is "the narrowest book equity this filing reported".
 
+Six more come from the annual report alone (the 10-K, ``form == "10-K"`` and
+``fp == "FY"``), added 2026-09-24 for the Stage C fundamental styles:
+``profitability``, ``investment``, ``accruals``, ``leverage``, ``net_income``
+and ``payout_amount``. They are keyed by the 10-K's filing date like
+everything else; see "Annual fundamentals" for the formulas and the tags.
+
 ``sic`` is the filer's four-digit Standard Industrial Classification code from
 the submissions endpoint -- one number per company, near-static, and the reason
 this module is also the source of the point-in-time sector *fallback*
@@ -67,6 +73,7 @@ import time
 import warnings
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import requests
 from tqdm import tqdm
@@ -116,7 +123,18 @@ EQUITY_CONCEPTS = (
 # ``valid_from`` and ``valid_to`` are the point-in-time identity of the row —
 # see "Point-in-time identity" below for why a ticker alone is not one.
 COLUMNS = ["ticker", "cik", "name_at_time", "filed", "shares", "book_equity",
+           "profitability", "investment", "accruals", "leverage",
+           "net_income", "payout_amount",
            "sic", "valid_from", "valid_to"]
+
+# The six annual columns (2026-09-24), each one number per 10-K keyed by that
+# 10-K's filing date — see "Annual fundamentals" below for the formulas. The
+# first four are ratios and are finished here; the last two are dollar amounts
+# that only become a style once a market capitalisation divides them, which
+# needs the price at the weekly date and so happens in
+# ``characteristics.weekly_fundamental_values``.
+ANNUAL_COLUMNS = ["profitability", "investment", "accruals", "leverage",
+                  "net_income", "payout_amount"]
 
 _last_request = [0.0]
 
@@ -732,6 +750,260 @@ def extract_sic(submissions: dict):
 
 
 # ---------------------------------------------------------------------------
+# Annual fundamentals: one number per 10-K, for the Stage C styles
+# ---------------------------------------------------------------------------
+
+# The annual report, and only the annual report. ``form == "10-K"`` and
+# ``fp == "FY"`` together select the facts a company reported *in its 10-K about
+# a fiscal year*. Amended 10-K/As are left out on purpose: an amendment is filed
+# months later and restates a number the market already priced from the
+# original, and the original is the point-in-time answer. Quarterly 10-Qs are
+# left out because four noisy quarters summed are not the audited year, and a
+# flow tagged ``fp == "Q3"`` is often year-to-date rather than a quarter.
+ANNUAL_FORM = "10-K"
+ANNUAL_PERIOD = "FY"
+
+# A flow fact (income, cash flow) must span one fiscal year to count. A 10-K
+# also carries three-month fourth-quarter facts for some filers, and those share
+# the year's ``end`` date — so without this gate the "latest end" rule below
+# would sometimes pick the quarter. 52/53-week fiscal years span 364 or 371
+# days; 340..390 admits both and nothing a quarter or two years long.
+ANNUAL_DAYS = (340, 390)
+
+# Two facts belong to the same fiscal year when their ``end`` dates are within
+# this many days. The numerator and denominator of every ratio below must pass
+# this, so a filing that reports this year's net income but only *last* year's
+# assets cannot produce a ratio of two different years.
+SAME_PERIOD_DAYS = 7
+
+# The prior-year balance sheet behind ``investment`` must end one fiscal year
+# before the current one: 330..400 days admits a 52/53-week year shift and a
+# changed fiscal year-end of a month either way, and rejects a two-year gap.
+PRIOR_YEAR_DAYS = (330, 400)
+
+# Total assets below this are a unit error, not a company. The same guard as
+# ``MIN_PLAUSIBLE_SHARES``: EDGAR takes whatever the filer typed, and a handful
+# of 10-Ks tag a thousands-denominated number as dollars. Every company that has
+# been in the S&P 500 has had assets in the billions; $10m is two orders of
+# magnitude below the smallest, so it separates errors from companies without a
+# judgement about any of them. Assets is the denominator of three of the six
+# columns, so a stray tiny value would otherwise be a thousand-sigma exposure.
+MIN_PLAUSIBLE_ASSETS = 10_000_000
+
+# Tags, primary first. A fallback is reached only when the primary is absent
+# from that filing — never mixed across the numerator and denominator.
+OPERATING_INCOME_CONCEPTS = ("OperatingIncomeLoss", "NetIncomeLoss")
+NET_INCOME_CONCEPTS = ("NetIncomeLoss",)
+OPERATING_CASH_FLOW_CONCEPTS = ("NetCashProvidedByUsedInOperatingActivities",)
+ASSETS_CONCEPTS = ("Assets",)
+DEBT_CONCEPTS = ("LongTermDebt", "LongTermDebtNoncurrent")
+DIVIDEND_CONCEPTS = ("PaymentsOfDividendsCommonStock",)
+REPURCHASE_CONCEPTS = ("PaymentsForRepurchaseOfCommonStock",)
+
+
+def _annual_entries(facts: dict, concept: str, flow: bool,
+                    taxonomy: str = "us-gaap", unit: str = "USD") -> dict:
+    """``{filed: [(end, value), ...]}`` for one concept's 10-K fiscal-year facts.
+
+    Only ``USD`` (another unit is a foreign filer's currency and would be
+    silently mixed into a dollar ratio), only ``form == "10-K"`` and
+    ``fp == "FY"``, and for a flow only facts whose ``start``..``end`` spans a
+    fiscal year (``ANNUAL_DAYS``). A 10-K carries the current year and one or two
+    comparative years; all of them are returned, and the caller picks.
+    """
+    entries = (facts.get("facts", {}).get(taxonomy, {})
+                    .get(concept, {}).get("units", {}).get(unit, []))
+    out = {}
+    for entry in entries:
+        if entry.get("form") != ANNUAL_FORM or entry.get("fp") != ANNUAL_PERIOD:
+            continue
+        filed, end, val = entry.get("filed"), entry.get("end"), entry.get("val")
+        if not filed or not end or val is None:
+            continue
+        end = pd.Timestamp(end)
+        if flow:
+            start = entry.get("start")
+            if not start:
+                continue
+            days = (end - pd.Timestamp(start)).days
+            if not ANNUAL_DAYS[0] <= days <= ANNUAL_DAYS[1]:
+                continue
+        out.setdefault(pd.Timestamp(filed), []).append((end, float(val)))
+    return out
+
+
+def _latest(pairs):
+    """The ``(end, value)`` with the latest end — what the filing is *about*.
+
+    Ties (the same period tagged twice in one filing) go to the last entry, the
+    order EDGAR lists them in, exactly as in ``_concept_series``.
+    """
+    best = None
+    for end, value in pairs:
+        if best is None or end >= best[0]:
+            best = (end, value)
+    return best
+
+
+def _annual_item(facts: dict, concepts, flow: bool) -> dict:
+    """``{filed: (end, value)}``: one fiscal-year number per 10-K, with fallbacks.
+
+    For each filing the first concept in ``concepts`` that the filing reports
+    wins; later ones fill only filings the earlier ones do not cover. Within a
+    concept the latest period end is the one the filing is about.
+    """
+    out = {}
+    for concept in concepts:
+        for filed, pairs in _annual_entries(facts, concept, flow).items():
+            if filed not in out:
+                out[filed] = _latest(pairs)
+    return out
+
+
+def _same_period(a, b) -> bool:
+    """Do two ``(end, value)`` facts describe the same fiscal year?"""
+    return a is not None and b is not None \
+        and abs((a[0] - b[0]).days) <= SAME_PERIOD_DAYS
+
+
+def _prior_year_assets(facts: dict, filed, current_end, by_filing: dict):
+    """Total assets one fiscal year before ``current_end``, as known at ``filed``.
+
+    First choice is the comparative balance sheet *in the same 10-K*: every
+    10-K carries last year's balance sheet beside this year's, restated onto
+    this year's basis, and it was public on exactly the same date — so the
+    growth rate is point-in-time and like-for-like. Failing that, the previous
+    10-K's own figure (``by_filing``), if it ends one fiscal year earlier. Either
+    way the gap must be ``PRIOR_YEAR_DAYS``.
+    """
+    def one_year_before(end):
+        days = (current_end - end).days
+        return PRIOR_YEAR_DAYS[0] <= days <= PRIOR_YEAR_DAYS[1]
+
+    same_filing = [(end, value)
+                   for concept in ASSETS_CONCEPTS
+                   for end, value in _annual_entries(facts, concept, flow=False)
+                   .get(filed, [])
+                   if one_year_before(end)]
+    if same_filing:
+        return _latest(same_filing)[1]
+    earlier = [fact for when, fact in by_filing.items()
+               if when < filed and fact is not None and one_year_before(fact[0])]
+    return _latest(earlier)[1] if earlier else None
+
+
+def extract_annual_fundamentals(facts: dict) -> pd.DataFrame:
+    """The six annual columns by 10-K filing date -> ``(filed, ANNUAL_COLUMNS)``.
+
+    One row per 10-K, indexed by its ``filed`` date, NaN where a column could not
+    be formed. The fiscal year a row describes is the latest one in the filing;
+    every ratio is formed from numbers of that same year (``SAME_PERIOD_DAYS``)
+    and from the *same* filing, so nothing here can see a later restatement.
+
+    ``profitability``  operating income / book equity, the Fama-French (2015)
+                       and Novy-Marx (2013) profitability idea on the tags
+                       EDGAR reliably has: ``OperatingIncomeLoss`` (falling back
+                       to ``NetIncomeLoss`` when a filer does not report an
+                       operating line, as banks and insurers often do) over the
+                       same book equity ``book_equity`` uses
+                       (``StockholdersEquity``, then the wider concept). NaN
+                       when equity <= 0: a return on negative equity has the
+                       wrong sign for a healthy buyback-heavy company and no
+                       meaning for a distressed one.
+    ``investment``     ``log(Assets_t / Assets_{t-1y})``, asset growth — the
+                       Hou-Xue-Zhang (2015) and Fama-French (2015) investment
+                       factor, whose premium is on *low* growth, so the
+                       expected premium on this column is negative. Both years
+                       above ``MIN_PLAUSIBLE_ASSETS``; see
+                       ``_prior_year_assets`` for where last year comes from.
+    ``accruals``       ``(NetIncomeLoss - NetCashProvidedByUsedInOperating
+                       Activities) / Assets`` — Sloan (1996): the part of
+                       earnings not backed by cash. Expected premium negative.
+    ``leverage``       ``LongTermDebt`` (falling back to ``LongTermDebtNoncurrent``)
+                       over ``Assets``. No sign prior: it is there as a risk
+                       exposure, not as a claimed anomaly.
+    ``net_income``     ``NetIncomeLoss`` in dollars; ``earnings_yield`` is this
+                       over the market cap at the weekly date.
+    ``payout_amount``  ``PaymentsOfDividendsCommonStock +
+                       PaymentsForRepurchaseOfCommonStock`` in dollars — the
+                       Boudoukh et al. (2007) total payout; ``payout`` is this
+                       over the market cap. One missing and the other present
+                       counts the missing one as 0 (a company that does not buy
+                       back stock files no buyback line); both missing is NaN,
+                       because then nothing about the company's payout is known.
+
+    A company with no 10-K facts at all (a foreign private issuer filing 20-F,
+    say) returns an empty frame, and its rows in the long frame keep these
+    columns NaN.
+    """
+    operating = _annual_item(facts, OPERATING_INCOME_CONCEPTS, flow=True)
+    net_income = _annual_item(facts, NET_INCOME_CONCEPTS, flow=True)
+    cash_flow = _annual_item(facts, OPERATING_CASH_FLOW_CONCEPTS, flow=True)
+    assets = _annual_item(facts, ASSETS_CONCEPTS, flow=False)
+    debt = _annual_item(facts, DEBT_CONCEPTS, flow=False)
+    dividends = _annual_item(facts, DIVIDEND_CONCEPTS, flow=True)
+    buybacks = _annual_item(facts, REPURCHASE_CONCEPTS, flow=True)
+    equity = {}
+    for taxonomy, concept, unit in EQUITY_CONCEPTS:
+        for filed, pairs in _annual_entries(facts, concept, flow=False,
+                                            taxonomy=taxonomy, unit=unit).items():
+            if filed not in equity:
+                equity[filed] = _latest(pairs)
+
+    filings = sorted(set(operating) | set(net_income) | set(cash_flow) | set(assets)
+                     | set(debt) | set(dividends) | set(buybacks))
+    rows = {}
+    for filed in filings:
+        row = dict.fromkeys(ANNUAL_COLUMNS, float("nan"))
+        a = assets.get(filed)
+        a_ok = a is not None and a[1] >= MIN_PLAUSIBLE_ASSETS
+
+        op, eq = operating.get(filed), equity.get(filed)
+        if _same_period(op, eq) and eq[1] > 0:
+            row["profitability"] = op[1] / eq[1]
+
+        if a_ok:
+            prior = _prior_year_assets(facts, filed, a[0], assets)
+            if prior is not None and prior >= MIN_PLAUSIBLE_ASSETS:
+                row["investment"] = float(np.log(a[1] / prior))
+
+        ni, cfo = net_income.get(filed), cash_flow.get(filed)
+        if a_ok and _same_period(ni, cfo) and _same_period(ni, a):
+            row["accruals"] = (ni[1] - cfo[1]) / a[1]
+
+        d = debt.get(filed)
+        if a_ok and _same_period(d, a):
+            row["leverage"] = d[1] / a[1]
+
+        if ni is not None:
+            row["net_income"] = ni[1]
+
+        row["payout_amount"] = _payout(dividends.get(filed), buybacks.get(filed))
+        rows[filed] = row
+
+    # A 10-K that yielded nothing (only a balance sheet with no prior year to
+    # grow from, say) is dropped rather than kept as a row of NaN.
+    frame = pd.DataFrame.from_dict(rows, orient="index", columns=ANNUAL_COLUMNS)
+    return frame.astype(float).dropna(how="all").sort_index()
+
+
+def _payout(dividends, buybacks) -> float:
+    """Dividends plus buybacks for one fiscal year; see ``payout_amount``.
+
+    With both present they must describe the same year; if they do not, only
+    the later one is the year this filing is about and the other is treated as
+    missing (and so as 0).
+    """
+    if dividends is None and buybacks is None:
+        return float("nan")
+    if dividends is not None and buybacks is not None \
+            and not _same_period(dividends, buybacks):
+        later = max(dividends, buybacks, key=lambda fact: fact[0])
+        return later[1]
+    return sum(fact[1] for fact in (dividends, buybacks) if fact is not None)
+
+
+# ---------------------------------------------------------------------------
 # Splits: putting the share count on the price panel's basis
 # ---------------------------------------------------------------------------
 
@@ -953,7 +1225,7 @@ def download_fundamentals(tickers, cache_dir, verbose: bool = True,
                           submissions_max_age_days: float = SUBMISSIONS_MAX_AGE_DAYS,
                           timeout: float = 30,
                           windows=None, names=None) -> pd.DataFrame:
-    """Shares, book equity and SIC for ``tickers`` -> the long fundamentals frame.
+    """Shares, book equity, the annual columns and SIC for ``tickers`` -> the long frame.
 
     Columns ``COLUMNS``, one row per company filing that reported either fact,
     sorted by ticker then filing date. ``shares`` is split-adjusted onto the
@@ -1025,6 +1297,11 @@ def download_fundamentals(tickers, cache_dir, verbose: bool = True,
         shares = split_adjust_shares(extract_shares(facts))
         equity = extract_book_equity(facts)
         frame = pd.DataFrame({"shares": shares, "book_equity": equity})
+        # The annual columns join on the same filing date: a 10-K's cover
+        # page, balance sheet and income statement are one filing, so its row
+        # carries all of them; a 10-Q's row has the annual columns NaN, and the
+        # point-in-time join carries the last 10-K's numbers across it.
+        frame = frame.join(extract_annual_fundamentals(facts), how="outer")
         if frame.empty:
             no_facts.append(ticker)
             continue
