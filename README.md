@@ -366,7 +366,7 @@ only what differs.
 | --- | --- |
 | `data` | `source: "sp500"`, `path: null`, `start_date: "2010-01-01"`, `use_historical_constituents: false`, `min_price: 1.0`, `max_weekly_return: 1.0`, `price_source: "yfinance"`, `alpaca_paper: true`, `fred_api_key: null`, `fred_series: null` |
 | `covariance` | `method: "characteristic"`, `params: {}` |
-| `covariance.factor_model` | `method: "pca"`, `n_factors: 5`, `jse_pc1: false`, `shrink_all_pcs: false`, `half_life: null`, `q_scale: 0.0001`, `a_diag: 1.0`, `styles: null`, `beta_shrink: 0.5`, `sector_fallback: "none"`, `industries: true`, `industry_min_members: 5`, `pca_variance: "debiased"`, `exposure_timing: "lagged"`, `params: {}` — `n_factors` is K (the total factor count) for `pca`-family models and k (the residual PCA count) for `characteristic`; specs that want a 10-factor PCA model set it explicitly. `styles: null` is the default **five** (`beta`, `momentum`, `reversal`, `volatility`, `rate_beta`) and `industries: true` adds the GICS sub-industry dummy block, both **since 2026-09-19** — that is `K_char = 1 + 12 + 5 + 38 = 56` on the real universe, against 17 before. A spec that wants the older, narrower model — every historical comparison under `specs/` does — pins `industries: false` and `styles: [beta, momentum, reversal, volatility]`, which is also what a run with no macro panel needs, since `rate_beta` is the one style that reads one. See [the characteristic model](#the-characteristic-small-barra-model) for why both are defaults and what the standing survivorship caveat is. `pca_variance: debiased` replaces the residual PCA block's in-sample eigenvalues by what each direction is worth out of sample and hands the difference back to `D` — **on by default since 2026-09-20**, as one of the four fields of the "simple model" (see [*The two constant errors of the named block*](#the-two-constant-errors-of-the-named-block-corr_shrink-and-gamma_calm-measured-2026-09-20) and [where the residual variance goes](#where-the-residual-variance-goes-d-or-the-residual-pca-block-measured-2026-09-20)). It is read only by the `characteristic` model; `pca_variance: sample` restores the pre-2026-09-20 split, which every historical comparison spec under `specs/` pins. `exposure_timing` (**2026-09-21**) is which week's exposures the weekly cross-sectional regression reads: `lagged` (**the default since 2026-09-21**) is the Barra/Fama-MacBeth convention `r_t` on `X_{t-1}`, exposures and weights both; `contemporaneous` is what the model did before that date, `r_t` on `X_t`, which lets `reversal` — a trailing four-week return *including* week t — sit inside its own regressor. It is a correctness switch rather than a knob and the forecast (`loadings = X_T`) is the same under both; every historical comparison spec under `specs/` pins `contemporaneous` because its rows were scored before the flip. A third value `lagged_styles`, which lagged only the five style columns, was measured and removed with the flip. See [exposure timing](#exposure-timing-exposure_timing-2026-09-21) below and `specs/exposure_timing_compare.yaml`. Two further styles exist and are **off** by default — `size` (log market cap) and `value` (book-to-market), both from the SEC EDGAR slice `fundamentals.parquet` joined by *filing* date — and so is `sector_fallback`, which with `"sic"` gives the ~150 names in the `Unknown` sector dummy the sector their SEC filer SIC code maps to. All three are priced in `specs/fundamentals_compare.yaml`; see [the fundamental styles](#the-fundamental-styles-and-the-sic-sector-fallback-both-off-by-default) |
+| `covariance.factor_model` | `method: "pca"`, `n_factors: 5`, `jse_pc1: false`, `shrink_all_pcs: false`, `half_life: null`, `q_scale: 0.0001`, `a_diag: 1.0`, `styles: null`, `beta_shrink: 0.5`, `industries: true`, `industry_min_members: 5`, `pca_variance: "debiased"`, `exposure_timing: "lagged"`, `params: {}` — `n_factors` is K (the total factor count) for `pca`-family models and k (the residual PCA count) for `characteristic`; specs that want a 10-factor PCA model set it explicitly. `styles: null` is the default **five** (`beta`, `momentum`, `reversal`, `volatility`, `rate_beta`) and `industries: true` adds the GICS sub-industry dummy block, both **since 2026-09-19** — that is `K_char = 1 + 12 + 5 + 38 = 56` on the real universe, against 17 before. A spec that wants the older, narrower model — every historical comparison under `specs/` does — pins `industries: false` and `styles: [beta, momentum, reversal, volatility]`, which is also what a run with no macro panel needs, since `rate_beta` is the one style that reads one. See [the characteristic model](#the-characteristic-small-barra-model) for why both are defaults and what the standing survivorship caveat is. `pca_variance: debiased` replaces the residual PCA block's in-sample eigenvalues by what each direction is worth out of sample and hands the difference back to `D` — **on by default since 2026-09-20**, as one of the four fields of the "simple model" (see [*The two constant errors of the named block*](#the-two-constant-errors-of-the-named-block-corr_shrink-and-gamma_calm-measured-2026-09-20) and [where the residual variance goes](#where-the-residual-variance-goes-d-or-the-residual-pca-block-measured-2026-09-20)). It is read only by the `characteristic` model; `pca_variance: sample` restores the pre-2026-09-20 split, which every historical comparison spec under `specs/` pins. `exposure_timing` (**2026-09-21**) is which week's exposures the weekly cross-sectional regression reads: `lagged` (**the default since 2026-09-21**) is the Barra/Fama-MacBeth convention `r_t` on `X_{t-1}`, exposures and weights both; `contemporaneous` is what the model did before that date, `r_t` on `X_t`, which lets `reversal` — a trailing four-week return *including* week t — sit inside its own regressor. It is a correctness switch rather than a knob and the forecast (`loadings = X_T`) is the same under both; every historical comparison spec under `specs/` pins `contemporaneous` because its rows were scored before the flip. A third value `lagged_styles`, which lagged only the five style columns, was measured and removed with the flip. See [exposure timing](#exposure-timing-exposure_timing-2026-09-21) below and `specs/exposure_timing_compare.yaml`. Further styles exist and are **off** by default — `size` (log market cap) and `value` (book-to-market), both from the SEC EDGAR slice `fundamentals.parquet` joined by *filing* date (priced in `specs/archive/fundamentals_compare.yaml`), and the six annual 10-K styles (`specs/alpha_fundamentals.yaml`); see [the fundamental styles](#the-fundamental-styles-off-by-default) |
 | `covariance.exposure` | `method: "raw"`, `q_scale: 0.0001`, `a_diag: 1.0`, `params: {}` |
 | `covariance.factor_cov` | `method: "vix"`, `eig_shrink: "nonlinear"`, `corr_shrink: 0.15`, `corr_eig_shrink: "none"`, `corr_eig_exempt_leading: true`, `window: 63`, `n_factors: null`, `ridge_alpha: 0.0`, `half_life: null`, `gamma: 1.0`, `gamma_named: 1.25`, `gamma_pca: 0.75`, `gamma_calm: null`, `gamma_calm_named: 2.5`, `gamma_calm_pca: null`, `knot_calm: 1.0`, `width_calm: 0.1`, `industry_cov: "diagonal"`, `params: {}` — **`vix` at `gamma_named: 1.25` / `gamma_pca: 0.75` is the default since 2026-09-18**; `method: "sample"` restores the plain sample covariance. `vix`'s exponents on the VIX ratio are one per *block of F*: `gamma_named` over the named characteristic factors (and the sub-industry block), `gamma_pca` over the residual PCA factors (`gamma_pca` was `gamma_resid` until 2026-09-18; the loader still accepts the old name with a warning). Neither touches `D`, which the VIX never scales. `gamma` is what a factor model with no blocks (plain PCA) uses, and what either block exponent falls back to when `null`. `gamma_calm` (all blocks) / `gamma_calm_named` / `gamma_calm_pca` with `knot_calm` and `width_calm` steepen the response below a calm knot — **on by default since 2026-09-20 at `gamma_calm_named: 2.5`, over the named block only**: the sub-industry block never takes `gamma_calm_named` and `gamma_calm_pca` stays `null`, so those two keep one straight line on both sides of the knot. `eig_shrink: nonlinear` (Ledoit-Wolf 2020 on a full block's eigenvalues, the leading one kept) and `corr_shrink: 0.15` (the same block's correlations pulled toward the identity, variances untouched) are **on by default since 2026-09-20**; `eig_shrink: "none"` with `corr_shrink: 0.0` is the pre-2026-09-20 estimator bit for bit. `corr_eig_shrink: "nonlinear"` is the per-direction version of `corr_shrink` and an **instrument that stays off** (see "Per-direction correlation shrinkage" below). `corr_shrink` and `corr_eig_shrink` reach `sample` and `vix`; `eig_shrink` also reaches `macro`; the exponents are `vix`-only. Every exponent, the calm hinge and `corr_shrink` were **re-scored as one family on 2026-09-21** after the exposure-timing fix and **none of them moved** — see [the exponent refit](#the-post-timing-fix-exponent-refit-the-family-re-scored-and-nothing-moves-2026-09-21). `half_life: null` on `vix` means no decay at all (a plain sample base `F`); it is a hand-set constant wherever it is set and has never been fitted. `industry_cov` is the shape of `F` over the characteristic model's sub-industry block: `diagonal` gives the sub-industries their own diagonal-only block, `full` folds them into the named block and was priced on 2026-09-19 and rejected (`Factor Bias Max` 21.6 against 2.0). Removed options (`ledoit_wolf`, `ewma` / `ogarch` / `dcc`, `gamma_tail*`, `gamma_market`, `gamma_industry`, `regime_*`) are in [`docs/decisions.md`](docs/decisions.md) |
 | `covariance.idiosyncratic` | `method: "garch"`, `p: 1`, `o: 1`, `q: 1`, `refit_freq: 13`, `weekly_scale: null`, `scale_shrink: 0.5`, `n_jobs: -1`, `shrink: "none"`, `shrink_q: 0.1`, `shrink_groups: "sector_vol"`, `params: {}` — `shrink: group` turns on the cross-sectional shrinkage of D described below; `none` (the default) leaves D exactly as the estimator produced it. `scale_shrink` is how much of the measured daily -> weekly variance scale is the stock's own ratio rather than the panel's median (a declared field since 2026-09-20; it was reachable as `params.scale_shrink` before, at the same default) |
@@ -2119,11 +2119,12 @@ it fails (1) exactly as the default does, with a ~3% QLIKE gain on one book, tur
 on the unconstrained one, and exposures that are 0 for 18-28% of constituent-weeks. That is not
 worth a default. The six stay optional.
 
-#### The fundamental styles and the SIC sector fallback (both off by default)
+#### The fundamental styles (off by default)
 
-`size`, `value` and `sector_fallback: sic` are the estimation-side half of the SEC EDGAR data
-slice (see [Data](#data)); all three are off by default and priced in
-`specs/fundamentals_compare.yaml`.
+`size` and `value` are the estimation-side half of the SEC EDGAR data slice (see [Data](#data));
+both are off by default and priced in `specs/archive/fundamentals_compare.yaml`. That comparison
+also scored a SIC-code sector fallback for the `Unknown` bucket (the `sic` columns below), which
+was rejected and removed — see [`docs/decisions.md`](docs/decisions.md).
 
 **The point-in-time rule.** Every number out of EDGAR is keyed by the date the filing carrying it
 was *filed*, not by the period it covers, and the join to a weekly date is "the latest filing on or
@@ -2155,12 +2156,12 @@ because a company that has stopped filing has stopped being a going concern in t
   company's book below zero, so a negative book-to-market is information, and the cross-sectional
   winsorization is what keeps the tail in hand.
 
-**What the comparison said (2026-09-20).** `specs/fundamentals_compare.yaml`, four champion rows
+**What the comparison said (2026-09-20).** `specs/archive/fundamentals_compare.yaml`, four champion rows
 at six settings. These numbers predate the point-in-time identity fix in the data layer; see
 [*what the identity fix did to them*](#what-the-identity-fix-did-to-these-numbers-2026-09-20)
 immediately below — the short version is "almost nothing", and that is itself the finding. Sharpe:
 
-| | default | `size` | `value` | `size+value` | `sic` | all three |
+| | default | `size` | `value` | `size+value` | `sic` (removed) | all three |
 | --- | --- | --- | --- | --- | --- | --- |
 | LO minvar tradable | 0.738 | 0.741 | **0.761** | 0.755 | 0.703 | 0.726 |
 | LS minvar unconstrained | **0.953** | 0.941 | 0.944 | 0.934 | 0.703 | 0.678 |
@@ -2181,7 +2182,7 @@ property of `F`, not of the portfolio):
 
 The table above was computed against a `fundamentals.parquet` keyed by ticker alone, so every
 recycled symbol carried a present-day company's shares, book equity and SIC code (see the data
-section). `specs/fundamentals_pit.yaml` re-runs the two settings that fix can move — `sic` and
+section). `specs/archive/fundamentals_pit.yaml` re-runs the two settings that fix can move — `sic` and
 `size+value`, plus `all` — on three champion shapes, against the repaired slice:
 
 | Sharpe | default | `size+value` | `sic` | all three |
@@ -2209,17 +2210,8 @@ suspect for "sixteen names are filed under the wrong company's SIC code". It is 
 sixteen gone the damage is the same size. What remains is the coarseness of SIC itself, and the
 fact that an unconstrained minimum-variance book optimises directly against the sector structure,
 so a name confidently placed in the wrong sector costs more than a name honestly placed in
-`Unknown`. **`sector_fallback` stays off by default.**
-
-Two SIC ranges were corrected in the same pass, from the GICS definitions rather than from the
-backtest: **5160** (wholesale chemicals, where Ashland files) → Materials rather than Consumer
-Staples with the rest of the 5100s, and **6324** (hospital and medical service plans — the
-managed-care insurers, Molina) → Health Care rather than Financials. A third candidate was
-checked and **left alone**: 3663 is broadcast and communications *equipment*, and GICS puts
-equipment makers in Information Technology (Technology Hardware & Equipment → Communications
-Equipment); Communication Services is the carriers and the media. Aviat Networks (AVNW) sells
-microwave backhaul radios, so Information Technology is already right, and its weak correlation to
-the IT sector in the diagnostics is small-cap idiosyncrasy rather than a mapping error.
+`Unknown`. **The fallback was removed** ([`docs/decisions.md`](docs/decisions.md)); the `sic`
+column stays in `fundamentals.parquet` as data.
 
 Read together with the residual diagnostics, which are the more honest test of whether a style is
 structure or decoration: `scripts/residual_structure.py --styles …,size,value` moves the residual's
@@ -2248,29 +2240,6 @@ Two smaller findings from the same work, both now fixed or recorded:
   entirely. The general lesson is the one `winsorize_and_standardize` already documents about
   itself: one pass at ±3 standard deviations is a guard, not a robust estimator, and a ratio whose
   denominator can be wrong by six orders of magnitude defeats it.
-* **`sic` splits the rows.** It is the best setting on both mean-variance rows (`GE 1.25 RA3` 0.759
-  → 0.783) and the worst on both minimum-variance ones (`LS minvar unconstrained` 0.953 → 0.703,
-  and `% Out [0.8,1.25]` 26.4 → 39.4) — and, per the identity re-run above, it still is once the
-  misidentified names are removed. That is what one would expect from a *coarse* classification:
-  an alpha book is helped by the `Unknown` dummy no longer absorbing a fifth of the cross-section,
-  and an unconstrained minimum-variance book is hurt by a name being confidently put in the wrong
-  sector, because it optimises directly against the sector structure. Off by default until the
-  minvar side is understood.
-
-**The SIC fallback.** `factor_model.sector_fallback: sic` addresses the `Unknown` sector dummy —
-the historical index members that are not in today's `constituents` and so have no GICS sector at
-all. They share one dummy, which is not a sector: it is a box of unrelated businesses whose only
-common feature is having left the index. With `sic` each of them takes the sector its SEC filer
-SIC code maps to (`fundamentals.SIC_SECTOR_RANGES`, an explicit range table), and keeps **no**
-sub-industry — SIC has nothing at GICS sub-industry granularity, and inventing one would put a
-delisted name into a live sub-industry factor. The mapping is deliberately coarse and its docstring
-says so: SIC is a 1987 taxonomy of what a filer *makes*, it has no Communication Services and no
-Real Estate sector, and a filer's code is chosen at registration and then left alone for decades.
-What makes it usable anyway is that last property — a code fixed at registration cannot encode
-anything that happened after the date it is used at, which is exactly what today's GICS label does.
-So it is a *partial* answer to the point-in-time classification caveat below: better than `Unknown`,
-worse than a real dated GICS table.
-
 #### Why the sub-industry block and `rate_beta` are defaults
 
 Both were added off by default on 2026-09-18 and turned on on 2026-09-19. The comparison they were
@@ -3041,8 +3010,8 @@ daily form.
   gate, submissions on 90 days), requests are throttled to SEC's 10/s, and a failed fetch falls
   back to the cache rather than dropping the company — the same hardening `macro.py` has.
   `data.fundamentals: false` skips the slice. It feeds the optional `size` / `value` styles, the
-  six optional annual styles and the optional `factor_model.sector_fallback: sic`; **nothing in
-  the default risk model reads it**.
+  six optional annual styles; **nothing in the default risk model reads it**. The `sic` column is
+  kept as data; the SIC-to-sector fallback that read it was removed (`docs/decisions.md`).
 
   **The annual columns (2026-09-24).** Six more numbers per company, from the **10-K only**
   (`form == "10-K"` and `fp == "FY"`; 10-Qs and 10-K/A amendments are ignored), one per 10-K and

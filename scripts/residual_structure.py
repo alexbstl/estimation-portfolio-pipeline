@@ -474,9 +474,6 @@ def add_model_options(parser) -> None:
     parser.add_argument("--styles", type=str, default=None,
                         help="comma-separated style list, e.g. "
                              "beta,momentum,reversal,volatility,rate_beta")
-    parser.add_argument("--sector-fallback", choices=["none", "sic"], default=None,
-                        help="what the ~150 names in the Unknown sector dummy "
-                             "load on (default: the spec's, which is 'none')")
     parser.add_argument("--industry-cov", choices=["diagonal", "full"], default=None,
                         help="shape of F over the sub-industry block")
     parser.add_argument("--n-factors", type=int, default=None,
@@ -520,8 +517,6 @@ def apply_model_options(cov_spec, args):
     if args.styles is not None:
         factor_model = replace(
             factor_model, styles=[s.strip() for s in args.styles.split(",") if s.strip()])
-    if getattr(args, "sector_fallback", None) is not None:
-        factor_model = replace(factor_model, sector_fallback=args.sector_fallback)
     if getattr(args, "exposure_timing", None) is not None:
         factor_model = replace(factor_model, exposure_timing=args.exposure_timing)
     if args.industry_cov is not None:
@@ -542,7 +537,6 @@ def describe_model(cov_spec) -> str:
         bits.append(f"min_members={factor_model.industry_min_members}")
         bits.append(f"industry_cov={cov_spec.factor_cov.industry_cov}")
     bits.append(f"styles={','.join(resolve_styles(factor_model.styles))}")
-    bits.append(f"sector_fallback={factor_model.sector_fallback}")
     bits.append(f"k={factor_model.n_factors}")
     bits.append(f"pca_variance={factor_model.pca_variance}")
     bits.append(f"exposure_timing={factor_model.exposure_timing}")

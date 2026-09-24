@@ -357,10 +357,7 @@ def compute_panel(date, weekly_ret: pd.DataFrame, daily_ret: pd.DataFrame,
     styles -- ``CharacteristicFactorModel.prepare`` resolves all of them from
     the spec and passes them down.
 
-    ``constituents`` is whatever classification the caller wants used, which is
-    where ``factor_model.sector_fallback`` lands: the model applies
-    ``characteristics.apply_sector_fallback`` once in ``prepare`` and hands the
-    result in, so nothing below this line knows the fallback exists.
+    ``constituents`` is whatever classification the caller wants used.
 
     This is the ``contemporaneous`` panel: the exposures at ``date`` and the
     regression of that same week's returns on them. It is also the ingredient

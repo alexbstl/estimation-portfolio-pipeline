@@ -1,6 +1,6 @@
 # Does the EDGAR slice still earn its place once the identities are right?
 #
-# `specs/fundamentals_compare.yaml` priced `size`, `value` and the SIC sector
+# `specs/archive/fundamentals_compare.yaml` priced `size`, `value` and the SIC sector
 # fallback against a `fundamentals.parquet` keyed by ticker alone, which means
 # every recycled symbol carried a present-day company's numbers: STI's shares
 # were Solidion Technology's rather than SunTrust's, and sixteen of the ~145

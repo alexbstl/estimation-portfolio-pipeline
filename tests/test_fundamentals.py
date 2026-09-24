@@ -13,13 +13,10 @@ Three layers are covered, in the order the data flows through them:
 ``TestExtraction``       one company's JSON -> point-in-time series by *filed*
                          date, the right units, the equity fallback, the SIC.
 ``TestSplitAdjustment``  share counts moved onto the price panel's split basis.
-``TestSicMap``           SIC code -> one of the eleven GICS sectors.
 ``TestDownload``         the assembly of the long frame, and the health tables.
 ``TestFundamentalStyles``  ``size`` / ``value`` as exposure columns: computed at
                          each date from the latest filing on or before it,
                          standardized, and 0 for a name with no filing.
-``TestSectorFallback``   ``sector_fallback: sic`` pulling a name out of the
-                         ``Unknown`` sector dummy.
 ``TestNameNormalisation`` / ``TestFilingSpan`` / ``TestIdentityResolution`` /
 ``TestIdentityInTheDownloadedFrame`` / ``TestPointInTimeJoin``
                          point-in-time identity: a recycled symbol must resolve
@@ -41,7 +38,6 @@ from pipeline.data.fundamentals import (
     extract_sic,
     fundamentals_coverage,
     fundamentals_health,
-    sic_to_sector,
     split_adjust_shares,
 )
 from pipeline.estimation import characteristics as cmod
@@ -51,7 +47,6 @@ from pipeline.estimation.characteristics import (
     MAX_FILING_AGE_DAYS,
     SECTOR_COLUMNS,
     UNKNOWN_SECTOR,
-    apply_sector_fallback,
     weekly_fundamental_values,
 )
 
@@ -176,44 +171,6 @@ class TestSplitAdjustment:
 # ---------------------------------------------------------------------------
 # SIC -> sector
 # ---------------------------------------------------------------------------
-
-class TestSicMap:
-    @pytest.mark.parametrize("sic,sector", [
-        (3674, "Information Technology"),     # semiconductors
-        (2834, "Health Care"),                # pharmaceutical preparations
-        (2860, "Materials"),                  # industrial organic chemicals
-        (2840, "Consumer Staples"),           # soap and detergents
-        (1311, "Energy"),                     # crude petroleum and natural gas
-        (4911, "Utilities"),                  # electric services
-        (4813, "Communication Services"),     # telephone communications
-        (6022, "Financials"),                 # state commercial banks
-        (6798, "Real Estate"),                # REITs
-        (6770, "Financials"),                 # blank checks / holding offices
-        (5812, "Consumer Discretionary"),     # eating places
-        (7372, "Information Technology"),     # prepackaged software
-        (3721, "Industrials"),                # aircraft
-        (5912, "Consumer Staples"),           # drug stores
-    ])
-    def test_known_codes(self, sic, sector):
-        assert sic_to_sector(sic) == sector
-
-    def test_every_mapped_sector_is_a_real_column(self):
-        """A SIC map that invented a sector would make ``sector_dummies`` raise."""
-        for _, _, sector in fmod.SIC_SECTOR_RANGES:
-            assert sector in SECTOR_COLUMNS
-            assert sector != UNKNOWN_SECTOR
-
-    def test_unmapped_and_unparseable_codes_are_none(self):
-        assert sic_to_sector(9995) is None        # non-classifiable
-        assert sic_to_sector(None) is None
-        assert sic_to_sector("") is None
-        assert sic_to_sector(np.nan) is None
-
-    def test_the_narrow_ranges_win_over_the_wide_ones_they_sit_in(self):
-        """2833-2836 is inside 2800-2899; drugs must not come back Materials."""
-        assert sic_to_sector(2833) == "Health Care"
-        assert sic_to_sector(2836) == "Health Care"
-        assert sic_to_sector(2837) == "Materials"
 
 
 # ---------------------------------------------------------------------------
@@ -441,66 +398,6 @@ class TestFundamentalStyles:
         changed.loc[0, "shares"] = 123.0
         assert fundamentals_digest(changed) != fundamentals_digest(frame)
 
-
-# ---------------------------------------------------------------------------
-# The Unknown sector bucket
-# ---------------------------------------------------------------------------
-
-class TestSectorFallback:
-    def test_none_is_a_no_op(self):
-        constituents = _constituents(TICKERS[:2])
-        out, n = apply_sector_fallback(constituents, _fundamentals(TICKERS), "none")
-        assert n == 0
-        assert out is constituents
-
-    def test_sic_resolves_a_name_out_of_the_unknown_bucket(self):
-        """``T02`` is not in ``constituents``, so it is Unknown — until SIC."""
-        constituents = _constituents(TICKERS[:2])
-        out, n = apply_sector_fallback(constituents, _fundamentals(TICKERS[:3]), "sic")
-
-        assert n == 1
-        row = out[out["ticker"] == "T02"].iloc[0]
-        assert row["sector"] == "Information Technology"   # SIC 3674
-        # ...and no sub-industry, which is what keeps it out of the industry block
-        assert pd.isna(row["industry"])
-
-    def test_a_classified_name_is_never_overwritten(self):
-        constituents = _constituents(TICKERS[:2], sector="Utilities")
-        out, n = apply_sector_fallback(constituents, _fundamentals(TICKERS[:2]), "sic")
-        assert n == 0
-        assert set(out.loc[out["ticker"].isin(TICKERS[:2]), "sector"]) == {"Utilities"}
-
-    def test_an_unmappable_sic_stays_unknown(self):
-        frame = _fundamentals(TICKERS[:3])
-        frame["sic"] = pd.array([9995] * len(frame), dtype="Int64")
-        out, n = apply_sector_fallback(_constituents(TICKERS[:2]), frame, "sic")
-        assert n == 0
-
-    def test_it_changes_the_sector_dummy_a_name_lands_in(self):
-        """End to end: the resolved name leaves the Unknown column."""
-        weekly = _returns_panel()
-        date = weekly.index[-1]
-        constituents = _constituents(TICKERS[:-1])
-        resolved, n = apply_sector_fallback(constituents, _fundamentals(TICKERS), "sic")
-        assert n == 1
-
-        before = compute_panel(date, weekly, weekly, weekly["T00"], constituents,
-                               styles=["beta"])
-        after = compute_panel(date, weekly, weekly, weekly["T00"], resolved,
-                              styles=["beta"])
-
-        unknown = f"sector_{UNKNOWN_SECTOR}"
-        assert before.X.loc["T11", unknown] == 1.0
-        assert after.X.loc["T11", unknown] == 0.0
-        assert after.X.loc["T11", "sector_Information Technology"] == 1.0
-
-    def test_sic_without_the_edgar_slice_raises_about_the_spec(self):
-        with pytest.raises(ValueError, match="sector_fallback"):
-            apply_sector_fallback(_constituents(TICKERS), pd.DataFrame(), "sic")
-
-    def test_an_unknown_method_raises(self):
-        with pytest.raises(ValueError, match="sector_fallback"):
-            apply_sector_fallback(_constituents(TICKERS), pd.DataFrame(), "gics")
 
 
 # ---------------------------------------------------------------------------

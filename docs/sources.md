@@ -27,17 +27,9 @@ here. Add to this file rather than to the README or the math notes.
   offers without a full-text filing search.
 - U.S. Securities and Exchange Commission. *Standard Industrial Classification (SIC) Code List* —
   `https://www.sec.gov/search-filings/standard-industrial-classification-sic-code-list`. The
-  taxonomy behind `fundamentals.SIC_SECTOR_RANGES`, which maps the four-digit code to one of the
-  eleven GICS sectors as a coarse fallback for names in the `Unknown` sector bucket. SIC is a 1987
-  classification of what a company makes and GICS is a classification of where its revenue comes
-  from; the two disagree structurally (SIC has neither Communication Services nor Real Estate),
-  which is why the mapping is a fallback and not a substitute. Two ranges are deliberately split
-  against the SIC grouping to follow GICS: 5160 (wholesale chemicals, where Ashland files) goes to
-  Materials rather than to Consumer Staples with the rest of the 5100s, and 6324 (hospital and
-  medical service plans — the managed-care insurers) goes to Health Care rather than to Financials
-  with the rest of the 6000s. Communications *equipment* (3661–3699, including 3663 broadcast and
-  communications equipment) stays in Information Technology, which is where GICS puts hardware
-  makers; Communication Services is the carriers and the media (4800–4899, 7800–7999).
+  taxonomy of the `sic` column in `fundamentals.parquet`. A SIC-to-GICS-sector range table built
+  on it as a fallback for the `Unknown` sector bucket was scored and removed (`docs/decisions.md`);
+  the code is in git history.
 - Federal Reserve Bank of St. Louis. *FRED API* — `https://fred.stlouisfed.org/docs/api/fred/`.
   The macro panel (`pipeline/data/macro.py`). Needs a free key (`FRED_API_KEY`).
 

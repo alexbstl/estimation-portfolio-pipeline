@@ -143,14 +143,10 @@ A stock whose sector is ``Unknown`` never gets an industry dummy: the Unknown
 bucket is "not in today's ``constituents``", and a name that is not there has
 no sub-industry either.
 
-**The Unknown bucket, and the SIC fallback** (``factor_model.sector_fallback``,
-``"none"`` by default). About 150 names of the historical superset are in the
+**The Unknown bucket.** About 150 names of the historical superset are in the
 ``Unknown`` sector dummy, which pools unrelated businesses whose only shared
-feature is having left the index. ``sector_fallback: "sic"`` gives each of them
-the sector its SEC filer SIC code maps to (``apply_sector_fallback``), leaving
-it without a sub-industry. It is a partial answer to the point-in-time
-classification problem below -- partial because SIC is coarse and is about the
-*filer*, not about GICS revenue lines.
+feature is having left the index. A fallback that gave each of them the sector
+its SEC filer SIC code maps to was scored and removed (``docs/decisions.md``).
 
 **Survivorship caveat, the same one the sectors carry.** ``constituents`` is
 *today's* index membership and *today's* classification: a name that has left
@@ -189,7 +185,7 @@ DEFAULT_STYLES = ["beta", "momentum", "reversal", "volatility", "rate_beta"]
 
 # Styles that exist but are *not* in the default set. ``size`` and ``value``
 # joined on 2026-09-20 with the EDGAR fundamentals slice; they are off by
-# default until the comparison in ``specs/fundamentals_compare.yaml`` says
+# default until the comparison in ``specs/archive/fundamentals_compare.yaml`` says
 # otherwise. This is also where a future style lands while it is being priced,
 # and ``STYLE_ORDER`` below is built out of the two halves.
 OPTIONAL_STYLES = ["size", "value", "profitability", "investment", "accruals",
@@ -528,87 +524,6 @@ def weekly_fundamental_values(fundamentals: pd.DataFrame, prices: pd.DataFrame,
 # ---------------------------------------------------------------------------
 # Sector dummies
 # ---------------------------------------------------------------------------
-
-SECTOR_FALLBACKS = ("none", "sic")
-
-
-def apply_sector_fallback(constituents: pd.DataFrame, fundamentals: pd.DataFrame,
-                          method: str = "none"):
-    """``constituents`` with the ``Unknown`` bucket thinned out -> ``(frame, n)``.
-
-    The ``Unknown`` sector dummy is "not in today's ``constituents``": a name
-    that was in the index at some past date and has since been acquired,
-    delisted or renamed. On the real universe that is about 150 names sharing
-    one dummy, which is not a sector -- it is a box of unrelated businesses
-    whose only common feature is having left.
-
-    ``method="sic"`` gives each of them the sector its SEC filer classification
-    maps to (``pipeline.data.fundamentals.sic_to_sector``). The SIC code is a
-    property of the *filer*, is set once and essentially never revised, and is
-    therefore point-in-time in the only sense that matters here: it does not
-    encode anything that happened after the date it is used at. It is also
-    coarse and sometimes plainly wrong about what a company does today -- the
-    mapping's docstring says how coarse -- which is why it is a fallback for
-    names that have no classification at all rather than a replacement for the
-    GICS sectors of the names that do.
-
-    Returns the new frame and how many names it resolved. A resolved name gets
-    a sector and **no sub-industry**: SIC has nothing at GICS sub-industry
-    granularity, and inventing one would put a delisted name into a live
-    sub-industry factor. It therefore keeps the treatment the ``Unknown`` names
-    already had from the industry block -- pooled into their sector -- while
-    the sector it is pooled into stops being ``Unknown``.
-
-    ``method="none"`` returns the frame unchanged and 0, so the caller can
-    always call this and the default path is exactly what it was.
-    """
-    if method not in SECTOR_FALLBACKS:
-        raise ValueError(f"factor_model.sector_fallback must be one of "
-                         f"{list(SECTOR_FALLBACKS)}, got {method!r}.")
-    if method == "none":
-        return constituents, 0
-    if fundamentals is None or getattr(fundamentals, "empty", True) \
-            or "sic" not in fundamentals.columns:
-        raise ValueError(
-            "factor_model.sector_fallback: sic needs the 'sic' column of "
-            "data['fundamentals'] (the SEC EDGAR slice, "
-            "output/data/fundamentals.parquet). Run "
-            "`python run_experiment.py <spec> --update-data` with SEC_USER_AGENT "
-            "set, or leave sector_fallback at 'none'."
-        )
-    from ..data.fundamentals import sic_to_sector      # local: data layer, not estimation
-
-    classified = set(constituents.loc[constituents["sector"].notna(), "ticker"])
-    # Sorted by filing date and taking the *first*, so a ticker that carries two
-    # identities gets the SIC of the one that held it earliest — which, for the
-    # only names this function touches (those absent from today's constituents,
-    # i.e. names that have left the index), is the identity that was the index
-    # member. The recycled symbols that used to arrive here with a present-day
-    # company's SIC no longer arrive at all: ``download_fundamentals`` leaves
-    # them unresolved, so they have no row and keep the ``Unknown`` dummy.
-    codes = (fundamentals.dropna(subset=["sic"])
-                         .sort_values("filed")
-                         .drop_duplicates("ticker")
-                         .set_index("ticker")["sic"])
-
-    rows = []
-    for ticker, sic in codes.items():
-        if ticker in classified:
-            continue
-        sector = sic_to_sector(sic)
-        if sector is not None:
-            rows.append({"ticker": ticker, "sector": sector})
-    if not rows:
-        return constituents, 0
-
-    # Reindexed onto the table's own columns, so the resolved names arrive with
-    # a ticker, a sector and nothing else -- ``name`` and ``industry`` are NaN,
-    # which is what "a sector and no sub-industry" looks like downstream.
-    added = pd.DataFrame(rows).reindex(columns=constituents.columns)
-    out = pd.concat([constituents[~constituents["ticker"].isin(added["ticker"])],
-                     added], ignore_index=True)
-    return out, len(added)
-
 
 def sector_dummies(constituents: pd.DataFrame, universe: list):
     """Sector dummy block for a universe -> ``(names, D)`` with D (N, 12) of 0/1.

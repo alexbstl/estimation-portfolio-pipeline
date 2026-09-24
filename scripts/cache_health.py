@@ -100,7 +100,7 @@ def reachable_panel_paths(spec_path: Path, output_dir: Path) -> set:
             continue
         model.prepare(data, cache=None)
         signature = (tuple(model.styles), model.beta_shrink, model.industries,
-                     model.industry_min_members, model.sector_fallback)
+                     model.industry_min_members)
         if signature in seen:
             continue
         seen.add(signature)

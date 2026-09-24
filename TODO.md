@@ -513,29 +513,10 @@ Follow-ups this opens:
       The fix is a dated ticker -> (sector, sub-industry) map, which is a vendor product this
       project does not have.
 
-      **Partially addressed 2026-09-20 by the SIC fallback.** The half of the problem that is
-      cheap to fix is the `Unknown` bucket — not "a name is filed under the wrong box" but "a name
-      has no box at all". On the clean universe **175 of 672 names** are in it (the TODO said 154
-      before the universe last grew), and they carry a mean **12.2%** of each weekly
-      cross-section from 2012 on — 20% at the start of the sample, 1% at the end, which is the
-      shape survivorship always has. `factor_model.sector_fallback: sic` gives each of them the
-      sector its SEC filer SIC code maps to
-      (`characteristics.apply_sector_fallback`, `fundamentals.SIC_SECTOR_RANGES`), leaving it
-      without a sub-industry. Unlike today's GICS label, a SIC code is fixed at registration and
-      so cannot encode anything that happened after the date it is used at — it is genuinely
-      point-in-time, just coarse. What it does **not** fix: a name still *in* the index that has
-      been reclassified since, which is the other half and still needs the dated map.
-      Off by default; priced in `specs/fundamentals_compare.yaml`, where it **splits the rows**:
-      it is the best of the six settings on both mean-variance rows (`GE 1.25 RA3` Sharpe
-      0.759 -> 0.783, `GE 1.5 RA2` 0.815 -> 0.819) and the worst on both minimum-variance ones
-      (`LS minvar unconstrained` 0.953 -> 0.703 with `% Out [0.8,1.25]` 26.4 -> 39.4,
-      `LO minvar tradable` 0.738 -> 0.703). Which is the expected shape for a coarse
-      classification: the alpha book gains from the `Unknown` dummy no longer absorbing a fifth of
-      the cross-section, and an unconstrained minvar book — which optimises directly against the
-      sector structure — loses from a name being confidently put in the wrong sector. **The minvar
-      damage is the open question**: whether it is a handful of specific mis-mappings (the SIC
-      table is 60-odd auditable ranges) or the honest cost of any coarse sector for a delisted
-      name. Until that is answered the default stays `none`.
+      A SIC-code fallback for the `Unknown` bucket (175 of 672 names, 12.2% of each weekly
+      cross-section from 2012 on) was built, scored and removed (`docs/decisions.md`): it split
+      the rows — best on the mean-variance rows, worst on minimum-variance — and the identity fix
+      showed the minvar damage was SIC's coarseness, not mis-mapped names.
 - [x] **Sub-industry factors that switch on and off have a mis-scaled variance.** Fixed
       2026-09-19. A sub-industry below `industry_min_members` at a date had an all-zero column and
       a factor return of exactly 0 there, and the window's sample variance was taken over that
@@ -745,14 +726,14 @@ not keep yet.
       `size` = log market cap and `value` = book-to-market, both `OPTIONAL_STYLES` /
       `FUNDAMENTAL_STYLES` in `characteristics.py`, winsorized, standardized and orthogonalized
       like every other style, with a name that has no filing on or before the date taking the
-      cross-sectional median exposure (0). Priced in `specs/fundamentals_compare.yaml`.
+      cross-sectional median exposure (0). Priced in `specs/archive/fundamentals_compare.yaml`.
 
       **Not done.** Earnings yield, leverage and growth. All three are the same join on different
       concepts (`us-gaap:NetIncomeLoss`, `Liabilities`, a year-on-year revenue change), so the
       work is one `_concept_series` call each plus the style definition — the reason they are not
       here is that each needs its own measurement, not that it needs new machinery.
 
-      **What the comparison said** (`specs/fundamentals_compare.yaml`, 2026-09-20, four champion
+      **What the comparison said** (`specs/archive/fundamentals_compare.yaml`, 2026-09-20, four champion
       rows at six settings): neither style earns default-on. Sharpe moves by at most +/-0.02 and
       not in one direction (`value` is the best setting on `LO minvar tradable`, 0.738 -> 0.761,
       and a small negative on `LS minvar unconstrained`, 0.953 -> 0.944; `size` is +0.005 on

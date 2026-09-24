@@ -27,7 +27,7 @@ from .characteristic_panel import (
 )
 from .characteristics import (
     DEFAULT_INDUSTRY_MIN_MEMBERS, DEFAULT_STYLES, FUNDAMENTAL_STYLES,
-    RATE_COLUMN, SECTOR_COLUMNS, SECTOR_FALLBACKS, apply_sector_fallback,
+    RATE_COLUMN, SECTOR_COLUMNS,
     industry_column_set, resolve_styles, weekly_fundamental_values,
     weekly_rate_changes,
 )
@@ -920,17 +920,12 @@ class CharacteristicFactorModel(FactorModel):
     name's total residual variance is unchanged (see ``_debias``). ``sample``
     is the default and leaves every number exactly where it was.
 
-    **The fundamental styles and the SIC sector fallback** (2026-09-20, both
-    off by default). ``styles`` may name ``size`` (log market cap) and ``value``
-    (book-to-market), which read the SEC EDGAR slice ``data["fundamentals"]``
-    joined to each weekly date by *filing* date; ``prepare`` resolves the two
-    panels once and raises a sentence about the spec if the parquet has never
-    been pulled. ``sector_fallback: "sic"`` gives the ~150 names in the
-    ``Unknown`` sector dummy the sector their SEC filer classification maps to,
-    which is a partial, coarse answer to the point-in-time classification
-    caveat above -- partial because SIC is about the filer and has no GICS
-    sub-industry granularity, so a resolved name gets a sector and no
-    sub-industry. Both are priced in ``specs/fundamentals_compare.yaml``.
+    **The fundamental styles** (2026-09-20, off by default). ``styles`` may
+    name ``size`` (log market cap) and ``value`` (book-to-market), which read
+    the SEC EDGAR slice ``data["fundamentals"]`` joined to each weekly date by
+    *filing* date; ``prepare`` resolves the panels once and raises a sentence
+    about the spec if the parquet has never been pulled. Priced in
+    ``specs/archive/fundamentals_compare.yaml``.
 
     Parameters: ``n_factors`` is the number of *residual PCA* factors k (0 is
     allowed, and is the other end of the same question ``pca_variance`` asks —
@@ -946,8 +941,7 @@ class CharacteristicFactorModel(FactorModel):
     ``characteristics.DEFAULT_STYLES``, all five of them, ``rate_beta``
     included; ``industries`` and ``industry_min_members`` configure the
     sub-industry block above, ``industry_cov`` its block of F (it reaches
-    here from ``FactorCovSpec`` -- see ``presets._factor_model``), and
-    ``sector_fallback`` is ``"none"`` or ``"sic"`` as above; and
+    here from ``FactorCovSpec`` -- see ``presets._factor_model``); and
     ``exposure_timing`` is ``"lagged"`` (the default) or
     ``"contemporaneous"`` as above.
 
@@ -965,7 +959,6 @@ class CharacteristicFactorModel(FactorModel):
                  industry_min_members: int = DEFAULT_INDUSTRY_MIN_MEMBERS,
                  industry_cov: str = "diagonal",
                  pca_variance: str = "sample",
-                 sector_fallback: str = "none",
                  exposure_timing: str = LAGGED):
         self._K_pca = int(n_factors)
         self.beta_shrink = beta_shrink
@@ -975,10 +968,6 @@ class CharacteristicFactorModel(FactorModel):
             raise ValueError(f"factor_model.exposure_timing must be one of "
                              f"{list(EXPOSURE_TIMINGS)}, got {exposure_timing!r}")
         self.exposure_timing = exposure_timing
-        if sector_fallback not in SECTOR_FALLBACKS:
-            raise ValueError(f"factor_model.sector_fallback must be one of "
-                             f"{list(SECTOR_FALLBACKS)}, got {sector_fallback!r}")
-        self.sector_fallback = sector_fallback
         self.industry_min_members = int(industry_min_members)
         if industry_cov not in ("diagonal", "full"):
             raise ValueError(f"industry_cov must be 'diagonal' or 'full', "
@@ -1000,7 +989,6 @@ class CharacteristicFactorModel(FactorModel):
         self._rate_digest = ""
         self._fundamental_values = None
         self._fundamentals_digest = ""
-        self._n_resolved_sectors = 0
         self._n_industries = 0
         self._cache = None
         self._panels = {}
@@ -1042,15 +1030,6 @@ class CharacteristicFactorModel(FactorModel):
                 "data['benchmark_weekly_ret'] for the beta style. Run collect_data(), "
                 "or check that benchmark_returns_weekly.parquet exists."
             )
-        # The SIC sector fallback is resolved once, here, and everything below
-        # this line sees a plain ``constituents`` table: the model hands the
-        # amended classification to ``compute_panel`` and the panel layer never
-        # learns that a fallback exists. ``apply_sector_fallback`` is a no-op
-        # returning the frame itself when the setting is "none", so the default
-        # path allocates nothing and the classification digest is unchanged.
-        constituents, self._n_resolved_sectors = apply_sector_fallback(
-            constituents, data.get("fundamentals"), self.sector_fallback)
-
         self._constituents = constituents
         self._benchmark_weekly = benchmark["SPY"]
         # The cross-section each date is fitted on starts from the *clean*
@@ -1420,9 +1399,6 @@ class CharacteristicFactorModel(FactorModel):
             # residual that leaves would set a mean.
             "r2_cross_section": float(np.nanmedian([p.r2 for p in panels])),
             "n_absent": n_absent,
-            # How many names the SIC fallback pulled out of the Unknown sector
-            # bucket (0 with ``sector_fallback: none``, which is the default).
-            "n_sic_sectors": self._n_resolved_sectors,
             **jse,
             **pca_debias.get("meta", {}),
         }

@@ -43,10 +43,9 @@ and ``payout_amount``. They are keyed by the 10-K's filing date like
 everything else; see "Annual fundamentals" for the formulas and the tags.
 
 ``sic`` is the filer's four-digit Standard Industrial Classification code from
-the submissions endpoint -- one number per company, near-static, and the reason
-this module is also the source of the point-in-time sector *fallback*
-(``sic_to_sector``, ``SIC_SECTOR_RANGES``). See that table's docstring for how
-rough it is.
+the submissions endpoint -- one number per company, near-static. It is kept in
+the slice as data; the SIC-to-sector fallback that used it was scored and
+removed (``docs/decisions.md``).
 
 **A ticker is not an identity.** SEC's ticker files say who holds a symbol
 *today*; the index membership this pipeline joins against is historical, and
@@ -351,7 +350,7 @@ def ticker_to_cik(cache_dir: Path, timeout: float = 30) -> dict:
 # and is Solidion Technology now, so the index member's shares, book equity,
 # name and SIC all came back as a 2021 battery startup's. Measured on the
 # 2026-09-20 cache: 41 of the 716 superset tickers with a cached filer, about
-# 6%, and 16 of the 145 names the SIC sector fallback resolves.
+# 6%, and 16 of the 145 names the (since removed) SIC sector fallback resolved.
 #
 # **The test.** A CIK's filing history is a hard date range: a company that
 # first filed with EDGAR in 2021 cannot be the company that was in the S&P 500
@@ -1087,140 +1086,6 @@ def _split_ratio(ratio: float) -> float:
             if abs(ratio / value - 1.0) <= SPLIT_TOLERANCE:
                 return value
     return 1.0
-
-
-# ---------------------------------------------------------------------------
-# SIC -> a GICS-like sector
-# ---------------------------------------------------------------------------
-
-# SIC code ranges mapped to the eleven GICS sectors ``constituents`` uses.
-# Checked **in order**, first match wins, so the narrow ranges come before the
-# wide ones they sit inside (2833-2836 drugs before 2800-2899 chemicals).
-#
-# **How rough this is.** SIC is a 1987 taxonomy of what a company *makes*; GICS
-# is a taxonomy of what its revenue *is*, revised continually. They disagree
-# structurally, not just at the edges: SIC has no Communication Services and no
-# Real Estate sector, it files conglomerates under whichever line was largest
-# when they registered, and a filer's SIC code is chosen by the filer and then
-# left alone for decades — Amazon is 5961 (catalog retail), which lands in
-# Consumer Discretionary and is right for the wrong reason, while a
-# software-first company that registered as a hardware maker stays a hardware
-# maker forever. The mapping below is therefore a *fallback for names that have
-# no classification at all* — the ones that have left the index and are in the
-# ``Unknown`` sector bucket — and not a substitute for GICS. It is better than
-# Unknown (which pools a hundred unrelated names into one dummy) and worse than
-# a real point-in-time GICS table (which is a vendor product this project does
-# not have).
-SIC_SECTOR_RANGES = (
-    # Agriculture, forestry, fishing
-    (100, 999, "Consumer Staples"),
-    # Mining and extraction
-    (1000, 1099, "Materials"),
-    (1200, 1299, "Energy"),
-    (1300, 1399, "Energy"),
-    (1400, 1499, "Materials"),
-    # Construction
-    (1500, 1799, "Industrials"),
-    # Manufacturing
-    (2000, 2199, "Consumer Staples"),          # food, beverages, tobacco
-    (2200, 2399, "Consumer Discretionary"),    # textiles and apparel
-    (2400, 2499, "Materials"),                 # lumber and wood
-    (2500, 2599, "Consumer Discretionary"),    # furniture
-    (2600, 2699, "Materials"),                 # paper
-    (2700, 2799, "Communication Services"),    # printing and publishing
-    (2833, 2836, "Health Care"),               # drugs and biologics
-    (2840, 2844, "Consumer Staples"),          # soap, cosmetics, household
-    (2800, 2899, "Materials"),                 # the rest of chemicals
-    (2900, 2999, "Energy"),                    # petroleum refining
-    (3000, 3199, "Consumer Discretionary"),    # rubber, plastics, leather
-    (3200, 3399, "Materials"),                 # stone, clay, glass, metals
-    (3400, 3499, "Industrials"),               # fabricated metal
-    (3570, 3579, "Information Technology"),    # computer and office equipment
-    (3500, 3569, "Industrials"),               # industrial machinery
-    (3580, 3599, "Industrials"),
-    (3630, 3639, "Consumer Discretionary"),    # household appliances
-    # Communications *equipment* (3663 broadcast and communications equipment,
-    # 3661 telephone apparatus, 3674 semiconductors) is Information Technology
-    # in GICS, not Communication Services: GICS splits on what the revenue is,
-    # and a company that sells microwave backhaul radios (Aviat, AVNW) sells
-    # hardware. Communication Services is the *carriers and the media* --
-    # telecom operators, broadcasters, publishers -- which is 4800-4899 and
-    # 7800-7999 below. Left as it is, deliberately.
-    (3661, 3699, "Information Technology"),    # communications and electronics
-    (3600, 3629, "Industrials"),               # electrical equipment
-    (3640, 3660, "Industrials"),               # lighting, wiring
-    (3711, 3716, "Consumer Discretionary"),    # motor vehicles
-    (3720, 3743, "Industrials"),               # aircraft, ships, rail
-    (3700, 3710, "Consumer Discretionary"),
-    (3750, 3799, "Consumer Discretionary"),
-    (3826, 3826, "Health Care"),               # laboratory analytical instruments
-    (3841, 3851, "Health Care"),               # medical and ophthalmic goods
-    (3800, 3899, "Information Technology"),    # the rest of instruments
-    (3900, 3999, "Consumer Discretionary"),    # miscellaneous manufacturing
-    # Transportation, communications, utilities
-    (4000, 4599, "Industrials"),               # rail, transit, trucking, air
-    (4600, 4699, "Energy"),                    # pipelines
-    (4700, 4799, "Industrials"),               # transportation services
-    (4800, 4899, "Communication Services"),
-    (4900, 4999, "Utilities"),
-    # Wholesale and retail
-    (5000, 5099, "Industrials"),               # durable-goods distributors
-    # 5160 is wholesale *chemicals*, which is where Ashland files. The 5100s are
-    # otherwise groceries, drugs, apparel and paper -- Consumer Staples is right
-    # for those and wrong for a specialty chemicals maker, which GICS puts in
-    # Materials. Narrow range first, as everywhere in this table.
-    (5160, 5169, "Materials"),                 # wholesale chemicals
-    (5100, 5199, "Consumer Staples"),          # non-durable distributors
-    (5400, 5499, "Consumer Staples"),          # food stores
-    (5912, 5912, "Consumer Staples"),          # drug stores
-    (5200, 5999, "Consumer Discretionary"),    # the rest of retail
-    # Finance, insurance, real estate
-    # 6324 is "hospital and medical service plans" -- the managed-care insurers
-    # (Molina, Centene, Elevance). SIC files them with the insurers because they
-    # underwrite; GICS files them in Health Care because their revenue and their
-    # risk are medical, and the Health Care sector is where their co-movement is.
-    (6324, 6324, "Health Care"),               # managed care
-    (6000, 6499, "Financials"),                # banks, brokers, insurers
-    (6500, 6599, "Real Estate"),
-    (6798, 6798, "Real Estate"),               # REITs
-    (6600, 6799, "Financials"),                # holding and investment offices
-    # Services
-    (7000, 7099, "Consumer Discretionary"),    # hotels
-    (7200, 7299, "Consumer Discretionary"),    # personal services
-    (7310, 7319, "Communication Services"),    # advertising
-    (7370, 7379, "Information Technology"),    # computer services and software
-    (7320, 7369, "Industrials"),               # credit reporting, staffing
-    (7380, 7389, "Industrials"),
-    (7500, 7699, "Consumer Discretionary"),    # auto and repair services
-    (7800, 7999, "Communication Services"),    # film, broadcasting, recreation
-    (8000, 8099, "Health Care"),
-    (8200, 8399, "Consumer Discretionary"),    # education, social services
-    (8600, 8699, "Consumer Discretionary"),    # membership organisations
-    (8700, 8713, "Industrials"),               # engineering, accounting
-    (8731, 8734, "Health Care"),               # commercial biological research
-    (8740, 8799, "Industrials"),               # management services
-    (8900, 8999, "Industrials"),
-)
-
-
-def sic_to_sector(sic):
-    """A four-digit SIC code -> one of the eleven GICS sectors, or None.
-
-    None for a code outside every range in ``SIC_SECTOR_RANGES`` — chiefly 9995
-    and 6770, EDGAR's "non-classifiable" and "blank check" buckets, which say
-    nothing about the business. A name that maps to None keeps the ``Unknown``
-    sector dummy it already had.
-    """
-    if sic is None or (isinstance(sic, float) and pd.isna(sic)):
-        return None
-    try:
-        code = int(sic)
-    except (TypeError, ValueError):
-        return None
-    for lo, hi, sector in SIC_SECTOR_RANGES:
-        if lo <= code <= hi:
-            return sector
-    return None
 
 
 # ---------------------------------------------------------------------------

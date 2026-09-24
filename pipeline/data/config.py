@@ -106,8 +106,7 @@ class DataConfig:
     # needs the ``SEC_USER_AGENT`` contact string in the environment — see
     # ``pipeline/data/fundamentals.py`` — so a machine without one sets this
     # false rather than failing the download. Nothing in the *default* risk
-    # model reads the file: it feeds the optional ``size`` / ``value`` styles
-    # and the optional ``factor_model.sector_fallback: sic``.
+    # model reads the file: it feeds the optional fundamental styles.
     fundamentals: bool = True
     # "yfinance" (default): free, no auth, rate-limited.
     # "alpaca": REST API, needs ALPACA_API_KEY + ALPACA_SECRET_KEY; IEX daily bars

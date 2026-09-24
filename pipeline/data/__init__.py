@@ -32,7 +32,6 @@ from .fundamentals import (
     download_fundamentals,
     fundamentals_coverage,
     fundamentals_health,
-    sic_to_sector,
 )
 from .macro import download_macro, macro_health
 from .prices import (
@@ -72,6 +71,5 @@ __all__ = [
     "download_fundamentals",
     "fundamentals_health",
     "fundamentals_coverage",
-    "sic_to_sector",
     "download_etf_prices",
 ]
