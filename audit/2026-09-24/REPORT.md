@@ -341,3 +341,165 @@ are pinned to their installed majors.
   membership; the project's own tests cover the fixes.
 - Open: macro Kalman and POET retirement; the execution layer; the run
   manifest; the forced-move turnover exemption; FRED key rotation.
+
+---
+
+# Response to the verification round — 2026-09-25
+
+Written against `146fe34`. All four follow-up reproductions in
+`verification/test_response.py` fire on the checkout the verification
+reviewed; all five findings are accepted. Two statements in the first
+response were wrong or overstated and are corrected below. Fixes landed as
+`2d14da8..fba2b07`; the comparisons that pinned the risk-model defaults were
+then re-run on the clean cache and corrected accounting.
+
+## V01. Buying names without current prices
+
+Accepted, and the cause is worse than a missing tradability check. The
+vendor stops serving a symbol on delisting or ticker change: BK trades as
+BNY since 2026-04-15, and EA, HOLX, CTRA, AVB, EQR, IAC and SATS return
+nothing since April. Twenty price columns went stale in 2026, 61 over the
+sample, and the same happens at every historical acquisition (EVHC and ESRX
+in 2018 are in the verification's own list). Three things then compound:
+the membership history from the GitHub source ends 2026-03-17 and the mask
+kept using that snapshot with a warning; selection asked only for 50%
+coverage of the window; and zero-filled returns make GJR-GARCH collapse.
+Reconstructing the last rebalance's risk inputs: the six dead names had
+specific variance about 70 times below the universe median, the six
+lowest-risk assets in the universe, with zero style exposures. A
+minimum-variance book buys them at the cap. This was a data-layer gap, not
+a convention.
+
+**Done.**
+- `2d14da8`: a name is active only if its last valid weekly return is at
+  the rebalance date or at most `max_stale_weeks` (new typed field, default
+  1) before it; `last_valid_date` is the single definition, exposed as
+  `data["last_price_date"]`; `scripts/price_health.py --stale-days` lists
+  stale columns. Only the 2026 rebalances moved; the 12.3% and 8.2% of NAV
+  the candidate book held in dead names on 2026-06-12 and 2026-08-07 are
+  gone.
+- `2a6bdbc`: an explicit `TICKER_RENAMES` map (`BK: BNY`) spliced at load;
+  the membership history is extended with the current Wikipedia snapshot on
+  every refresh, so it keeps moving after the source ends. BNY's prices wait
+  on the next real refresh, which was not run here so that the price panel
+  stayed fixed for the comparisons below.
+
+**Remaining.** With the default of one week, two rebalances of the
+candidate still buy a name in its last priced week (HOLX 2026-04-17, AVB
+2026-09-04). At the rebalance nothing in the data says the name is about to
+go; a `max_stale_weeks` of 0 removes both at a cost of about 67 excluded
+name-dates over 332 rebalances. The default is kept at 1 and the choice is
+recorded in TODO.md. Corporate-action data (deal announcements, delisting
+returns) would resolve it properly and is not in the repo.
+
+## V02. Turnover: exits and forced liquidations
+
+Accepted on both counts. **Done (`03a695f`).** Every trade goes to
+`trades.parquet` (date, ticker, signed weight, kind ∈ rebalance / exit /
+limit / unpriced). Reported turnover is the sum of all trades per rebalance
+period, with a separate `Forced Turnover` column. The solve starts from the
+pre-trade book after forced exits and limit cuts, and its budget is the
+turnover limit plus the forced amount: forced trades are exempt from the
+limit but recorded and reported. The docstring states the alternative
+(charging them to the limit) and why it was not chosen: the solve becomes
+infeasible whenever forced trades exceed the limit, which is exactly what
+produced the two March 2020 fallbacks on `GE unconstrained RA2`. Those are
+now gone, and its 0.964 Sharpe was an artefact of the stuck book (now
+0.807). Solver fallbacks are zero on every champion row.
+
+Two of the verification's tests fail as written for this reason, not
+because the defect remains: `test_turnover_limit_includes_membership_exits`
+asserts exits are charged to the budget, and
+`test_reported_trades_include_the_synthetic_liquidation` measures turnover
+as target minus pre-trade rather than from the ledger. The project's own
+tests cover the chosen policy: the synthetic liquidation reports 1.0 total
+with 0.5 forced; an exit of 0.2 is forced, discretionary trades bind at the
+limit, and the total equals the sum of the ledger.
+
+## V03. Dollar neutrality
+
+Accepted; A07 was partial. **Done (`5bdad54`).** The first rebalance starts
+from cash with the turnover limit off, and is recorded as a trade of the
+full target. The verification's `test_dollar_neutral_with_default_turnover_is_feasible`
+passes. This also removed an artefact that affected every book: the first
+rebalances had been anchored to equal weight by the turnover limit.
+
+## V04. "VIX only" was wrong
+
+Accepted. The risk model's macro inputs are the VIX level and the ten-year
+Treasury yield, through the `rate_beta` style. Both are market-observed,
+unrevised series, so the vintage concern does not apply to them; the
+publication lag of the Fed's rate release is minutes and immaterial to a
+weekly model. The Stage B experiment used the high-yield OAS, which
+publishes with a one-day lag; that experiment was negative and no leakage
+benefit was claimed. The precise statement is: the macro Kalman defects do
+not enter `risk_only` forecasts, and the risk model's two macro inputs
+carry no revision risk. Availability timing for any future macro input
+remains a requirement, as the original audit said.
+
+## V05. "The ranking stands" was an overclaim
+
+Accepted. Shared inputs are not a robustness test. The defensible statement
+was that the two champion rows are locally insensitive to the cache
+correction. The test is the re-run, below. The point about the macro Kalman
+is also accepted: a broken implementation does not test the intended
+hypothesis. It is withdrawn as an implementation, and the Stage A to C
+negative results keep their own narrower interpretations. The sentence
+about shared limitations biasing every row upward is withdrawn as a general
+claim; with short positions the sign is not guaranteed.
+
+## Re-run of the comparisons that pinned the defaults
+
+Seven specs, about 140 rows, re-run on the clean GARCH cache and the
+corrected accounting (drift, ledger, cash start, tradability), about an
+hour of compute. Each spec's rows were compared with its saved outputs on
+the aggregate statistics in `risk_metrics.parquet` and `metrics.parquet`
+(vol bias, QLIKE, factor bias, Sharpe, turnover) by rank per base book.
+
+| Spec | Decision it supported | Runs under today's timing | Result |
+|---|---|---|---|
+| exposure_timing_compare | lagged exposures | yes (it is the test) | Confirmed to the digit: factor bias median 1.23 → 1.03, min 0.56 → 0.80, max 2.15 → 1.72 on every book |
+| exponent_refit_1 | all VIX exponents kept | yes | Confirmed; rank correlation 0.99 to 1.00 on every book, levels move ≤ 0.02 |
+| fund_risk_compare | six fundamentals not adopted | yes | Confirmed; the one calibration edge the six had on the candidate book flipped against them |
+| industry_compare | sub-industries + rate beta; full industry block rejected | no (pins contemporaneous) | Confirmed in shape; full block still rejected as hard |
+| simple_model_compare | corr_shrink 0.15 + calm hinge | no | Confirmed on the candidate book (rank 1 before and after); reshuffle among the runners-up on the unconstrained long-short book |
+| corr_eig_compare | per-direction correlation shrinkage stays off | no | Confirmed on the two minvar books the call rests on; one secondary alpha row reorders |
+| vix_gamma_compare | separate exponent for the residual block | no | Not reversed, but one book's ranking is scrambled (rank correlation 0.07); the file is now evidence only for "uniform exponent is worse than the block split", which still holds |
+
+No decision is reversed. Two caveats are recorded honestly. First, four of
+the seven specs deliberately pin the pre-fix contemporaneous timing to keep
+their historical rows comparable, so they re-test the old model under the
+new cache and accounting rather than today's default; the three that run
+under today's default are the cleanest confirmations. Second, several
+figures the README cites for these decisions (per-VIX-bucket bias, hedge
+attribution, residual co-movement ratios) came from one-off scripts that
+are not in the repo, so the comparison is on the aggregate statistics.
+Checking those scripts in is on the list.
+
+## Champion numbers after all fixes
+
+| Book | Sharpe | Vol | Turnover | Forced | Vol bias | QLIKE |
+|---|---|---|---|---|---|---|
+| GE 1.25 RA3 (deployed) | 0.792 | 22.0 | 33.7 | 2.0 | 0.938 | 1.274 |
+| LO minvar tradable (floor) | 0.797 | 13.1 | 30.4 | 0.6 | 0.921 | 1.538 |
+| GE unconstrained RA2 | 0.807 | 24.9 | 37.5 | 5.0 | 0.997 | 1.171 |
+| LS minvar unconstrained | 0.971 | 12.6 | 76.7 | 0.3 | 0.938 | 1.507 |
+
+The deployed champion now sits below the minimum-variance floor on Sharpe.
+The long-short books lose most of what the drift accounting had given them
+once forced trades are counted; the floor is unchanged. This is consistent
+with the project's own conclusion that the risk model is the product and
+the alpha adds nothing measurable, and it settles the re-selection question
+the original audit raised: none of the alpha books justifies itself against
+the floor.
+
+## State
+
+- 858 tests pass with warnings as errors; the regression gate passes at 0
+  diff against a baseline re-saved once per step with a note.
+- Of the verification's six checks, four pass and two fail on the policy
+  difference described under V02.
+- Open: `max_stale_weeks` default; BNY prices on the next refresh;
+  corporate-action data; the one-off decision scripts to check in; macro
+  Kalman and POET retirement; the execution layer; the run manifest; FRED
+  key rotation by its owner.
