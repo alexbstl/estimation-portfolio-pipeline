@@ -22,15 +22,41 @@ def _cornish_fisher_z(alpha, skew, excess_kurt):
     return z_cf
 
 
+def ledger_turnover(trades, rebalance_dates):
+    """Total and forced turnover per rebalance period, from the trade ledger.
+
+    ``trades`` is ``trades.parquet``: one row per name traded, indexed by
+    date, with the signed ``weight`` and its ``kind``. A trade belongs to the
+    period ending at the first rebalance on or after it, so a position sold
+    for want of a price between two rebalances is counted with the buy-back
+    that follows it. Trades after the last rebalance reach no period and are
+    left out. Forced is every kind but ``rebalance``: exits, limit cuts and
+    unpriced liquidations. The first rebalance, which builds the book from
+    nothing, is not counted.
+    """
+    period = np.searchsorted(rebalance_dates, trades.index, side="left")
+    in_sample = period < len(rebalance_dates)
+    size = pd.Series(trades["weight"].abs().to_numpy()[in_sample],
+                     index=rebalance_dates[period[in_sample]])
+    is_forced = (trades["kind"] != "rebalance").to_numpy()[in_sample]
+    total = size.groupby(level=0).sum().reindex(rebalance_dates, fill_value=0.0)
+    forced = size[is_forced].groupby(level=0).sum().reindex(rebalance_dates, fill_value=0.0)
+    return total.iloc[1:], forced.iloc[1:]
+
+
 def performance_metrics(returns, freq=52, var_level=0.05, garch_p=1, garch_o=0, garch_q=1,
-                        weights=None, holding_stats=None, pre_trade_weights=None):
+                        weights=None, holding_stats=None, pre_trade_weights=None,
+                        trades=None):
     """Annualised return/vol/Sharpe, drawdown, tail risk, turnover and concentration.
 
-    Turnover is two-sided, ``sum_i |w_i - w_prev_i|`` per rebalance. With
-    ``pre_trade_weights`` (the book just before each rebalance, drifted since
-    the last one) ``w_prev`` is that book, so the number is the trades
-    actually made; without it (a run saved before the backtest recorded it)
-    it falls back to target minus previous target. Either way the first
+    Turnover is two-sided, the sum of ``|trade|`` per rebalance period. With
+    ``trades`` (the ledger, ``trades.parquet``) it is every trade the
+    simulation made (``ledger_turnover``), and ``Forced Turnover`` is the part
+    no solve chose: exits, cuts to position bounds, and positions sold for
+    want of a price. Runs saved before the ledger fall back to target minus
+    ``pre_trade_weights`` (the drifted book before each rebalance), and before
+    that to target minus previous target; neither sees the forced trades
+    between rebalances, so ``Forced Turnover`` is NaN for them. The first
     rebalance, which builds the book from nothing, is not counted.
     """
     ann_ret = returns.mean() * freq
@@ -79,8 +105,13 @@ def performance_metrics(returns, freq=52, var_level=0.05, garch_p=1, garch_o=0, 
     # Turnover (if weights provided)
     avg_turnover = np.nan
     med_turnover = np.nan
+    avg_forced = np.nan
     if weights is not None:
-        if pre_trade_weights is not None:
+        if trades is not None:
+            turnover, forced = ledger_turnover(trades, weights.index)
+            if len(forced) > 0:
+                avg_forced = forced.mean()
+        elif pre_trade_weights is not None:
             trades = weights - pre_trade_weights.reindex(index=weights.index,
                                                          columns=weights.columns)
             turnover = trades.abs().sum(axis=1, min_count=1).dropna()
@@ -139,6 +170,7 @@ def performance_metrics(returns, freq=52, var_level=0.05, garch_p=1, garch_o=0, 
         f"FHS ES ({pct}%)": round(fhs_es * 100, 2),
         "Avg Turnover": round(avg_turnover * 100, 2),
         "Med Turnover": round(med_turnover * 100, 2),
+        "Forced Turnover": round(avg_forced * 100, 2),
         "ST Turnover %": round(avg_st_turnover * 100, 1),
         "ST Weight %": round(avg_st_weight * 100, 1),
         "Avg HHI": round(avg_hhi, 4),

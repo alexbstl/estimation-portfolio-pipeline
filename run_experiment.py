@@ -112,11 +112,11 @@ def _print_calibration(risk):
               f"   {out:5.1f}% of steps outside [0.8, 1.25]")
 
 
-# The six numbers a champion is actually picked on, and where each is read
+# The numbers a champion is actually picked on, and where each is read
 # from: how the row did (Sharpe), whether it beat the market (IR), whether it
 # beat the floor the risk model alone reaches (IR vs the first extra
 # benchmark), whether its own risk forecast was honest (Vol Bias), and what it
-# cost to hold (Max DD, turnover).
+# cost to hold (Max DD, turnover, and the part of it no solve chose).
 SIDE_BY_SIDE = (
     ("Sharpe",   "absolute", "Sharpe"),
     ("IR",       "relative", "Info Ratio"),
@@ -124,6 +124,7 @@ SIDE_BY_SIDE = (
     ("VolBias",  "risk",     "Vol Bias"),
     ("MaxDD",    "absolute", "Max Drawdown"),
     ("Turn",     "absolute", "Avg Turnover"),
+    ("Forced",   "absolute", "Forced Turnover"),
 )
 WINDOW_HEADS = {SELECTION: "sel", HOLDOUT: "hold"}
 
@@ -139,7 +140,7 @@ def _floor_benchmark(relative) -> str:
 
 
 def _window_summary(tables, floor: str):
-    """One window's six side-by-side columns, indexed by strategy in the ranked order.
+    """One window's side-by-side columns, indexed by strategy in the ranked order.
 
     The three tables do not share an index — the benchmark has no relative row,
     and only strategies with risk diagnostics have a risk row — so the columns
@@ -265,24 +266,26 @@ def _rolling_paths(compare_dir: Path, labels) -> dict:
 
 
 def _backtest_frames(compare_dir: Path, labels):
-    """Per-strategy weights, pre-trade weights, holding stats and risk diagnostics.
+    """Per-strategy weights, pre-trade weights, trades, holding stats and risk diagnostics.
 
     Each is a dict keyed by label. Frames a strategy did not write (benchmark
     columns write none at all; runs saved before 2026-09-24 have no
-    pre-trade weights) are simply absent from the dicts.
+    pre-trade weights and no trade ledger) are simply absent from the dicts.
     """
-    weights, pre_trade, holding_stats, risk_diag = {}, {}, {}, {}
+    weights, pre_trade, trades, holding_stats, risk_diag = {}, {}, {}, {}, {}
     for label in labels:
         bt_dir = compare_dir / _label_to_dirname(label) / "backtest"
         if (bt_dir / "oos_weights.parquet").exists():
             weights[label] = pd.read_parquet(bt_dir / "oos_weights.parquet")
         if (bt_dir / "pre_trade_weights.parquet").exists():
             pre_trade[label] = pd.read_parquet(bt_dir / "pre_trade_weights.parquet")
+        if (bt_dir / "trades.parquet").exists():
+            trades[label] = pd.read_parquet(bt_dir / "trades.parquet")
         if (bt_dir / "holding_stats.parquet").exists():
             holding_stats[label] = pd.read_parquet(bt_dir / "holding_stats.parquet")
         if (bt_dir / "risk_diagnostics.parquet").exists():
             risk_diag[label] = pd.read_parquet(bt_dir / "risk_diagnostics.parquet")
-    return weights, pre_trade, holding_stats, risk_diag
+    return weights, pre_trade, trades, holding_stats, risk_diag
 
 
 def _rebalance_freqs(spec, strategy_names) -> dict:
@@ -314,12 +317,13 @@ def _evaluate_and_save(spec, strategy_names, all_series, data, compare_dir: Path
     same three files it always did; with one, the selection and holdout tables
     are written beside them under their own suffixes.
     """
-    weights, pre_trade, holding_stats, risk_diag = _backtest_frames(compare_dir,
+    weights, pre_trade, trades, holding_stats, risk_diag = _backtest_frames(compare_dir,
                                                                     all_series.columns)
     windows = evaluate_windows(
         all_series, spec.evaluation, data,
         weights_by_strategy=weights,
         pre_trade_by_strategy=pre_trade,
+        trades_by_strategy=trades,
         holding_stats_by_strategy=holding_stats,
         risk_diag_by_strategy=risk_diag,
         rebalance_freq_by_strategy=_rebalance_freqs(spec, strategy_names),

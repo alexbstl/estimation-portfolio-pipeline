@@ -10,9 +10,11 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from pipeline.backtest import (backtest_returns, drift_between, drift_weights,
-                               run_walk_forward, select_window)
-from pipeline.metrics import performance_metrics
+from pipeline.backtest import (ProblemCache, Window, backtest_returns, drift_between,
+                               drift_weights, forced_book, rebalance_trades,
+                               run_walk_forward, scatter_to_universe, select_window,
+                               solve_step, turnover_budget)
+from pipeline.metrics import ledger_turnover, performance_metrics
 from pipeline.estimation import build_covariance_estimator
 from pipeline.estimation.factor_models import build_factor_model
 from pipeline.returns import (RankKCorrection, ReturnEstimate, ReturnEstimator,
@@ -463,6 +465,96 @@ class TestHoldingsLedger:
         metrics = performance_metrics(result["oos_returns"].iloc[:, 0], weights=targets,
                                       pre_trade_weights=pre)
         assert metrics["Avg Turnover"] == pytest.approx(round(trades.mean() * 100, 2))
+
+
+class TestTradeLedger:
+    """Every trade is recorded; forced ones are exempt from the limit (audit V02)."""
+
+    def test_reported_trades_include_the_unpriced_liquidation(self):
+        """B's 0.5 is sold to cash in week one and bought back at the next
+        rebalance. No price moves: exactly 1.0 of trading, half of it forced."""
+        dates = pd.date_range("2020-01-03", periods=3, freq="W-FRI")
+        returns = pd.DataFrame([[0., 0.], [0., np.nan], [0., 0.]],
+                               index=dates, columns=["A", "B"])
+        target = np.array([.5, .5])
+        ledger = []
+        pre = drift_between(target, returns, dates[0], dates[-1], ledger)
+        ledger += rebalance_trades(dates[-1], returns.columns, pre, target,
+                                   np.array([True, True]), ConstraintsSpec(max_position=1.))
+        trades = pd.DataFrame(ledger).set_index("date")
+        assert list(trades["kind"]) == ["unpriced", "rebalance"]
+
+        total, forced = ledger_turnover(trades, pd.DatetimeIndex([dates[0], dates[-1]]))
+        assert total.iloc[-1] == pytest.approx(1.0)
+        assert forced.iloc[-1] == pytest.approx(0.5)
+
+    def test_the_turnover_limit_exempts_membership_exits(self):
+        """(0.4, 0.4, 0.2) with C leaving: C's 0.2 is sold (forced), and the
+        discretionary trades may use the limit plus the 0.2 to redeploy."""
+        dates = pd.date_range("2020-01-03", periods=2, freq="W-FRI")
+        train = pd.DataFrame(0., index=dates, columns=["A", "B"])
+        active = np.array([True, True, False])
+        window = Window(dates, active, train.columns, train, train)
+        bt = BacktestSpec(constraints=ConstraintsSpec(max_position=1., turnover_limit=.3))
+        previous = pd.Series([.4, .4, .2], index=["A", "B", "C"])
+        est = SimpleNamespace(B=np.ones((2, 1)), F=np.eye(1), D_diag=np.ones(2))
+        # mu wants all of A, so the budget binds.
+        w_active = solve_step(ProblemCache(bt, bt.constraints.to_dict(), False), bt,
+                              est, np.array([2., 0.]), window, previous,
+                              pd.Series(0, index=previous.index), 2., False, True)
+        target = scatter_to_universe(w_active, active, 3)
+        trades = pd.DataFrame(rebalance_trades(dates[-1], previous.index,
+                                               previous.to_numpy(), target, active,
+                                               bt.constraints))
+        by_kind = trades.groupby("kind")["weight"].apply(lambda w: w.abs().sum())
+        assert by_kind["exit"] == pytest.approx(.2)
+        assert by_kind["rebalance"] == pytest.approx(.3 + .2, abs=1e-6)   # binds
+        total = np.abs(target - previous.to_numpy()).sum()
+        assert total == pytest.approx(by_kind.sum())
+
+    def test_a_drifted_position_is_cut_to_its_bound_outside_the_budget(self):
+        constraints = ConstraintsSpec(max_position=.6, turnover_limit=.3)
+        pre = np.array([.7, .3])
+        forced = forced_book(pre, constraints)
+        np.testing.assert_allclose(forced, [.6, .3])
+        assert turnover_budget(constraints, forced) == pytest.approx(.3 + .1)
+
+        trades = pd.DataFrame(rebalance_trades(pd.Timestamp("2020-01-03"), ["A", "B"], pre,
+                                               np.array([.6, .4]), np.array([True, True]),
+                                               constraints))
+        assert trades[["ticker", "kind"]].values.tolist() == [["A", "limit"],
+                                                              ["B", "rebalance"]]
+        np.testing.assert_allclose(trades["weight"], [-.1, .1])
+
+    def test_the_walk_forward_writes_a_ledger_that_adds_up(self, data, cov_estimator,
+                                                          tmp_path):
+        """A name dies mid-sample: it is sold at the gap, never bought again,
+        and the ledger's trades are the target-minus-pre-trade ones plus that sale."""
+        dead = data["universe"][5]
+        weekly, daily = data["weekly_ret"].copy(), data["daily_ret"].copy()
+        weekly.loc[weekly.index[121]:, dead] = np.nan
+        daily.loc[weekly.index[121]:, dead] = np.nan
+        dying = {**data, "weekly_ret": weekly, "daily_ret": daily}
+
+        result = _run(_backtest_spec(strategy="minvar"), dying, cov_estimator, tmp_path,
+                      "risk_only")
+        trades = pd.read_parquet(tmp_path / "backtest" / "trades.parquet")
+        targets, pre = result["oos_weights"], result["pre_trade_weights"]
+
+        assert (targets.loc[weekly.index[121]:, dead] == 0).all()
+        unpriced = trades[trades["kind"] == "unpriced"]
+        assert list(unpriced["ticker"]) == [dead]
+        assert unpriced.index[0] == weekly.index[121]
+
+        total, forced = ledger_turnover(trades, targets.index)
+        at_rebalance = (targets - pre).abs().sum(axis=1).iloc[1:]
+        np.testing.assert_allclose(total - forced, at_rebalance, atol=1e-12)
+        metrics = performance_metrics(result["oos_returns"].iloc[:, 0], weights=targets,
+                                      trades=trades)
+        assert metrics["Avg Turnover"] == pytest.approx(round(total.mean() * 100, 2))
+        assert metrics["Forced Turnover"] == pytest.approx(round(forced.mean() * 100, 2))
+        assert forced.sum() == pytest.approx(-unpriced["weight"].sum())
+        assert result["n_solver_fallbacks"] == 0
 
 
 class TestTradability:

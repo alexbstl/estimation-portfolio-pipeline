@@ -22,16 +22,23 @@ One step of ``run_walk_forward``, in the order the loop reads:
    returns Sigma_t = B F B' + diag(D).
 7. ``risk_aversion_for_step`` conditions RA on VIX and applies the estimator's
    ra_multiplier, if any, on top.
-8. ``solve_step`` maps last step's weights onto the active names, builds the
-   tax-aware sell penalty, and solves the cached CVXPY problem.
+8. ``solve_step`` maps the pre-trade book onto the active names, makes the
+   forced trades (``forced_book``), builds the tax-aware sell penalty, and
+   solves the cached CVXPY problem within the turnover budget
+   (``turnover_budget``).
 9. The step records weights, the risk-parity benchmark, a mu diagnostic row, a
    risk diagnostic row (predicted variances now, realized ones next week), the
    signal-level record (mu and sigma per name, and the factor forecast beside
    the factor returns the next eight weeks delivered), and holding-age
    statistics.
+10. Every trade goes into the ledger (``trades.parquet``): the exits, limit
+   cuts and discretionary trades of the rebalance (``rebalance_trades``), and
+   the positions sold for want of a price while the book was held
+   (``drift_between``).
 
-After the loop, weights are forward-filled to weekly and multiplied by realized
-returns to give the OOS series. Everything is written to ``output_dir/backtest/``.
+After the loop, the book trades to each target and drifts between them
+(``backtest_returns``) to give the OOS series. Everything is written to
+``output_dir/backtest/``.
 """
 from dataclasses import dataclass
 from pathlib import Path
@@ -43,7 +50,8 @@ from tqdm import tqdm
 from .data import get_constituent_mask, last_valid_date
 from .metrics import performance_metrics
 from .portfolio import (
-    SolverStats, factor_model_cov, make_parametric_problem, solve_optimization,
+    SolverStats, factor_model_cov, make_parametric_problem, position_bounds,
+    solve_optimization,
 )
 from .returns.basis import AlphaBasis
 from .specs import BacktestSpec
@@ -255,12 +263,53 @@ def sell_penalty_vector(bt: BacktestSpec, holding_age, active_tickers):
     return bt.tc_penalty * (1.0 + (bt.tax_multiplier - 1.0) * (1.0 - age_frac))
 
 
+def forced_book(w_pre_active, constraints) -> np.ndarray:
+    """The pre-trade book after the trades no solve can avoid, on the active names.
+
+    Names that left the active set are already gone: they are not among the
+    active names, and are sold at this rebalance (``exit`` in the ledger). What
+    is left is a position that drift has carried past its bound, which is cut
+    back to it (``limit``): ``GE unconstrained RA2``'s drifted book held names
+    above its 2% cap in March 2020, and forcing them back inside used up the
+    whole turnover limit, so the solve failed.
+    """
+    lower, upper = position_bounds(constraints.max_position, constraints.min_position,
+                                   constraints.long_only)
+    return np.clip(w_pre_active, lower, upper)
+
+
+def turnover_budget(constraints, forced) -> float | None:
+    """The L1 trade the solve may make from ``forced``: the limit, plus the cash to redeploy.
+
+    The forced trades — exits at this rebalance, cuts to bounds, and positions
+    liquidated for want of a price since the last one — turn holdings into
+    cash, and the solve has to buy that much back to restore
+    ``sum(w) = net``. That buying is not a choice, so it is added to the limit
+    rather than charged to it: charging it would make the solve infeasible
+    whenever the forced trades exceed the limit. The limit binds on the
+    discretionary trades; the forced ones are recorded in the ledger
+    (``rebalance_trades``) and reported as ``Forced Turnover``.
+    """
+    if not constraints.turnover_limit:
+        return None
+    net = 0.0 if constraints.dollar_neutral else 1.0
+    return constraints.turnover_limit + abs(net - forced.sum())
+
+
 def solve_step(problems: ProblemCache, bt: BacktestSpec, est, mu, window: Window,
                w_prev_series, holding_age, ra_t, tax_aware, suppress_dpp_warning,
                stats=None):
-    """Solve the mean-variance problem on the active sub-universe."""
-    w_prev_active = (w_prev_series.reindex(window.active_tickers, fill_value=0.0).values
-                     if w_prev_series is not None else None)
+    """Solve the mean-variance problem on the active sub-universe.
+
+    The solve starts from the pre-trade book after its forced trades
+    (``forced_book``), and may trade ``turnover_budget`` from there.
+    """
+    w_prev_active, budget = None, None
+    if w_prev_series is not None:
+        w_prev_active = forced_book(
+            w_prev_series.reindex(window.active_tickers, fill_value=0.0).values,
+            bt.constraints)
+        budget = turnover_budget(bt.constraints, w_prev_active)
     sell_penalty = (sell_penalty_vector(bt, holding_age, window.active_tickers)
                     if tax_aware else None)
 
@@ -276,7 +325,27 @@ def solve_step(problems: ProblemCache, bt: BacktestSpec, est, mu, window: Window
         sell_penalty_vec=sell_penalty,
         ra_t=ra_t,
         constraints_dict=bt.constraints.to_dict(),
-        stats=stats)
+        stats=stats,
+        turnover_budget=budget)
+
+
+def rebalance_trades(date, universe, w_pre, w_target, active_mask, constraints) -> list:
+    """The trades made at one rebalance: one ledger row per name and kind.
+
+    In the order they happen: ``exit`` sells a held name that is no longer
+    active (it left the index or lost its price), ``limit`` cuts a drifted
+    position back inside its bounds (``forced_book``), and ``rebalance`` trades
+    from there to the target — the discretionary part, which the turnover
+    limit governs. Per name the three add up to ``w_target - w_pre``.
+    """
+    forced = np.zeros_like(w_pre)
+    forced[active_mask] = forced_book(w_pre[active_mask], constraints)
+    parts = {"exit": np.where(active_mask, 0.0, -w_pre),
+             "limit": np.where(active_mask, forced - w_pre, 0.0),
+             "rebalance": w_target - forced}
+    return [{"date": date, "ticker": ticker, "weight": float(change), "kind": kind}
+            for kind, changes in parts.items()
+            for ticker, change in zip(universe, changes) if change != 0.0]
 
 
 def risk_parity_weights(Sigma_t) -> np.ndarray:
@@ -599,15 +668,27 @@ def drift_weights(w: np.ndarray, r: np.ndarray) -> np.ndarray:
     return grown / (1.0 + book_return(w, r))
 
 
-def drift_between(w_target: np.ndarray, weekly_ret: pd.DataFrame, traded_at, through) -> np.ndarray:
+def drift_between(w_target: np.ndarray, weekly_ret: pd.DataFrame, traded_at, through,
+                  ledger: list = None) -> np.ndarray:
     """``w_target``, traded to at ``traded_at``, drifted up to the close of ``through``.
 
     The week ending ``traded_at`` was earned by the book before the trade, so
     the drift runs over the weeks strictly after it, up to and including
     ``through``. At the next rebalance date these are the pre-trade weights.
+
+    With a ``ledger`` list, each position ``drift_weights`` sells for want of a
+    price is appended to it as an ``unpriced`` trade of ``-w_i / (1 + R)``:
+    the position, which earned nothing that week, as a fraction of the book's
+    new value.
     """
     w = w_target
-    for r in weekly_ret.loc[traded_at:through].iloc[1:].to_numpy(dtype=float):
+    weeks = weekly_ret.loc[traded_at:through].iloc[1:]
+    for date, r in zip(weeks.index, weeks.to_numpy(dtype=float)):
+        if ledger is not None:
+            sold = np.where(np.isfinite(r), 0.0, w) / (1.0 + book_return(w, r))
+            ledger.extend({"date": date, "ticker": ticker, "weight": -float(amount),
+                           "kind": "unpriced"}
+                          for ticker, amount in zip(weeks.columns, sold) if amount != 0.0)
         w = drift_weights(w, r)
     return w
 
@@ -682,13 +763,14 @@ def run_walk_forward(bt: BacktestSpec, data: dict, output_dir: Path,
         ``pipeline.cache.DiskCache`` to share fits across processes/runs)
     label : str or None — name used for the strategy return column
 
-    Returns dict with keys: oos_weights, pre_trade_weights, oos_weights_smoothed,
-    oos_returns, metrics, holding_stats, n_solver_fallbacks.
+    Returns dict with keys: oos_weights, pre_trade_weights, trades,
+    oos_weights_smoothed, oos_returns, metrics, holding_stats, n_solver_fallbacks.
 
     Between rebalances the book holds its shares and its weights drift
     (``backtest_returns``); the solve at each rebalance is handed those drifted
     weights as ``w_prev``, so the turnover limit and the trading penalties
-    measure the trades actually made.
+    measure the trades actually made. ``trades`` is the ledger of every one of
+    them (``rebalance_trades``, ``drift_between``).
     """
     if ret_estimator is None:
         raise ValueError("run_walk_forward requires a return estimator (ret_estimator=None)")
@@ -776,12 +858,14 @@ def run_walk_forward(bt: BacktestSpec, data: dict, output_dir: Path,
     n_active_history = []
     w_prev_series = None    # the book just before this step's trade
     last_target, last_date = None, None
+    trades = []             # the ledger: one dict per name traded, see rebalance_trades
 
     for step, date in enumerate(tqdm(rebalance_dates, desc="Walk-forward",
                                      disable=not verbose)):
         if last_target is not None:
             w_prev_series = pd.Series(
-                drift_between(last_target, weekly_ret_held, last_date, date), index=universe)
+                drift_between(last_target, weekly_ret_held, last_date, date, trades),
+                index=universe)
             pre_trade_weights.loc[date] = w_prev_series
         window = select_window(date, bt, universe, weekly_ret_raw, weekly_ret_full,
                                daily_ret_full, hist_constituents)
@@ -835,14 +919,24 @@ def run_walk_forward(bt: BacktestSpec, data: dict, output_dir: Path,
 
         oos_weights.loc[date] = w_opt_full
         if w_prev_series is not None:
+            trades.extend(rebalance_trades(date, universe, w_prev_series.to_numpy(dtype=float),
+                                           w_opt_full, window.active_mask, bt.constraints))
             update_holding_stats(w_prev_series, w_opt_full, holding_age,
                                  bt.rebalance_freq, bt.holding_threshold_weeks,
                                  st_turnover_frac, st_weight_frac)
         last_target, last_date = np.asarray(w_opt_full, dtype=float), date
 
+    # The last book is held to the end of the sample, and can lose names there too.
+    if last_target is not None:
+        drift_between(last_target, weekly_ret_held, last_date, all_dates[-1], trades)
+
     # --- Save per-step outputs -------------------------------------------------
     oos_weights.to_parquet(bt_dir / "oos_weights.parquet")
     pre_trade_weights.to_parquet(bt_dir / "pre_trade_weights.parquet")
+    # trades.parquet: every trade, indexed by date — ticker, weight (signed, as
+    # a fraction of the book) and kind: rebalance, exit, limit or unpriced.
+    trades = pd.DataFrame(trades, columns=["date", "ticker", "weight", "kind"]).set_index("date")
+    trades.to_parquet(bt_dir / "trades.parquet")
 
     if mu_diagnostics:
         pd.DataFrame(mu_diagnostics).set_index("date").to_parquet(
@@ -916,6 +1010,7 @@ def run_walk_forward(bt: BacktestSpec, data: dict, output_dir: Path,
     return {
         "oos_weights":          oos_weights,
         "pre_trade_weights":    pre_trade_weights,
+        "trades":               trades,
         "oos_weights_smoothed": None,
         "oos_returns":          results,
         "metrics":              metrics,

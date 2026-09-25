@@ -38,6 +38,18 @@ class SolverStats:
         )
 
 
+def position_bounds(max_position, min_position, long_only):
+    """The per-name weight bounds the solve imposes, ``(lower, upper)``.
+
+    ``max_position`` None means 1.0; the lower bound is 0 for a long-only book
+    and otherwise ``min_position``, or ``-max_position`` when that is None.
+    """
+    upper = max_position if max_position is not None else 1.0
+    if long_only:
+        return 0.0, upper
+    return (min_position if min_position is not None else -upper), upper
+
+
 def factor_model_cov(B, F, D_diag):
     """Σ = BFBᵀ + D, with PD enforcement."""
     N = B.shape[0]
@@ -104,11 +116,19 @@ def make_parametric_problem(N, K, constraints_dict, lambda_ra=3.0, tc_penalty=0.
     if constraints_dict.get("gross_exposure"):
         cons.append(cp.norm1(w) <= constraints_dict["gross_exposure"])
 
+    # The L1 trade allowed from w_prev: the configured limit, widened per solve
+    # by what the forced trades leave to redeploy (``backtest.turnover_budget``).
+    budget_p = None
     if constraints_dict.get("turnover_limit"):
-        cons.append(cp.norm1(w - w_prev_p) <= constraints_dict["turnover_limit"])
+        budget_p = cp.Parameter(nonneg=True)
+        budget_p.value = constraints_dict["turnover_limit"]
+        cons.append(cp.norm1(w - w_prev_p) <= budget_p)
 
     prob = cp.Problem(objective, cons)
     params = dict(mu=mu_p, FB=FB_p, d=d_p, w_prev=w_prev_p, B=B_p, w=w, ub=ub_p, ra=ra_p)
+    if budget_p is not None:
+        params["turnover_budget"] = budget_p
+        params["turnover_limit"] = constraints_dict["turnover_limit"]
     if lb_p is not None:
         params["lb"] = lb_p
     if tax_aware and tc_penalty > 0:
@@ -119,15 +139,20 @@ def make_parametric_problem(N, K, constraints_dict, lambda_ra=3.0, tc_penalty=0.
 def solve_optimization(prob, params, mu, B_t, F, D_diag, w_prev, N, K,
                        max_position=0.05, min_position=None, constituent_mask=None,
                        suppress_dpp_warning=False, sell_penalty_vec=None,
-                       ra_t=None, constraints_dict=None, stats=None):
+                       ra_t=None, constraints_dict=None, stats=None,
+                       turnover_budget=None):
     """Update parameters and solve. Returns weight vector.
+
+    ``turnover_budget`` is the L1 trade allowed from ``w_prev`` at this solve;
+    None means the configured ``turnover_limit``.
 
     When every solver fails the previous weights are returned, and that is
     reported rather than swallowed: ``stats`` (a ``SolverStats``) counts it and
     warns, naming the dimensions and ``constraints_dict``.
     """
+    lower, upper = position_bounds(max_position, min_position, long_only="lb" not in params)
     # Per-asset upper bound: max_position for members, 0 for non-members
-    ub = np.full(N, max_position if max_position is not None else 1.0)
+    ub = np.full(N, upper)
     if constituent_mask is not None:
         ub[~constituent_mask] = 0.0
 
@@ -166,11 +191,14 @@ def solve_optimization(prob, params, mu, B_t, F, D_diag, w_prev, N, K,
 
     # Per-asset lower bound (for short-selling)
     if "lb" in params:
-        lb_val = min_position if min_position is not None else -(max_position if max_position is not None else 1.0)
-        lb = np.full(N, lb_val)
+        lb = np.full(N, lower)
         if constituent_mask is not None:
             lb[~constituent_mask] = 0.0
         params["lb"].value = lb
+
+    if "turnover_budget" in params:
+        params["turnover_budget"].value = (params["turnover_limit"] if turnover_budget is None
+                                           else turnover_budget)
 
     # Dynamic risk aversion (per-step)
     if ra_t is not None:

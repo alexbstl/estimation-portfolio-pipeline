@@ -142,8 +142,8 @@ clipped to `[floor, cap]`, and the return estimator's own `ra_multiplier`. With 
 `None` and the optimizer keeps its default.
 
 **7. Solve** — `solve_step` reindexes the book held going into this step — the previous target,
-drifted by the weeks held since (see below) — onto the current active names,
-builds the per-asset sell penalty when the strategy is tax-aware, and solves the cached CVXPY
+drifted by the weeks held since (see below) — onto the current active names, makes the *forced*
+trades (below), builds the per-asset sell penalty when the strategy is tax-aware, and solves the cached CVXPY
 problem ([`pipeline/portfolio.py`](pipeline/portfolio.py)). Problems are cached by
 `(n_active, k_actual)` and rebuilt only when those change — `k_actual` can exceed the nominal factor
 count when a residual step has stacked extra factors. The problem is
@@ -157,10 +157,23 @@ s.t.  sum(w) = 1                  (sum(w) = 0 instead when dollar_neutral)
       w >= 0                      (long_only) or w >= min_position
       ||B'w||_inf <= factor_exp_limit
       ||w||_1 <= gross_exposure
-      ||w - w_prev||_1 <= turnover_limit
+      ||w - w_prev||_1 <= turnover_limit + |net - sum(w_prev)|
 ```
 
 `dollar_neutral` needs `long_only: false`; the loader refuses the pair.
+
+**Forced trades and the turnover budget (2026-09-24, audit V02).** Some trades are not the
+optimizer's choice: a held name that is no longer active is sold (`exit`: it left the index or lost
+its price), a position that drift has carried past its bound is cut back to it (`limit`), and a
+position with no price in some week is sold to cash on the spot (`unpriced`, see below). `w_prev` in
+the problem is the book *after* the exits and limit cuts (`forced_book`), and the turnover limit
+binds on the discretionary trades from there. The cash the forced trades raised has to be put back
+to work to restore `sum(w) = net`; that much is added to the limit rather than charged to it
+(`turnover_budget`), because charging it would make the solve infeasible whenever the forced trades
+exceed the limit (this is what gave `GE unconstrained RA2` its two solver fallbacks in March 2020:
+cutting a drifted book back inside ±2% used up the whole budget). Nothing is hidden by the
+exemption: every trade, forced or not, goes into the ledger and into the reported turnover, and the
+forced part is reported on its own as `Forced Turnover`.
 
 The quadratic form is written as two `sum_squares` terms rather than a `quad_form`, which is exactly
 why the contract is `(B, F, D_diag)` with `D_diag` a vector. The transaction-cost term is
@@ -188,7 +201,9 @@ rebalance week has no return, since nothing was held going into it. The drifted 
 rebalance date is the `w_prev` the solve sees and is saved as `pre_trade_weights.parquet`, so the
 turnover limit, the trading penalties and the reported turnover all measure real trades (before
 2026-09-24 the targets were forward-filled and re-applied every week, an unrecorded weekly
-rebalance). The risk-parity benchmark is built the same way; `EW_Bench` is each week's mean return
+rebalance). Every trade the simulation makes is recorded in `trades.parquet`, one row per name
+traded (date, ticker, signed weight, kind: `rebalance`, `exit`, `limit` or `unpriced`), and the
+reported turnover is read from it. The risk-parity benchmark is built the same way; `EW_Bench` is each week's mean return
 over the names that have one. [`pipeline/metrics.py`](pipeline/metrics.py) turns each series into
 the metrics table.
 
@@ -3190,6 +3205,7 @@ output/                                  (gitignored in full)
         └── backtest/
             ├── oos_weights.parquet      # rebalance dates x full universe: the targets
             ├── pre_trade_weights.parquet # the same shape: the drifted book just before each trade
+            ├── trades.parquet           # the ledger: date, ticker, weight, kind of every trade
             ├── oos_returns.parquet      # strategy + EW_Bench + RP_Bench
             ├── mu_diagnostics.parquet   # one row per step
             ├── risk_diagnostics.parquet # one row per step: predicted vs realized risk
@@ -3213,12 +3229,14 @@ Strategy directory names are the strategy label with spaces and punctuation repl
 | CF VaR / ES (5%) | Cornish-Fisher quantile, adjusted for skew and excess kurtosis |
 | t VaR / ES (5%) | Parametric Student-t, MLE fit |
 | FHS VaR / ES (5%) | Filtered historical simulation: GARCH(1,1) standardised residuals rescaled by current vol |
-| Avg / Med Turnover | Two-sided L1 turnover per rebalance, target minus the drifted pre-trade book (target minus previous target for a run saved without `pre_trade_weights.parquet`); the first rebalance is not counted |
+| Avg / Med Turnover | Two-sided turnover per rebalance period: the sum of `|weight|` over every trade in the ledger (`trades.parquet`), a trade belonging to the period that ends at the first rebalance on or after it, so a position sold for want of a price is counted with its buy-back; the first rebalance is not counted. A run saved without the ledger falls back to target minus the drifted pre-trade book, and before that to target minus previous target |
+| Forced Turnover | The part of the turnover no solve chose: `exit`, `limit` and `unpriced` trades (NaN for a run saved without the ledger) |
 | ST Turnover %, ST Weight % | Share of turnover and of weight in positions younger than the holding threshold |
 | Avg HHI, Avg Gini, Eff N | Concentration of the weight vector |
 
-The last five are `NaN` unless `weights` / `holding_stats` are passed — `run_experiment.py` passes
-them, `run_walk_forward`'s own printed table does not.
+The turnover, holding and concentration rows are `NaN` unless `weights` / `trades` /
+`holding_stats` are passed — `run_experiment.py` passes them, `run_walk_forward`'s own printed table
+does not.
 
 [`pipeline/evaluation.py`](pipeline/evaluation.py) adds the second table, `relative_metrics.parquet`,
 scoring every series against the benchmark named by `evaluation.benchmark` — `spy`/`qqq` from the
