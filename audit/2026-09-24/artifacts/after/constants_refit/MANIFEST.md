@@ -35,3 +35,21 @@ What the rule does not score and the bucket table shows: the winner raises the c
 (Q1 0.848 -> 0.875) and moves the stress end from calibrated to under-forecast (Q5 0.985 -> 1.063,
 top decile 0.988 -> 1.080). The MZ slope rises 1.02 -> 1.44 on the candidate, and on
 `LS minvar unconstrained` turnover rises 76.0 -> 94.3.
+
+## Rule 2 (added 2026-09-24, after rule 1's result)
+
+The owner amended the rule because rule 1 scored neither the stress end nor the conditional slope;
+the amendment is dated in the spec's header. Applied to this same run (no rows re-run; the run
+predates the 2026-09-24 panel repairs, acceptable for choosing a constant).
+
+- `selection_rule2.txt` / `selection_rule2.csv`: `python scripts/refit_select.py
+  output/backtest_compare/constants_refit --save .../selection_rule2.csv` (commit after `84d1a74`).
+  All 60 rows with the three bucket biases (all weeks, Q1 calm, top VIX decile), MZ slope, QLIKE and
+  `% Out`, then the rule on the candidate (`fails`: a MZ slope outside [0.85, 1.15], b QLIKE,
+  c an LS book's all-weeks bias).
+- `bucket_bias_rule2.csv`: `python scripts/bucket_bias.py output/backtest_compare/constants_refit
+  "LO minvar tradable cs0.15 calm2.5" "LO minvar tradable cs0.00 calm2.0" "LO minvar tradable cs0.10 calm3.0"`.
+
+Winner: `corr_shrink 0.10`, `gamma_calm_named 3.0` (worst-of 0.059: bias 0.977 all, 0.941 calm,
+1.016 top decile; MZ slope 1.128; QLIKE 1.527). The one setting with a smaller worst-of,
+`0.05 / 3.0` (0.046), fails the MZ band at 1.263. These are the schema defaults since.

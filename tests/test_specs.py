@@ -159,18 +159,19 @@ class TestLegacyPriceSource:
         assert c.factor_cov.gamma == 1.0
         assert (c.factor_cov.gamma_named, c.factor_cov.gamma_pca) == (1.25, 0.75)
         # The "simple model", the default since 2026-09-20: a steeper VIX
-        # response below the calm knot over the NAMED block only (2.0 since
-        # the 2026-09-24 re-fit, 2.5 before), no correlation shrinkage (0.0
-        # since the same re-fit, 0.15 before), the named block's
+        # response below the calm knot over the NAMED block only (3.0 since
+        # the 2026-09-24 re-fit's rule 2; 2.5 before, 2.0 under rule 1), the
+        # named block's correlations pulled 0.10 toward the identity (0.15
+        # before, 0.0 under rule 1), the named block's
         # eigenvalues nonlinearly shrunk, and the residual PCA block's
         # variances debiased. `gamma_calm_pca` stays None — no calm term on
         # the residual PCA block — and the sub-industries never take the
         # named block's calm exponent.
         assert c.factor_cov.gamma_calm is None       # the per-block ones carry it
-        assert c.factor_cov.gamma_calm_named == 2.0
+        assert c.factor_cov.gamma_calm_named == 3.0
         assert c.factor_cov.gamma_calm_pca is None
         assert (c.factor_cov.knot_calm, c.factor_cov.width_calm) == (1.0, 0.1)
-        assert c.factor_cov.corr_shrink == 0.0
+        assert c.factor_cov.corr_shrink == 0.10
         assert c.factor_cov.eig_shrink == "nonlinear"
         # The per-direction version of `corr_shrink` is an instrument and is
         # NOT part of the default: off, and exempting R's leading eigenvalue
@@ -616,11 +617,12 @@ class TestComponentParams:
         assert cov.factor_cov.eig_shrink == "none"
         assert cov.factor_cov.params == {}
 
-    def test_corr_shrink_is_a_declared_field_defaulting_off(self):
-        # 0.15 from 2026-09-20; 0.0 since the 2026-09-24 re-fit.
-        assert _cov_from({}).factor_cov.corr_shrink == 0.0
-        cov = _cov_from({"factor_cov": {"method": "vix", "corr_shrink": 0.15}})
-        assert cov.factor_cov.corr_shrink == 0.15
+    def test_corr_shrink_is_a_declared_field_defaulting_on(self):
+        # 0.15 from 2026-09-20; 0.10 since the 2026-09-24 re-fit (rule 2;
+        # 0.0 under rule 1 briefly).
+        assert _cov_from({}).factor_cov.corr_shrink == 0.10
+        cov = _cov_from({"factor_cov": {"method": "vix", "corr_shrink": 0.0}})
+        assert cov.factor_cov.corr_shrink == 0.0
         assert cov.factor_cov.params == {}
 
     def test_corr_eig_shrink_is_a_declared_field_defaulting_off(self):

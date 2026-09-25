@@ -24,7 +24,7 @@
 # `LS minvar unconstrained` = 60 rows. The current default is
 # `cs0.15 calm2.5`.
 #
-# THE SELECTION RULE, stated before the run. On the candidate book choose
+# THE SELECTION RULE (rule 1), stated before the run. On the candidate book choose
 # the setting whose Vol Bias is closest to 1, subject to
 #   (a) QLIKE not worse than the current default's by more than 0.02;
 #   (b) `% Out [0.8,1.25]` not worse than the current default's;
@@ -34,6 +34,32 @@
 # fewer corrections: corr_shrink 0 before nonzero (then the smaller value),
 # the hinge off before on (then the smaller exponent). If the winner is the
 # current default, nothing changes.
+#
+# RULE 2, added 2026-09-24 (amended after rule 1's result, because rule 1
+# did not score the stress end or the conditional slope). Rule 1 chose
+# corr_shrink 0.0 / gamma_calm_named 2.0 and the defaults were changed to it
+# (8a10885). Its unscored costs on the candidate: the top-VIX-decile bias
+# went 0.988 -> 1.080 and the MZ slope 1.02 -> 1.44. The owner amended the
+# rule, openly and after seeing those numbers; rule 1 and its result stay in
+# the record (README, "Re-fitted on the live model"). Rule 2: on the
+# candidate book choose the setting minimising the worst of |bias - 1| over
+# three groups of weeks — all weeks, the calm quintile (Q1) and the top
+# decile of the VIX ratio — subject to
+#   (a) MZ slope within [0.85, 1.15];
+#   (b) QLIKE not worse than the pre-refit default's (corr 0.15, calm 2.5)
+#       by more than 0.02;
+#   (c) on the two LS books, the all-weeks bias not further from 1 than the
+#       pre-refit default's by more than 0.03.
+# Among settings within 0.01 of the best worst-of, prefer fewer corrections
+# (the same order as rule 1). "bias" is scripts/bucket_bias.py's
+# sqrt(mean(r^2/s2)) on the first held week throughout. Applied to this same
+# run, not re-run: the run predates the 2026-09-24 panel repairs (partial
+# vendor days dropped, BRK-B / BF-B membership), which is acceptable for
+# choosing a constant. `scripts/refit_select.py` (rule 2 by default,
+# `--rule 1` for the first) prints the table; it is saved as
+# selection_rule2.txt beside the artifacts. Result: corr_shrink 0.10,
+# gamma_calm_named 3.0 (worst-of 0.059; bias 0.977 all / 0.941 calm / 1.016
+# top decile, MZ slope 1.13, QLIKE 1.527) — the schema default since.
 #
 # The calm hinge is aimed at calm weeks, so it is also scored where it
 # acts: scripts/bucket_bias.py reports the per-VIX-bucket bias of the

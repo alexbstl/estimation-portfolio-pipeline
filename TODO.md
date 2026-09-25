@@ -1019,11 +1019,16 @@ Deliberately left:
 - [x] **Named-block constants re-fitted on the live model (2026-09-24).** `specs/constants_refit.yaml`
       (5 `corr_shrink` x 4 `gamma_calm_named` x 3 risk-only books), rule stated in its header,
       applied by `scripts/refit_select.py`; per-VIX-bucket bias by `scripts/bucket_bias.py`.
-      Defaults now `corr_shrink: 0.0`, `gamma_calm_named: 2.0` (candidate Vol Bias 0.923 -> 0.984).
-      Artifacts under `audit/2026-09-24/artifacts/after/constants_refit/`.
-- [ ] **Stress-end calibration after the re-fit.** With `corr_shrink` off the candidate's top VIX
-      decile goes 0.99 -> 1.08 (under-forecast) and its MZ slope 1.02 -> 1.44; the rule did not score
-      buckets. Worth a look at a stress-side term that does not bring back the level error.
+      Rule 1 chose `corr_shrink: 0.0`, `gamma_calm_named: 2.0` (candidate Vol Bias 0.923 -> 0.984).
+      Rule 2 (amended the same day, after rule 1's result, because rule 1 did not score the stress
+      end or the conditional slope; both in the spec header) chose **0.10 / 3.0**, the defaults
+      now: candidate bias all / calm / top decile 0.977 / 0.941 / 1.016, MZ slope 1.13, QLIKE 1.527.
+      Applied to the same run, which predates the 2026-09-24 panel repairs. Artifacts under
+      `audit/2026-09-24/artifacts/after/constants_refit/` (`selection_rule2.txt`).
+- [x] **Stress-end calibration after the re-fit.** With `corr_shrink` off the candidate's top VIX
+      decile went 0.99 -> 1.08 and its MZ slope 1.02 -> 1.44; closed by rule 2 (0.10 / 3.0: top
+      decile 1.016, MZ slope 1.13). Left over, and not addressed by any constant on the grid: the
+      middle of the VIX range, Q3 0.81 / Q4 1.09 on the candidate.
 - [ ] **Four old-timing comparisons re-run.** `simple_model_compare`, `vix_gamma_compare`,
       `industry_compare` and `corr_eig_compare` no longer pin contemporaneous exposures (next
       commit); their re-run under the live timing is pending.

@@ -261,18 +261,22 @@ class FactorCovSpec:
     by calendar half and a residual-PCA one of 0.86 / 0.67, with no convex
     knee. The residual PCA exponent is immaterial on every portfolio metric.
 
-    **The "simple model" is the default since 2026-09-20**: a steeper calm
-    exponent on the named block (calm-window variances are too high) and
-    ``eig_shrink: "nonlinear"`` (flattens the block's spectrum), plus a
-    constant correlation shrinkage that is now 0.
+    **The "simple model" is the default since 2026-09-20**: a constant
+    correlation shrinkage on the named block (its correlations are too strong
+    by a constant factor), a steeper calm exponent on it (calm-window
+    variances are too high) and ``eig_shrink: "nonlinear"`` (flattens the
+    block's spectrum).
 
     **Re-fitted on the live model 2026-09-24** (``specs/constants_refit.yaml``,
-    a pre-stated rule on the ``LO minvar tradable`` candidate): ``corr_shrink
-    0.0`` and ``gamma_calm_named 2.0``, against the 0.15 / 2.5 adopted on
-    2026-09-20 under the contemporaneous exposure timing. The candidate's Vol
-    Bias goes 0.923 -> 0.984 (QLIKE 1.526 -> 1.541, ``% Out`` 24.3 -> 22.9);
-    the stress end moves from calibrated to under-forecast (top VIX decile
-    0.99 -> 1.08). See the README's simple-model section.
+    on the ``LO minvar tradable`` candidate), under two rules, both recorded in
+    the spec. Rule 1 (Vol Bias closest to 1) chose ``corr_shrink 0.0``,
+    ``gamma_calm_named 2.0`` and was the default briefly; it did not score
+    the stress end (top VIX decile 0.99 -> 1.08) or the MZ slope (1.02 ->
+    1.44). Rule 2 (the worst of |bias - 1| over all weeks, the calm quintile
+    and the top decile, with the MZ slope in [0.85, 1.15]) chose **``0.10`` /
+    ``3.0``**, the default since: candidate bias 0.977 / 0.941 / 1.016 on the
+    three groups (0.929 / 0.848 / 0.988 at the pre-refit 0.15 / 2.5), MZ slope
+    1.13, QLIKE 1.527. See the README's *Re-fitted on the live model*.
 
     ``half_life`` stays None (a plain sample F). An EWMA base at
     ``half_life: 26`` was scored and rejected: best Sharpe of nine settings but
@@ -307,11 +311,13 @@ class FactorCovSpec:
     # PSD for free, and 1.0 leaves a diagonal block. Composes with
     # `eig_shrink` (which runs first).
     #
-    # OFF (0.0) since 2026-09-24: re-fitted on the live model by
-    # specs/constants_refit.yaml's pre-stated rule, which picks 0.0 with the
-    # calm exponent at 2.0. On the lagged model the hedge-correlation error
-    # this corrects is largely gone, and any positive value lowers the
-    # candidate's already-low Vol Bias. The history below is why it was 0.15.
+    # 0.10 since 2026-09-24, re-fitted on the live model by
+    # specs/constants_refit.yaml's rule 2 together with the calm exponent at
+    # 3.0. It is what holds the stress end: at 0.0 (rule 1's choice, the
+    # default briefly) the candidate's top VIX decile under-forecasts at
+    # 1.08 and its MZ slope is 1.44; at 0.10 they are 1.02 and 1.13, and the
+    # steeper calm exponent puts back the level the shrinkage takes off.
+    # The history below is why it was 0.15.
     #
     # Was ON at 0.15 from 2026-09-20: the
     # pairwise fit says 0.10 (scripts/corr_shrink_fit.py) and the portfolio
@@ -328,7 +334,7 @@ class FactorCovSpec:
     # realized| is the smallest of the three on both calendar halves. No value
     # satisfies the conjunction, so the deployed one stays.
     # See `factor_cov.shrink_block_correlations`.
-    corr_shrink: float = 0.0
+    corr_shrink: float = 0.10
     # The per-direction version of `corr_shrink`, and an INSTRUMENT: OFF by
     # default and not adopted. "nonlinear" applies the Ledoit-Wolf (2020)
     # nonlinear shrinkage to the spectrum of a full block's correlation
@@ -384,11 +390,12 @@ class FactorCovSpec:
     # (1.0 = the VIX at its window median); `width_calm` in log-ratio units.
     #
     # ON by default since 2026-09-20, and ON THE NAMED BLOCK ONLY:
-    #   gamma_calm_named  2.0  — re-fitted 2026-09-24 on the live model
-    #                            (specs/constants_refit.yaml, with
-    #                            corr_shrink 0.0); it was 2.5, twice the body
+    #   gamma_calm_named  3.0  — re-fitted 2026-09-24 on the live model
+    #                            (specs/constants_refit.yaml rule 2, with
+    #                            corr_shrink 0.10); it was 2.5, twice the body
     #                            exponent, from 2026-09-20 under the
-    #                            contemporaneous timing.
+    #                            contemporaneous timing, and 2.0 (rule 1)
+    #                            briefly.
     #   the sub-industry block takes no calm term (unless `gamma_calm` is
     #                            set): its dummies are *under*-forecast in calm
     #                            weeks (pooled bias 1.10) where the market is
@@ -400,10 +407,10 @@ class FactorCovSpec:
     #
     # RE-SCORED 2026-09-21 under `exposure_timing: lagged` and kept at 2.5 on
     # the macro champion's calm bucket; superseded by the 2026-09-24 re-fit on
-    # the risk-only candidate, where 2.5 with corr_shrink 0 over-shoots
-    # (Vol Bias 1.007, % Out 24.6) and 2.0 is the rule's choice.
+    # the risk-only candidate, where the calm quintile is still over-forecast
+    # at 2.5 (bias 0.85) and 3.0 with corr_shrink 0.10 brings it to 0.94.
     gamma_calm: Optional[float] = None
-    gamma_calm_named: Optional[float] = 2.0
+    gamma_calm_named: Optional[float] = 3.0
     gamma_calm_pca: Optional[float] = None
     knot_calm: float = 1.0
     width_calm: float = 0.1
