@@ -2,7 +2,7 @@
 import numpy as np
 import pandas as pd
 
-from .config import TICKER_RENAMES
+from .config import TICKER_ALIASES, TICKER_RENAMES
 from .prices import (
     DISCONTINUITY_RATIO,
     DISCONTINUITY_WINDOW,
@@ -88,16 +88,19 @@ def splice_renamed_panels(prices, daily_ret, weekly_ret, renames=None):
 
 
 def rename_tickers(table, renames=None):
-    """A membership table with its ``ticker`` column mapped old -> new.
+    """A membership table with its ``ticker`` column mapped to the panel's symbols.
 
-    A table listing both symbols (the history before and after the change)
-    would then list the company twice, so one row per ticker is kept — per
-    snapshot date in the historical table, which has a ``date`` column.
-    ``None`` and tables without a ``ticker`` column pass through unchanged.
+    The default map is ``config.TICKER_ALIASES`` (spelling variants such as
+    ``BRKB`` for ``BRK-B``) together with ``config.TICKER_RENAMES`` (ticker
+    changes, ``BK`` -> ``BNY``). A table listing both symbols (the history
+    before and after the change, or both spellings) would then list the
+    company twice, so one row per ticker is kept — per snapshot date in the
+    historical table, which has a ``date`` column. ``None`` and tables without
+    a ``ticker`` column pass through unchanged.
     """
     if table is None or "ticker" not in getattr(table, "columns", []):
         return table
-    renames = TICKER_RENAMES if renames is None else renames
+    renames = {**TICKER_ALIASES, **TICKER_RENAMES} if renames is None else renames
     key = ["date", "ticker"] if "date" in table.columns else ["ticker"]
     mapped = table.assign(ticker=table["ticker"].replace(renames))
     return mapped.drop_duplicates(subset=key, keep="last").reset_index(drop=True)

@@ -1452,6 +1452,28 @@ class TestTickerRenames:
         assert "NEWNAME" in set(data["constituents"]["ticker"])
 
 
+class TestTickerAliases:
+    """``config.TICKER_ALIASES``: the membership history's spelling of a share class."""
+
+    def test_default_map_carries_the_aliases_and_the_renames(self):
+        date = pd.Timestamp("2015-01-02")
+        hist = pd.DataFrame({"date": [date] * 4, "ticker": ["BRKB", "BFB", "BK", "A"]})
+        assert sorted(rename_tickers(hist)["ticker"]) == ["A", "BF-B", "BNY", "BRK-B"]
+
+    def test_both_spellings_in_one_snapshot_become_one_row(self):
+        date = pd.Timestamp("2020-01-03")
+        hist = pd.DataFrame({"date": [date, date], "ticker": ["BFB", "BF-B"]})
+        assert list(rename_tickers(hist)["ticker"]) == ["BF-B"]
+
+    def test_load_data_maps_the_history(self, tmp_path):
+        output_dir, prices = _seed_output_dir(tmp_path, pd.Timestamp("2024-01-05"))
+        hist = pd.DataFrame({"date": [prices.index[0]] * 2, "ticker": ["OLD1", "BRKB"]})
+        hist.to_parquet(tmp_path / "data" / "sp500_historical_constituents.parquet")
+        data = load_data(output_dir, DataConfig(min_weeks=1,
+                                                use_historical_constituents=True))
+        assert sorted(data["hist_constituents"]["ticker"]) == ["BRK-B", "OLD1"]
+
+
 class TestMembershipTail:
     """The history keeps moving after the GitHub source stops."""
 

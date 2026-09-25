@@ -977,12 +977,21 @@ Deliberately left:
       median count over the 20 trading days before; `prices.thin_price_days`), applied on collect,
       update and load. The cache was repaired on its first load (2026-03-28, a Saturday BRIXX-only
       row, went too); the panel now ends 2026-09-24, and the next update re-requests 09-22.
-      `scripts/price_health.py` prints the last ten days' coverage. (3) Share-class spelling: the membership
-      history lists `BRKB` / `BFB` (no prices under those columns), the current list `BRK-B` /
-      `BF-B`, so Berkshire is never eligible before the 2026-09-24 snapshot and Brown-Forman only
-      from 2015; the tickers need one normalisation. (4) `AVB`: the fresh download disagrees with
-      the cached level by 2.79x on the one overlapping day (`insufficient_overlap`), not repaired;
-      AVB is no longer a member. (5) `SEC_USER_AGENT` unset: the 13 new tickers got no EDGAR facts.
+      `scripts/price_health.py` prints the last ten days' coverage. (3) Share-class spelling: the
+      membership history lists `BRKB` / `BFB`, the prices and the current list `BRK-B` / `BF-B`:
+      **fixed** by `config.TICKER_ALIASES`, applied with `TICKER_RENAMES` to both membership
+      tables on load. 390 history rows respelled (188 BRKB, 202 BFB, no duplicate snapshot rows);
+      BRK-B is now a member in 189 snapshots from 2010-02-26 (was 1), BF-B in 224 from 2006-10-31
+      (was 22). A scan of every membership ticker against the price columns with `-`/`.` removed
+      found no other variant. (The EDGAR windows are still built from the raw history, so BRK-B's
+      fundamentals window is the 2026-09-24 snapshot only; moot while `SEC_USER_AGENT` is unset.)
+      (4) `AVB`, looked at 2026-09-24, **left alone**: the cached column is not one scale either.
+      It runs 160-171 through 2026-04-15, stops for three months, and resumes at 68.93 on
+      2026-07-17 through its last price, 68.14 on 2026-08-24 (a 0.40 step across the gap). No
+      return spans the step (the gap swallows it), and the refresh's 2.79x on the one overlapping
+      day (`insufficient_overlap`, reported and never acted on, as designed) is the vendor serving
+      the dead symbol on yet another scale. AVB's last membership snapshot is 2026-03-17 and it is
+      not in the current list: the column is dead. (5) `SEC_USER_AGENT` unset: the 13 new tickers got no EDGAR facts.
 - [ ] **The 2026 stale names** (HOLX, SATS, CTRA, EA, EQR, AVB) are still without vendor prices after
       the refresh and are no longer in the current constituent list; BK came back as BNY.
 - [x] **Availability batch (validator round 2, `REPORT.md` "Independent verification round 2")**,

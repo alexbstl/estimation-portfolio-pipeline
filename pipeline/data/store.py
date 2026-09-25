@@ -188,8 +188,9 @@ def _data_bundle(constituents, prices, daily_ret, weekly_ret, macro, universe,
     ticker rescaled or re-downloaded; empty on every other entry point and on
     an update that found the cache already on the vendor's scale.
 
-    Both membership tables are mapped through ``config.TICKER_RENAMES`` here,
-    the one place every entry point passes, to match the spliced price columns.
+    Both membership tables are mapped through ``config.TICKER_ALIASES`` and
+    ``config.TICKER_RENAMES`` here, the one place every entry point passes, to
+    match the price columns (spliced, for a rename).
     ``last_price_date`` is each ticker's last valid price (``last_valid_date``)
     over the whole loaded panel: a name whose feed died shows up as a date
     before the panel end. It is for ``scripts/price_health.py`` only. It is

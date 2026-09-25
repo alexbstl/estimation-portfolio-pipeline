@@ -24,6 +24,23 @@ TICKER_RENAMES = {
     "BK": "BNY",
 }
 
+# Spellings of one listing that differ between sources, ``{variant: panel}``.
+#
+# Not a ticker change: the company never moved, the sources just write the
+# share-class separator differently. The membership history (riazarbi's
+# snapshots) drops it (``BRKB``), while the price vendor and the current
+# Wikipedia list keep it (``BRK-B``). Unmapped, the history names a column
+# that holds no prices, so Berkshire was never eligible before the 2026-09-24
+# snapshot and Brown-Forman only from 2015. Applied to both membership tables
+# on load, with ``TICKER_RENAMES`` (``universe.rename_tickers``); the price
+# panel already uses the dashed form. Found by matching every membership
+# ticker against the price columns with ``-`` and ``.`` removed (2026-09-24):
+# these two are the only matches.
+TICKER_ALIASES = {
+    "BRKB": "BRK-B",   # Berkshire Hathaway class B
+    "BFB": "BF-B",     # Brown-Forman class B
+}
+
 
 @dataclass
 class DataConfig:
