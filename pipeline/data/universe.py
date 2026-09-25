@@ -42,9 +42,9 @@ def splice_renamed_columns(frame: pd.DataFrame, renames=None) -> pd.DataFrame:
     For each ``old -> new`` whose old column is present, the new column keeps
     its own values and takes the old column's where it has none; the old column
     is dropped. With no new column yet (the vendor has not been asked for it)
-    this is a plain rename. The week of the change can be missing in a returns
-    frame, since neither listing has a price on both sides of it; a refresh
-    under the new symbol, which vendors serve with the full history, closes it.
+    this is a plain rename. Meant for the price panel: joining two return
+    columns loses the return across the change, so returns are recomputed from
+    the spliced prices instead (``splice_renamed_panels``).
     """
     renames = TICKER_RENAMES if renames is None else renames
     frame = frame.copy()
@@ -57,6 +57,34 @@ def splice_renamed_columns(frame: pd.DataFrame, renames=None) -> pd.DataFrame:
             frame[new] = frame[old]
         frame = frame.drop(columns=old)
     return frame
+
+
+def splice_renamed_panels(prices, daily_ret, weekly_ret, renames=None):
+    """Splice ticker changes in the prices, then recompute the spliced names' returns.
+
+    Splicing each panel on its own cannot recover the return across the
+    symbol boundary: neither listing has a price on both sides of it, so the
+    joined return columns miss it (OLD at 100, NEW at 110 is a 10% week that
+    neither column holds; audit R03). The spliced price column does hold both
+    sides, so the returns of the renamed columns are recomputed from it with
+    ``compute_returns``, the same function every other return comes from. The
+    other columns are untouched.
+
+    Returns ``(prices, daily_ret, weekly_ret)``.
+    """
+    renames = TICKER_RENAMES if renames is None else renames
+    spliced = [new for old, new in renames.items() if old in prices.columns]
+    prices = splice_renamed_columns(prices, renames)
+    if not spliced:
+        return prices, daily_ret, weekly_ret
+    daily, weekly = compute_returns(prices[spliced])
+    out = []
+    for frame, fresh in ((daily_ret, daily), (weekly_ret, weekly)):
+        frame = splice_renamed_columns(frame, renames)
+        frame = frame.reindex(frame.index.union(fresh.index))
+        frame[spliced] = fresh.reindex(frame.index)
+        out.append(frame)
+    return prices, out[0], out[1]
 
 
 def rename_tickers(table, renames=None):
@@ -221,15 +249,15 @@ def apply_universe_config(prices, daily_ret, weekly_ret, cfg, verbose=False):
     the repaired days actually blanked, so what the backtest reads agrees with
     what the universe filter decided on.
 
-    Ticker changes are spliced first (``splice_renamed_columns``), so the
+    Ticker changes are spliced first (``splice_renamed_panels``: the prices
+    are joined and the renamed names' returns recomputed from them), so the
     filter and everything after it see one column per company.
 
     Returns ``(prices, daily_ret, weekly_ret, universe, price_health)``. Under
     the default ``"drop_ticker"`` the three frames come back unchanged apart
     from the splice.
     """
-    prices, daily_ret, weekly_ret = (splice_renamed_columns(frame)
-                                     for frame in (prices, daily_ret, weekly_ret))
+    prices, daily_ret, weekly_ret = splice_renamed_panels(prices, daily_ret, weekly_ret)
     if (cfg.max_discontinuities is not None
             and cfg.discontinuity_action == "mask_days"):
         repaired = mask_price_discontinuities(

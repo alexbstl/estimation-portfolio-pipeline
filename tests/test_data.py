@@ -37,7 +37,8 @@ from pipeline.data.constituents import (
     current_snapshot,
     extend_membership,
 )
-from pipeline.data.universe import last_valid_date, rename_tickers, splice_renamed_columns
+from pipeline.data.universe import (last_valid_date, rename_tickers, splice_renamed_columns,
+                                    splice_renamed_panels)
 
 
 # ---------------------------------------------------------------------------
@@ -1278,6 +1279,25 @@ class TestTickerRenames:
         out = splice_renamed_columns(frame, self.RENAMES)
         assert list(out.columns) == ["A", "NEW"]
         pd.testing.assert_series_equal(out["NEW"], frame["OLD"], check_names=False)
+
+    def test_spliced_returns_match_the_spliced_price_history(self):
+        """OLD at 100, then NEW at 110 and 121: the 10% across the change is kept (audit R03)."""
+        dates = pd.date_range("2020-01-03", periods=3, freq="W-FRI")
+        prices = pd.DataFrame({"A": [1., 1., 1.], "OLD": [100., np.nan, np.nan],
+                               "NEW": [np.nan, 110., 121.]}, index=dates)
+        daily, weekly = compute_returns(prices)
+        spliced, daily, weekly = splice_renamed_panels(prices, daily, weekly, self.RENAMES)
+        expected_daily, expected_weekly = compute_returns(spliced)
+        assert "OLD" not in daily.columns and "OLD" not in weekly.columns
+        assert daily.loc[dates[1], "NEW"] == pytest.approx(.1)
+        pd.testing.assert_frame_equal(daily[expected_daily.columns], expected_daily)
+        pd.testing.assert_frame_equal(weekly[expected_weekly.columns], expected_weekly)
+
+    def test_panels_without_a_rename_pass_through(self):
+        prices = self._frame(with_new=False).drop(columns="OLD")
+        daily, weekly = compute_returns(prices)
+        out = splice_renamed_panels(prices, daily, weekly, self.RENAMES)
+        assert out[1] is daily and out[2] is weekly
 
     def test_membership_tables_are_mapped_and_deduplicated(self):
         date = pd.Timestamp("2024-01-05")

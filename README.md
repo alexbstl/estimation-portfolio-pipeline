@@ -2963,9 +2963,13 @@ daily form.
   re-download from the mirrors keeps those appended snapshots.
 - **Ticker changes** — the vendor serves a company under its current symbol only, so on a ticker
   change the old column stops and a new one starts. `TICKER_RENAMES` in
-  [`pipeline/data/config.py`](pipeline/data/config.py) (`{old: new}`, `BK: BNY` since 2026-04-15)
-  splices them on load: the new column keeps its prices, the old history fills the rest, and the
-  old column is dropped; both constituents tables are mapped the same way. Until a refresh
+  [`pipeline/data/config.py`](pipeline/data/config.py) (`{old: new}`; `BK: BNY`, effective 2026-05-21)
+  splices the price panel on load: the new column keeps its prices, the old history fills the
+  rest, and the old column is dropped; the renamed names' daily and weekly returns are then
+  recomputed from the spliced prices (`splice_renamed_panels`), since joining two return columns
+  loses the return across the change (audit R03). Both constituents tables are mapped the same
+  way. The cached `BK` column stops on 2026-04-15, five weeks before the change took effect; that
+  stop is unexplained and open. Until a refresh
   downloads `BNY`, the splice is a rename of the `BK` column. The data dict also carries
   `last_price_date`, each ticker's last valid price (`universe.last_valid_date`), and
   `scripts/price_health.py` prints the columns that end more than a week before the panel does — a

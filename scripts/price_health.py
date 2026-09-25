@@ -41,8 +41,8 @@ read first: it is either a false positive or a live data bug.
 
 Before the report, one line lists the **stale columns**: tickers whose last
 price is more than ``--stale-days`` before the end of the panel. The vendor
-stops serving a symbol when it delists or changes ticker (BK became BNY in
-April 2026), and the column simply ends, so a dead feed is otherwise
+stops serving a symbol when it delists or changes ticker (BK became BNY on
+2026-05-21), and the column simply ends, so a dead feed is otherwise
 invisible. The backtest will not buy a name without a price within
 ``backtest.max_stale_days`` trading days of each rebalance (checked as of that
 date), but a current member in this list means the membership or the ticker

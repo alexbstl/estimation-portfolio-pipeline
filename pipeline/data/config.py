@@ -17,7 +17,11 @@ from typing import Literal, Optional
 # comment. Nothing needs downloading by hand; the next refresh fetches NEW
 # because it is in the current constituents.
 TICKER_RENAMES = {
-    "BK": "BNY",   # Bank of New York Mellon, 2026-04-15
+    # Bank of New York Mellon: BK -> BNY took effect 2026-05-21 (BNY's
+    # announcement of 2026-05-11). The cached BK column stops on 2026-04-15,
+    # five weeks earlier, which this change does NOT explain; why that feed
+    # stopped is an open per-symbol data question (TODO.md, audit section).
+    "BK": "BNY",
 }
 
 
