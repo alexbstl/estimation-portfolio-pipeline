@@ -833,6 +833,10 @@ def _patch_downloads(monkeypatch, tmp_path, new_rows=None, calls=None):
     monkeypatch.setattr(store_mod, "download_macro", fake_macro)
     monkeypatch.setattr(store_mod, "download_etf_prices", fake_etf)
     monkeypatch.setattr(store_mod, "download_fundamentals", fake_fundamentals)
+    # A placeholder, not a key: the fake download never sends it, but without
+    # one `update_data` skips the macro step (TestUpdateDataWithoutFredKey).
+    # Read by DataConfig at construction, so set before the test builds one.
+    monkeypatch.setenv("FRED_API_KEY", "placeholder")
     return calls
 
 
@@ -1437,3 +1441,33 @@ class TestMacroAvailability:
         for weekly_or_monthly in ("jobless_claims", "continued_claims",
                                   "fed_balance_sheet", "cpi"):
             assert weekly_or_monthly not in AVAILABILITY_LAG_DAYS
+
+
+class TestUpdateDataWithoutFredKey:
+    """No FRED key: prices, membership and fundamentals refresh; macro is skipped."""
+
+    def test_skips_macro_with_one_warning_and_keeps_the_cache(self, tmp_path, monkeypatch):
+        last_date = pd.Timestamp.now().normalize() - pd.Timedelta(days=10)
+        output_dir, prices0 = _seed_output_dir(tmp_path, last_date)
+        new_idx = pd.bdate_range(start=last_date + pd.Timedelta(days=1), periods=3)
+        new_rows = pd.DataFrame({t: [200.0, 201.0, 202.0] for t in EXISTING},
+                                index=new_idx)
+        calls = _patch_downloads(monkeypatch, tmp_path, new_rows=new_rows)
+        monkeypatch.delenv("FRED_API_KEY", raising=False)
+        cached = pd.read_parquet(output_dir / "data" / "macro.parquet")
+        cfg = DataConfig(use_historical_constituents=True, min_weeks=1, min_price=0.0)
+
+        with pytest.warns(UserWarning, match="FRED_API_KEY is not set"):
+            out = update_data(cfg, output_dir, verbose=False)
+
+        assert "macro" not in calls
+        pd.testing.assert_frame_equal(out["macro"], cached, check_freq=False)
+        on_disk = pd.read_parquet(output_dir / "data" / "prices.parquet")
+        assert len(on_disk) == len(prices0) + 3          # prices still refreshed
+        assert calls["fundamentals"] == 1                # and fundamentals
+
+    def test_no_key_and_no_cache_still_raises(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("FRED_API_KEY", raising=False)
+        (tmp_path / "data").mkdir()
+        with pytest.raises(RuntimeError, match="FRED_API_KEY"):
+            store_mod._refresh_macro(DataConfig(), tmp_path / "data", verbose=False)

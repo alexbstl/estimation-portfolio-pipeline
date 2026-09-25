@@ -578,6 +578,28 @@ def _apply_macro_fallback(fresh: pd.DataFrame, macro_path: Path) -> pd.DataFrame
     return merged
 
 
+def _refresh_macro(cfg: DataConfig, data_dir: Path, verbose=True) -> pd.DataFrame:
+    """Download FRED and merge it over the cached macro.parquet; without a key, keep the cache.
+
+    An incremental update is mostly prices, membership and fundamentals, none
+    of which need FRED. So a missing ``FRED_API_KEY`` skips only this step,
+    with one warning, and the cached panel keeps loading offline. With no
+    cache either there is nothing to fall back on, and ``download_macro``'s
+    own error stands.
+    """
+    macro_path = data_dir / "macro.parquet"
+    if not cfg.fred_api_key and macro_path.exists():
+        warnings.warn("FRED_API_KEY is not set: macro refresh skipped, "
+                      "cached macro.parquet kept.")
+        return pd.read_parquet(macro_path)
+    if verbose:
+        print("  Updating macro data...")
+    macro = download_macro(cfg.fred_series, cfg.start_date, cfg.fred_api_key)
+    macro = _apply_macro_fallback(macro, macro_path)
+    macro.to_parquet(macro_path)
+    return macro
+
+
 def update_data(cfg: DataConfig, output_dir: Path, verbose=True):
     """Incremental update: pull only new dates since last cached data.
 
@@ -699,12 +721,7 @@ def update_data(cfg: DataConfig, output_dir: Path, verbose=True):
     # Recompute returns
     daily_ret, weekly_ret = _write_returns(prices, data_dir, verbose=verbose)
 
-    # Update macro
-    if verbose:
-        print("  Updating macro data...")
-    macro = download_macro(cfg.fred_series, cfg.start_date, cfg.fred_api_key)
-    macro = _apply_macro_fallback(macro, data_dir / "macro.parquet")
-    macro.to_parquet(data_dir / "macro.parquet")
+    macro = _refresh_macro(cfg, data_dir, verbose=verbose)
 
     # Update fundamentals. Re-pulled in full rather than appended: the EDGAR
     # JSON is cached per company under ``output/cache/edgar`` on its own age

@@ -966,8 +966,21 @@ Deliberately left:
       closed by 03a695f).
 - [x] **Stale-price tolerance.** Superseded by R01 below: the test is now daily, as of each
       rebalance, `backtest.max_stale_days: 1`; the floor holds no stale name on any rebalance.
-- [ ] **BNY prices.** `BNY` is not in the cached prices; the splice is a rename of `BK` until the
-      next real refresh downloads it.
+- [x] **BNY prices.** Refreshed 2026-09-24: the vendor serves `BNY` from 2010-01-04, so the spliced
+      column is BNY's own history (BK/BNY level ratio a constant 0.991 on the overlap, the dividend
+      adjustment drift); weekly returns continuous across 2026-04-15 and 2026-05-21.
+- [x] **Update without a FRED key** skips the macro step with one warning and keeps the cache
+      (`store._refresh_macro`); prices, membership and fundamentals still refresh.
+- [ ] **Data defects seen in the 2026-09-24 refresh.** (1) 2026-09-22 came back with 73 of ~678
+      prices (a vendor gap on one day; not repaired). (2) A lone BRIXX print dated 2026-09-25 extends
+      the panel index a day past the last trading day. (3) Share-class spelling: the membership
+      history lists `BRKB` / `BFB` (no prices under those columns), the current list `BRK-B` /
+      `BF-B`, so Berkshire is never eligible before the 2026-09-24 snapshot and Brown-Forman only
+      from 2015; the tickers need one normalisation. (4) `AVB`: the fresh download disagrees with
+      the cached level by 2.79x on the one overlapping day (`insufficient_overlap`), not repaired;
+      AVB is no longer a member. (5) `SEC_USER_AGENT` unset: the 13 new tickers got no EDGAR facts.
+- [ ] **The 2026 stale names** (HOLX, SATS, CTRA, EA, EQR, AVB) are still without vendor prices after
+      the refresh and are no longer in the current constituent list; BK came back as BNY.
 - [x] **Availability batch (validator round 2, `REPORT.md` "Independent verification round 2")**,
       one commit each, tests and the regression gate between steps, baseline re-saved with a note:
       before-artifacts of champions and the seven comparison specs preserved under

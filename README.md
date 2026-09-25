@@ -436,6 +436,26 @@ the schema but are not read by `run_experiment.py`: `source`, `path`, `fred_api_
 ([`pipeline/data/config.py`](pipeline/data/config.py)) instead.
 
 
+**Champion numbers after the data refresh (2026-09-24).** `--update-data` with no FRED key (macro
+skipped, cached panel kept): the price panel now runs to 2026-09-24 (its index carries one
+spurious 2026-09-25 row, a single BRIXX print), `BNY` has its own vendor history from 2010-01-04
+and the `BK -> BNY` splice is that column (weekly returns continuous, +3.1% the week of the
+2026-05-21 ticker change), one membership snapshot (2026-09-24) was appended from the current
+list, and nine current members enter the clean universe (665 -> 674: BE, CASY, ECHO, FERG, FLEX,
+MRVL, P, VEEV, VMRK). In brackets, the same code before the refresh (the next table):
+
+| row | Sharpe | Ann. Vol | Max DD | Avg Turnover | Forced | IR vs floor | Vol Bias | QLIKE | % Out [0.8,1.25] |
+|---|---|---|---|---|---|---|---|---|---|
+| `LO minvar tradable` (candidate, the floor) | 0.789 (0.789) | 13.17 (13.09) | -27.78 (-27.50) | 30.29 (30.40) | 0.73 (0.72) | — | 0.982 (0.984) | 1.537 (1.541) | 23.1 (22.9) |
+| `LS minvar GE 1.25` | 0.796 (0.819) | 13.10 (13.01) | -27.40 (-26.94) | 31.25 (31.39) | 0.80 (0.83) | 0.017 (0.158) | 1.004 (1.007) | 1.470 (1.463) | 25.6 (25.7) |
+| `LO minvar unconstrained` | 0.764 (0.777) | 12.72 (12.80) | -23.64 (-24.33) | 52.58 (53.39) | 0.03 (0.03) | -0.218 (-0.130) | 1.004 (1.010) | 1.638 (1.526) | 24.2 (25.4) |
+| `LS minvar unconstrained` | 0.858 (0.979) | 12.67 (12.62) | -21.89 (-20.94) | 92.45 (94.34) | 0.13 (0.13) | 0.076 (0.335) | 1.060 (1.057) | 1.582 (1.493) | 12.8 (11.1) |
+| `EW` (the bar) | 0.723 (0.727) | 17.67 (17.68) | -37.71 (-37.71) | 4.15 (4.17) | 0.09 (0.09) | 0.233 (0.243) | — | — | — |
+
+No solver fallbacks. The candidate's numbers barely move; the long-short books move most, which
+is the nine added names entering the full-sample universe (today's members given their whole price
+history, the standing A09 caveat) more than the five new weeks.
+
 **Champion numbers after the constants re-fit (2026-09-24, `corr_shrink: 0.0`,
 `gamma_calm_named: 2.0`; see [the re-fit](#re-fitted-on-the-live-model-2026-09-24)).** Same data as
 the tables below. In brackets, the run before the re-fit (the next table):
@@ -3127,6 +3147,11 @@ daily form.
   need a release calendar that is not implemented. `macro_kalman` still reads its columns by
   observation date and warns once per process that it does. `data.availability_lag: false`
   restores the observation-date reads, to measure what the lag does.
+  **Without a key.** The key comes from the `FRED_API_KEY` environment variable only. An
+  incremental update (`--update-data`, or the 7-day staleness gate) with no key skips the macro
+  step with one warning and keeps the cached `macro.parquet`, so prices, membership and
+  fundamentals still refresh and the cached panel keeps loading offline; with no cache either,
+  the download's own error stands.
 - **Fundamentals** — SEC EDGAR, free and keyless, into `fundamentals.parquet` (long: `ticker`,
   `cik`, `name_at_time`, `filed`, `shares`, `book_equity`, the six annual columns below, `sic`,
   `valid_from`, `valid_to`).
