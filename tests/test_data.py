@@ -31,7 +31,13 @@ from pipeline.data import constituents as constituents_mod
 from pipeline.data import fundamentals as fundamentals_module
 from pipeline.data import macro as macro_mod
 from pipeline.data import store as store_mod
-from pipeline.data.constituents import _build_superset_tickers
+from pipeline.data import universe as universe_mod
+from pipeline.data.constituents import (
+    _build_superset_tickers,
+    current_snapshot,
+    extend_membership,
+)
+from pipeline.data.universe import last_valid_date, rename_tickers, splice_renamed_columns
 
 
 # ---------------------------------------------------------------------------
@@ -1238,3 +1244,122 @@ class TestLoadDataBenchmarks:
         self._seed_benchmarks(tmp_path)
         data = load_data(tmp_path, DataConfig())
         assert data["etf_weekly_ret"].empty
+
+
+# ---------------------------------------------------------------------------
+# Ticker changes, the membership history's tail, and the last price date
+# ---------------------------------------------------------------------------
+
+class TestTickerRenames:
+    """``config.TICKER_RENAMES``: one column per company across a ticker change."""
+
+    RENAMES = {"OLD": "NEW"}
+
+    def _frame(self, with_new):
+        idx = pd.bdate_range("2024-01-01", periods=6)
+        frame = pd.DataFrame({"A": np.arange(6.0),
+                              "OLD": [1., 2., 3., np.nan, np.nan, np.nan]}, index=idx)
+        if with_new:
+            frame["NEW"] = [np.nan, np.nan, np.nan, 4., 5., 6.]
+        return frame
+
+    def test_old_history_fills_the_new_column(self):
+        out = splice_renamed_columns(self._frame(with_new=True), self.RENAMES)
+        assert list(out.columns) == ["A", "NEW"]
+        assert list(out["NEW"]) == [1., 2., 3., 4., 5., 6.]
+
+    def test_the_new_column_wins_where_both_have_a_value(self):
+        frame = self._frame(with_new=True)
+        frame.loc[frame.index[2], "NEW"] = 30.
+        assert splice_renamed_columns(frame, self.RENAMES)["NEW"].iloc[2] == 30.
+
+    def test_without_the_new_column_it_is_a_rename(self):
+        frame = self._frame(with_new=False)
+        out = splice_renamed_columns(frame, self.RENAMES)
+        assert list(out.columns) == ["A", "NEW"]
+        pd.testing.assert_series_equal(out["NEW"], frame["OLD"], check_names=False)
+
+    def test_membership_tables_are_mapped_and_deduplicated(self):
+        date = pd.Timestamp("2024-01-05")
+        hist = pd.DataFrame({"date": [date] * 3, "ticker": ["A", "OLD", "NEW"]})
+        out = rename_tickers(hist, self.RENAMES)
+        assert sorted(out["ticker"]) == ["A", "NEW"]
+        current = pd.DataFrame({"ticker": ["OLD", "A"], "sector": ["F", "T"]})
+        assert list(rename_tickers(current, self.RENAMES)["ticker"]) == ["NEW", "A"]
+        assert rename_tickers(None, self.RENAMES) is None
+
+    def test_load_data_splices_the_configured_renames(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(universe_mod, "TICKER_RENAMES", {"OLD1": "NEWNAME"})
+        _seed_output_dir(tmp_path, pd.Timestamp("2024-01-05"))
+        data = load_data(tmp_path, DataConfig(min_weeks=1))
+        assert "OLD1" not in data["prices"].columns
+        assert "NEWNAME" in data["prices"].columns
+        assert "NEWNAME" in set(data["constituents"]["ticker"])
+
+
+class TestMembershipTail:
+    """The history keeps moving after the GitHub source stops."""
+
+    def _hist(self):
+        return pd.DataFrame({"date": pd.to_datetime(["2026-03-13"] * 2 + ["2026-03-17"] * 2),
+                             "ticker": ["A", "B", "A", "B"]})
+
+    def test_a_later_snapshot_is_appended(self):
+        today = current_snapshot(pd.DataFrame({"ticker": ["A", "C"]}), "2026-09-24 15:00")
+        out = extend_membership(self._hist(), today)
+        assert out["date"].max() == pd.Timestamp("2026-09-24")
+        assert sorted(out.loc[out["date"] == out["date"].max(), "ticker"]) == ["A", "C"]
+        assert len(out) == 6
+
+    def test_rows_the_source_already_covers_are_ignored(self):
+        old = pd.DataFrame({"date": pd.to_datetime(["2026-03-17", "2026-01-02"]),
+                            "ticker": ["Z", "Z"]})
+        pd.testing.assert_frame_equal(extend_membership(self._hist(), old), self._hist())
+
+    def test_appending_twice_adds_nothing(self):
+        today = current_snapshot(pd.DataFrame({"ticker": ["A", "C"]}), "2026-09-24")
+        once = extend_membership(self._hist(), today)
+        pd.testing.assert_frame_equal(extend_membership(once, today), once)
+
+    def test_refresh_appends_the_current_list_and_saves_it(self, tmp_path, monkeypatch):
+        data_dir = tmp_path / "data"
+        data_dir.mkdir()
+        hist = self._hist()
+        monkeypatch.setattr(store_mod, "get_sp500_tickers",
+                            lambda: pd.DataFrame({"ticker": ["A", "C"], "name": ["a", "c"],
+                                                  "sector": ["S", "S"],
+                                                  "industry": ["I", "I"]}))
+        monkeypatch.setattr(store_mod, "download_historical_constituents",
+                            lambda data_dir, verbose=True, max_age_days=30: hist)
+        cfg = DataConfig(use_historical_constituents=True)
+        _, out = store_mod._refresh_constituents(cfg, data_dir, verbose=False)
+        today = pd.Timestamp.now().normalize()
+        assert sorted(out.loc[out["date"] == today, "ticker"]) == ["A", "C"]
+        saved = pd.read_parquet(data_dir / "sp500_historical_constituents.parquet")
+        assert saved["date"].max() == today
+
+    def test_a_redownload_keeps_the_appended_snapshots(self, tmp_path, monkeypatch):
+        cached = extend_membership(
+            self._hist(), current_snapshot(pd.DataFrame({"ticker": ["A", "C"]}), "2026-09-24"))
+        cached.to_parquet(tmp_path / "sp500_historical_constituents.parquet")
+        monkeypatch.setattr(constituents_mod, "_download_hanshof_constituents",
+                            lambda verbose=True: self._hist())
+        monkeypatch.setattr(constituents_mod, "_download_riazarbi_constituents",
+                            lambda verbose=True: None)
+        out = constituents_mod.download_historical_constituents(tmp_path, verbose=False,
+                                                                max_age_days=-1)
+        assert out["date"].max() == pd.Timestamp("2026-09-24")
+
+
+class TestLastPriceDate:
+    def test_last_valid_date_per_column(self):
+        idx = pd.bdate_range("2024-01-01", periods=4)
+        frame = pd.DataFrame({"A": [1., 2., 3., 4.], "B": [1., 2., np.nan, np.nan],
+                              "C": [np.nan] * 4}, index=idx)
+        out = last_valid_date(frame)
+        assert out["A"] == idx[3] and out["B"] == idx[1] and pd.isna(out["C"])
+
+    def test_load_data_exposes_it(self, tmp_path):
+        _, prices = _seed_output_dir(tmp_path, pd.Timestamp("2024-01-05"))
+        data = load_data(tmp_path, DataConfig())
+        assert (data["last_price_date"] == prices.index[-1]).all()

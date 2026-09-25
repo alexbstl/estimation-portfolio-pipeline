@@ -3,6 +3,23 @@ import os
 from dataclasses import dataclass, field
 from typing import Literal, Optional
 
+# Ticker changes the data store has to know about, ``{old: new}``.
+#
+# The price vendor serves a company under its current symbol only, so on a
+# ticker change the old column simply stops and, after the next refresh, a new
+# column starts. Without this map the two halves are two different names to the
+# pipeline, and the old one's history is orphaned. On load the old column is
+# spliced into the new one (the new one's prices win where both exist, the old
+# history fills the rest) and the old column is dropped; the membership tables
+# are mapped the same way (``universe.apply_ticker_renames``).
+#
+# To add one: put ``"OLD": "NEW"`` here, with the date and a source in the
+# comment. Nothing needs downloading by hand; the next refresh fetches NEW
+# because it is in the current constituents.
+TICKER_RENAMES = {
+    "BK": "BNY",   # Bank of New York Mellon, 2026-04-15
+}
+
 
 @dataclass
 class DataConfig:

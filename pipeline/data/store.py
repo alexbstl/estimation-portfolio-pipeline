@@ -20,7 +20,9 @@ import pandas as pd
 from .config import DataConfig
 from .constituents import (
     _build_superset_tickers,
+    current_snapshot,
     download_historical_constituents,
+    extend_membership,
     get_sp500_tickers,
 )
 from .etf import download_etf_prices
@@ -41,7 +43,12 @@ from .prices import (
     merge_price_sources,
     price_adjustment_report,
 )
-from .universe import apply_universe_config, compute_returns
+from .universe import (
+    apply_universe_config,
+    compute_returns,
+    last_valid_date,
+    rename_tickers,
+)
 
 
 # Files written for a group of tickers downloaded together: prices, daily
@@ -178,7 +185,14 @@ def _data_bundle(constituents, prices, daily_ret, weekly_ret, macro, universe,
     vendor re-adjustment (``prices.price_adjustment_report``), one row per
     ticker rescaled or re-downloaded; empty on every other entry point and on
     an update that found the cache already on the vendor's scale.
+
+    Both membership tables are mapped through ``config.TICKER_RENAMES`` here,
+    the one place every entry point passes, to match the spliced price columns.
+    ``last_price_date`` is each ticker's last valid price (``last_valid_date``);
+    a name whose feed died shows up as a date before the panel end.
     """
+    constituents = rename_tickers(constituents)
+    hist_constituents = rename_tickers(hist_constituents)
     bench_prices, bench_daily_ret, bench_weekly_ret = benchmarks or _empty_triple()
     if fundamentals is None:
         fundamentals = pd.DataFrame(columns=FUNDAMENTAL_COLUMNS)
@@ -194,6 +208,7 @@ def _data_bundle(constituents, prices, daily_ret, weekly_ret, macro, universe,
         "macro": macro,
         "fundamentals": fundamentals,
         "universe": universe,
+        "last_price_date": last_valid_date(prices),
         "price_health": price_health,
         "price_adjustments": price_adjustments,
         "hist_constituents": hist_constituents,
@@ -353,18 +368,22 @@ def _refresh_constituents(cfg: DataConfig, data_dir: Path, verbose=True):
     """Re-fetch current + historical constituents during an incremental update.
 
     Wikipedia is re-scraped every run; the historical snapshots go through the
-    usual 30-day cache gate so GitHub is only hit monthly. Returns
-    ``(constituents, hist_constituents)``; either may be read back from the
-    cached parquet if the fetch fails.
+    usual 30-day cache gate so GitHub is only hit monthly. When the history
+    ends before today, today's Wikipedia list is appended to it as a snapshot
+    and saved (``extend_membership``), so membership keeps moving after the
+    source stops. Returns ``(constituents, hist_constituents)``; either may be
+    read back from the cached parquet if the fetch fails.
     """
     cons_path = data_dir / "constituents.parquet"
     hist_path = data_dir / "sp500_historical_constituents.parquet"
 
     if verbose:
         print("  Refreshing S&P 500 constituents...")
+    fetched = False
     try:
         constituents = get_sp500_tickers()
         constituents.to_parquet(cons_path)
+        fetched = True
         if verbose:
             print(f"    {len(constituents)} current constituents saved")
     except Exception as e:
@@ -377,6 +396,15 @@ def _refresh_constituents(cfg: DataConfig, data_dir: Path, verbose=True):
             data_dir, verbose=verbose, max_age_days=30)
         if hist_constituents is None and hist_path.exists():
             hist_constituents = pd.read_parquet(hist_path)
+        if fetched and hist_constituents is not None:
+            extended = extend_membership(
+                hist_constituents, current_snapshot(constituents, pd.Timestamp.now()))
+            if len(extended) > len(hist_constituents):
+                extended.to_parquet(hist_path)
+                if verbose:
+                    print(f"    Membership history extended to "
+                          f"{extended['date'].max().date()} from the current list")
+            hist_constituents = extended
 
     return constituents, hist_constituents
 

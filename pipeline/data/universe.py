@@ -2,6 +2,7 @@
 import numpy as np
 import pandas as pd
 
+from .config import TICKER_RENAMES
 from .prices import (
     DISCONTINUITY_RATIO,
     DISCONTINUITY_WINDOW,
@@ -33,6 +34,45 @@ def last_valid_date(frame: pd.DataFrame) -> pd.Series:
     over the whole panel, the backtest over the weeks up to a rebalance date.
     """
     return pd.to_datetime(frame.apply(lambda column: column.last_valid_index()))
+
+
+def splice_renamed_columns(frame: pd.DataFrame, renames=None) -> pd.DataFrame:
+    """One column per company across a ticker change (``config.TICKER_RENAMES``).
+
+    For each ``old -> new`` whose old column is present, the new column keeps
+    its own values and takes the old column's where it has none; the old column
+    is dropped. With no new column yet (the vendor has not been asked for it)
+    this is a plain rename. The week of the change can be missing in a returns
+    frame, since neither listing has a price on both sides of it; a refresh
+    under the new symbol, which vendors serve with the full history, closes it.
+    """
+    renames = TICKER_RENAMES if renames is None else renames
+    frame = frame.copy()
+    for old, new in renames.items():
+        if old not in frame.columns:
+            continue
+        if new in frame.columns:
+            frame[new] = frame[new].combine_first(frame[old])
+        else:
+            frame[new] = frame[old]
+        frame = frame.drop(columns=old)
+    return frame
+
+
+def rename_tickers(table, renames=None):
+    """A membership table with its ``ticker`` column mapped old -> new.
+
+    A table listing both symbols (the history before and after the change)
+    would then list the company twice, so one row per ticker is kept — per
+    snapshot date in the historical table, which has a ``date`` column.
+    ``None`` and tables without a ``ticker`` column pass through unchanged.
+    """
+    if table is None or "ticker" not in getattr(table, "columns", []):
+        return table
+    renames = TICKER_RENAMES if renames is None else renames
+    key = ["date", "ticker"] if "date" in table.columns else ["ticker"]
+    mapped = table.assign(ticker=table["ticker"].replace(renames))
+    return mapped.drop_duplicates(subset=key, keep="last").reset_index(drop=True)
 
 
 def _missing_fraction_in_span(prices):
@@ -181,9 +221,15 @@ def apply_universe_config(prices, daily_ret, weekly_ret, cfg, verbose=False):
     the repaired days actually blanked, so what the backtest reads agrees with
     what the universe filter decided on.
 
+    Ticker changes are spliced first (``splice_renamed_columns``), so the
+    filter and everything after it see one column per company.
+
     Returns ``(prices, daily_ret, weekly_ret, universe, price_health)``. Under
-    the default ``"drop_ticker"`` the three frames come back unchanged.
+    the default ``"drop_ticker"`` the three frames come back unchanged apart
+    from the splice.
     """
+    prices, daily_ret, weekly_ret = (splice_renamed_columns(frame)
+                                     for frame in (prices, daily_ret, weekly_ret))
     if (cfg.max_discontinuities is not None
             and cfg.discontinuity_action == "mask_days"):
         repaired = mask_price_discontinuities(

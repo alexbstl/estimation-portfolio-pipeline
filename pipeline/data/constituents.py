@@ -188,6 +188,31 @@ def _download_riazarbi_constituents(verbose=True):
     return hist_df
 
 
+def extend_membership(hist: pd.DataFrame, snapshots: pd.DataFrame) -> pd.DataFrame:
+    """``hist`` with the rows of ``snapshots`` dated after its last snapshot appended.
+
+    The GitHub sources stop when their maintainers stop (the history ended
+    2026-03-17 while the index kept changing), and ``get_constituent_mask``
+    then keeps using that last snapshot. Two things feed this, both
+    ``[date, ticker]`` frames: today's Wikipedia list at each refresh
+    (``current_snapshot``), and, on a re-download, the rows an earlier refresh
+    appended, which the source does not have and would otherwise be lost.
+    Rows at or before ``hist``'s last date are ignored: the source wins
+    wherever it has an answer.
+    """
+    later = snapshots[snapshots["date"] > hist["date"].max()]
+    if later.empty:
+        return hist
+    merged = pd.concat([hist, later[["date", "ticker"]]], ignore_index=True)
+    return merged.drop_duplicates().sort_values(["date", "ticker"]).reset_index(drop=True)
+
+
+def current_snapshot(constituents: pd.DataFrame, today) -> pd.DataFrame:
+    """Today's constituents list as one ``[date, ticker]`` membership snapshot."""
+    return pd.DataFrame({"date": pd.Timestamp(today).normalize(),
+                         "ticker": constituents["ticker"].to_numpy()})
+
+
 def download_historical_constituents(data_dir: Path, verbose=True, max_age_days=30):
     """Download historical S&P 500 constituent snapshots.
 
@@ -234,6 +259,9 @@ def download_historical_constituents(data_dir: Path, verbose=True, max_age_days=
         return None
 
     hist_df = hist_df.drop_duplicates().sort_values(["date", "ticker"]).reset_index(drop=True)
+    if cache_path.exists():
+        # Keep the snapshots earlier refreshes appended past the source's end.
+        hist_df = extend_membership(hist_df, pd.read_parquet(cache_path))
     hist_df.to_parquet(cache_path)
     if verbose:
         n_dates = hist_df["date"].nunique()

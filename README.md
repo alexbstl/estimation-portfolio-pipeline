@@ -2912,7 +2912,20 @@ daily form.
   hanshof/sp500_constituents (daily snapshots from 1996, resampled to Fridays) and
   riazarbi/sp500-scraper (monthly iShares IVV holdings from 2006), merged and cached for 30 days.
   `get_constituent_mask(date, ...)` finds the latest snapshot at or before a date; a snapshot older
-  than 90 days warns.
+  than 90 days warns. The mirrors stop when their maintainers stop (the history ended 2026-03-17),
+  so since 2026-09-24 each incremental update appends that day's Wikipedia list to the history as
+  a snapshot whenever the history ends before it (`constituents.extend_membership`), and a
+  re-download from the mirrors keeps those appended snapshots.
+- **Ticker changes** — the vendor serves a company under its current symbol only, so on a ticker
+  change the old column stops and a new one starts. `TICKER_RENAMES` in
+  [`pipeline/data/config.py`](pipeline/data/config.py) (`{old: new}`, `BK: BNY` since 2026-04-15)
+  splices them on load: the new column keeps its prices, the old history fills the rest, and the
+  old column is dropped; both constituents tables are mapped the same way. Until a refresh
+  downloads `BNY`, the splice is a rename of the `BK` column. The data dict also carries
+  `last_price_date`, each ticker's last valid price (`universe.last_valid_date`), and
+  `scripts/price_health.py` prints the columns that end more than a week before the panel does — a
+  name the vendor has stopped serving. The backtest does not buy such a name
+  (`backtest.max_stale_weeks`).
 - **Prices** — daily closes. `price_source: yfinance` (default, free, rate-limited, downloaded in
   small batches with retries) or `price_source: alpaca` (IEX daily bars back to about 2016, needs
   `ALPACA_API_KEY` + `ALPACA_SECRET_KEY`, or the `ALPACA_PAPER_*` / `ALPACA_LIVE_*` variants). When
