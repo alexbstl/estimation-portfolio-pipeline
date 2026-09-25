@@ -321,7 +321,9 @@ def weekly_rate_changes(macro: pd.DataFrame, weekly_index: pd.DatetimeIndex,
                         column: str = RATE_COLUMN) -> pd.Series:
     """Weekly change in a macro level, on the weekly return index.
 
-    ``macro`` is the daily FRED panel. The level is taken as of each weekly
+    ``macro`` is the daily FRED panel, dated by when each value could be read
+    (``data.macro.available_macro``; the characteristic model passes it so).
+    The level is taken as of each weekly
     date -- the last quote on or before it, so a series that does not print
     every day (or prints late) carries forward rather than dropping a week --
     and then differenced. For the 10-year yield the result is in percentage

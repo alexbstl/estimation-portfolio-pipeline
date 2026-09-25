@@ -33,6 +33,13 @@ class DataSpec:
     fred_api_key: Optional[str] = None
     fred_series: Optional[Dict[str, str]] = None
 
+    # Read FRED series as of when they were published, not the day they
+    # describe (``data.macro.AVAILABILITY_LAG_DAYS``): the risk model's VIX
+    # scaling and ``rate_beta`` then use Thursday's value at a Friday close.
+    # ``false`` reproduces the observation-date reads before 2026-09-24, for
+    # measuring what the lag does (audit R04).
+    availability_lag: bool = True
+
 
 # ---------------------------------------------------------------------------
 # Covariance — one sub-spec per component

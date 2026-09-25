@@ -18,6 +18,7 @@ import numpy as np
 import pandas as pd
 from sklearn.decomposition import PCA
 
+from ..data.macro import available_macro
 from .base import make_registry, project_daily
 from .characteristic_panel import (
     CONTEMPORANEOUS, EXPOSURE_TIMINGS, LAGGED, MAX_RETURN,
@@ -1067,7 +1068,11 @@ class CharacteristicFactorModel(FactorModel):
                     f"covariance.factor_model.styles: "
                     f"[beta, momentum, reversal, volatility]."
                 )
-            self._rate_changes = weekly_rate_changes(macro, self._weekly_ret.index)
+            # The yield as it could be read: FRED posts DGS10 the next
+            # business day, so a Friday exposure sees Thursday's level.
+            published = available_macro(macro, [RATE_COLUMN],
+                                        lag=data.get("availability_lag", True))
+            self._rate_changes = weekly_rate_changes(published, self._weekly_ret.index)
             self._rate_digest = _series_digest(self._rate_changes)
 
         # The fundamental styles (``size``, ``value`` and, since 2026-09-24, the

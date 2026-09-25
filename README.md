@@ -407,7 +407,7 @@ only what differs.
 
 | Section | Keys and defaults |
 | --- | --- |
-| `data` | `source: "sp500"`, `path: null`, `start_date: "2010-01-01"`, `use_historical_constituents: false`, `min_price: 1.0`, `max_weekly_return: 1.0`, `price_source: "yfinance"`, `alpaca_paper: true`, `fred_api_key: null`, `fred_series: null` |
+| `data` | `source: "sp500"`, `path: null`, `start_date: "2010-01-01"`, `use_historical_constituents: false`, `min_price: 1.0`, `max_weekly_return: 1.0`, `price_source: "yfinance"`, `alpaca_paper: true`, `fred_api_key: null`, `fred_series: null`, `availability_lag: true` — read FRED series by publication date (see *Macro* under the data section) |
 | `covariance` | `method: "characteristic"`, `params: {}` |
 | `covariance.factor_model` | `method: "pca"`, `n_factors: 5`, `jse_pc1: false`, `shrink_all_pcs: false`, `half_life: null`, `q_scale: 0.0001`, `a_diag: 1.0`, `styles: null`, `beta_shrink: 0.5`, `industries: true`, `industry_min_members: 5`, `pca_variance: "debiased"`, `exposure_timing: "lagged"`, `params: {}` — `n_factors` is K (the total factor count) for `pca`-family models and k (the residual PCA count) for `characteristic`; specs that want a 10-factor PCA model set it explicitly. `styles: null` is the default **five** (`beta`, `momentum`, `reversal`, `volatility`, `rate_beta`) and `industries: true` adds the GICS sub-industry dummy block, both **since 2026-09-19** — that is `K_char = 1 + 12 + 5 + 38 = 56` on the real universe, against 17 before. A spec that wants the older, narrower model — every historical comparison under `specs/` does — pins `industries: false` and `styles: [beta, momentum, reversal, volatility]`, which is also what a run with no macro panel needs, since `rate_beta` is the one style that reads one. See [the characteristic model](#the-characteristic-small-barra-model) for why both are defaults and what the standing survivorship caveat is. `pca_variance: debiased` replaces the residual PCA block's in-sample eigenvalues by what each direction is worth out of sample and hands the difference back to `D` — **on by default since 2026-09-20**, as one of the four fields of the "simple model" (see [*The two constant errors of the named block*](#the-two-constant-errors-of-the-named-block-corr_shrink-and-gamma_calm-measured-2026-09-20) and [where the residual variance goes](#where-the-residual-variance-goes-d-or-the-residual-pca-block-measured-2026-09-20)). It is read only by the `characteristic` model; `pca_variance: sample` restores the pre-2026-09-20 split, which every historical comparison spec under `specs/` pins. `exposure_timing` (**2026-09-21**) is which week's exposures the weekly cross-sectional regression reads: `lagged` (**the default since 2026-09-21**) is the Barra/Fama-MacBeth convention `r_t` on `X_{t-1}`, exposures and weights both; `contemporaneous` is what the model did before that date, `r_t` on `X_t`, which lets `reversal` — a trailing four-week return *including* week t — sit inside its own regressor. It is a correctness switch rather than a knob and the forecast (`loadings = X_T`) is the same under both; every historical comparison spec under `specs/` pins `contemporaneous` because its rows were scored before the flip. A third value `lagged_styles`, which lagged only the five style columns, was measured and removed with the flip. See [exposure timing](#exposure-timing-exposure_timing-2026-09-21) below and `specs/exposure_timing_compare.yaml`. Further styles exist and are **off** by default — `size` (log market cap) and `value` (book-to-market), both from the SEC EDGAR slice `fundamentals.parquet` joined by *filing* date (priced in `specs/archive/fundamentals_compare.yaml`), and the six annual 10-K styles (`specs/alpha_fundamentals.yaml`); see [the fundamental styles](#the-fundamental-styles-off-by-default) |
 | `covariance.exposure` | `method: "raw"`, `q_scale: 0.0001`, `a_diag: 1.0`, `params: {}` |
@@ -2996,6 +2996,19 @@ daily form.
   outside it (the implied-vol series, CPI) are ignored by default, so a series added for the
   risk side cannot silently widen Phi and move every backtest. Older specs pin `macro_cols` to a
   shorter list for reproducibility.
+  **Publication timing (2026-09-24, audit R04).** FRED dates a value by the day it describes, and
+  posts the daily market series the next business day, so a Friday-close decision can only have
+  read Thursday's value from it. `AVAILABILITY_LAG_DAYS` in
+  [`pipeline/data/macro.py`](pipeline/data/macro.py) records a one-business-day lag for the
+  series known to be released that way (H.15 yields and what FRED derives from them, the ICE BofA
+  spreads, the Cboe volatility indices, SOFR), and `available_macro` re-dates them to when they
+  could be read. Both risk-model readers go through it: the `vix` factor covariance (the VIX ratio
+  at every date) and the characteristic model's `rate_beta` (the weekly 10-year change behind every
+  historical exposure). A series with no recorded lag — the weekly and monthly releases (claims,
+  the Fed balance sheet, CPI) and the weekly H.10 FX / EIA energy prints — is refused, since those
+  need a release calendar that is not implemented. `macro_kalman` still reads its columns by
+  observation date and warns once per process that it does. `data.availability_lag: false`
+  restores the observation-date reads, to measure what the lag does.
 - **Fundamentals** — SEC EDGAR, free and keyless, into `fundamentals.parquet` (long: `ticker`,
   `cik`, `name_at_time`, `filed`, `shares`, `book_equity`, the six annual columns below, `sic`,
   `valid_from`, `valid_to`).

@@ -10,6 +10,73 @@ FRED_URL = "https://api.stlouisfed.org/fred/series/observations"
 MAX_ATTEMPTS = 3
 RETRY_BACKOFF = 0.5  # seconds; multiplied by attempt number
 
+# Business days between a FRED observation's date and the day it can be read.
+#
+# FRED dates each value by the day it describes, not the day it was published.
+# The daily market series below are posted the NEXT business day (the H.15
+# yields after 4:15pm ET, the Cboe closes and the ICE BofA spreads a day
+# later), so a decision at Friday's close may use Thursday's observation from
+# this source and not Friday's (audit R04). Holidays are approximated by the
+# weekday calendar.
+#
+# Only series whose release is known to be next-day are listed. Everything
+# else, in particular the weekly and monthly releases (jobless and continued
+# claims, the Fed balance sheet, CPI) and the weekly H.10 FX / EIA energy
+# prints, needs a release calendar, which is NOT implemented:
+# ``available_macro`` refuses them rather than guess.
+AVAILABILITY_LAG_DAYS = {
+    # H.15 rates and what FRED derives from them
+    "treasury_10y": 1, "treasury_2y": 1, "treasury_30y": 1, "treasury_3m": 1,
+    "treasury_5y": 1, "treasury_1y": 1, "tips_10y": 1, "tips_5y": 1,
+    "fed_funds": 1, "inflation_breakeven": 1, "fwd_inflation_5y5y": 1,
+    "term_spread_10y2y": 1, "term_spread_10y3m": 1,
+    # ICE BofA option-adjusted spreads
+    "hy_oas": 1, "bbb_spread": 1, "ig_oas": 1, "bb_oas": 1, "ccc_oas": 1,
+    # Cboe volatility indices
+    "vix": 1, "vxn": 1, "rvx": 1, "vix3m": 1, "gvz": 1, "ovx": 1,
+    # NY Fed reference rate
+    "sofr": 1,
+}
+
+
+class MacroAvailabilityWarning(UserWarning):
+    """A consumer reads macro data whose publication timing is not modelled."""
+
+
+def available_macro(macro: pd.DataFrame, columns, lag: bool = True) -> pd.DataFrame:
+    """``macro[columns]`` re-dated to when each value could first be read.
+
+    Each column's index moves forward by its ``AVAILABILITY_LAG_DAYS`` business
+    days, so ``.loc[:date]`` on the result holds exactly what had been
+    published by ``date``. This is the one place the lag is applied; every
+    risk-model reader of FRED data goes through it. ``lag=False`` returns the
+    columns on their observation dates, the behaviour before 2026-09-24, kept
+    so the effect of the lag can be measured (``data.availability_lag``).
+
+    Raises for a column with no recorded lag: its release timing is unknown
+    here, and a silent zero lag would be exactly the leak this exists to stop.
+    """
+    columns = list(columns)
+    missing = [c for c in columns if c not in macro.columns]
+    if missing:
+        raise KeyError(f"macro data has no column(s) {missing}")
+    if not lag:
+        return macro[columns]
+    unknown = [c for c in columns if c not in AVAILABILITY_LAG_DAYS]
+    if unknown:
+        raise ValueError(
+            f"No publication lag is recorded for {unknown} "
+            f"(pipeline.data.macro.AVAILABILITY_LAG_DAYS). Weekly and monthly "
+            f"releases need a release calendar, which is not implemented; add "
+            f"a lag only for a series whose release is known to be next-day.")
+    out = {}
+    for col in columns:
+        series = macro[col].dropna()
+        series.index = series.index + pd.offsets.BDay(AVAILABILITY_LAG_DAYS[col])
+        # A weekend observation and the Friday before it land on one day.
+        out[col] = series.groupby(level=0).last()
+    return pd.DataFrame(out)
+
 
 def _fetch_observations(series_id, start, api_key, timeout):
     """Fetch one FRED series' observations, retrying transient failures.

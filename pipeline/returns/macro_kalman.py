@@ -23,12 +23,39 @@ import numpy as np
 import pandas as pd
 from numba import njit
 
+from ..data.macro import AVAILABILITY_LAG_DAYS, MacroAvailabilityWarning
 from . import ReturnEstimate, ReturnEstimator, register_return_estimator
 from .basis import basis_for
 from .macro_cols import DEFAULT_MACRO_COLS
 
 
 DAILY_TO_WEEKLY = 5.0
+
+
+_availability_warned = False
+
+
+def warn_macro_availability_once(cols) -> None:
+    """Say, once per process, that macro_kalman reads its inputs unlagged.
+
+    It reads every macro column by observation date, as it always has
+    (audit R04 left this estimator alone pending its retirement decision).
+    For the columns with no entry in ``AVAILABILITY_LAG_DAYS`` (the weekly
+    and monthly releases, the H.10 FX and EIA energy prints) the publication
+    timing is not even modelled, so its results may use information that was
+    not yet published.
+    """
+    global _availability_warned
+    if _availability_warned:
+        return
+    _availability_warned = True
+    unmodelled = [c for c in cols if c not in AVAILABILITY_LAG_DAYS]
+    message = ("macro_kalman reads its macro columns by observation date, with "
+               "no publication lag")
+    if unmodelled:
+        message += (f"; for {unmodelled} the release timing is not modelled at "
+                    f"all (pipeline.data.macro.AVAILABILITY_LAG_DAYS)")
+    warnings.warn(message + ".", MacroAvailabilityWarning, stacklevel=3)
 
 
 # ---------------------------------------------------------------------------
@@ -278,6 +305,7 @@ class MacroKalmanEstimator(ReturnEstimator):
         cols = [c for c in wanted if c in macro.columns]
         if not cols:
             return None
+        warn_macro_availability_once(cols)
         m = macro[cols].loc[:date]
         m = m.resample(self.macro_resample).last().ffill()
         # Drop columns that are all-NaN in this window (e.g. SOFR before 2018)

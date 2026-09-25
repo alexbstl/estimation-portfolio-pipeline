@@ -1617,9 +1617,15 @@ def _toy_fit(factor_returns: np.ndarray, blocks=None, names=None,
     )
 
 
-def _vix_data(index, values) -> dict:
-    """A data dict carrying nothing but a daily VIX column."""
-    return {"macro": pd.DataFrame({"vix": np.asarray(values, dtype=float)}, index=index)}
+def _vix_data(index, values, availability_lag=False) -> dict:
+    """A data dict carrying nothing but a daily VIX column.
+
+    Read on observation dates by default: these tests are about the scaling
+    arithmetic, so the value at ``date`` is the one they set. The publication
+    lag is tested on its own (``test_a_friday_ratio_reads_thursdays_close``).
+    """
+    return {"macro": pd.DataFrame({"vix": np.asarray(values, dtype=float)}, index=index),
+            "availability_lag": availability_lag}
 
 
 class TestVixScaledFactorCov:
@@ -1638,6 +1644,27 @@ class TestVixScaledFactorCov:
 
     def _build(self, **kwargs):
         return build_factor_cov("vix", _plain_fc(method="vix", **kwargs))
+
+    def test_a_friday_ratio_reads_thursdays_close(self):
+        """FRED posts the VIX close the next business day (audit R04).
+
+        VIX is 20 every day except Friday 2019-12-27, when it jumps to 40. At
+        that Friday's close only Thursday's 20 had been published, so the
+        ratio is 1; by the next Monday the 40 is readable.
+        """
+        fit = self._fit()
+        index = pd.bdate_range("2017-01-02", "2019-12-31")
+        values = np.where(index == pd.Timestamp("2019-12-27"), 40.0, 20.0)
+        friday, monday = pd.Timestamp("2019-12-27"), pd.Timestamp("2019-12-30")
+
+        lagged = self._build()
+        lagged.prepare(_vix_data(index, values, availability_lag=True))
+        assert lagged.ratio(fit, friday) == pytest.approx(1.0)
+        assert lagged.ratio(fit, monday) == pytest.approx(2.0)
+
+        unlagged = self._build()
+        unlagged.prepare(_vix_data(index, values, availability_lag=False))
+        assert unlagged.ratio(fit, friday) == pytest.approx(2.0)
 
     def test_scale_is_one_when_vix_sits_at_the_window_median(self):
         """A VIX ending exactly on its own window median leaves F untouched."""

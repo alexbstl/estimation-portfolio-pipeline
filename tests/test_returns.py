@@ -886,3 +886,17 @@ class TestConditionalPremia:
     def test_a_bad_conditioning_says_so(self):
         with pytest.raises(ValueError, match="'ridge' or 'regime'"):
             build_return_estimator("conditional_premia", {"conditioning": "vix"})
+
+
+class TestMacroAvailability:
+    """macro_kalman reads unlagged, and says so once (audit R04)."""
+
+    def test_warns_once_naming_the_unmodelled_columns(self, monkeypatch):
+        from pipeline.data import MacroAvailabilityWarning
+        from pipeline.returns import macro_kalman
+        monkeypatch.setattr(macro_kalman, "_availability_warned", False)
+        with pytest.warns(MacroAvailabilityWarning, match="jobless_claims") as record:
+            macro_kalman.warn_macro_availability_once(["vix", "jobless_claims"])
+            macro_kalman.warn_macro_availability_once(["vix", "jobless_claims"])
+        assert len(record) == 1
+        assert "'vix'" not in str(record[0].message)

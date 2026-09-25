@@ -1383,3 +1383,57 @@ class TestLastPriceDate:
         _, prices = _seed_output_dir(tmp_path, pd.Timestamp("2024-01-05"))
         data = load_data(tmp_path, DataConfig())
         assert (data["last_price_date"] == prices.index[-1]).all()
+
+
+# ---------------------------------------------------------------------------
+# Publication lags (audit R04)
+# ---------------------------------------------------------------------------
+
+class TestMacroAvailability:
+    """FRED posts the daily market series the next business day."""
+
+    @staticmethod
+    def _macro():
+        days = pd.bdate_range("2020-01-06", "2020-01-17")          # Mon .. Fri, two weeks
+        return pd.DataFrame({"treasury_10y": np.arange(len(days), dtype=float),
+                             "vix": 10. + np.arange(len(days)),
+                             "jobless_claims": 1e5 + np.arange(len(days))}, index=days)
+
+    def test_a_friday_reader_sees_thursdays_value(self):
+        from pipeline.data import available_macro
+        macro = self._macro()
+        friday, thursday = pd.Timestamp("2020-01-17"), pd.Timestamp("2020-01-16")
+        out = available_macro(macro, ["treasury_10y", "vix"])
+        assert out.loc[:friday].iloc[-1].tolist() == macro.loc[thursday, ["treasury_10y", "vix"]].tolist()
+        # Friday's own observation is readable on Monday.
+        assert out.index[-1] == pd.Timestamp("2020-01-20")
+
+    def test_the_weekly_rate_change_is_thursday_to_thursday(self):
+        from pipeline.data import available_macro
+        from pipeline.estimation.characteristics import weekly_rate_changes
+        macro = self._macro()
+        fridays = pd.DatetimeIndex(["2020-01-10", "2020-01-17"])
+        changes = weekly_rate_changes(available_macro(macro, ["treasury_10y"]), fridays)
+        thursdays = macro.loc[["2020-01-09", "2020-01-16"], "treasury_10y"]
+        assert changes.iloc[-1] == pytest.approx(thursdays.diff().iloc[-1])
+
+    def test_without_the_lag_the_observation_dates_are_kept(self):
+        from pipeline.data import available_macro
+        macro = self._macro()
+        pd.testing.assert_frame_equal(available_macro(macro, ["vix"], lag=False), macro[["vix"]])
+
+    def test_a_series_with_no_known_release_timing_is_refused(self):
+        from pipeline.data import available_macro
+        with pytest.raises(ValueError, match="jobless_claims"):
+            available_macro(self._macro(), ["vix", "jobless_claims"])
+        # The explicit opt-out reads it as before.
+        assert "jobless_claims" in available_macro(self._macro(), ["jobless_claims"], lag=False)
+
+    def test_the_lag_table_covers_the_risk_models_inputs(self):
+        from pipeline.data import AVAILABILITY_LAG_DAYS
+        from pipeline.estimation.characteristics import RATE_COLUMN
+        assert AVAILABILITY_LAG_DAYS["vix"] == 1
+        assert AVAILABILITY_LAG_DAYS[RATE_COLUMN] == 1
+        for weekly_or_monthly in ("jobless_claims", "continued_claims",
+                                  "fed_balance_sheet", "cpi"):
+            assert weekly_or_monthly not in AVAILABILITY_LAG_DAYS

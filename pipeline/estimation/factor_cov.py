@@ -36,6 +36,7 @@ import numpy as np
 import pandas as pd
 from sklearn.linear_model import LinearRegression, Ridge
 
+from ..data.macro import available_macro
 from .base import make_registry
 from .factor_models import FactorFit
 from .shrinkage import nonlinear_eigenvalue_shrinkage
@@ -858,8 +859,11 @@ def vix_log_scale(x, g, g_calm, x0_calm: float, width_calm: float):
 def vix_ratio_at(vix: pd.Series, date, start) -> float:
     """``VIX_t / median(VIX over [start, date])``, or 1.0 when there is no history.
 
-    ``VIX_t`` is the last daily quote on or before ``date``. 1.0 is "nothing to
-    say" — the ratio at which every exponent's multiplier is 1.
+    ``VIX_t`` is the last daily quote on or before ``date``. ``vix`` should be
+    dated by availability (``data.macro.available_macro``), as the ``vix``
+    factor covariance hands it in, so that quote is one that had been
+    published by ``date``. 1.0 is "nothing to say" — the ratio at which every
+    exponent's multiplier is 1.
     """
     if vix is None or date is None:
         return 1.0
@@ -981,7 +985,11 @@ class VixScaledFactorCov(SampleFactorCov):
         if macro is None or macro.empty or "vix" not in macro.columns:
             raise ValueError("factor_cov.method='vix' requires a 'vix' column "
                              "in the macro data")
-        vix = pd.to_numeric(macro["vix"], errors="coerce").dropna()
+        # Re-dated to when each close could be read (FRED posts it the next
+        # business day), so ``vix.loc[:date]`` is what was known at ``date``.
+        vix = available_macro(macro, ["vix"],
+                              lag=data.get("availability_lag", True))["vix"]
+        vix = pd.to_numeric(vix, errors="coerce").dropna()
         vix = vix[vix > 0]
         if vix.empty:
             raise ValueError("factor_cov.method='vix' found no positive VIX "

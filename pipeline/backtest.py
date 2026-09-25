@@ -764,7 +764,7 @@ def run_walk_forward(bt: BacktestSpec, data: dict, output_dir: Path,
                      cov_estimator, ret_estimator, *,
                      alpha_factor_model=None, alpha_basis_name: str = "alpha",
                      warmup_weeks: int = 0, max_weekly_return: float = 1.0,
-                     cache=None, suppress_dpp_warning: bool = False,
+                     availability_lag: bool = True, cache=None, suppress_dpp_warning: bool = False,
                      label: str = None, verbose: bool = True):
     """
     Run walk-forward OOS backtest.
@@ -782,6 +782,8 @@ def run_walk_forward(bt: BacktestSpec, data: dict, output_dir: Path,
     alpha_basis_name : str — what to call that basis in the mu diagnostics
     warmup_weeks : int — weeks skipped before the first rebalance (filter burn-in)
     max_weekly_return : float — clip weekly/daily returns to +/- this (0 = off)
+    availability_lag : bool — read FRED series by publication date
+        (``data.availability_lag``; see ``data.macro.available_macro``)
     cache : dict-like or None — the shared fit cache (a dict, or
         ``pipeline.cache.DiskCache`` to share fits across processes/runs)
     label : str or None — name used for the strategy return column
@@ -817,8 +819,10 @@ def run_walk_forward(bt: BacktestSpec, data: dict, output_dir: Path,
     # An estimator that reads the *raw* panels out of the data dict rather than
     # the window it is handed — the characteristic factor model, whose per-date
     # panels are deliberately window-independent — has to apply the same clip,
-    # so the number travels with the data.
-    data = {**data, "max_weekly_return": max_weekly_return}
+    # so the number travels with the data, and so does the macro
+    # availability switch its readers apply.
+    data = {**data, "max_weekly_return": max_weekly_return,
+            "availability_lag": availability_lag}
     hist_constituents = data.get("hist_constituents")
     macro = data.get("macro")
 
