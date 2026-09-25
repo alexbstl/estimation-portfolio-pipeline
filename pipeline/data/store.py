@@ -36,9 +36,11 @@ from .macro import download_macro
 from .prices import (
     PRICE_OVERLAP_DAYS,
     apply_price_rescales,
+    describe_thin_days,
     download_configured_prices,
     download_prices,
     download_prices_alpaca,
+    drop_thin_price_days,
     empty_adjustment_report,
     merge_price_sources,
     price_adjustment_report,
@@ -308,6 +310,7 @@ def collect_data(cfg: DataConfig, output_dir: Path, verbose=True):
             prices = pd.read_parquet(existing)
         else:
             raise RuntimeError("Download returned empty prices and no cached data exists.")
+    prices, _ = _drop_thin_days(prices, cfg)
     prices.to_parquet(data_dir / "prices.parquet")
     if verbose:
         requested = set(tickers)
@@ -527,6 +530,39 @@ def _reconcile_price_adjustments(cfg: DataConfig, prices: pd.DataFrame,
     return prices, report
 
 
+def _drop_thin_days(prices, cfg: DataConfig):
+    """``prices`` without the days the vendor served only in part, named once.
+
+    The rule is ``prices.thin_price_days``; ``cfg.min_day_coverage`` sets it
+    and ``None`` turns it off. Printed whether or not the caller is verbose,
+    because a dropped day changes the panel and it happens once per defect:
+    the caller writes the repaired frame back, so the next read finds nothing.
+    """
+    prices, report = drop_thin_price_days(prices, cfg.min_day_coverage)
+    if not report.empty:
+        print(f"  {describe_thin_days(report, cfg.min_day_coverage)}")
+    return prices, report
+
+
+def _read_cached_prices(cfg: DataConfig, data_dir: Path) -> pd.DataFrame:
+    """``prices.parquet`` with any partial vendor days removed, on disk too.
+
+    A cache written before the coverage rule existed (or by a run with it
+    off) can hold partial rows; they are dropped here, and the price and
+    return files are rewritten once so every later reader, including the
+    backtest's worker processes, sees the repaired panel. The incremental
+    update then starts from the last complete day and asks for the dropped
+    days again.
+    """
+    prices = pd.read_parquet(data_dir / "prices.parquet")
+    prices, report = _drop_thin_days(prices, cfg)
+    if not report.empty:
+        prices.to_parquet(data_dir / "prices.parquet")
+        _write_returns(prices, data_dir, verbose=False)
+        print("  prices.parquet and the return files rewritten without them")
+    return prices
+
+
 def _write_returns(prices, data_dir: Path, verbose=True):
     daily_ret, weekly_ret = compute_returns(prices)
     daily_ret.to_parquet(data_dir / "returns_daily.parquet")
@@ -624,7 +660,9 @@ def update_data(cfg: DataConfig, output_dir: Path, verbose=True):
             print("No cached prices — running full download...")
         return collect_data(cfg, output_dir, verbose=verbose)
 
-    prices = pd.read_parquet(prices_path)
+    # Partial rows left by an earlier run are dropped first, so ``last_date``
+    # is the last complete day and the fetch below asks for the rest again.
+    prices = _read_cached_prices(cfg, data_dir)
     last_date = prices.index.max()
     tickers = list(prices.columns)
 
@@ -709,6 +747,10 @@ def update_data(cfg: DataConfig, output_dir: Path, verbose=True):
     prices = pd.concat([prices, new_prices], axis=0)
     prices = prices[~prices.index.duplicated(keep="last")]
     prices = prices.sort_index()
+    # A day the vendor served only in part is not kept: the next update
+    # re-requests it, because the cache now ends before it.
+    prices, thin = _drop_thin_days(prices, cfg)
+    new_prices = new_prices.drop(index=thin.index, errors="ignore")
     prices.to_parquet(prices_path)
 
     if verbose:
@@ -760,7 +802,7 @@ def load_data(output_dir: Path, cfg: DataConfig):
     """Load previously collected data from disk."""
     data_dir = output_dir / "data"
     constituents = pd.read_parquet(data_dir / "constituents.parquet")
-    prices = pd.read_parquet(data_dir / "prices.parquet")
+    prices = _read_cached_prices(cfg, data_dir)
     daily_ret = pd.read_parquet(data_dir / "returns_daily.parquet")
     weekly_ret = pd.read_parquet(data_dir / "returns_weekly.parquet")
     macro = pd.read_parquet(data_dir / "macro.parquet")

@@ -121,6 +121,11 @@ class DataConfig:
     max_discontinuities: int | None = 0
     discontinuity_action: Literal["drop_ticker", "mask_days"] = "drop_ticker"
     discontinuity_repair_max_fraction: float = 0.05  # mask_days only
+    # Partial vendor days. A trading day with fewer prices than this fraction
+    # of the median count over the 20 trading days before it is dropped from
+    # the panel, on every load and update, and named once in the log
+    # (``prices.thin_price_days``). ``None`` keeps every row.
+    min_day_coverage: float | None = 0.5
     max_weekly_return: float = 1.0  # clip weekly returns to [-x, +x] (1.0 = ±100%)
     use_historical_constituents: bool = False  # point-in-time S&P 500 membership
     # Pull the SEC EDGAR fundamentals slice (shares outstanding, book equity and

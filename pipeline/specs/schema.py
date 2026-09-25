@@ -25,6 +25,9 @@ class DataSpec:
     use_historical_constituents: bool = False
     min_price: float = 1.0
     max_weekly_return: float = 1.0
+    # A trading day priced for less than this fraction of the usual count is
+    # dropped from the panel (``DataConfig.min_day_coverage``); null keeps all.
+    min_day_coverage: Optional[float] = 0.5
 
     # Price data source: "yfinance" (default, no auth) or "alpaca" (requires API keys)
     price_source: Literal["yfinance", "alpaca"] = "yfinance"

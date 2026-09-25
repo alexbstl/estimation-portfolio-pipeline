@@ -972,8 +972,12 @@ Deliberately left:
 - [x] **Update without a FRED key** skips the macro step with one warning and keeps the cache
       (`store._refresh_macro`); prices, membership and fundamentals still refresh.
 - [ ] **Data defects seen in the 2026-09-24 refresh.** (1) 2026-09-22 came back with 73 of ~678
-      prices (a vendor gap on one day; not repaired). (2) A lone BRIXX print dated 2026-09-25 extends
-      the panel index a day past the last trading day. (3) Share-class spelling: the membership
+      prices and (2) a lone BRIXX print dated 2026-09-25 extended the panel a day past the last
+      trading day: **fixed** by a per-day coverage rule (`data.min_day_coverage`, default 0.5 of the
+      median count over the 20 trading days before; `prices.thin_price_days`), applied on collect,
+      update and load. The cache was repaired on its first load (2026-03-28, a Saturday BRIXX-only
+      row, went too); the panel now ends 2026-09-24, and the next update re-requests 09-22.
+      `scripts/price_health.py` prints the last ten days' coverage. (3) Share-class spelling: the membership
       history lists `BRKB` / `BFB` (no prices under those columns), the current list `BRK-B` /
       `BF-B`, so Berkshire is never eligible before the 2026-09-24 snapshot and Brown-Forman only
       from 2015; the tickers need one normalisation. (4) `AVB`: the fresh download disagrees with

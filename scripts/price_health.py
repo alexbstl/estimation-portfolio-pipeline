@@ -48,6 +48,11 @@ invisible. The backtest will not buy a name without a price within
 date), but a current member in this list means the membership or the ticker
 map is out of date.
 
+The first block is the **day coverage** of the last ten days: how many
+tickers each day is priced for against the median of the 20 days before it. A
+day under half is a partial vendor day, which the data layer drops on load and
+asks for again on the next update (``prices.thin_price_days``).
+
 Usage:
     python scripts/price_health.py
     python scripts/price_health.py --ratio 3 --window 41
@@ -64,8 +69,11 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from pipeline.data.prices import (  # noqa: E402
+    DAY_COVERAGE_WINDOW,
     DISCONTINUITY_RATIO,
     DISCONTINUITY_WINDOW,
+    MIN_DAY_COVERAGE,
+    day_coverage,
     flag_price_discontinuities,
     price_discontinuity_mask,
 )
@@ -115,6 +123,22 @@ def _print_stale(prices, current, stale_days):
     if len(recent):
         print("  within the last year: " + ", ".join(
             f"{t} {d.date()}" for t, d in recent.items()))
+
+
+def _print_day_coverage(prices, n_days=10):
+    """How many prices each of the last ``n_days`` carries, against the usual count.
+
+    A day under ``MIN_DAY_COVERAGE`` of the trailing median is one the data
+    layer drops on the next load (``prices.thin_price_days``); it is marked.
+    """
+    coverage = day_coverage(prices).tail(n_days)
+    print(f"Day coverage, last {n_days} days (prices / median of the "
+          f"{DAY_COVERAGE_WINDOW} days before; under {MIN_DAY_COVERAGE:g} is dropped):")
+    for day, row in coverage.iterrows():
+        ratio = row["count"] / row["reference"]
+        mark = "  <<< partial, dropped on load" if ratio < MIN_DAY_COVERAGE else ""
+        print(f"  {day.date()} {day.strftime('%a')}  {int(row['count']):>5} / "
+              f"{row['reference']:>5.0f}  {ratio:>5.2f}{mark}")
 
 
 def _print_report(report):
@@ -197,6 +221,8 @@ def main() -> int:
           f"{prices.index.min().date()}..{prices.index.max().date()}")
     print(f"Test: |close / median of the surrounding {args.window} closes| > "
           f"{args.ratio:g}\n")
+    _print_day_coverage(prices)
+    print()
     _print_stale(prices, current, args.stale_days)
     print()
     _print_report(report)

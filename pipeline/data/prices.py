@@ -394,6 +394,75 @@ def apply_price_rescales(prices, report):
 
 
 # ---------------------------------------------------------------------------
+# Price health: partial vendor days
+# ---------------------------------------------------------------------------
+#
+# Now and then the vendor serves a trading day for only some of the panel:
+# the 2026-09-24 refresh brought back 2026-09-22 with 73 of ~678 prices, and a
+# lone BRIXX print dated 2026-09-25, a day that had not happened yet (the same
+# symbol had left one on Saturday 2026-03-28). Kept, such a row is harmful in
+# two ways. The names it misses read as a one-day gap; the stale-price test
+# and the week's last close see a hole that is not in the market. And the
+# incremental update appends only the rows after the last cached date, so a
+# partial row at the end of the cache is never asked for again.
+#
+# The rule is a count, per day: a day whose number of prices is below
+# ``min_coverage`` times the median count of the ``window`` trading days before
+# it is dropped from the panel. The day is dropped, not the names on it, and
+# a dropped day at the end of the cache is re-requested by the next update,
+# because the cache now ends before it. The median is of the days *before*, so
+# a partial day cannot vote for itself, and a run of partial days has to be
+# longer than half the window before it starts to look normal. Half the usual
+# count is far below any real day: the lowest ratio on a real trading day
+# since 2010 is 0.98 (the panel's names list and delist slowly).
+
+DAY_COVERAGE_WINDOW = 20      # trading days behind each day, the day excluded
+MIN_DAY_COVERAGE = 0.5        # a day with fewer prices than this x that median is dropped
+
+
+def day_coverage(prices, window=DAY_COVERAGE_WINDOW):
+    """Per day: ``count`` of prices and the ``reference`` count it is judged against.
+
+    The reference is the median count over the ``window`` trading days before
+    the day (NaN on the first day, which has none).
+    """
+    counts = prices.notna().sum(axis=1)
+    reference = counts.shift(1).rolling(window, min_periods=1).median()
+    return pd.DataFrame({"count": counts, "reference": reference})
+
+
+def thin_price_days(prices, min_coverage=MIN_DAY_COVERAGE,
+                    window=DAY_COVERAGE_WINDOW):
+    """The days the vendor served for only part of the panel.
+
+    The rows of ``day_coverage`` where ``count < min_coverage * reference``.
+    The first day has nothing before it and is never flagged.
+    ``min_coverage=None`` turns the rule off and returns an empty frame.
+    """
+    coverage = day_coverage(prices, window)
+    if min_coverage is None:
+        return coverage.iloc[:0]
+    return coverage[coverage["count"] < min_coverage * coverage["reference"]]
+
+
+def drop_thin_price_days(prices, min_coverage=MIN_DAY_COVERAGE,
+                         window=DAY_COVERAGE_WINDOW):
+    """``prices`` without its partial days, and the ``thin_price_days`` report."""
+    report = thin_price_days(prices, min_coverage, window)
+    if report.empty:
+        return prices, report
+    return prices.drop(index=report.index), report
+
+
+def describe_thin_days(report, min_coverage=MIN_DAY_COVERAGE):
+    """One line naming each dropped day and its count, for the log."""
+    days = ", ".join(f"{day.date()} ({int(row['count'])} of {row['reference']:.0f})"
+                     for day, row in report.iterrows())
+    return (f"Dropped {len(report)} partial vendor day(s), fewer prices than "
+            f"{min_coverage:g}x the trailing {DAY_COVERAGE_WINDOW}-day median: {days}")
+
+
+# ---------------------------------------------------------------------------
 # Price health: level discontinuities
 # ---------------------------------------------------------------------------
 #

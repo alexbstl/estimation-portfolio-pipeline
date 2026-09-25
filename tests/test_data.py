@@ -22,6 +22,8 @@ from pipeline.data import (
 )
 from pipeline.data.prices import (
     apply_price_rescales,
+    drop_thin_price_days,
+    thin_price_days,
     flag_price_discontinuities,
     mask_price_discontinuities,
     price_adjustment_report,
@@ -947,6 +949,135 @@ class TestUpdateDataNewTickers:
         (tmp_path / "data").mkdir()
         assert update_data(DataConfig(), tmp_path, verbose=False) == {}
         assert sentinel["called"]
+
+
+# ---------------------------------------------------------------------------
+# Partial vendor days: the per-day coverage rule
+# ---------------------------------------------------------------------------
+
+def _panel_with_partial_days(n_days=40, n_tickers=10):
+    """A full panel with two partial days: 3 of 10 priced mid-way, 1 of 10 at the end."""
+    idx = pd.bdate_range("2026-01-05", periods=n_days)
+    prices = pd.DataFrame(
+        {f"T{i}": np.linspace(50.0, 60.0, n_days) + i for i in range(n_tickers)},
+        index=idx)
+    prices.index.name = "Date"
+    prices.iloc[25, 3:] = np.nan          # 3 of 10 priced
+    prices.iloc[-1, 1:] = np.nan          # a lone print on the last row
+    return prices
+
+
+class TestThinPriceDays:
+    def test_partial_days_are_found_with_their_counts(self):
+        prices = _panel_with_partial_days()
+        report = thin_price_days(prices)
+        assert list(report.index) == [prices.index[25], prices.index[-1]]
+        assert list(report["count"]) == [3, 1]
+        assert list(report["reference"]) == [10.0, 10.0]
+
+    def test_a_few_missing_names_are_not_a_partial_day(self):
+        prices = _panel_with_partial_days()
+        prices.iloc[10, :4] = np.nan      # 6 of 10: above half
+        assert prices.index[10] not in thin_price_days(prices).index
+
+    def test_threshold_and_off_switch(self):
+        prices = _panel_with_partial_days()
+        assert len(thin_price_days(prices, min_coverage=0.2)) == 1   # only 1 < 2
+        assert thin_price_days(prices, min_coverage=None).empty
+
+    def test_drop_removes_the_rows_and_nothing_else(self):
+        prices = _panel_with_partial_days()
+        kept, report = drop_thin_price_days(prices)
+        assert len(kept) == len(prices) - 2
+        assert kept.index.intersection(report.index).empty
+        pd.testing.assert_frame_equal(kept, prices.drop(index=report.index))
+
+    def test_a_partial_day_does_not_vote_for_itself(self):
+        """The reference is the days before: a panel's first row is never judged."""
+        prices = _panel_with_partial_days()
+        prices.iloc[0, 1:] = np.nan
+        assert prices.index[0] not in thin_price_days(prices).index
+
+
+def _seed_store_with_partial_days(tmp_path):
+    """A cached store whose price panel carries the two partial days above."""
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True)
+    prices = _panel_with_partial_days()
+    prices.to_parquet(data_dir / "prices.parquet")
+    daily, weekly = compute_returns(prices)
+    daily.to_parquet(data_dir / "returns_daily.parquet")
+    weekly.to_parquet(data_dir / "returns_weekly.parquet")
+    pd.DataFrame({"vix": [20.0, 21.0]},
+                 index=pd.date_range("2020-01-01", periods=2)).to_parquet(
+        data_dir / "macro.parquet")
+    tickers = list(prices.columns)
+    pd.DataFrame({"ticker": tickers, "name": tickers, "sector": ["S"] * len(tickers),
+                  "industry": ["I"] * len(tickers)}).to_parquet(
+        data_dir / "constituents.parquet")
+    return tmp_path, prices
+
+
+class TestPartialDaysInTheStore:
+    def test_load_repairs_the_cached_panel_once(self, tmp_path, capsys):
+        output_dir, prices = _seed_store_with_partial_days(tmp_path)
+        cfg = DataConfig(min_weeks=1, min_price=0.0)
+
+        data = load_data(output_dir, cfg)
+
+        expected = prices.drop(index=[prices.index[25], prices.index[-1]])
+        assert list(data["prices"].index) == list(expected.index)
+        on_disk = pd.read_parquet(output_dir / "data" / "prices.parquet")
+        assert list(on_disk.index) == list(expected.index)
+        daily = pd.read_parquet(output_dir / "data" / "returns_daily.parquet")
+        assert prices.index[25] not in daily.index
+        assert daily.index[-1] == expected.index[-1]
+        out = capsys.readouterr().out
+        assert "Dropped 2 partial vendor day(s)" in out
+        assert f"{prices.index[25].date()} (3 of 10)" in out
+
+        load_data(output_dir, cfg)       # already repaired: nothing to say
+        assert "partial vendor day" not in capsys.readouterr().out
+
+    def test_off_switch_keeps_the_cache(self, tmp_path):
+        output_dir, prices = _seed_store_with_partial_days(tmp_path)
+        data = load_data(output_dir, DataConfig(min_weeks=1, min_price=0.0,
+                                                min_day_coverage=None))
+        assert len(data["prices"]) == len(prices)
+
+    def test_update_drops_a_partial_new_day_and_asks_for_it_again(
+            self, tmp_path, monkeypatch):
+        """A day served with too few prices is not appended; the next update gets it."""
+        last_date = pd.Timestamp.now().normalize() - pd.Timedelta(days=10)
+        output_dir, prices0 = _seed_output_dir(tmp_path, last_date)
+        calls = _patch_downloads(monkeypatch, tmp_path)
+        monkeypatch.setattr(
+            store_mod, "get_sp500_tickers",
+            lambda: pd.DataFrame({"ticker": EXISTING, "name": EXISTING,
+                                  "sector": ["S"] * 2, "industry": ["I"] * 2}))
+        new_idx = pd.bdate_range(start=last_date + pd.Timedelta(days=1), periods=3)
+        full = pd.DataFrame({t: [200.0, 201.0, 202.0] for t in EXISTING}, index=new_idx)
+        served = {"bars": full.copy()}
+        served["bars"].iloc[2] = np.nan   # the vendor has nothing yet for the last day
+
+        def fake_download(cfg, tickers, start, verbose=True):
+            calls.setdefault("starts", []).append(pd.Timestamp(start))
+            cached = pd.read_parquet(output_dir / "data" / "prices.parquet")
+            return pd.concat([cached.loc[pd.Timestamp(start):], served["bars"]])
+
+        monkeypatch.setattr(store_mod, "download_configured_prices", fake_download)
+        cfg = DataConfig(use_historical_constituents=False, min_weeks=1,
+                         min_price=0.0, max_discontinuities=None)
+
+        update_data(cfg, output_dir, verbose=False)
+        on_disk = pd.read_parquet(output_dir / "data" / "prices.parquet")
+        assert on_disk.index[-1] == new_idx[1]
+
+        served["bars"] = full                # the vendor catches up
+        update_data(cfg, output_dir, verbose=False)
+        on_disk = pd.read_parquet(output_dir / "data" / "prices.parquet")
+        assert on_disk.index[-1] == new_idx[2]
+        np.testing.assert_allclose(on_disk.loc[new_idx[2], EXISTING].values, 202.0)
 
 
 # ---------------------------------------------------------------------------
