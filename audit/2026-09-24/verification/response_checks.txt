@@ -1,0 +1,95 @@
+..FFFF                                                                   [100%]
+=================================== FAILURES ===================================
+____________ test_dollar_neutral_with_default_turnover_is_feasible _____________
+
+    @pytest.mark.xfail(strict=True, reason='Dollar-neutral still starts at net one under default turnover cap')
+    def test_dollar_neutral_with_default_turnover_is_feasible():
+        constraints = ConstraintsSpec(long_only=False, dollar_neutral=True,
+                                       max_position=1.).to_dict()
+        prob, params = make_parametric_problem(2, 1, constraints)
+        weights = solve_optimization(prob, params, np.array([.1, -.1]), np.ones((2, 1)),
+                                     np.eye(1), np.ones(2), None, 2, 1, max_position=1.)
+>       assert prob.status in ('optimal', 'optimal_inaccurate'), (prob.status, weights)
+E       AssertionError: ('infeasible', array([0.5, 0.5]))
+E       assert 'infeasible' in ('optimal', 'optimal_inaccurate')
+E        +  where 'infeasible' = Problem(Maximize(Expression(CONCAVE, UNKNOWN, ())), [Equality(Expression(AFFINE, UNKNOWN, ()), Constant(CONSTANT, ZERO, ())), Inequality(Variable((2,), var1)), Inequality(Parameter((2,))), Inequality(Expression(CONVEX, NONNEGATIVE, ()))]).status
+
+audit/2026-09-24/verification/test_response.py:56: AssertionError
+________________ test_turnover_limit_includes_membership_exits _________________
+
+    @pytest.mark.xfail(strict=True, reason='Exiting names are removed before the solver measures turnover')
+    def test_turnover_limit_includes_membership_exits():
+        dates = pd.date_range('2020-01-03', periods=2, freq='W-FRI')
+        train = pd.DataFrame(0., index=dates, columns=['A', 'B'])
+        window = Window(dates, np.array([True, True, False]), train.columns, train, train)
+        bt = BacktestSpec(constraints=ConstraintsSpec(max_position=1., turnover_limit=.3))
+        previous = pd.Series([.4, .4, .2], index=['A', 'B', 'C'])
+        est = SimpleNamespace(B=np.ones((2, 1)), F=np.eye(1), D_diag=np.ones(2))
+        active = solve_step(ProblemCache(bt, bt.constraints.to_dict(), False), bt,
+                            est, np.zeros(2), window, previous,
+                            pd.Series(0, index=previous.index), 2., False, True)
+        full = scatter_to_universe(active, window.active_mask, 3)
+        total_traded = np.abs(full - previous.to_numpy()).sum()
+>       assert total_traded <= .3 + 1e-6, (full, total_traded)
+E       AssertionError: (array([0.5, 0.5, 0. ]), np.float64(0.4000000000000032))
+E       assert np.float64(0.4000000000000032) <= (0.3 + 1e-06)
+
+audit/2026-09-24/verification/test_response.py:73: AssertionError
+____________ test_reported_trades_include_the_synthetic_liquidation ____________
+
+    @pytest.mark.xfail(strict=True, reason='Missing-price liquidation is absent from target-minus-pretrade turnover')
+    def test_reported_trades_include_the_synthetic_liquidation():
+        dates = pd.date_range('2020-01-03', periods=3, freq='W-FRI')
+        returns = pd.DataFrame([[0., 0.], [0., np.nan], [0., 0.]],
+                               index=dates, columns=['A', 'B'])
+        initial = np.array([.5, .5])
+        pre = drift_between(initial, returns, dates[0], dates[-1])
+        # The implementation liquidates B's 0.5 to cash in week 1, then the
+        # next target buys B's 0.5 back. No price changes: exactly 1.0 total L1.
+        reported_turnover = np.abs(initial - pre).sum()
+>       assert reported_turnover == pytest.approx(1.0), (pre, reported_turnover)
+E       AssertionError: (array([0.5, 0. ]), np.float64(0.5))
+E       assert np.float64(0.5) == 1.0 ± 1.0e-06
+E         
+E         comparison failed
+E         Obtained: 0.5
+E         Expected: 1.0 ± 1.0e-06
+
+audit/2026-09-24/verification/test_response.py:86: AssertionError
+_________________ test_dont_buy_a_name_without_a_current_price _________________
+
+tmp_path = PosixPath('/private/var/folders/09/m6948pyn6x3c5vx74h33q_r80000gn/T/pytest-of-alex/pytest-457/test_dont_buy_a_name_without_a0')
+
+    @pytest.mark.xfail(strict=True, reason='Historical coverage admits a name whose recent prices are absent')
+    def test_dont_buy_a_name_without_a_current_price(tmp_path):
+        dates = pd.date_range('2020-01-03', periods=6, freq='W-FRI')
+        raw = pd.DataFrame({'A': np.zeros(6), 'B': [0., 0., 0., np.nan, np.nan, np.nan]},
+                           index=dates)
+        prices = pd.DataFrame({'A': np.full(6, 10.), 'B': [10., 10., 10., np.nan, np.nan, np.nan]},
+                              index=dates)
+        data = {'weekly_ret': raw, 'daily_ret': raw, 'prices': prices,
+                'universe': raw.columns, 'hist_constituents': None}
+        cov = SimpleNamespace(n_factors=0, prepare_walk_forward=lambda *a, **k: None)
+        bt = BacktestSpec(strategy='equal', window_weeks=4, rebalance_freq=2)
+        with patch('pipeline.backtest.performance_metrics', new=lambda r: pd.Series({'stub': 0.})):
+            out = run_walk_forward(bt, data, tmp_path, cov, object(), verbose=False)
+>       assert out['oos_weights'].loc[dates[4], 'B'] == pytest.approx(0.)
+E       assert np.float64(0.5) == 0.0 ± 1.0e-12
+E         
+E         comparison failed
+E         Obtained: 0.5
+E         Expected: 0.0 ± 1.0e-12
+
+audit/2026-09-24/verification/test_response.py:102: AssertionError
+=============================== warnings summary ===============================
+audit/2026-09-24/verification/test_response.py::test_dollar_neutral_with_default_turnover_is_feasible
+  pipeline/portfolio.py:208: UserWarning: You are solving a parameterized problem that is not DPP. Because the problem is not DPP, subsequent solves will not be faster than the first one. For more information, see the documentation on Disciplined Parametrized Programming, at https://www.cvxpy.org/tutorial/dpp/index.html
+    prob.solve(solver=cp.SCS, warm_start=False, max_iters=10_000)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED audit/2026-09-24/verification/test_response.py::test_dollar_neutral_with_default_turnover_is_feasible
+FAILED audit/2026-09-24/verification/test_response.py::test_turnover_limit_includes_membership_exits
+FAILED audit/2026-09-24/verification/test_response.py::test_reported_trades_include_the_synthetic_liquidation
+FAILED audit/2026-09-24/verification/test_response.py::test_dont_buy_a_name_without_a_current_price
+4 failed, 2 passed, 1 warning in 10.06s

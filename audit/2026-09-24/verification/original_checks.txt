@@ -1,0 +1,294 @@
+..FFFF.FFFF.FFF.F..                                                      [100%]
+=================================== FAILURES ===================================
+___________ test_garch_cache_distinguishes_different_residual_models ___________
+
+    @defect('A03: the residual GARCH cache hashes asset returns instead of residuals')
+    def test_garch_cache_distinguishes_different_residual_models():
+        dates = pd.bdate_range('2020-01-01', periods=120)
+        raw = pd.DataFrame(np.random.default_rng(2).normal(0, .02, (120, 2)),
+                           index=dates, columns=['A', 'B'])
+        cache = {}
+        first, second = GarchIdioVar(n_jobs=1), GarchIdioVar(n_jobs=1)
+        first.prepare({}, cache); second.prepare({}, cache)
+        calls = []
+        def fit(names, residuals, **kwargs):
+            calls.append(residuals.copy())
+            return pd.DataFrame(), {n: np.array([0., residuals[n].var(), .1, .1, .8]) for n in names}
+        with patch('pipeline.estimation.idio.fit_garch_parallel', side_effect=fit):
+>           first._refit(raw * .1, list(raw.columns), raw)
+E           TypeError: GarchIdioVar._refit() takes 3 positional arguments but 4 were given
+
+audit/2026-09-24/test_correctness.py:68: TypeError
+_____________ test_macro_forecast_invariant_to_pca_sign_convention _____________
+
+    @defect('A04: cached Phi is not transported into the newly fitted PCA basis')
+    def test_macro_forecast_invariant_to_pca_sign_convention():
+        dates, basis, train = basis_fixture()
+        est = MacroKalmanEstimator(frequency='weekly', robust=False, burn_in=0,
+                                   refit_freq=4, a_diag=0., q_scale=0.)
+        est._fitted = True; est._Phi = np.array([[.01]])
+        est._macro_cols = ['vix']; est._macro_mu = np.zeros(1); est._macro_sigma = np.ones(1)
+        macro = pd.DataFrame({'vix': np.ones(30)}, index=dates)
+        other = deepcopy(est)
+        mu1 = est.estimate(None, train, date=dates[-1], step=1, macro=macro, basis=basis).mu
+        _, flipped, _ = basis_fixture(-1.)
+        mu2 = other.estimate(None, train, date=dates[-1], step=1, macro=macro, basis=flipped).mu
+>       np.testing.assert_allclose(mu1, mu2, err_msg='equivalent current bases need identical asset forecasts')
+E       AssertionError: 
+E       Not equal to tolerance rtol=1e-07, atol=0
+E       equivalent current bases need identical asset forecasts
+E       Mismatched elements: 1 / 1 (100%)
+E       Mismatch at index:
+E        [0]: 0.01 (ACTUAL), -0.01 (DESIRED)
+E       Max absolute difference among violations: 0.02
+E       Max relative difference among violations: 2.
+E        ACTUAL: array([0.01])
+E        DESIRED: array([-0.01])
+
+audit/2026-09-24/test_correctness.py:93: AssertionError
+_______ test_zero_persistence_zero_macro_implies_zero_next_week_forecast _______
+
+    @defect('A05: estimate returns filtered current state rather than next-period prediction')
+    def test_zero_persistence_zero_macro_implies_zero_next_week_forecast():
+        dates, basis, train = basis_fixture()
+        est = MacroKalmanEstimator(frequency='weekly', robust=False, a_diag=0., q_scale=.02)
+        result = est.estimate(None, train, date=dates[-1], basis=basis)
+        # Under x[t+1] = 0*x[t] + 0 + eta, conditional expectation is exactly zero.
+>       np.testing.assert_allclose(result.factor_forecast, [0.], atol=1e-12)
+E       AssertionError: 
+E       Not equal to tolerance rtol=1e-07, atol=1e-12
+E       
+E       Mismatched elements: 1 / 1 (100%)
+E       Mismatch at index:
+E        [0]: 0.005 (ACTUAL), 0.0 (DESIRED)
+E       Max absolute difference among violations: 0.005
+E       Max relative difference among violations: inf
+E        ACTUAL: array([0.005])
+E        DESIRED: array([0.])
+
+audit/2026-09-24/test_correctness.py:102: AssertionError
+____________ test_daily_filter_receives_daily_observation_variance _____________
+
+    @defect('A06: daily observation noise is given weekly factor variance')
+    def test_daily_filter_receives_daily_observation_variance():
+        dates, basis, train = basis_fixture()
+        daily = pd.DataFrame(.002, index=pd.bdate_range(dates[0], dates[-1]), columns=['A'])
+        est = MacroKalmanEstimator(frequency='daily', robust=False)
+        captured = {}
+        def core(fr, a, Q, R, mi):
+            captured['R'] = R.copy()
+            return np.zeros_like(fr)
+        with patch('pipeline.returns.macro_kalman._macro_kalman_core', side_effect=core):
+            est.estimate(None, train, train_daily=daily, date=dates[-1], basis=basis)
+>       np.testing.assert_allclose(captured['R'], np.diag(basis.factor_var / 5.))
+E       AssertionError: 
+E       Not equal to tolerance rtol=1e-07, atol=0
+E       
+E       Mismatched elements: 1 / 1 (100%)
+E       Mismatch at index:
+E        [0, 0]: 0.02 (ACTUAL), 0.004 (DESIRED)
+E       Max absolute difference among violations: 0.016
+E       Max relative difference among violations: 4.
+E        ACTUAL: array([[0.02]])
+E        DESIRED: array([[0.004]])
+
+audit/2026-09-24/test_correctness.py:116: AssertionError
+____________________ test_poet_preserves_residual_diagonal _____________________
+
+    @defect('A08: POET discards remaining diagonal and double-counts absorbed variance')
+    def test_poet_preserves_residual_diagonal():
+        rng = np.random.default_rng(5)
+        residuals = rng.normal(0, .01, (100, 3))
+        dates = pd.date_range('2020-01-03', periods=100, freq='W-FRI')
+        B, F = np.zeros((3, 1)), np.eye(1)
+        fit = FactorFit(pd.DataFrame(np.zeros((100, 1)), index=dates, columns=['PC1']),
+                        B, residuals, 1, ['PC1'], ['A', 'B', 'C'])
+        model = POETResidual(n_factors=3)
+        B_aug, F_aug, _, _ = model.absorb(fit, B, F)
+        D = residuals.var(axis=0, ddof=1)
+        actual = B_aug @ F_aug @ B_aug.T + np.diag(D)
+        expected = poet_threshold(residuals)
+>       np.testing.assert_allclose(np.diag(actual), np.diag(expected), rtol=1e-5)
+E       AssertionError: 
+E       Not equal to tolerance rtol=1e-05, atol=0
+E       
+E       Mismatched elements: 3 / 3 (100%)
+E       Mismatch at indices:
+E        [0]: 0.00018882926879296687 (ACTUAL), 9.441463439648345e-05 (DESIRED)
+E        [1]: 0.00021030671365962651 (ACTUAL), 0.00010515335682981324 (DESIRED)
+E        [2]: 0.00015831192060581267 (ACTUAL), 7.915596030290634e-05 (DESIRED)
+E       Max absolute difference among violations: 0.00010515
+E       Max relative difference among violations: 1.
+E        ACTUAL: array([0.000189, 0.00021 , 0.000158])
+E        DESIRED: array([9.441463e-05, 1.051534e-04, 7.915596e-05])
+
+audit/2026-09-24/test_correctness.py:141: AssertionError
+__________ test_future_only_price_changes_do_not_change_past_universe __________
+
+    @defect('A09: later prices change inclusion of a stock throughout earlier history')
+    def test_future_only_price_changes_do_not_change_past_universe():
+        dates = pd.bdate_range('2020-01-01', periods=100)
+        p1 = pd.DataFrame(10., index=dates, columns=['A'])
+        p2 = p1.copy(); p2.iloc[30:] = .5
+        _, w1 = compute_returns(p1); _, w2 = compute_returns(p2)
+        u1 = get_clean_universe(p1, w1, 1, 1., min_price=1., max_discontinuities=None)
+        u2 = get_clean_universe(p2, w2, 1, 1., min_price=1., max_discontinuities=None)
+>       assert list(u1) == list(u2), f'same first 30 days; full histories select {list(u1)} vs {list(u2)}'
+E       AssertionError: same first 30 days; full histories select ['A'] vs []
+E       assert ['A'] == []
+E         
+E         Left contains one more item: 'A'
+E         Use -v to get more diff
+
+audit/2026-09-24/test_correctness.py:152: AssertionError
+______________ test_weekly_returns_do_not_include_unfinished_bar _______________
+
+    @defect('A10: partial current week gets a future Friday timestamp')
+    def test_weekly_returns_do_not_include_unfinished_bar():
+        dates = pd.bdate_range('2020-01-06', '2020-01-16')  # Thursday
+        p = pd.DataFrame(np.arange(len(dates)) + 100., index=dates, columns=['A'])
+        _, weekly = compute_returns(p)
+>       assert weekly.index.max() <= dates[-1], f'latest daily={dates[-1]}, weekly={weekly.index.max()}'
+E       AssertionError: latest daily=2020-01-16 00:00:00, weekly=2020-01-17 00:00:00
+E       assert Timestamp('2020-01-17 00:00:00') <= Timestamp('2020-01-16 00:00:00')
+E        +  where Timestamp('2020-01-17 00:00:00') = max()
+E        +    where max = DatetimeIndex(['2020-01-17'], dtype='datetime64[us]', freq='W-FRI').max
+E        +      where DatetimeIndex(['2020-01-17'], dtype='datetime64[us]', freq='W-FRI') =                    A\n2020-01-17  0.038462.index
+
+audit/2026-09-24/test_correctness.py:160: AssertionError
+_______________ test_fwl_second_week_uses_second_week_etf_return _______________
+
+    @defect('A11: FWL realization always fetches the first future ETF row for every horizon')
+    def test_fwl_second_week_uses_second_week_etf_return():
+        dates = pd.date_range('2020-01-03', periods=42, freq='W-FRI')
+        rng = np.random.default_rng(3)
+        etf = pd.DataFrame(rng.normal(0, .01, (42, 1)), index=dates, columns=['ETF'])
+        etf.iloc[-2:, 0] = [.01, .07]
+        assets = pd.DataFrame(rng.normal(0, .01, (40, 4)), index=dates[:40], columns=list('ABCD'))
+        model = FWLFactorModel(n_factors=1)
+        model.prepare({'etf_weekly_ret': etf})
+        basis = AlphaBasis.from_fit(model.fit(assets), name='fwl')
+        row = factor_forecast_row(dates[39], 0, basis, np.zeros(2),
+                                  [np.full(4, .01), np.full(4, .07)])
+>       assert row['f_real_w2_ETF'] == pytest.approx(.07), row
+E       AssertionError: {'date': Timestamp('2020-10-02 00:00:00'), 'step': 0, 'f_hat_ETF': 0.0, 'f_hat_ResidPC1': 0.0, ...}
+E       assert 0.01 == 0.07 ± 7.0e-08
+E         
+E         comparison failed
+E         Obtained: 0.01
+E         Expected: 0.07 ± 7.0e-08
+
+audit/2026-09-24/test_correctness.py:175: AssertionError
+_________________ test_fractional_long_can_be_fully_liquidated _________________
+
+    @defect('A13: exiting fractional long holdings gets rounded like an opening short')
+    def test_fractional_long_can_be_fully_liquidated():
+        from trading.common import compute_orders
+        orders = compute_orders(pd.Series(dtype=float), 1000., {'A': .5}, {'A': 100.}, min_order_value=0.)
+>       assert len(orders) == 1 and orders[0]['traded_shares'] == -.5, orders
+E       AssertionError: []
+E       assert (0 == 1)
+E        +  where 0 = len([])
+
+audit/2026-09-24/test_correctness.py:188: AssertionError
+_________________ test_equal_strategy_matches_equal_benchmark __________________
+
+tmp_path = PosixPath('/private/var/folders/09/m6948pyn6x3c5vx74h33q_r80000gn/T/pytest-of-alex/pytest-456/test_equal_strategy_matches_eq0')
+
+    @defect('A14: EW benchmark averages the full superset rather than active members')
+    def test_equal_strategy_matches_equal_benchmark(tmp_path):
+        dates = pd.date_range('2020-01-03', periods=12, freq='W-FRI')
+        raw = pd.DataFrame({'A': np.full(12, .1), 'B': np.zeros(12)}, index=dates)
+        hist = pd.DataFrame({'date': [dates[0]], 'ticker': ['A']})
+        data = {'weekly_ret': raw, 'daily_ret': raw, 'universe': raw.columns,
+                'hist_constituents': hist}
+        cov = SimpleNamespace(n_factors=0, prepare_walk_forward=lambda *a, **k: None)
+        bt = BacktestSpec(strategy='equal', window_weeks=2, rebalance_freq=2)
+        with patch('pipeline.backtest.performance_metrics', new=lambda returns: pd.Series({'stub': 0.})):
+            out = run_walk_forward(bt, data, tmp_path, cov, object(), verbose=False)
+        r = out['oos_returns'].iloc[1:]
+>       np.testing.assert_allclose(r['equal_OOS'], r['EW_Bench'])
+E       AssertionError: 
+E       Not equal to tolerance rtol=1e-07, atol=0
+E       
+E       Mismatched elements: 8 / 8 (100%)
+E       First 5 mismatches are at indices:
+E        [0]: 0.1 (ACTUAL), 0.05 (DESIRED)
+E        [1]: 0.1 (ACTUAL), 0.05 (DESIRED)
+E        [2]: 0.1 (ACTUAL), 0.05 (DESIRED)
+E        [3]: 0.1 (ACTUAL), 0.05 (DESIRED)
+E        [4]: 0.1 (ACTUAL), 0.05 (DESIRED)
+E       Max absolute difference among violations: 0.05
+E       Max relative difference among violations: 1.
+E        ACTUAL: array([0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1])
+E        DESIRED: array([0.05, 0.05, 0.05, 0.05, 0.05, 0.05, 0.05, 0.05])
+
+audit/2026-09-24/test_correctness.py:203: AssertionError
+______________ test_selection_alpha_does_not_use_holdout_returns _______________
+
+    @defect('A15: selection-group labels include realized returns after holdout starts')
+    def test_selection_alpha_does_not_use_holdout_returns():
+        from pipeline.alpha_diagnostics import forward_returns, window_masks
+        dates = pd.date_range('2020-01-03', periods=4, freq='W-FRI')
+        realized = pd.DataFrame({'A': [0., 0., .5, .5]}, index=dates)
+        rebalance = dates[:2]
+        selection = window_masks(rebalance, dates[2])['selection']
+        forward = forward_returns(realized, rebalance, horizon=2)
+        # No selection label may include a return on/after dates[2].
+        crossing = rebalance + pd.Timedelta(weeks=2) >= dates[2]
+>       assert not selection[crossing].any(), forward
+E       AssertionError:                A
+E         date            
+E         2020-01-03  0.50
+E         2020-01-10  1.25
+E       assert not np.True_
+E        +  where np.True_ = any()
+E        +    where any = 2020-01-03     True\n2020-01-10    False\nFreq: W-FRI, dtype: bool.any
+
+audit/2026-09-24/test_correctness.py:216: AssertionError
+____________ test_result_cache_invalidated_by_changed_risk_aversion ____________
+
+tmp_path = PosixPath('/private/var/folders/09/m6948pyn6x3c5vx74h33q_r80000gn/T/pytest-of-alex/pytest-456/test_result_cache_invalidated_0')
+
+    @defect('A17: fresh output reuse ignores changed strategy parameters')
+    def test_result_cache_invalidated_by_changed_risk_aversion(tmp_path):
+        import run_experiment as runner
+        spec = load_spec_from_dict({'name': 'audit', 'defaults': {'backtest': {'risk_aversion': 99.}},
+                                   'strategies': {'A': {}}})
+        out = tmp_path / 'backtest_compare' / 'audit'
+        bt = out / 'A' / 'backtest'; bt.mkdir(parents=True)
+        # Simulate outputs from an earlier, different configuration.
+        frame = pd.DataFrame({'A': [.01, .02]}, index=pd.date_range('2020-01-03', periods=2, freq='W-FRI'))
+        frame.to_parquet(bt / 'oos_returns.parquet')
+        frame.to_parquet(out / 'all_oos_returns.parquet')
+        with patch.object(runner, 'load_spec', return_value=spec), \
+             patch.object(runner, 'ensure_data', return_value={'universe': ['X'], 'weekly_ret': frame}), \
+             patch.object(runner, '_evaluate_and_save', return_value={}), \
+             patch.object(runner, '_print_metrics'), \
+             patch.object(runner, 'run_strategies', side_effect=RuntimeError('fresh backtest requested')):
+>           with pytest.raises(RuntimeError, match='fresh backtest requested'):
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E           Failed: DID NOT RAISE RuntimeError
+
+audit/2026-09-24/test_correctness.py:247: Failed
+----------------------------- Captured stdout call -----------------------------
+Experiment: audit
+  Strategies: 1
+  A                               ret=risk_only            window=260w  RA=99.0
+
+Universe: 1 tickers, 2020-01-03 -> 2020-01-10
+All backtest parquets exist and <1d old — skipping.
+=========================== short test summary info ============================
+FAILED audit/2026-09-24/test_correctness.py::test_garch_cache_distinguishes_different_residual_models
+FAILED audit/2026-09-24/test_correctness.py::test_macro_forecast_invariant_to_pca_sign_convention
+FAILED audit/2026-09-24/test_correctness.py::test_zero_persistence_zero_macro_implies_zero_next_week_forecast
+FAILED audit/2026-09-24/test_correctness.py::test_daily_filter_receives_daily_observation_variance
+FAILED audit/2026-09-24/test_correctness.py::test_poet_preserves_residual_diagonal
+FAILED audit/2026-09-24/test_correctness.py::test_future_only_price_changes_do_not_change_past_universe
+FAILED audit/2026-09-24/test_correctness.py::test_weekly_returns_do_not_include_unfinished_bar
+FAILED audit/2026-09-24/test_correctness.py::test_fwl_second_week_uses_second_week_etf_return
+FAILED audit/2026-09-24/test_correctness.py::test_fractional_long_can_be_fully_liquidated
+FAILED audit/2026-09-24/test_correctness.py::test_equal_strategy_matches_equal_benchmark
+FAILED audit/2026-09-24/test_correctness.py::test_selection_alpha_does_not_use_holdout_returns
+FAILED audit/2026-09-24/test_correctness.py::test_result_cache_invalidated_by_changed_risk_aversion
+12 failed, 7 passed in 10.95s

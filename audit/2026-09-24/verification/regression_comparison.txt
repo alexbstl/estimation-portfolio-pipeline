@@ -1,0 +1,46 @@
+Baseline: commit 200cf0c  saved 2026-09-24T15:02:04  spec specs/regression_small.yaml
+          note: 2026-09-24 audit A01 (drift-aware holdings): the book holds shares between rebalances, the solve sees the drifted weights as w_prev, turnover is target minus pre-trade. Every strategy's weights and returns moved (RP_Bench returns too); mu diagnostics and EW_Bench are 0 diff against the 8d03ed7 baseline.
+Comparing output/backtest_compare/regression_small
+      vs output/regression_baseline/regression_small
+      tol 1e-06
+
+strategy            file               max|diff|    n>1e-06  note
+----------------------------------------------------------------------
+LO_minvar_tradable  oos_weights        0.000e+00          0  
+LO_minvar_tradable  oos_returns        0.000e+00          0  
+LO_minvar_tradable  mu_diagnostics     0.000e+00          0  
+LO_minvar_tradable  risk_diagnostics   0.000e+00          0  
+char_macro          oos_weights        0.000e+00          0  
+char_macro          oos_returns        0.000e+00          0  
+char_macro          mu_diagnostics     0.000e+00          0  
+char_macro          risk_diagnostics   0.000e+00          0  
+char_premia         oos_weights        0.000e+00          0  
+char_premia         oos_returns        0.000e+00          0  
+char_premia         mu_diagnostics     0.000e+00          0  
+char_premia         risk_diagnostics   0.000e+00          0  
+fwl_macro           oos_weights        0.000e+00          0  
+fwl_macro           oos_returns        0.000e+00          0  
+fwl_macro           mu_diagnostics     0.000e+00          0  
+fwl_macro           risk_diagnostics   0.000e+00          0  
+pk_macro            oos_weights        0.000e+00          0  
+pk_macro            oos_returns        0.000e+00          0  
+pk_macro            mu_diagnostics     0.000e+00          0  
+pk_macro            risk_diagnostics   0.000e+00          0  
+pk_ols_minvar       oos_weights        0.000e+00          0  
+pk_ols_minvar       oos_returns        0.000e+00          0  
+pk_ols_minvar       mu_diagnostics     0.000e+00          0  
+pk_ols_minvar       risk_diagnostics   0.000e+00          0  
+poet_macro          oos_weights        0.000e+00          0  
+poet_macro          oos_returns        0.000e+00          0  
+poet_macro          mu_diagnostics     0.000e+00          0  
+poet_macro          risk_diagnostics   0.000e+00          0  
+stress_minvar       oos_weights        0.000e+00          0  
+stress_minvar       oos_returns        0.000e+00          0  
+stress_minvar       mu_diagnostics     0.000e+00          0  
+stress_minvar       risk_diagnostics   0.000e+00          0  
+
+metrics.parquet: max|diff|=0.000e+00  n>1e-06=0  on 10 rows x 20 shared columns
+risk_metrics.parquet: max|diff|=0.000e+00  n>1e-06=0  on 8 rows x 15 shared columns
+
+WORST max|diff| across all frames: 0.000e+00
+RESULT: PASS
