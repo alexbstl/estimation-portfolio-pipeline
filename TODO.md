@@ -943,12 +943,28 @@ Deliberately left:
 - [ ] **Execution layer (A13 fractional liquidation, order reconciliation, `trading/`)** — pending
       the deployment decision.
 - [ ] **Run manifest (A17 stale output reuse)** — scheduled.
-- [ ] **New, found by the fix: a drifted levered book can make the turnover limit infeasible.**
+- [x] **New, found by the fix: a drifted levered book can make the turnover limit infeasible.**
       `GE unconstrained RA2` (gross ~4.4x, no `gross_exposure`) falls back on 2020-03-13 and
       2020-03-27: after the COVID weeks the drifted book is ~5x gross and needs 0.15-0.19 of L1
       just to get back inside +/-2%, before any exit or rebalancing, against a 0.30 limit. The
       fallback now keeps the drifted book. That row's Sharpe 0.789 -> 0.964 is not a result to
       read until this is handled (e.g. exempt forced moves from the turnover budget).
+- [x] **Verification batch (`audit/2026-09-24/VERIFICATION.md`)**, one commit each, tests and the
+      regression gate between steps, baseline re-saved with a note each time:
+      V01 tradability at selection, `backtest.max_stale_weeks` (default 1), stale columns in
+      `scripts/price_health.py` 2d14da8; `TICKER_RENAMES` (BK -> BNY), membership history extended
+      from the Wikipedia list at each refresh, `last_price_date` in the data dict 2a6bdbc;
+      V02 trade ledger `trades.parquet` (rebalance / exit / limit / unpriced), forced trades outside
+      the turnover budget, `Forced Turnover` reported 03a695f; V03 first rebalance from cash, no
+      turnover limit on it 5bdad54. Champions re-run (table in the README): `GE 1.25 RA3` 0.841 ->
+      0.792, `LO minvar tradable` 0.793 -> 0.797, no solver fallbacks anywhere (the item above is
+      closed by 03a695f).
+- [ ] **Stale-price tolerance.** With `max_stale_weeks: 1`, `LO minvar tradable` still holds a name
+      with no return that week on two rebalances (HOLX 2026-04-17, AVB 2026-09-04; each priced the
+      week before). `max_stale_weeks: 0` removes them and excludes about 67 name-dates over 332
+      rebalances. Decide the default.
+- [ ] **BNY prices.** `BNY` is not in the cached prices; the splice is a rename of `BK` until the
+      next real refresh downloads it.
 - [ ] Also still open from the report: point-in-time universe selection (A09), the partial-week
       bar (A10), FWL multi-week realization (A11), macro release/vintage timing, EW benchmark
       membership, solver-solution checks and forced exits inside the solve, transaction costs in

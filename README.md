@@ -422,13 +422,30 @@ the schema but are not read by `run_experiment.py`: `source`, `path`, `fred_api_
 ([`pipeline/data/config.py`](pipeline/data/config.py)) instead.
 
 
-**Champion numbers after the 2026-09-24 audit fixes.** A fresh `specs/champions.yaml` run (clean
-GARCH cache, drifting book, turnover from the pre-trade book; see TODO.md, *Audit 2026-09-24*):
+**Champion numbers after the 2026-09-24 audit fixes and their verification.** A fresh
+`specs/champions.yaml` run with the tradability test, the ticker splice, the trade ledger with forced
+trades outside the turnover budget, and the cash start (see TODO.md, *Audit 2026-09-24*). Turnover
+is now every trade in the ledger, the first build included; `Forced` is its part no solve chose. In
+brackets, the previous run (drifting book, turnover from the pre-trade book only):
 
-| row | Sharpe | Ann. Vol | Avg Turnover | Vol Bias | QLIKE |
-|---|---|---|---|---|---|
-| `GE 1.25 RA3` (deployed) | 0.841 (was 0.798) | 21.58 (22.34) | 30.20 (30.19) | 0.932 (0.940) | 1.258 (1.284) |
-| `LO minvar tradable` (floor) | 0.793 (was 0.790) | 13.10 (13.15) | 29.34 (29.27) | 0.920 (0.918) | 1.561 (1.571) |
+| row | Sharpe | Ann. Vol | Avg Turnover | Forced | Vol Bias | QLIKE |
+|---|---|---|---|---|---|---|
+| `GE 1.25 RA3` (deployed) | 0.792 (0.841) | 22.01 (21.58) | 33.68 (30.20) | 2.01 | 0.938 (0.932) | 1.274 (1.258) |
+| `GE 1.25 RA2` | 0.812 (0.837) | 22.46 (22.26) | 33.74 (30.20) | 2.03 | 0.942 (0.936) | 1.261 (1.253) |
+| `GE 1.5 RA3` | 0.809 (0.843) | 22.32 (22.12) | 33.97 (30.22) | 2.31 | 0.950 (0.950) | 1.394 (1.311) |
+| `GE 2.0 RA2` | 0.837 (0.880) | 23.53 (23.07) | 34.49 (30.26) | 2.81 | 0.974 (0.970) | 1.290 (1.355) |
+| `GE unconstrained RA2` | 0.807 (0.964) | 24.89 (21.82) | 37.48 (30.20) | 5.03 | 0.997 (0.977) | 1.171 (1.269) |
+| `Long-only max2%` | 0.807 (0.808) | 22.11 (21.69) | 33.50 (30.12) | 1.68 | 0.926 (0.922) | 1.335 (1.315) |
+| `LO minvar tradable` (floor) | 0.797 (0.793) | 13.09 (13.10) | 30.44 (29.34) | 0.57 | 0.921 (0.920) | 1.538 (1.561) |
+| `LO minvar unconstrained` | 0.792 (0.787) | 12.76 (12.61) | 52.67 (54.71) | 0.21 | 0.927 (0.913) | 1.598 (1.604) |
+| `LS minvar GE 1.25` | 0.825 (0.822) | 13.00 (12.99) | 31.05 (29.88) | 0.60 | 0.927 (0.926) | 1.449 (1.454) |
+| `LS minvar unconstrained` | 0.971 (0.957) | 12.57 (12.41) | 76.68 (78.68) | 0.29 | 0.938 (0.923) | 1.507 (1.506) |
+
+No row has a solver fallback; `GE unconstrained RA2` had two in March 2020, and its 0.964 was an
+artefact of keeping the drifted book there. Forced turnover is mostly `limit` cuts of drifted
+positions back to their bounds (1.8% a period on `GE 1.25 RA3`). The mean-variance rows lost
+0.03-0.16 Sharpe from those cuts and the turnover budget they no longer eat; the minimum-variance
+floor moved by less than 0.005. `GE 1.25 RA3` no longer beats the floor on Sharpe.
 
 Every Sharpe, bias and turnover figure quoted in the dated sections below was measured before these
 fixes, on the forward-filled accounting and a GARCH cache that could serve one factor model's fits
