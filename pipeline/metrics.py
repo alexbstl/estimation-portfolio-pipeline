@@ -22,25 +22,38 @@ def _cornish_fisher_z(alpha, skew, excess_kurt):
     return z_cf
 
 
-def ledger_turnover(trades, rebalance_dates):
+def ledger_turnover(trades, rebalance_dates, end=None):
     """Total and forced turnover per rebalance period, from the trade ledger.
 
     ``trades`` is ``trades.parquet``: one row per name traded, indexed by
     date, with the signed ``weight`` and its ``kind``. A trade belongs to the
     period ending at the first rebalance on or after it, so a position sold
     for want of a price between two rebalances is counted with the buy-back
-    that follows it. Trades after the last rebalance reach no period and are
-    left out. Forced is every kind but ``rebalance``: exits, limit cuts and
-    unpriced liquidations. The first rebalance, which buys the whole book from
-    cash, counts like any other.
+    that follows it. Forced is every kind but ``rebalance``: exits, limit cuts
+    and unpriced liquidations. The first rebalance, which buys the whole book
+    from cash, counts like any other.
+
+    The last book is held past the last rebalance to the end of the return
+    series and can be forced to trade there, so the periods end with a
+    terminal, partial one, labelled ``end`` (the return series' last date;
+    without it, the last trade's date), whenever that is after the last
+    rebalance. Every ledger trade is then counted over the same sample as the
+    returns (audit R02). The per-period mean is taken over all of them: the
+    rebalance periods plus the terminal one.
     """
-    period = np.searchsorted(rebalance_dates, trades.index, side="left")
-    in_sample = period < len(rebalance_dates)
-    size = pd.Series(trades["weight"].abs().to_numpy()[in_sample],
-                     index=rebalance_dates[period[in_sample]])
-    is_forced = (trades["kind"] != "rebalance").to_numpy()[in_sample]
-    total = size.groupby(level=0).sum().reindex(rebalance_dates, fill_value=0.0)
-    forced = size[is_forced].groupby(level=0).sum().reindex(rebalance_dates, fill_value=0.0)
+    last = rebalance_dates[-1]
+    if end is not None:
+        last = max(last, pd.Timestamp(end))
+    if len(trades):
+        last = max(last, trades.index.max())
+    periods = pd.DatetimeIndex(rebalance_dates)
+    if last > periods[-1]:
+        periods = periods.append(pd.DatetimeIndex([last]))
+    period = np.searchsorted(periods, trades.index, side="left")
+    size = pd.Series(trades["weight"].abs().to_numpy(), index=periods[period])
+    is_forced = (trades["kind"] != "rebalance").to_numpy()
+    total = size.groupby(level=0).sum().reindex(periods, fill_value=0.0)
+    forced = size[is_forced].groupby(level=0).sum().reindex(periods, fill_value=0.0)
     return total, forced
 
 
@@ -49,7 +62,8 @@ def performance_metrics(returns, freq=52, var_level=0.05, garch_p=1, garch_o=0, 
                         trades=None):
     """Annualised return/vol/Sharpe, drawdown, tail risk, turnover and concentration.
 
-    Turnover is two-sided, the sum of ``|trade|`` per rebalance period. With
+    Turnover is two-sided, the sum of ``|trade|`` per rebalance period
+    (plus the terminal one, see ``ledger_turnover``). With
     ``trades`` (the ledger, ``trades.parquet``) it is every trade the
     simulation made (``ledger_turnover``), and ``Forced Turnover`` is the part
     no solve chose: exits, cuts to position bounds, and positions sold for
@@ -109,7 +123,8 @@ def performance_metrics(returns, freq=52, var_level=0.05, garch_p=1, garch_o=0, 
     avg_forced = np.nan
     if weights is not None:
         if trades is not None:
-            turnover, forced = ledger_turnover(trades, weights.index)
+            turnover, forced = ledger_turnover(trades, weights.index,
+                                               end=returns.index[-1] if len(returns) else None)
             if len(forced) > 0:
                 avg_forced = forced.mean()
         elif pre_trade_weights is not None:

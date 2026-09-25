@@ -493,6 +493,33 @@ class TestTradeLedger:
         assert total.iloc[-1] == pytest.approx(1.0)
         assert forced.iloc[-1] == pytest.approx(0.5)
 
+    def test_trades_after_the_last_rebalance_are_counted(self):
+        """B loses its price in the week after the last rebalance (audit R02).
+
+        The liquidation is in the ledger and in the return series, so it is in
+        a terminal period of the turnover too, and that period is in the mean.
+        """
+        dates = pd.date_range("2020-01-03", periods=4, freq="W-FRI")
+        returns = pd.DataFrame([[0., 0.], [0., 0.], [0., 0.], [0., np.nan]],
+                               index=dates, columns=["A", "B"])
+        ledger = []
+        drift_between(np.array([.5, .5]), returns, dates[2], dates[3], ledger)
+        trades = pd.DataFrame(ledger).set_index("date")
+
+        total, forced = ledger_turnover(trades, dates[[0, 2]], end=dates[3])
+        assert list(total.index) == [dates[0], dates[2], dates[3]]
+        assert total.sum() == pytest.approx(trades["weight"].abs().sum())
+        assert forced.loc[dates[3]] == pytest.approx(.5)
+        # Without ``end`` the terminal period ends at the last trade.
+        assert ledger_turnover(trades, dates[[0, 2]])[0].sum() == pytest.approx(.5)
+
+    def test_no_terminal_period_when_the_sample_ends_on_a_rebalance(self):
+        dates = pd.date_range("2020-01-03", periods=2, freq="W-FRI")
+        trades = pd.DataFrame({"ticker": ["A"], "weight": [1.], "kind": ["rebalance"]},
+                              index=pd.DatetimeIndex([dates[0]], name="date"))
+        total, _ = ledger_turnover(trades, dates, end=dates[-1])
+        assert list(total.index) == list(dates)
+
     def test_the_turnover_limit_exempts_membership_exits(self):
         """(0.4, 0.4, 0.2) with C leaving: C's 0.2 is sold (forced), and the
         discretionary trades may use the limit plus the 0.2 to redeploy."""
@@ -551,8 +578,10 @@ class TestTradeLedger:
         assert list(unpriced["ticker"]) == [dead]
         assert unpriced.index[0] == weekly.index[121]
 
-        total, forced = ledger_turnover(trades, targets.index)
-        at_rebalance = (targets - pre).abs().sum(axis=1)
+        end = result["oos_returns"].index[-1]
+        total, forced = ledger_turnover(trades, targets.index, end=end)
+        assert total.index[-1] == end > targets.index[-1]      # the terminal period
+        at_rebalance = (targets - pre).abs().sum(axis=1).reindex(total.index, fill_value=0.)
         np.testing.assert_allclose(total - forced, at_rebalance, atol=1e-12)
         metrics = performance_metrics(result["oos_returns"].iloc[:, 0], weights=targets,
                                       trades=trades)
