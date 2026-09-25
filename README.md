@@ -436,6 +436,28 @@ the schema but are not read by `run_experiment.py`: `source`, `path`, `fred_api_
 ([`pipeline/data/config.py`](pipeline/data/config.py)) instead.
 
 
+**Champion numbers, closing run of the audit batch (2026-09-24).** The panel repaired (partial
+vendor days dropped, so it ends 2026-09-24; Berkshire and Brown-Forman members historically through
+`TICKER_ALIASES`) and the constants at rule 2's `corr_shrink: 0.10`, `gamma_calm_named: 3.0` (see
+[the re-fit](#re-fitted-on-the-live-model-2026-09-24)). Commit `dc06d82`; artifacts and manifest
+under `audit/2026-09-24/artifacts/after/champions_final/`. Calm and top-decile bias are
+sqrt(mean(r^2/s2)) on the first held week, buckets of the VIX ratio (`scripts/bucket_bias.py`). In
+brackets, the data-refresh run (the next table), where it had the column:
+
+| row | Sharpe | Ann. Vol | Max DD | Avg Turnover | Forced | IR vs floor | Vol Bias | calm Q1 bias | top-decile bias | MZ slope | QLIKE | % Out [0.8,1.25] |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `LO minvar tradable` (candidate, the floor) | 0.801 (0.789) | 13.13 (13.17) | -27.36 (-27.78) | 30.29 (30.29) | 0.59 (0.73) | — | 0.970 (0.982) | 0.943 | 1.013 | 1.131 | 1.501 (1.537) | 24.9 (23.1) |
+| `LS minvar GE 1.25` | 0.794 (0.796) | 13.08 (13.10) | -27.75 (-27.40) | 31.01 (31.25) | 0.63 (0.80) | -0.070 (0.017) | 0.983 (1.004) | 0.981 | 1.014 | 1.219 | 1.400 (1.470) | 25.6 (25.6) |
+| `LO minvar unconstrained` | 0.772 (0.764) | 12.71 (12.72) | -23.91 (-23.64) | 51.53 (52.58) | 0.04 (0.03) | -0.273 (-0.218) | 0.984 (1.004) | 0.955 | 1.001 | 1.008 | 1.567 (1.638) | 24.6 (24.2) |
+| `LS minvar unconstrained` | 0.877 (0.858) | 12.66 (12.67) | -21.72 (-21.89) | 79.08 (92.45) | 0.11 (0.13) | 0.116 (0.076) | 1.008 (1.060) | 1.036 | 1.062 | 1.466 | 1.576 (1.582) | 27.0 (12.8) |
+| `EW` (the bar) | 0.723 (0.723) | 17.65 (17.67) | -37.67 (-37.71) | 4.15 (4.15) | 0.09 (0.09) | 0.224 (0.233) | — | — | — | — | — | — |
+
+No solver fallbacks, and the candidate holds no name without a daily price within `max_stale_days`
+of any of its 332 rebalances. The candidate is inside 0.06 of 1 in the calm quintile, the stress
+decile and pooled, with an MZ slope of 1.13. What is left on it is the middle of the VIX range
+(Q3 0.81, Q4 1.08), and on `LS minvar unconstrained` an MZ slope of 1.47. These are gross-return
+backtests.
+
 **Champion numbers after the data refresh (2026-09-24).** `--update-data` with no FRED key (macro
 skipped, cached panel kept): the price panel now runs to 2026-09-24 (its index carries one
 spurious 2026-09-25 row, a single BRIXX print), `BNY` has its own vendor history from 2010-01-04

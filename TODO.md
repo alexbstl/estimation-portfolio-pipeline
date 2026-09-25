@@ -1029,6 +1029,12 @@ Deliberately left:
       decile went 0.99 -> 1.08 and its MZ slope 1.02 -> 1.44; closed by rule 2 (0.10 / 3.0: top
       decile 1.016, MZ slope 1.13). Left over, and not addressed by any constant on the grid: the
       middle of the VIX range, Q3 0.81 / Q4 1.09 on the candidate.
+- [x] **Closing batch (2026-09-24)**, one commit each, tests and the regression gate between
+      steps, baseline re-saved with a note each time: partial vendor days dropped
+      (`data.min_day_coverage`) 8a4e23c; share-class aliases (`TICKER_ALIASES`) 84d1a74; constants
+      re-fit rule 2, defaults 0.10 / 3.0, dc06d82. Champions re-run on all of it (README table,
+      artifacts under `artifacts/after/champions_final/`): `LO minvar tradable` Sharpe 0.801, Vol
+      Bias 0.970, calm 0.943, top decile 1.013, MZ 1.13, QLIKE 1.501; no fallbacks; no dead name held.
 - [ ] **Four old-timing comparisons re-run.** `simple_model_compare`, `vix_gamma_compare`,
       `industry_compare` and `corr_eig_compare` no longer pin contemporaneous exposures (next
       commit); their re-run under the live timing is pending.

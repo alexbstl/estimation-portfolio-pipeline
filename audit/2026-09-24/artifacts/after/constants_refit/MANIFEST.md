@@ -43,7 +43,7 @@ the amendment is dated in the spec's header. Applied to this same run (no rows r
 predates the 2026-09-24 panel repairs, acceptable for choosing a constant).
 
 - `selection_rule2.txt` / `selection_rule2.csv`: `python scripts/refit_select.py
-  output/backtest_compare/constants_refit --save .../selection_rule2.csv` (commit after `84d1a74`).
+  output/backtest_compare/constants_refit --save .../selection_rule2.csv` (committed in `dc06d82`).
   All 60 rows with the three bucket biases (all weeks, Q1 calm, top VIX decile), MZ slope, QLIKE and
   `% Out`, then the rule on the candidate (`fails`: a MZ slope outside [0.85, 1.15], b QLIKE,
   c an LS book's all-weeks bias).
