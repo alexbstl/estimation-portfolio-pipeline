@@ -351,6 +351,7 @@ def _save_alpha_metrics(spec, strategy_names, labels, data, compare_dir: Path):
     and per-regime cuts are ``scripts/alpha_signal.py``, which is where the
     bootstrap standard errors live too.
     """
+    path = compare_dir / ALPHA_METRICS_FILE
     bt_dirs = {label: compare_dir / _label_to_dirname(label) / "backtest"
                for label in labels
                if (compare_dir / _label_to_dirname(label) / "backtest").is_dir()}
@@ -359,7 +360,12 @@ def _save_alpha_metrics(spec, strategy_names, labels, data, compare_dir: Path):
     table = alpha_metrics_table(bt_dirs, data["weekly_ret"],
                                 _rebalance_freqs(spec, strategy_names))
     if not table.empty:
-        table.to_parquet(compare_dir / ALPHA_METRICS_FILE)
+        table.to_parquet(path)
+    elif path.exists():
+        # No row has a signal any more (e.g. the spec's alpha rows were
+        # removed): drop the previous run's file so it is not printed as this
+        # run's.
+        path.unlink()
 
 
 # ---------------------------------------------------------------------------

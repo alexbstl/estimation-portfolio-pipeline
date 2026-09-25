@@ -45,6 +45,11 @@
 # returns; see the README's exposure-timing section and the refit that
 # followed it.
 #
+# Since 2026-09-24 `specs/champions.yaml` runs only the four risk-only rows
+# (and `EW`); its six `macro_kalman` rows were removed. This file keeps them
+# as the record of the old champion family; the regression check is now its
+# four minvar rows against champions.yaml's.
+#
 # It writes to its own `output_subdir`, so the champions output it is read
 # against is not overwritten.
 experiment:

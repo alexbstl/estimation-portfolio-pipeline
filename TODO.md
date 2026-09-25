@@ -938,8 +938,13 @@ defect and the regression gate run after every step:
 
 Deliberately left:
 
-- [ ] **Macro Kalman (A04 basis transport, A05 filtered-not-predicted state, A06 daily units) and
-      POET (A08 double-counted diagonal)** — retirement pending a decision; not repaired meanwhile.
+- [x] **Macro Kalman (A04 basis transport, A05 filtered-not-predicted state, A06 daily units)** —
+      owner's decision 2026-09-24: disabled in `specs/champions.yaml` (defaults `risk_only`, the six
+      alpha rows removed, an `EW` row added); still registered, not repaired, covered by
+      `regression_small.yaml` and the standing test's context row. `docs/decisions.md` has the line.
+- [ ] **Deployment decision.** The trading node still runs `GE 1.25 RA3` (`macro_kalman`) from
+      `main`; the candidate is `LO minvar tradable`. Pending the owner, with the execution layer.
+- [ ] **POET (A08 double-counted diagonal)** — retirement pending a decision; not repaired meanwhile.
 - [ ] **Execution layer (A13 fractional liquidation, order reconciliation, `trading/`)** — pending
       the deployment decision.
 - [ ] **Run manifest (A17 stale output reuse)** — scheduled.

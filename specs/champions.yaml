@@ -1,3 +1,28 @@
+# The risk-only book set: what the risk model alone delivers, under four
+# constraint sets, with equal weight beside them as the bar.
+#
+# `LO minvar tradable` (long-only, max 2% per name, the live turnover limit)
+# is the candidate for deployment. The other three minvar rows bracket it:
+# no position cap (`LO minvar unconstrained`), long-short with no limits
+# (`LS minvar unconstrained`), and long-short under the old champion's own
+# constraint block (`LS minvar GE 1.25`). `EW` is equal weight on the same
+# point-in-time universe; its IR against the candidate is the bar any future
+# alpha has to clear.
+#
+# 2026-09-24: the six `macro_kalman` alpha rows (`GE unconstrained RA2`,
+# `GE 1.5 RA3`, `GE 2.0 RA2`, `GE 1.25 RA3`, `GE 1.25 RA2`, `Long-only max2%`)
+# were removed from this spec, by the owner's decision, for two reasons:
+# the estimator has no measurable forecast power (pooled factor-forecast
+# correlation within one standard error of zero, asset IC <= 0.012), and the
+# audit found its implementation defective (A04 basis transport, A05 a
+# filtered state returned as the forecast, A06 inconsistent daily units).
+# See docs/decisions.md, "Return estimators". The estimator stays registered;
+# `specs/regression_small.yaml` and `specs/alpha_vix_tilt.yaml` keep a macro
+# row for coverage and for the standing test's context.
+#
+# Deployment: the trading node still runs the old champion (`GE 1.25 RA3`,
+# macro_kalman) from `main` until the deployment decision is taken. This
+# file on this branch is not what trades.
 experiment:
   name: champions
   output_subdir: champions
@@ -8,144 +33,78 @@ experiment:
     use_historical_constituents: true
 
   evaluation:
-    # SPY stays the primary benchmark (it is what `rank_by` sorts on, and what
-    # the deployment is judged against). "LO minvar tradable" is the same risk
-    # model with the same position limits and no return signal, so the extra
-    # column group asks the other question: does the macro alpha earn its active
-    # risk over the floor the covariance alone already reaches?
+    # SPY is the primary benchmark (`rank_by` sorts on it). The extra column
+    # group scores every row against the candidate itself, so `EW`'s IR vs
+    # `LO minvar tradable` is visible in the same table.
     extra_benchmarks: ["LO minvar tradable"]
 
   defaults:
-    # The risk model and the alpha model deliberately use different factor
-    # spaces. `covariance.method: characteristic` (the default since 2026-09)
-    # is a known-exposure "small Barra" model — market + 12 GICS sectors + 5
-    # styles + 38 GICS sub-industry dummies (K_char 56), plus 5 residual PCA
-    # factors on what those leave — chosen because it is a better-calibrated
-    # Sigma (Vol Bias 0.99-1.01 vs 0.92-0.94 for 10-factor PCA, 7-8% of steps
-    # outside the calibration band vs 17-22%; see
-    # specs/characteristic_compare_fixed_alpha.yaml). `returns.basis` holds the
-    # alpha model at the old 10-factor PCA space regardless: macro_kalman was
-    # tuned against that space, and letting the risk-model swap silently carry
-    # it along (dozens of mixed characteristic factors instead of 10 clean PCA
-    # ones) changes the alpha model too, which is a second variable riding
-    # along with the one this default change is actually about. `factor_exp_limit`
-    # is left at its default (null/off): the characteristic model's market
-    # column is 1 for every stock, so `||B'w||_inf <= factor_exp_limit` and
-    # `sum(w) = 1` contradict each other at any finite limit, and the cap never
-    # bound for PCA anyway (max|B'w| = 0.023 measured on a real window against
-    # the old default of 0.20).
+    # The risk model is the schema default throughout: the characteristic
+    # ("small Barra") model — market + 12 GICS sectors + 5 styles + 38 GICS
+    # sub-industries, plus 5 residual PCA factors — with lagged exposures,
+    # debiased residual-PCA variances, and the VIX-scaled "simple model"
+    # factor covariance. See `FactorCovSpec` / `FactorModelSpec` in
+    # pipeline/specs/schema.py and the README's covariance section for what
+    # each field is and what it was fitted on. `specs/champions_vix.yaml`
+    # restates the same risk model explicitly as a regression check.
+    #
+    # `factor_exp_limit` stays off: the market column is 1 for every stock,
+    # so `||B'w||_inf <= limit` contradicts `sum(w) = 1` at any finite limit.
     covariance:
       method: characteristic
       factor_model:
-        # No `industries:` and no `styles:` — this spec follows the schema
-        # default, which since 2026-09-19 is the GICS sub-industry block on
-        # (`industries: true`, `industry_min_members: 5`) and all five styles
-        # including `rate_beta`. That is K_char 56, against 17 before. The
-        # comparison the decision was made on is specs/industry_compare.yaml,
-        # whose `ind+rate` rows are what these rows now reproduce; the
-        # rationale is in `FactorModelSpec` and in the README.
         n_factors: 5
       idiosyncratic:
         refit_freq: 13
-      # No `factor_cov:` block, and no `pca_variance:` or
-      # `exposure_timing:` above: this spec follows the schema default, which
-      # since 2026-09-20 is the "simple model" —
-      #
-      #   factor_cov:   method: vix, gamma_named: 1.25, gamma_pca: 0.75,
-      #                 corr_shrink: 0.15,
-      #                 gamma_calm_named: 2.5  (the NAMED block only: the
-      #                   sub-industries never take it and gamma_calm_pca
-      #                   stays null, so the sub-industry and residual-PCA
-      #                   blocks keep one straight line on both sides of the
-      #                   calm knot),
-      #                 eig_shrink: nonlinear,
-      #                 half_life: null (no decay — a plain sample base F)
-      #   factor_model: pca_variance: debiased
-      #
-      # — and which since 2026-09-21 also carries
-      # `factor_model.exposure_timing: lagged`, the weekly cross-sectional
-      # regression on the *previous* week's exposures (`r_t` on `X_{t-1}`).
-      # Before that the regression read week t's own exposures, which put
-      # `reversal` — a trailing four-week return including week t — inside its
-      # own regressor and left `D` fitted on a residual panel 47% too small;
-      # `specs/exposure_timing_compare.yaml` is where it was priced.
-      #
-      # — see `FactorCovSpec` / `FactorModelSpec` in pipeline/specs/schema.py
-      # and the README's factor-covariance section for what each of those was
-      # fitted on. (The VIX estimator itself became the default on 2026-09-18,
-      # as a uniform `gamma: 1.0` for the first half of that day and then as
-      # the 1.25 / 0.75 block split.) `specs/champions_vix.yaml` pins the whole
-      # of it explicitly and has to stay behaviourally identical to this file;
-      # `specs/simple_model_compare.yaml` is where the 2026-09-20 half of it
-      # was priced, and every other spec under `specs/` pins the pre-flip
-      # model because its rows are historical comparisons.
 
+    # No return signal: mu = 0, every book is minimum variance (or equal
+    # weight, which never calls the estimator).
     returns:
-      method: macro_kalman
-      frequency: daily
-      basis:
-        method: pca
-        n_factors: 10
-      params:
-        q_scale: 1.0e-6
-        burn_in: 26
-        robust: true
-        df: 3.0
-        fit_a: true
-        lasso_alpha: 0.02
-        phi_window: 26
-        phi_decay: 0.05
-        refit_freq: 4
+      method: risk_only
 
     backtest:
-      strategy: meanvar
+      strategy: minvar
       window_weeks: 104
       rebalance_freq: 2
+      # Irrelevant to minimum variance in exact arithmetic (it only scales
+      # the objective), but it moves the solver's stopping point: at 3.0 the
+      # turnover of the two capped books shifts by ~0.05 pp. Kept at the old
+      # champion default so these rows reproduce the runs before 2026-09-24.
       risk_aversion: 2.0
-      constraints:
-        long_only: false
-        min_position: -0.01
-        max_position: 0.02
-        gross_exposure: 1.25
 
   strategies:
-    # Top configs from refine5
-    "GE unconstrained RA2":
-      backtest:
-        constraints:
-          gross_exposure: null
-
-    "GE 1.5 RA3":
-      backtest:
-        risk_aversion: 3.0
-        constraints:
-          gross_exposure: 1.5
-
-    "GE 2.0 RA2":
-      backtest:
-        constraints:
-          gross_exposure: 2.0
-
-    "GE 1.25 RA3":
-      backtest:
-        risk_aversion: 3.0
-
-    "GE 1.25 RA2":
-      {}
-
-    # Long-only baseline
-    "Long-only max2%":
+    # The candidate: long-only, max 2% per name, the default 0.30 turnover
+    # limit — the constraints a deployable book trades under.
+    "LO minvar tradable":
       backtest:
         constraints:
           long_only: true
           max_position: 0.02
           gross_exposure: null
-    # Unconstrained minvar baselines — pure covariance model, no return signal
-    "LS minvar unconstrained":
-      returns:
-        method: risk_only
+
+    # Long-short with the old champion's constraint block (min -1%, max 2%,
+    # gross 1.25x): what the covariance alone does inside that box.
+    "LS minvar GE 1.25":
       backtest:
-        strategy: minvar
+        constraints:
+          long_only: false
+          min_position: -0.01
+          max_position: 0.02
+          gross_exposure: 1.25
+
+    # Unconstrained minvar: the covariance model with no position, gross or
+    # turnover limits, long-only and long-short.
+    "LO minvar unconstrained":
+      backtest:
+        constraints:
+          long_only: true
+          max_position: null
+          gross_exposure: null
+          turnover_limit: null
+          factor_exp_limit: null
+
+    "LS minvar unconstrained":
+      backtest:
         constraints:
           long_only: false
           min_position: null
@@ -154,39 +113,6 @@ experiment:
           turnover_limit: null
           factor_exp_limit: null
 
-    "LO minvar unconstrained":
-      returns:
-        method: risk_only
-      backtest:
-        strategy: minvar
-        constraints:
-          long_only: true
-          max_position: null
-          gross_exposure: null
-          turnover_limit: null
-          factor_exp_limit: null
-
-    # Tradable minvar baselines — same constraints as the live strategies, isolating
-    # what the covariance model alone delivers under real position/turnover limits.
-    # Long-only, max 2% position, no gross cap: exactly "Long-only max2%" minus the return signal.
-    "LO minvar tradable":
-      returns:
-        method: risk_only
-      backtest:
-        strategy: minvar
-        constraints:
-          long_only: true
-          max_position: 0.02
-          gross_exposure: null
-
-    # Long/short minvar with the deployed strategy's own constraint block (min -1%, max 2%, gross 1.25x).
-    "LS minvar GE 1.25":
-      returns:
-        method: risk_only
-      backtest:
-        strategy: minvar
-        constraints:
-          long_only: false
-          min_position: -0.01
-          max_position: 0.02
-          gross_exposure: 1.25
+    # Equal weight on the same universe and position cap: the bar.
+    "EW":
+      backtest: { strategy: equal, constraints: { long_only: true, max_position: 0.02, gross_exposure: null } }

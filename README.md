@@ -281,15 +281,17 @@ existing spec changes. `risk_only` works in asset space and ignores the basis en
 The dataclass is [`AlphaBasis`](pipeline/returns/basis.py).
 
 **Why the risk default and the alpha basis differ.** `covariance.method` defaults to `characteristic`
-(a better-calibrated Sigma); `returns.basis` in `specs/champions.yaml` is pinned to `{ method: pca,
-n_factors: 10 }` rather than left at `null`. Those are separate decisions for a reason: the risk model
+(a better-calibrated Sigma); `returns.basis` in the `macro_kalman` specs (the old
+`specs/champions.yaml`, `specs/champions_vix.yaml`, `regression_small.yaml`'s `char macro`) is pinned
+to `{ method: pca, n_factors: 10 }` rather than left at `null`. Those are separate decisions for a reason: the risk model
 was chosen to minimise `Sigma_t`'s own forecast error, a question the basis decoupling above made
 answerable on its own. The alpha model, `macro_kalman`, was tuned — its Lasso penalty, its Phi decay,
 its burn-in — against 10 clean orthogonal PCA factors; handing it dozens of mixed characteristic
 ones instead (market, sectors, styles, sub-industries and residual PCs, none orthonormal) would
 silently change what it is filtering along with the risk model, exactly the confound `returns.basis` exists to prevent. So the
-risk default moved and the alpha basis stayed put: `specs/champions.yaml` sets `returns.basis`
+risk default moved and the alpha basis stayed put: those specs set `returns.basis`
 explicitly instead of relying on `null` picking it up from whatever `covariance.method` happens to be.
+(`specs/champions.yaml` no longer runs `macro_kalman` since 2026-09-24; see below.)
 
 ---
 
@@ -302,8 +304,14 @@ is **deep-merged** onto the defaults — nested dicts merge key by key, so a str
 `backtest.constraints.gross_exposure` inherits every other constraint. `resolve_strategy` returns
 the three resolved dataclasses.
 
-`specs/champions.yaml` is the spec the live deployment trades. Its defaults, written in current
-keys:
+`specs/champions.yaml` is the **risk-only book set** (since 2026-09-24): four minimum-variance
+books on the default risk model, with `LO minvar tradable` the candidate for deployment, and equal
+weight beside them as the bar. Its six `macro_kalman` alpha rows were removed that day by the owner's
+decision — the estimator has no measurable forecast power and the audit found its implementation
+defective (see [`docs/decisions.md`](docs/decisions.md), *Return estimators*). The trading node
+still runs the old champion, `GE 1.25 RA3` on `macro_kalman`, from `main` until the deployment is
+decided; this branch's file is not what trades. The example below is the *old* champion spec, kept
+because it shows how a spec's pieces fit together; the file on disk is shorter:
 
 ```yaml
 experiment:
@@ -428,7 +436,24 @@ the schema but are not read by `run_experiment.py`: `source`, `path`, `fred_api_
 ([`pipeline/data/config.py`](pipeline/data/config.py)) instead.
 
 
-**Champion numbers after the 2026-09-24 audit fixes and the availability batch.** A fresh
+**Champion numbers, risk-only book set (2026-09-24, macro rows removed).** A fresh
+`specs/champions.yaml` run on the same code and data as the table after it, with the six
+`macro_kalman` rows removed and an `EW` row added. `IR vs floor` is each row's information ratio
+against `LO minvar tradable`:
+
+| row | Sharpe | Ann. Vol | Max DD | Avg Turnover | Forced | IR vs floor | Vol Bias | QLIKE | % Out [0.8,1.25] |
+|---|---|---|---|---|---|---|---|---|---|
+| `LO minvar tradable` (candidate, the floor) | 0.801 | 13.04 | -27.33 | 30.43 | 0.57 | — | 0.923 | 1.526 | 24.3 |
+| `LS minvar GE 1.25` | 0.829 | 13.00 | -27.43 | 31.07 | 0.62 | 0.168 | 0.933 | 1.433 | 24.6 |
+| `LO minvar unconstrained` | 0.800 | 12.70 | -24.37 | 51.86 | 0.03 | -0.120 | 0.934 | 1.544 | 24.3 |
+| `LS minvar unconstrained` | 0.965 | 12.58 | -21.99 | 75.99 | 0.11 | 0.371 | 0.946 | 1.552 | 23.6 |
+| `EW` (the bar) | 0.727 | 17.68 | -37.71 | 4.17 | 0.09 | 0.239 | — | — | — |
+
+The four minvar rows reproduce the previous run exactly (0 difference on every metric), which is
+what removing rows that share nothing with them should do. `EW` has no risk forecast to score.
+
+**Champion numbers after the 2026-09-24 audit fixes and the availability batch** (the last run with
+the macro rows; `GE 1.25 RA3` is what the trading node still runs). A fresh
 `specs/champions.yaml` run (commit `bce7750`) with everything in TODO.md's *Audit 2026-09-24*:
 tradability tested on the daily panel as of each rebalance, the trade ledger with forced trades
 outside the turnover budget, the cash start, a terminal turnover period, and FRED's VIX and 10-year
@@ -464,9 +489,9 @@ to another; compare them with each other, not with runs made after 2026-09-24.
 
 ### What runs, what is an instrument, and what was removed
 
-The **defaults** are what `specs/champions.yaml` deploys: the characteristic risk model with the
-VIX-scaled "simple model" factor covariance, GARCH specific risk, and `macro_kalman` (or
-`risk_only` for the minimum-variance floor). Everything below the defaults falls into one of two
+The **defaults** are what `specs/champions.yaml` runs: the characteristic risk model with the
+VIX-scaled "simple model" factor covariance, GARCH specific risk, and `risk_only` (no return
+signal; `macro_kalman` was disabled there on 2026-09-24 and stays registered). Everything below the defaults falls into one of two
 groups.
 
 **Instruments** — built, scored, *not* adopted, and kept because they answer a question the
@@ -2466,7 +2491,7 @@ Every estimator subclasses `ReturnEstimator` and registers with
 | Name | Needs factors | What it does |
 | --- | :---: | --- |
 | `risk_only` | No | `mu = 0` — pure variance minimisation (the default `returns.method`) |
-| `macro_kalman` | Yes | Kalman on factor returns with a macro driving term — the deployed alpha |
+| `macro_kalman` | Yes | Kalman on factor returns with a macro driving term — the old deployed alpha; disabled in `specs/champions.yaml` since 2026-09-24 (no forecast power, audit defects A04-A06), still registered |
 | `factor_premia` | Yes | `mu = X_T @ pi_hat` from shrunk long-run premia on the risk model's *named* factors |
 | `conditional_premia` | Yes | `factor_premia` plus `beta_k' z_t` from a ridge on a macro/VIX state (or a premium per VIX regime); `lam: .inf` is `factor_premia` exactly |
 
@@ -2497,6 +2522,14 @@ for the adaptive controllers; no built-in estimator emits one now, and they rema
 point (see [EXTENDING.md](EXTENDING.md)).
 
 ### Macro Kalman
+
+**Disabled in `specs/champions.yaml` since 2026-09-24.** It has no measurable forecast power (see
+*Alpha-signal diagnostics*) and the audit found three implementation defects that are not repaired:
+Phi is carried across refitted PCA bases with no alignment (A04), the last *filtered* state is
+returned as the forecast instead of the next prediction (A05), and weekly dynamics and a weekly
+observation variance are applied to daily data (A06). It stays registered for
+`specs/regression_small.yaml` and the standing test's context row; the trading node still runs it
+from `main` until the deployment decision. What follows describes what it was meant to do.
 
 A single Kalman filter on factor returns with the macro state as an exogenous input
 ([`macro_kalman.py`](pipeline/returns/macro_kalman.py)):
