@@ -72,17 +72,18 @@
 # long-short one where the covariance is the whole story, the deployed champion
 # and its higher-gross sibling. `evaluation.extra_benchmarks` puts the tradable
 # minvar row in the relative tables so the alpha rows can be read against it.
-# PINNED TO THE PRE-2026-09-21 EXPOSURE TIMING. On 2026-09-21
-# `factor_model.exposure_timing` became `lagged` by default: the weekly
-# cross-sectional regression reads the exposures of the week *before* the
-# returns it is explaining (`r_t` on `X_{t-1}`, the Barra/Fama-MacBeth
-# convention), where until then it read week t's own — and `reversal`,
-# `volatility`, `beta` and `rate_beta` all carry week t, so the response was
-# inside its own regressors. Every row in this file was scored before that
-# fix, so the defaults block pins `factor_model.exposure_timing:
-# contemporaneous` and the file still reproduces what it reported. Delete the
-# pin to re-run this comparison honestly; `specs/exposure_timing_compare.yaml`
-# and the README's exposure-timing section say what it moves.
+# TIMING (rewritten 2026-09-24). This spec tests per-direction shrinkage of
+# the named block's correlation matrix (`corr_eig_shrink`) against the
+# constant `corr_shrink` delta it generalises. It was originally run under the
+# pre-2026-09-21 contemporaneous exposure timing (week t's returns regressed
+# on week t's own exposures, which put the response inside `reversal`,
+# `volatility`, `beta` and `rate_beta`), and before FRED publication lags;
+# those outputs are preserved under
+# audit/2026-09-24/artifacts/before/corr_eig_compare/. From this commit the
+# `exposure_timing: contemporaneous` pin is gone, so the spec runs under
+# today's lagged exposures and publication-lagged VIX and 10-year yield: it
+# tests the live model's timing. The file has no other pins against the
+# current defaults.
 
 experiment:
   name: corr_eig_compare
@@ -108,9 +109,6 @@ experiment:
       method: characteristic
       factor_model:
         n_factors: 5
-        # Pinned: `exposure_timing` defaults to `lagged` since 2026-09-21.
-        # See the note at the top of this file.
-        exposure_timing: contemporaneous
       idiosyncratic:
         refit_freq: 13
 
