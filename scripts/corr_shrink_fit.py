@@ -112,7 +112,8 @@ def collect(spec_path: Path, strategy: str, log=print) -> dict:
 
     for step, date in enumerate(rebalances):
         window = select_window(date, bt, universe, weekly_raw, weekly, daily,
-                               data.get("hist_constituents"))
+                               data.get("hist_constituents"),
+                               daily_raw=data["daily_ret"])
         est = estimator.fit_window(window.train_weekly, window.train_daily, date, step)
         location = dates.get_loc(date)
         if location + 1 >= len(dates):

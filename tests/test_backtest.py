@@ -12,8 +12,10 @@ import pytest
 
 from pipeline.backtest import (ProblemCache, Window, backtest_returns, drift_between,
                                drift_weights, forced_book, rebalance_trades,
-                               run_walk_forward, scatter_to_universe, select_window,
+                               has_current_price, run_walk_forward, scatter_to_universe,
+                               select_window,
                                solve_step, turnover_budget)
+from pipeline.data import compute_returns
 from pipeline.metrics import ledger_turnover, performance_metrics
 from pipeline.portfolio import make_parametric_problem, solve_optimization
 from pipeline.estimation import build_covariance_estimator
@@ -582,14 +584,49 @@ class TestTradability:
         assert out["oos_weights"].loc[dates[4], "B"] == 0.0
         assert out["oos_weights"].loc[dates[4], "A"] == 1.0
 
-    @pytest.mark.parametrize("max_stale_weeks, b_active", [(1, False), (2, True)])
-    def test_max_stale_weeks_is_the_allowed_gap(self, max_stale_weeks, b_active):
-        """At dates[4], B's last return is dates[2]: two weeks old."""
-        dates, raw = self._panel()
-        bt = BacktestSpec(window_weeks=4, max_stale_weeks=max_stale_weeks)
-        window = select_window(dates[4], bt, raw.columns, raw, raw.fillna(0),
-                               raw.fillna(0), None)
-        assert list(window.active_mask) == [True, b_active]
+    @staticmethod
+    def _stopped_on_tuesday():
+        """A daily feed for B that stops Tuesday 2020-01-21; the rebalance is Friday the 24th."""
+        dates = pd.bdate_range("2020-01-06", "2020-01-24")
+        prices = pd.DataFrame({"A": 100. + np.arange(len(dates)),
+                               "B": 100. + np.arange(len(dates))}, index=dates)
+        prices.loc["2020-01-22":, "B"] = np.nan
+        return dates, prices
+
+    @pytest.mark.parametrize("max_stale_days", [0, 1])
+    def test_a_friday_labelled_weekly_return_is_not_a_current_price(self, max_stale_days):
+        """The weekly panel labels B's Tuesday close as Friday's; the daily test does not (R01)."""
+        dates, prices = self._stopped_on_tuesday()
+        daily, weekly = compute_returns(prices)
+        assert weekly["B"].notna().iloc[-1]            # the trap the weekly test fell into
+        bt = BacktestSpec(window_weeks=1, max_stale_days=max_stale_days)
+        window = select_window(dates[-1], bt, prices.columns, weekly, weekly.fillna(0),
+                               daily.fillna(0), None, daily_raw=daily)
+        assert list(window.active_mask) == [True, False]
+
+    @pytest.mark.parametrize("max_stale_days, b_fresh", [(2, False), (3, True)])
+    def test_max_stale_days_counts_trading_days(self, max_stale_days, b_fresh):
+        """B's last price is three trading days before Friday the 24th."""
+        dates, prices = self._stopped_on_tuesday()
+        daily, _ = compute_returns(prices)
+        assert list(has_current_price(daily, dates[-1], max_stale_days)) == [True, b_fresh]
+
+    def test_a_holiday_is_not_a_missing_day(self):
+        """The panel's own calendar skips a market holiday: no row, so no gap."""
+        dates, prices = self._stopped_on_tuesday()
+        prices = prices.drop(pd.Timestamp("2020-01-20"))  # MLK day: nothing traded
+        prices.loc["2020-01-17":, "B"] = np.nan           # B's last price Thursday the 16th
+        daily, _ = compute_returns(prices)
+        # Tuesday the 21st: the calendar's previous day is Friday the 17th.
+        assert list(has_current_price(daily, pd.Timestamp("2020-01-21"), 2)) == [True, True]
+        assert list(has_current_price(daily, pd.Timestamp("2020-01-21"), 1)) == [True, False]
+
+    def test_only_what_was_known_at_the_date_is_read(self):
+        """A price after the rebalance date does not make a stale name fresh."""
+        dates, prices = self._stopped_on_tuesday()
+        prices.loc["2020-01-24", "B"] = 111.0
+        daily, _ = compute_returns(prices)
+        assert list(has_current_price(daily, pd.Timestamp("2020-01-23"), 1)) == [True, False]
 
 
 class TestCashStart:

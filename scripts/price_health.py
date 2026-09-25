@@ -43,9 +43,10 @@ Before the report, one line lists the **stale columns**: tickers whose last
 price is more than ``--stale-days`` before the end of the panel. The vendor
 stops serving a symbol when it delists or changes ticker (BK became BNY in
 April 2026), and the column simply ends, so a dead feed is otherwise
-invisible. The backtest will not buy such a name (``backtest.max_stale_weeks``),
-but a current member in this list means the membership or the ticker map is
-out of date.
+invisible. The backtest will not buy a name without a price within
+``backtest.max_stale_days`` trading days of each rebalance (checked as of that
+date), but a current member in this list means the membership or the ticker
+map is out of date.
 
 Usage:
     python scripts/price_health.py

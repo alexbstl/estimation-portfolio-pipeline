@@ -278,7 +278,8 @@ def named_factor_returns(output_dir: Path, log=print) -> pd.DataFrame:
     store, worst = None, 0.0
     for loc in ends:
         window = select_window(dates[loc], bt, universe, weekly_raw, weekly, daily,
-                               data.get("hist_constituents"))
+                               data.get("hist_constituents"),
+                               daily_raw=data["daily_ret"])
         fit = estimator.factor_model.fit(window.train_weekly)
         frame = fit.factor_returns[[n for n in fit.names
                                     if not str(n).startswith("ResidPC")]]

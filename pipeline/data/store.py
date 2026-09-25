@@ -188,8 +188,11 @@ def _data_bundle(constituents, prices, daily_ret, weekly_ret, macro, universe,
 
     Both membership tables are mapped through ``config.TICKER_RENAMES`` here,
     the one place every entry point passes, to match the spliced price columns.
-    ``last_price_date`` is each ticker's last valid price (``last_valid_date``);
-    a name whose feed died shows up as a date before the panel end.
+    ``last_price_date`` is each ticker's last valid price (``last_valid_date``)
+    over the whole loaded panel: a name whose feed died shows up as a date
+    before the panel end. It is for ``scripts/price_health.py`` only. It is
+    not an as-of value, so it must not classify a past date; the backtest's
+    test is ``backtest.has_current_price`` on the panel cut at each date.
     """
     constituents = rename_tickers(constituents)
     hist_constituents = rename_tickers(hist_constituents)

@@ -255,7 +255,8 @@ def window_pieces(ctx: dict, date):
     """
     bt, data = ctx["bt"], ctx["data"]
     window = rs.select_window(date, bt, ctx["universe"], ctx["weekly_raw"],
-                              ctx["weekly"], ctx["daily"], data.get("hist_constituents"))
+                              ctx["weekly"], ctx["daily"], data.get("hist_constituents"),
+                              daily_raw=data["daily_ret"])
     fit = ctx["model"].fit(window.train_weekly)
     win = rs.unpack(fit, window.train_weekly)
     present = rs.live_columns(win) & (win.X_T[:, 0] > 0.5)

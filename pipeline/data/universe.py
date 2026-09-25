@@ -30,8 +30,8 @@ def last_valid_date(frame: pd.DataFrame) -> pd.Series:
 
     The one definition of "when did this name last have a price". The vendor
     stops serving a symbol on delisting or a ticker change and the column just
-    ends, so this is how a dead feed shows up: the price-health script reads it
-    over the whole panel, the backtest over the weeks up to a rebalance date.
+    ends, so this is how a dead feed shows up in the price-health script, which
+    reads it over the whole panel.
     """
     return pd.to_datetime(frame.apply(lambda column: column.last_valid_index()))
 

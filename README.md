@@ -87,13 +87,17 @@ cache.
 (`window_weeks` back for a rolling window, everything for an expanding one) and works out which
 tickers are *active*: an index member at that date under point-in-time membership, **and** with at
 least 50% non-missing weekly returns inside the window (`MIN_DATA_COVERAGE`), **and** tradable at that
-date — its last raw weekly return is at the rebalance date or at most `backtest.max_stale_weeks`
-(default 1) weeks before it. Coverage is measured on the raw returns, before NaNs are filled. The
-tradability test exists because the price vendor stops serving a symbol when it delists or changes
-ticker: before it, a dead name stayed active on its history, its zero-filled returns made it look
-like the least risky name in the universe, and minvar bought it at a price that no longer existed
-(audit V01, 2026-09-24). A name that fails the test cannot be bought and is not in that step's
-estimation sub-universe. Everything downstream runs in that sub-universe; weights are scattered back
+date — it has a daily price on the rebalance date or at most `backtest.max_stale_days` (default 1)
+trading days before it (`has_current_price`). Coverage is measured on the raw returns, before NaNs
+are filled. The tradability test exists because the price vendor stops serving a symbol when it
+delists or changes ticker: before it, a dead name stayed active on its history, its zero-filled
+returns made it look like the least risky name in the universe, and minvar bought it at a price
+that no longer existed (audit V01, 2026-09-24). The test reads the raw daily panel cut at the
+rebalance date, so it uses only what was known then, and counts days on that panel's own calendar,
+so a market holiday is not a missing day. It used to read the weekly panel, which labels a week's
+last close with the Friday: a feed that stopped on Tuesday still looked current on Friday (audit
+R01). A price within the tolerance is a data-quality test, not an executable fill. A name that
+fails the test cannot be bought and is not in that step's estimation sub-universe. Everything downstream runs in that sub-universe; weights are scattered back
 into a full-universe vector only for storage.
 
 **2. Degenerate cases short-circuit** — fewer active names than factors, or the `equal` benchmark
@@ -203,7 +207,9 @@ sits in positions younger than `holding_threshold_weeks`).
 After the loop, `backtest_returns` turns the targets into a weekly return series. Between two
 rebalances the book holds its shares, so its weights drift: after a trade to `w` and a week of
 returns `r`, `w_i <- w_i (1 + r_i) / (1 + w'r)`. A name with no return that week (no price) is sold
-at its last price and its value held as cash; delisting returns are not in the data. The first
+at its last price and its value held as cash; the policy and its limits (no delisting returns, no
+execution price) are written once, in the `drift_between` docstring in
+[`pipeline/backtest.py`](pipeline/backtest.py). The first
 rebalance week has no return, since nothing was held going into it. The drifted book at each
 rebalance date is the `w_prev` the solve sees and is saved as `pre_trade_weights.parquet`, so the
 turnover limit, the trading penalties and the reported turnover all measure real trades (before
@@ -411,7 +417,7 @@ only what differs.
 | `covariance.sector_stress` | `enabled: false`, `lookback: 52`, `scale: 1.0`, `cap: 3.0` |
 | `returns` | `method: "risk_only"`, `frequency: "weekly"`, `basis: null`, `params: {}` — the default was `bl` until it was removed (2026-09-25); no spec relied on it |
 | `returns.basis` | `null` = the risk model's own factors. Otherwise a `FactorModelSpec`, same keys as `covariance.factor_model` |
-| `backtest` | `strategy: "meanvar"`, `window_type: "rolling"`, `window_weeks: 260`, `rebalance_freq: 1`, `warmup_weeks: 104`, `risk_aversion: 3.0`, `tc_penalty: 0.0`, `l2_reg: 0.0`, `tax_multiplier: 1.0`, `holding_threshold_weeks: 52`, `max_stale_weeks: 1` — a name is bought only if it has a weekly return at the rebalance date or at most `max_stale_weeks` weeks before it (see step 1 of [*How one rebalance step works*](#how-one-rebalance-step-works)) |
+| `backtest` | `strategy: "meanvar"`, `window_type: "rolling"`, `window_weeks: 260`, `rebalance_freq: 1`, `warmup_weeks: 104`, `risk_aversion: 3.0`, `tc_penalty: 0.0`, `l2_reg: 0.0`, `tax_multiplier: 1.0`, `holding_threshold_weeks: 52`, `max_stale_days: 1` — a name is bought only if it has a daily price on the rebalance date or at most `max_stale_days` trading days before it (see step 1 of [*How one rebalance step works*](#how-one-rebalance-step-works)) |
 | `backtest.constraints` | `long_only: true`, `dollar_neutral: false`, `max_position: 0.05`, `min_position: null`, `gross_exposure: null`, `factor_exp_limit: null`, `turnover_limit: 0.3` — `factor_exp_limit` is off by default (meaningless for a factor model with a market intercept column, see below); set it explicitly for a PCA-family model that wants it |
 | `backtest.dynamic_ra` | `enabled: false`, `gamma: 2.0`, `cap: 20.0`, `floor: 0.0` |
 | `evaluation` | `benchmark: "spy"`, `extra_benchmarks: []`, `rank_by: "Info Ratio"`, `risk_free: "treasury_3m"`, `holdout_start: null` — `holdout_start` is a date that splits the OOS sample into a selection and a holdout window; `null` is a single full-sample evaluation, unchanged from before the field existed. See [*Selection and holdout windows*](#selection-and-holdout-windows) |
@@ -2963,8 +2969,9 @@ daily form.
   downloads `BNY`, the splice is a rename of the `BK` column. The data dict also carries
   `last_price_date`, each ticker's last valid price (`universe.last_valid_date`), and
   `scripts/price_health.py` prints the columns that end more than a week before the panel does — a
-  name the vendor has stopped serving. The backtest does not buy such a name
-  (`backtest.max_stale_weeks`).
+  name the vendor has stopped serving. `last_price_date` covers the whole loaded panel, so it is
+  for that script only and never classifies a past date; the backtest's own test
+  (`backtest.max_stale_days`) is taken as of each rebalance date.
 - **Prices** — daily closes. `price_source: yfinance` (default, free, rate-limited, downloaded in
   small batches with retries) or `price_source: alpaca` (IEX daily bars back to about 2016, needs
   `ALPACA_API_KEY` + `ALPACA_SECRET_KEY`, or the `ALPACA_PAPER_*` / `ALPACA_LIVE_*` variants). When

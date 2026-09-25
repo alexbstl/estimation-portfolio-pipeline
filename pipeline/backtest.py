@@ -47,7 +47,7 @@ import numpy as np
 import pandas as pd
 from tqdm import tqdm
 
-from .data import get_constituent_mask, last_valid_date
+from .data import get_constituent_mask
 from .metrics import performance_metrics
 from .portfolio import (
     SolverStats, factor_model_cov, make_parametric_problem, position_bounds,
@@ -87,16 +87,33 @@ class Window:
         return len(self.active_tickers)
 
 
+def has_current_price(daily_raw: pd.DataFrame, date, max_stale_days: int) -> pd.Series:
+    """Whether each name has a daily price on ``date`` or at most ``max_stale_days`` trading days before.
+
+    Read on the raw (NaN-bearing) daily panel cut at ``date``, so it uses only
+    what was known then. The weekly panel cannot answer this: it labels a
+    week's last observation with the Friday, so a feed that stopped on Tuesday
+    still has a Friday return (audit R01). Days are counted on the panel's own
+    index, the days anything traded, so a holiday is not a missing day and a
+    Friday holiday falls back to Thursday by construction. A price within the
+    tolerance is a data-quality test, not an executable fill.
+    """
+    calendar = daily_raw.index[daily_raw.index <= date]
+    if len(calendar) == 0:
+        return pd.Series(False, index=daily_raw.columns)
+    oldest_fresh = calendar[max(0, len(calendar) - 1 - max_stale_days)]
+    return daily_raw.loc[oldest_fresh:date].notna().any()
+
+
 def select_window(date, bt: BacktestSpec, universe, weekly_raw, weekly_filled,
-                  daily_filled, hist_constituents) -> Window:
+                  daily_filled, hist_constituents, *, daily_raw) -> Window:
     """Cut the training window at ``date`` and pick the active sub-universe.
 
     A ticker is active when it is an index member at ``date`` (point-in-time
     membership), has data for at least ``MIN_DATA_COVERAGE`` of the window —
     coverage is measured on the raw returns, before NaNs were filled with zeros
-    — and is tradable at ``date``: its last raw weekly return is at ``date`` or
-    at most ``bt.max_stale_weeks`` weeks before it. Coverage alone let a name
-    whose feed had died stay active on its history, and its zero-filled
+    — and is tradable at ``date`` (``has_current_price``). Coverage alone let a
+    name whose feed had died stay active on its history, and its zero-filled
     returns made it look riskless, so minvar bought it (audit V01).
     """
     all_dates = weekly_filled.index
@@ -106,8 +123,8 @@ def select_window(date, bt: BacktestSpec, universe, weekly_raw, weekly_filled,
 
     is_member = get_constituent_mask(date, universe, hist_constituents)
     has_data = (weekly_raw.loc[train_dates].notna().mean() >= MIN_DATA_COVERAGE).values
-    oldest_fresh = all_dates[max(0, date_loc - bt.max_stale_weeks)]
-    is_tradable = (last_valid_date(weekly_raw.loc[:date]) >= oldest_fresh).values
+    is_tradable = has_current_price(daily_raw.reindex(columns=universe), date,
+                                    bt.max_stale_days).values
     active_mask = is_member & has_data & is_tradable
     active_tickers = universe[active_mask]
 
@@ -656,12 +673,8 @@ def drift_weights(w: np.ndarray, r: np.ndarray) -> np.ndarray:
 
         w_i' = w_i (1 + r_i) / (1 + R)
 
-    **A name with no return that week** (NaN: no price, it has left the data)
-    is liquidated at its last available price: it earns nothing that week and
-    its value moves to cash, ``w_i' = 0``. Delisting returns are not in the
-    data, so a name that ended in bankruptcy exits at its last traded price
-    rather than at zero, and a name with a gap in its prices is sold at the
-    gap and not bought back until the next rebalance.
+    A name with no return that week (NaN) is sold to cash, ``w_i' = 0``; the
+    policy and its limits are in ``drift_between``.
     """
     has_return = np.isfinite(r)
     grown = np.where(has_return, w * (1.0 + np.nan_to_num(r, nan=0.0)), 0.0)
@@ -676,10 +689,20 @@ def drift_between(w_target: np.ndarray, weekly_ret: pd.DataFrame, traded_at, thr
     the drift runs over the weeks strictly after it, up to and including
     ``through``. At the next rebalance date these are the pre-trade weights.
 
-    With a ``ledger`` list, each position ``drift_weights`` sells for want of a
-    price is appended to it as an ``unpriced`` trade of ``-w_i / (1 + R)``:
-    the position, which earned nothing that week, as a fraction of the book's
-    new value.
+    **Held but unpriced.** A position in a name with no return in some week
+    (NaN: the vendor has no price for it, usually a delisting or a ticker
+    change) is sold to cash in that week at its last available price: it earns
+    nothing that week and its value is held as cash until the next rebalance.
+    This is the one statement of that policy. Its limits: the data has no
+    delisting returns, so a name that ended in bankruptcy exits at its last
+    traded price rather than near zero; and there is no execution price, so the
+    "sale" is a valuation at a price that may be days old, not a fill. A name
+    with a gap in its prices is sold at the gap and not bought back before the
+    next rebalance. ``select_window`` keeps such names out of new purchases.
+
+    With a ``ledger`` list, each such sale is appended to it as an
+    ``unpriced`` trade of ``-w_i / (1 + R)``: the position, which earned
+    nothing that week, as a fraction of the book's new value.
     """
     w = w_target
     weeks = weekly_ret.loc[traded_at:through].iloc[1:]
@@ -783,7 +806,8 @@ def run_walk_forward(bt: BacktestSpec, data: dict, output_dir: Path,
     universe = data["universe"]
     weekly_ret_raw = data["weekly_ret"][universe]
     weekly_ret_full = weekly_ret_raw.fillna(0)
-    daily_ret_full = data["daily_ret"][universe].fillna(0)
+    daily_ret_raw = data["daily_ret"][universe]
+    daily_ret_full = daily_ret_raw.fillna(0)
     if max_weekly_return > 0:  # clip penny-stock artifacts and data errors
         weekly_ret_full = weekly_ret_full.clip(-max_weekly_return, max_weekly_return)
         daily_ret_full = daily_ret_full.clip(-max_weekly_return, max_weekly_return)
@@ -870,7 +894,7 @@ def run_walk_forward(bt: BacktestSpec, data: dict, output_dir: Path,
                 index=universe)
             pre_trade_weights.loc[date] = w_prev_series
         window = select_window(date, bt, universe, weekly_ret_raw, weekly_ret_full,
-                               daily_ret_full, hist_constituents)
+                               daily_ret_full, hist_constituents, daily_raw=daily_ret_raw)
         n_active_history.append(window.n_active)
 
         if window.n_active < K + 1:
