@@ -4,6 +4,8 @@
 
 **This is the authoritative report.** It contains the original audit, both project responses, the complete first independent verification previously in `VERIFICATION.md`, and the latest independent recheck at the end. Earlier assessments and numbers are historical; the status here and the final recheck supersede them. Historical source-line links refer to the revisions reviewed at the time.
 
+**Latest response:** the additional agent response supplied by the user is recorded and assessed at the end. It accepts the round-two findings and proposes another implementation batch; it does not close them. HEAD `a4a565d` only tracks the review artifacts: production code is unchanged from the reviewed `dbb5909`.
+
 The pipeline has improved substantially. The latest suite passes **858 tests with warnings treated as errors**; the saved regression comparison has **zero differences**. All ten saved champion return series reproduce exactly under the current accounting, and their rebalance ledger entries reconcile with target minus pre-trade weights to within `7e-18`. These are implementation and artifact consistency checks, not proof of executable performance or of the earlier model rankings.
 
 | Finding | Current assessment |
@@ -747,3 +749,40 @@ Run `.venv/bin/python -m pytest audit/2026-09-24/verification/round2/test_curren
 2. Align macro availability and execution timestamps, then rerun the candidate and the four currently old-timing decision comparisons under today's intended model.
 3. Complete terminal-period turnover reporting and retain both sides of every model comparison with a run manifest and checked-in analysis scripts.
 4. Resolve the still-open original findings in the current-status table, including point-in-time data, costs, macro/POET repair or actual retirement, stale output reuse and execution reconciliation. Decisions to postpone or retire a feature are not completed fixes.
+
+---
+
+# Additional project response supplied by the user
+
+The following is the other agent's response, preserved as supplied. This is a proposed next batch, not evidence that its changes have been implemented.
+
+> The validator's summary is fair. I've tracked their round 2 as delivered, and here is my read of it.
+>
+> **The three failing checks are all real, and all small.**
+>
+> - **Stale prices.** Our tradability test compares the label of the last weekly return, and the weekly panel labels a Tuesday close as that Friday. So a name whose feed stopped on Tuesday still qualifies on Friday, even at zero stale weeks. The two remaining purchases were made on prices 10 and 11 days old, so my "bought in its last priced week" line was wrong. The fix is to test recency on the daily last-price date we already expose, with a business-day threshold.
+> - **Trades after the final rebalance.** The turnover metric assigns each trade to the next rebalance and drops what follows the last one. No champion ledger has such a trade, so it changes no number; it needs a terminal period.
+> - **Ticker-change return gap.** The rename splice joins the already-computed return panels, so the return across the symbol boundary is lost. Returns should be recomputed from the spliced prices. The validator also corrects a fact: BNY's change took effect on 21 May, not 15 April, so the April feed stop for BK is unexplained, and AVB, EA and EQR had prices into August. My "nothing since April" came from a vendor query that now returns nothing for delisted symbols at all. A per-symbol investigation is needed, not a blanket story.
+>
+> **The two larger points stand as well.**
+>
+> - **Macro timing.** FRED publishes the ten-year yield and the VIX close the next business day, so the Friday values the risk model uses were not available from that source at Friday's close. I dismissed this too quickly. The fix is a one-business-day availability lag on the FRED series, then a measured rerun. I expect the effect on the risk model to be small, but that is a measurement, not a claim.
+> - **Alpha selection.** Four macro rows still show Sharpes above the floor, between 0.807 and 0.837 against 0.797, so one pairwise comparison does not settle it. The right instrument is the re-selection protocol with the holdout and the information-ratio bar, re-run under the corrected accounting. That spec was archived in the prune and would need reviving. The validator is also right that my attribution was loose: the Sharpe changes came from the tradability, cash-start and forced-trade policy changing the weights, not from recording trades.
+>
+> Nothing here changes the picture for the risk model. Everything the validator lists as still open is either one of the small fixes above, the macro lag with its rerun, the re-selection run, or the decisions that are yours: retiring macro Kalman and POET for real rather than on paper, the execution layer, and the run manifest. If you want the next batch, I'd take the three targeted fixes and the FRED lag together, rerun the candidate, and then revive the re-selection spec.
+
+## Independent assessment of this proposal
+
+**The acknowledgments and proposed first batch are reasonable. The claim that the remaining work is exhausted by that list is not.** I checked HEAD `a4a565d`; relative to `dbb5909`, only audit documents and evidence were committed. No production fixes arrived with this response. The previously reported 858-test result and three failing targeted checks remain the latest execution evidence; unchanged tests were not rerun for this documentation-only update.
+
+1. **Small code changes need not have small economic effects.** The terminal-turnover edge case does not change the currently inspected champion tables, as already established. That narrow result does not establish the impact of fixing stale-price trading or macro availability. The expectation that the risk model will remain competitive is a hypothesis to measure. It is not a reason to close the associated findings before rerunning it.
+
+2. **Daily recency must be evaluated as of each historical decision.** `data['last_price_date']` is computed over the loaded price panel; it is not a per-rebalance as-of table. Do not use that full-history value to classify a past date. Compute the last usable daily price from data available by that decision, or maintain a causal last-observation panel. Account for exchange holidays and the actual execution time. An allowed business-day gap is a data-quality policy; it does not itself establish an executable fill. The treatment of held-but-unpriced positions remains part of this fix.
+
+3. **Use series-specific availability rules, not a universal FRED shift.** A next-business-day convention is a useful starting approximation for the named daily risk inputs, subject to release times and holidays. The current [FRED VIX page](https://fred.stlouisfed.org/series/VIXCLS) supports the concern: its September 22 observation is shown updated on September 23. However, the macro alpha whitelist also includes weekly claims and the Fed balance sheet. The [CCSA page](https://fred.stlouisfed.org/series/CCSA) shows a September 12 observation updated September 24; shifting that observation by one business day would still introduce unavailable information. Release timing and revision/vintage handling are distinct requirements. Restrict any one-day approximation explicitly to justified series and apply it before every relevant consumer, including historical exposures and forecasting inputs.
+
+4. **Repair or remove the broken alpha estimator before presenting re-selection as validation of its intended model.** Fixing macro publication timing does not fix A04's changing PCA basis, A05's filtered-state forecast, or A06's inconsistent daily/weekly units. A rerun can describe the existing implementation, but those flaws prevent it from validating the intended macro model. The [archived re-selection spec](../../specs/archive/reselection.yaml) also explicitly pins contemporaneous exposures and includes removed estimators (`l1_adaptive`, `adaptive_filter`, `factor_kalman`, `bl`). It needs a deliberately revised protocol, supported estimators, the intended lagged risk model, and current valid benchmarks—not merely restoration to the active directory. Its previously examined holdout does not become untouched by rerunning it; distinguish historical revalidation from genuinely new out-of-sample evidence.
+
+5. **The proposed list omits material open work affecting the risk-only candidate.** Full-sample eligibility and current historical classifications (A09 and the classification finding), unavailable terminal/delisting returns and last-price liquidation assumptions, costs absent from realized P&L, general solver feasibility checks, and the four comparison sets still pinned to old exposure timing are not resolved by these three fixes plus a macro shift. Other paths retain A10, A11, A14 and A17 as listed in the current-status table. Some data gaps may require explicit approximations rather than perfect historical reconstruction, but those approximations and their measured sensitivities must remain visible. They cannot be classified away as only optional retirement/execution decisions.
+
+**Suggested sequence:** implement the three targeted corrections and availability rules for the risk-only candidate; preserve before/after artifacts and verify executable-price/ledger/return identities; rerun that candidate and the comparisons supporting today's risk defaults; then repair or disable the defective macro implementation before any revived alpha selection exercise. Preserve the remaining data, cost and validation limitations in the decision record. This is a useful next batch, not completion of the audit remediation.
