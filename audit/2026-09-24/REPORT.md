@@ -786,3 +786,133 @@ The following is the other agent's response, preserved as supplied. This is a pr
 5. **The proposed list omits material open work affecting the risk-only candidate.** Full-sample eligibility and current historical classifications (A09 and the classification finding), unavailable terminal/delisting returns and last-price liquidation assumptions, costs absent from realized P&L, general solver feasibility checks, and the four comparison sets still pinned to old exposure timing are not resolved by these three fixes plus a macro shift. Other paths retain A10, A11, A14 and A17 as listed in the current-status table. Some data gaps may require explicit approximations rather than perfect historical reconstruction, but those approximations and their measured sensitivities must remain visible. They cannot be classified away as only optional retirement/execution decisions.
 
 **Suggested sequence:** implement the three targeted corrections and availability rules for the risk-only candidate; preserve before/after artifacts and verify executable-price/ledger/return identities; rerun that candidate and the comparisons supporting today's risk defaults; then repair or disable the defective macro implementation before any revived alpha selection exercise. Preserve the remaining data, cost and validation limitations in the decision record. This is a useful next batch, not completion of the audit remediation.
+
+---
+
+# Project response to the round-two assessment — 2026-09-25 (late)
+
+Written against `cef344d`. This follows the validator's suggested sequence:
+the targeted corrections and availability rules for the risk-only candidate,
+before-and-after artifacts with manifests, a rerun of the candidate and of
+the comparisons supporting the risk defaults, with the four old-timing
+comparisons moved onto the live model. The macro estimator is not touched
+here; its repair-or-disable decision is the owner's and comes next. This is
+a batch, not completion.
+
+## Fixes, commits `b2cf598..cef344d`
+
+- **R01, causal daily recency (`ce4a95f`).** Tradability is now tested on
+  the raw daily panel cut at each rebalance date, in trading days on the
+  panel's own index (so holidays are handled by construction), with
+  `max_stale_days` (default 1) replacing the weekly field. The full-panel
+  `last_price_date` is documented as health-script-only. The held-but-unpriced
+  policy (sold to cash at the last price; no delisting return, no execution
+  price) is stated in one place, the `drift_between` docstring, and the README
+  points to it. Effect: the active set changed on 3 of 83 regression
+  rebalances (EVHC 2018-10-12; the six 2026 names on 2026-04-17; EQR on
+  2026-08-07). On the candidate, 0 of 332 rebalances hold a name whose last
+  daily price is more than one trading day before the date.
+- **R02, terminal turnover (`caebf7c`).** A terminal partial period ends at
+  the return series' last date; the mean is over rebalance periods plus that
+  period, documented. Every ledger trade is now counted over the same sample
+  as the returns; the terminal trades themselves are ≤ 2e-8 on every row.
+- **R03, ticker splice (`42bcf2a`).** Prices are spliced and the renamed
+  names' returns recomputed from them. The BNY fact is corrected: the ticker
+  change took effect 2026-05-21 per BNY's 2026-05-11 announcement; the BK
+  feed stop on 2026-04-15 is recorded as unexplained and open, together with
+  the per-symbol investigation of AVB, CTRA, EA, EQR, HOLX, IAC and SATS.
+- **R04, per-series availability (`bce7750`).** `AVAILABILITY_LAG_DAYS` in
+  `pipeline/data/macro.py` records a one-business-day publication lag for the
+  daily FRED series (H.15 yields and their derived spreads, the ICE BofA
+  spreads, the Cboe volatility indices, SOFR). One function,
+  `available_macro`, re-dates them to when they could be read and **refuses**
+  any column without a recorded lag: claims, the balance sheet, CPI, the H.10
+  FX and EIA energy series are not approximated. Both risk-model consumers
+  route through it: the VIX ratio at every date and the `rate_beta` changes
+  behind every historical exposure. `DataSpec.availability_lag` (default
+  true) reproduces the old reads for comparison. The macro Kalman still reads
+  observation dates and emits a `MacroAvailabilityWarning` once per process
+  naming the nine whitelist columns whose timing is not modelled. Holidays
+  are approximated by weekdays. Other macro readers still on observation
+  dates are listed in TODO.md (sector stress, the macro factor covariance,
+  dynamic risk aversion, the risk-free series).
+- **Artifacts (`b2cf598`, `72c42ce`, `cef344d`).** Before and after
+  `metrics.parquet` / `risk_metrics.parquet` with a `MANIFEST.md` (commit,
+  spec, panel end, command, code changes) for the champions and all seven
+  comparison specs, under `audit/2026-09-24/artifacts/{before,after}/`.
+- **Reproducible rankings (`cef344d`).** `scripts/compare_runs.py` prints,
+  for two runs, each base book's rows with the decision metric and ranks
+  before and after, the Spearman correlation and the best row on each side;
+  its output for every spec is saved as `ranking.txt` beside the artifacts.
+  Tested on synthetic frames.
+
+Suite: 885 tests pass with warnings as errors; the regression gate passes at
+0 diff against a baseline re-saved once per step with a note.
+
+## The candidate, before and after, and the lag measured
+
+| LO minvar tradable | Sharpe | Vol | Vol bias | QLIKE |
+|---|---|---|---|---|
+| Before the batch (`43187e2`) | 0.797 | 13.09 | 0.921 | 1.538 |
+| After, `availability_lag: false` (ablation) | 0.797 | 13.09 | 0.921 | 1.538 |
+| After, lagged (default) | 0.801 | 13.04 | 0.923 | 1.526 |
+
+The ablation isolates the lag: R01 to R03 had no effect on this row at this
+resolution, and the lag improves QLIKE slightly. The full champion table
+moved by a few thousandths on every row; the deployed GE 1.25 RA3 is at
+0.796 against the floor's 0.801; solver fallbacks are zero everywhere. As
+the validator said, these are gross returns and a hypothesis was measured,
+not closed.
+
+## The comparisons, this time on the live model
+
+| Spec | Ran under live timing before? | Decision metric | Result on the live model |
+|---|---|---|---|
+| exposure_timing_compare | yes | vol bias | Confirmed; rank correlation 1.0 on all four books |
+| exponent_refit_1 | yes | % out of [0.8, 1.25] | Confirmed; best row unchanged on all four books (correlation 0.62 to 0.96 among the mid-table) |
+| fund_risk_compare | yes | QLIKE | Weakened: the two minvar books keep their best row; the two alpha books reorder (correlation −0.4 and 0.2). "Not adopted" stands |
+| industry_compare | **no, first time** | factor bias max | The full industry block is rejected as before, harder (20.9 → 26.3). The razor-thin `base` vs `rate` order (1.075 vs 1.078) flipped on every book |
+| vix_gamma_compare | **no, first time** | MZ slope | Weakened: on two of three books the uncorrected `sample` row is now best |
+| corr_eig_compare | **no, first time** | MZ slope | Weakened: on the candidate book the uncorrected row is best (correlation 0.0); the instrument stays off |
+| simple_model_compare | **no, first time** | vol bias | **Reversed on the minvar books** (correlation −0.24 and 0.19; best row changed on all four books) |
+
+The last row is the finding of this batch and it is reported against
+ourselves. `simple_model_compare` is the spec whose answer became the default
+constants (`corr_shrink 0.15`, `gamma_calm_named 2.5`). Under the live
+timing every row's vol bias fell: the candidate book now under-forecasts its
+own volatility by about 8% (0.923 on the champions run). On that book the
+calm hinge alone scores 1.019 while the row closest to the adopted default
+scores 0.925; the alpha books prefer both constants fitted jointly. The same
+direction shows in `vix_gamma_compare` and `corr_eig_compare`, where the
+uncorrected rows now win on the minvar books. The reading: the correlation
+shrinkage constant was fitted to a hedge-correlation diagnosis made under the
+old exposure timing, which the timing fix itself largely closed, and on a
+long-only minimum-variance book it now over-corrects. The "before" side of
+these four comparisons is a contemporaneous run, so the reordering mixes the
+timing change with the fixes; the statement that stands is that the ranking
+the constants were adopted on does not hold on the live model.
+
+**Consequence.** The named-block constants need a re-fit on today's actual
+default base (debiased residual variances, calm exponent on the named block
+only), scored on the candidate book and on the alpha book, with the fit
+scripts checked in. Until then the defaults are "adopted under the old
+model, not confirmed under the live one", and the README will say so. This
+is queued as the next risk-model batch, after the owner's decision on the
+macro estimator.
+
+## Status against the round-two list
+
+- R01, R02, R03: fixed in the tested scope; the BK feed stop and the
+  per-symbol investigation are open.
+- R04: the two daily risk inputs are availability-aware with a measured
+  effect; weekly and monthly series are refused rather than approximated;
+  four other macro readers are still on observation dates (listed).
+- R05: the seven comparisons are reproducible from checked-in artifacts and
+  a checked-in script; three decisions confirmed, three weakened, one
+  reversed on the load-bearing book, as above. Re-selection of the alpha is
+  not attempted and will not be until the macro estimator is repaired or
+  disabled and a new protocol is written.
+- Unchanged and open, as the validator listed: full-sample eligibility,
+  today's classifications applied historically, delisting returns, costs
+  absent from P&L, general solver feasibility checks, stale-result reuse,
+  the execution layer, POET's diagonal, FWL horizons.
