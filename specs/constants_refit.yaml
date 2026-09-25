@@ -1,0 +1,272 @@
+# Re-fit the two named-block constants on the live model.
+#
+# THE QUESTION. `factor_cov.corr_shrink: 0.15` and `gamma_calm_named: 2.5`
+# were adopted on 2026-09-20 from specs/simple_model_compare.yaml, under the
+# contemporaneous exposure timing that was replaced on 2026-09-21. Re-run on
+# the live (lagged) model, that comparison reversed on the minimum-variance
+# books: the candidate `LO minvar tradable` under-forecasts its own
+# volatility (Vol Bias 0.923 on the champions run), the calm hinge alone
+# scores 1.019 there and the adopted-like row 0.925 (audit/2026-09-24/
+# REPORT.md, "Project response to the round-two assessment"). Which values
+# do the two constants take when fitted on the model that actually runs?
+#
+# THE BASE. Today's schema default with nothing pinned: the characteristic
+# model (K_char 56 + 5 residual PCs), `exposure_timing: lagged`,
+# `pca_variance: debiased`, `eig_shrink: nonlinear`, `vix` at
+# `gamma_named: 1.25` / `gamma_pca: 0.75`, the calm hinge on the named block
+# only (`gamma_calm_pca` null, sub-industries excluded), GARCH D refit every
+# 13 steps, 104-week window, biweekly rebalance. Every row sets both grid
+# fields explicitly, so the rows do not move if the defaults do.
+#
+# THE GRID. corr_shrink in {0.0, 0.05, 0.10, 0.15, 0.25} x gamma_calm_named
+# in {off (null), 2.0, 2.5, 3.0} = 20 settings, on three risk-only books:
+# `LO minvar tradable` (the candidate), `LS minvar GE 1.25` and
+# `LS minvar unconstrained` = 60 rows. The current default is
+# `cs0.15 calm2.5`.
+#
+# THE SELECTION RULE, stated before the run. On the candidate book choose
+# the setting whose Vol Bias is closest to 1, subject to
+#   (a) QLIKE not worse than the current default's by more than 0.02;
+#   (b) `% Out [0.8,1.25]` not worse than the current default's;
+#   (c) on each of the two LS books, |Vol Bias - 1| not larger than the
+#       current default's |Vol Bias - 1| on that book by more than 0.03.
+# Among admissible settings within 0.01 of the best |Vol Bias - 1|, prefer
+# fewer corrections: corr_shrink 0 before nonzero (then the smaller value),
+# the hinge off before on (then the smaller exponent). If the winner is the
+# current default, nothing changes.
+#
+# The calm hinge is aimed at calm weeks, so it is also scored where it
+# acts: scripts/bucket_bias.py reports the per-VIX-bucket bias of the
+# candidate book for the winner and the current default. That table is
+# reported beside the choice, not part of the rule.
+#
+# `scripts/refit_select.py` applies the rule to the finished run; the saved
+# tables are under audit/2026-09-24/artifacts/after/constants_refit/.
+
+# YAML anchors for the three books. Top-level keys other than `experiment:`
+# are not read by the runner.
+books:
+  lo_tradable: &lo_tradable
+    strategy: minvar
+    constraints: { long_only: true, max_position: 0.02, gross_exposure: null }
+  ls_ge125: &ls_ge125
+    strategy: minvar
+    constraints: { long_only: false, min_position: -0.01, max_position: 0.02,
+                   gross_exposure: 1.25 }
+  ls_unc: &ls_unc
+    strategy: minvar
+    constraints: { long_only: false, min_position: null, max_position: null,
+                   gross_exposure: null, turnover_limit: null, factor_exp_limit: null }
+
+experiment:
+  name: constants_refit
+  output_subdir: constants_refit
+
+  data:
+    source: sp500
+    start_date: "2010-01-01"
+    use_historical_constituents: true
+
+  evaluation:
+    extra_benchmarks: ["LO minvar tradable cs0.15 calm2.5"]
+
+  defaults:
+    covariance:
+      method: characteristic
+      factor_model: { n_factors: 5 }
+      idiosyncratic: { refit_freq: 13 }
+    returns: { method: risk_only }
+    backtest:
+      strategy: minvar
+      window_weeks: 104
+      rebalance_freq: 2
+      # As in specs/champions.yaml: no effect on minimum variance beyond the
+      # solver's stopping point; kept so the default rows reproduce it.
+      risk_aversion: 2.0
+
+  strategies:
+    # --- LO minvar tradable ------------------------------------------
+    "LO minvar tradable cs0.00 calmoff":
+      covariance: { factor_cov: { corr_shrink: 0.0, gamma_calm_named: null } }
+      backtest: *lo_tradable
+    "LO minvar tradable cs0.00 calm2.0":
+      covariance: { factor_cov: { corr_shrink: 0.0, gamma_calm_named: 2.0 } }
+      backtest: *lo_tradable
+    "LO minvar tradable cs0.00 calm2.5":
+      covariance: { factor_cov: { corr_shrink: 0.0, gamma_calm_named: 2.5 } }
+      backtest: *lo_tradable
+    "LO minvar tradable cs0.00 calm3.0":
+      covariance: { factor_cov: { corr_shrink: 0.0, gamma_calm_named: 3.0 } }
+      backtest: *lo_tradable
+    "LO minvar tradable cs0.05 calmoff":
+      covariance: { factor_cov: { corr_shrink: 0.05, gamma_calm_named: null } }
+      backtest: *lo_tradable
+    "LO minvar tradable cs0.05 calm2.0":
+      covariance: { factor_cov: { corr_shrink: 0.05, gamma_calm_named: 2.0 } }
+      backtest: *lo_tradable
+    "LO minvar tradable cs0.05 calm2.5":
+      covariance: { factor_cov: { corr_shrink: 0.05, gamma_calm_named: 2.5 } }
+      backtest: *lo_tradable
+    "LO minvar tradable cs0.05 calm3.0":
+      covariance: { factor_cov: { corr_shrink: 0.05, gamma_calm_named: 3.0 } }
+      backtest: *lo_tradable
+    "LO minvar tradable cs0.10 calmoff":
+      covariance: { factor_cov: { corr_shrink: 0.1, gamma_calm_named: null } }
+      backtest: *lo_tradable
+    "LO minvar tradable cs0.10 calm2.0":
+      covariance: { factor_cov: { corr_shrink: 0.1, gamma_calm_named: 2.0 } }
+      backtest: *lo_tradable
+    "LO minvar tradable cs0.10 calm2.5":
+      covariance: { factor_cov: { corr_shrink: 0.1, gamma_calm_named: 2.5 } }
+      backtest: *lo_tradable
+    "LO minvar tradable cs0.10 calm3.0":
+      covariance: { factor_cov: { corr_shrink: 0.1, gamma_calm_named: 3.0 } }
+      backtest: *lo_tradable
+    "LO minvar tradable cs0.15 calmoff":
+      covariance: { factor_cov: { corr_shrink: 0.15, gamma_calm_named: null } }
+      backtest: *lo_tradable
+    "LO minvar tradable cs0.15 calm2.0":
+      covariance: { factor_cov: { corr_shrink: 0.15, gamma_calm_named: 2.0 } }
+      backtest: *lo_tradable
+    "LO minvar tradable cs0.15 calm2.5":
+      covariance: { factor_cov: { corr_shrink: 0.15, gamma_calm_named: 2.5 } }
+      backtest: *lo_tradable
+    "LO minvar tradable cs0.15 calm3.0":
+      covariance: { factor_cov: { corr_shrink: 0.15, gamma_calm_named: 3.0 } }
+      backtest: *lo_tradable
+    "LO minvar tradable cs0.25 calmoff":
+      covariance: { factor_cov: { corr_shrink: 0.25, gamma_calm_named: null } }
+      backtest: *lo_tradable
+    "LO minvar tradable cs0.25 calm2.0":
+      covariance: { factor_cov: { corr_shrink: 0.25, gamma_calm_named: 2.0 } }
+      backtest: *lo_tradable
+    "LO minvar tradable cs0.25 calm2.5":
+      covariance: { factor_cov: { corr_shrink: 0.25, gamma_calm_named: 2.5 } }
+      backtest: *lo_tradable
+    "LO minvar tradable cs0.25 calm3.0":
+      covariance: { factor_cov: { corr_shrink: 0.25, gamma_calm_named: 3.0 } }
+      backtest: *lo_tradable
+
+    # --- LS minvar GE 1.25 -------------------------------------------
+    "LS minvar GE 1.25 cs0.00 calmoff":
+      covariance: { factor_cov: { corr_shrink: 0.0, gamma_calm_named: null } }
+      backtest: *ls_ge125
+    "LS minvar GE 1.25 cs0.00 calm2.0":
+      covariance: { factor_cov: { corr_shrink: 0.0, gamma_calm_named: 2.0 } }
+      backtest: *ls_ge125
+    "LS minvar GE 1.25 cs0.00 calm2.5":
+      covariance: { factor_cov: { corr_shrink: 0.0, gamma_calm_named: 2.5 } }
+      backtest: *ls_ge125
+    "LS minvar GE 1.25 cs0.00 calm3.0":
+      covariance: { factor_cov: { corr_shrink: 0.0, gamma_calm_named: 3.0 } }
+      backtest: *ls_ge125
+    "LS minvar GE 1.25 cs0.05 calmoff":
+      covariance: { factor_cov: { corr_shrink: 0.05, gamma_calm_named: null } }
+      backtest: *ls_ge125
+    "LS minvar GE 1.25 cs0.05 calm2.0":
+      covariance: { factor_cov: { corr_shrink: 0.05, gamma_calm_named: 2.0 } }
+      backtest: *ls_ge125
+    "LS minvar GE 1.25 cs0.05 calm2.5":
+      covariance: { factor_cov: { corr_shrink: 0.05, gamma_calm_named: 2.5 } }
+      backtest: *ls_ge125
+    "LS minvar GE 1.25 cs0.05 calm3.0":
+      covariance: { factor_cov: { corr_shrink: 0.05, gamma_calm_named: 3.0 } }
+      backtest: *ls_ge125
+    "LS minvar GE 1.25 cs0.10 calmoff":
+      covariance: { factor_cov: { corr_shrink: 0.1, gamma_calm_named: null } }
+      backtest: *ls_ge125
+    "LS minvar GE 1.25 cs0.10 calm2.0":
+      covariance: { factor_cov: { corr_shrink: 0.1, gamma_calm_named: 2.0 } }
+      backtest: *ls_ge125
+    "LS minvar GE 1.25 cs0.10 calm2.5":
+      covariance: { factor_cov: { corr_shrink: 0.1, gamma_calm_named: 2.5 } }
+      backtest: *ls_ge125
+    "LS minvar GE 1.25 cs0.10 calm3.0":
+      covariance: { factor_cov: { corr_shrink: 0.1, gamma_calm_named: 3.0 } }
+      backtest: *ls_ge125
+    "LS minvar GE 1.25 cs0.15 calmoff":
+      covariance: { factor_cov: { corr_shrink: 0.15, gamma_calm_named: null } }
+      backtest: *ls_ge125
+    "LS minvar GE 1.25 cs0.15 calm2.0":
+      covariance: { factor_cov: { corr_shrink: 0.15, gamma_calm_named: 2.0 } }
+      backtest: *ls_ge125
+    "LS minvar GE 1.25 cs0.15 calm2.5":
+      covariance: { factor_cov: { corr_shrink: 0.15, gamma_calm_named: 2.5 } }
+      backtest: *ls_ge125
+    "LS minvar GE 1.25 cs0.15 calm3.0":
+      covariance: { factor_cov: { corr_shrink: 0.15, gamma_calm_named: 3.0 } }
+      backtest: *ls_ge125
+    "LS minvar GE 1.25 cs0.25 calmoff":
+      covariance: { factor_cov: { corr_shrink: 0.25, gamma_calm_named: null } }
+      backtest: *ls_ge125
+    "LS minvar GE 1.25 cs0.25 calm2.0":
+      covariance: { factor_cov: { corr_shrink: 0.25, gamma_calm_named: 2.0 } }
+      backtest: *ls_ge125
+    "LS minvar GE 1.25 cs0.25 calm2.5":
+      covariance: { factor_cov: { corr_shrink: 0.25, gamma_calm_named: 2.5 } }
+      backtest: *ls_ge125
+    "LS minvar GE 1.25 cs0.25 calm3.0":
+      covariance: { factor_cov: { corr_shrink: 0.25, gamma_calm_named: 3.0 } }
+      backtest: *ls_ge125
+
+    # --- LS minvar unconstrained -------------------------------------
+    "LS minvar unconstrained cs0.00 calmoff":
+      covariance: { factor_cov: { corr_shrink: 0.0, gamma_calm_named: null } }
+      backtest: *ls_unc
+    "LS minvar unconstrained cs0.00 calm2.0":
+      covariance: { factor_cov: { corr_shrink: 0.0, gamma_calm_named: 2.0 } }
+      backtest: *ls_unc
+    "LS minvar unconstrained cs0.00 calm2.5":
+      covariance: { factor_cov: { corr_shrink: 0.0, gamma_calm_named: 2.5 } }
+      backtest: *ls_unc
+    "LS minvar unconstrained cs0.00 calm3.0":
+      covariance: { factor_cov: { corr_shrink: 0.0, gamma_calm_named: 3.0 } }
+      backtest: *ls_unc
+    "LS minvar unconstrained cs0.05 calmoff":
+      covariance: { factor_cov: { corr_shrink: 0.05, gamma_calm_named: null } }
+      backtest: *ls_unc
+    "LS minvar unconstrained cs0.05 calm2.0":
+      covariance: { factor_cov: { corr_shrink: 0.05, gamma_calm_named: 2.0 } }
+      backtest: *ls_unc
+    "LS minvar unconstrained cs0.05 calm2.5":
+      covariance: { factor_cov: { corr_shrink: 0.05, gamma_calm_named: 2.5 } }
+      backtest: *ls_unc
+    "LS minvar unconstrained cs0.05 calm3.0":
+      covariance: { factor_cov: { corr_shrink: 0.05, gamma_calm_named: 3.0 } }
+      backtest: *ls_unc
+    "LS minvar unconstrained cs0.10 calmoff":
+      covariance: { factor_cov: { corr_shrink: 0.1, gamma_calm_named: null } }
+      backtest: *ls_unc
+    "LS minvar unconstrained cs0.10 calm2.0":
+      covariance: { factor_cov: { corr_shrink: 0.1, gamma_calm_named: 2.0 } }
+      backtest: *ls_unc
+    "LS minvar unconstrained cs0.10 calm2.5":
+      covariance: { factor_cov: { corr_shrink: 0.1, gamma_calm_named: 2.5 } }
+      backtest: *ls_unc
+    "LS minvar unconstrained cs0.10 calm3.0":
+      covariance: { factor_cov: { corr_shrink: 0.1, gamma_calm_named: 3.0 } }
+      backtest: *ls_unc
+    "LS minvar unconstrained cs0.15 calmoff":
+      covariance: { factor_cov: { corr_shrink: 0.15, gamma_calm_named: null } }
+      backtest: *ls_unc
+    "LS minvar unconstrained cs0.15 calm2.0":
+      covariance: { factor_cov: { corr_shrink: 0.15, gamma_calm_named: 2.0 } }
+      backtest: *ls_unc
+    "LS minvar unconstrained cs0.15 calm2.5":
+      covariance: { factor_cov: { corr_shrink: 0.15, gamma_calm_named: 2.5 } }
+      backtest: *ls_unc
+    "LS minvar unconstrained cs0.15 calm3.0":
+      covariance: { factor_cov: { corr_shrink: 0.15, gamma_calm_named: 3.0 } }
+      backtest: *ls_unc
+    "LS minvar unconstrained cs0.25 calmoff":
+      covariance: { factor_cov: { corr_shrink: 0.25, gamma_calm_named: null } }
+      backtest: *ls_unc
+    "LS minvar unconstrained cs0.25 calm2.0":
+      covariance: { factor_cov: { corr_shrink: 0.25, gamma_calm_named: 2.0 } }
+      backtest: *ls_unc
+    "LS minvar unconstrained cs0.25 calm2.5":
+      covariance: { factor_cov: { corr_shrink: 0.25, gamma_calm_named: 2.5 } }
+      backtest: *ls_unc
+    "LS minvar unconstrained cs0.25 calm3.0":
+      covariance: { factor_cov: { corr_shrink: 0.25, gamma_calm_named: 3.0 } }
+      backtest: *ls_unc
