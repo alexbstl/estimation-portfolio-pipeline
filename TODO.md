@@ -959,14 +959,37 @@ Deliberately left:
       turnover limit on it 5bdad54. Champions re-run (table in the README): `GE 1.25 RA3` 0.841 ->
       0.792, `LO minvar tradable` 0.793 -> 0.797, no solver fallbacks anywhere (the item above is
       closed by 03a695f).
-- [ ] **Stale-price tolerance.** With `max_stale_weeks: 1`, `LO minvar tradable` still holds a name
-      with no return that week on two rebalances (HOLX 2026-04-17, AVB 2026-09-04; each priced the
-      week before). `max_stale_weeks: 0` removes them and excludes about 67 name-dates over 332
-      rebalances. Decide the default.
+- [x] **Stale-price tolerance.** Superseded by R01 below: the test is now daily, as of each
+      rebalance, `backtest.max_stale_days: 1`; the floor holds no stale name on any rebalance.
 - [ ] **BNY prices.** `BNY` is not in the cached prices; the splice is a rename of `BK` until the
       next real refresh downloads it.
+- [x] **Availability batch (validator round 2, `REPORT.md` "Independent verification round 2")**,
+      one commit each, tests and the regression gate between steps, baseline re-saved with a note:
+      before-artifacts of champions and the seven comparison specs preserved under
+      `audit/2026-09-24/artifacts/before/` b2cf598;
+      R01 tradability on the raw daily panel as of each rebalance (`has_current_price`,
+      `backtest.max_stale_days`, default 1 trading day, replaces `max_stale_weeks`), the
+      held-but-unpriced policy written once in `drift_between` ce4a95f;
+      R02 terminal turnover period caebf7c;
+      R03 splice prices only and recompute the renamed names' returns, BNY date corrected 42bcf2a;
+      R04 FRED publication lags (`AVAILABILITY_LAG_DAYS`, `available_macro`,
+      `data.availability_lag`) for the VIX scaling and `rate_beta` bce7750.
+      Champions re-run (table in the README, artifacts under `artifacts/after/champions/`):
+      `GE 1.25 RA3` 0.792 -> 0.796, `LO minvar tradable` 0.797 -> 0.801; no solver fallbacks; the
+      floor holds no stale name. Lag ablation on the floor: without the lag 0.797 / Vol Bias 0.921 /
+      QLIKE 1.538, with it 0.801 / 0.923 / 1.526.
+- [ ] **BK feed stop.** The cached `BK` column ends 2026-04-15; the BNY ticker change took effect
+      2026-05-21, so it does not explain the stop. Investigate per symbol, with AVB, CTRA, EA, EQR
+      and HOLX (their feeds stop in April and later; not a blanket "delisted" story).
+- [ ] **Macro release calendars.** Only next-day FRED series have a lag. Claims, the Fed balance
+      sheet, CPI and the weekly H.10 FX / EIA energy prints have none, and `macro_kalman`,
+      `SectorStress` (`idio.py`), the `macro` factor covariance, dynamic risk aversion and the
+      risk-free rate still read by observation date. `macro_kalman` warns once; the rest are silent.
+- [ ] **Four old-timing comparisons re-run.** `simple_model_compare`, `vix_gamma_compare`,
+      `industry_compare` and `corr_eig_compare` no longer pin contemporaneous exposures (next
+      commit); their re-run under the live timing is pending.
 - [ ] Also still open from the report: point-in-time universe selection (A09), the partial-week
-      bar (A10), FWL multi-week realization (A11), macro release/vintage timing, EW benchmark
+      bar (A10), FWL multi-week realization (A11), macro vintage/revision handling, EW benchmark
       membership, solver-solution checks and forced exits inside the solve, transaction costs in
       the P&L.
 

@@ -428,30 +428,35 @@ the schema but are not read by `run_experiment.py`: `source`, `path`, `fred_api_
 ([`pipeline/data/config.py`](pipeline/data/config.py)) instead.
 
 
-**Champion numbers after the 2026-09-24 audit fixes and their verification.** A fresh
-`specs/champions.yaml` run with the tradability test, the ticker splice, the trade ledger with forced
-trades outside the turnover budget, and the cash start (see TODO.md, *Audit 2026-09-24*). Turnover
-is now every trade in the ledger, the first build included; `Forced` is its part no solve chose. In
-brackets, the previous run (drifting book, turnover from the pre-trade book only):
+**Champion numbers after the 2026-09-24 audit fixes and the availability batch.** A fresh
+`specs/champions.yaml` run (commit `bce7750`) with everything in TODO.md's *Audit 2026-09-24*:
+tradability tested on the daily panel as of each rebalance, the trade ledger with forced trades
+outside the turnover budget, the cash start, a terminal turnover period, and FRED's VIX and 10-year
+yield read one business day late. Turnover is every trade in the ledger, the first build included,
+averaged over the rebalance periods plus the terminal one; `Forced` is its part no solve chose. In
+brackets, the run before the availability batch (preserved, with manifests, under
+`audit/2026-09-24/artifacts/before/champions/` and `.../after/champions/`):
 
 | row | Sharpe | Ann. Vol | Avg Turnover | Forced | Vol Bias | QLIKE |
 |---|---|---|---|---|---|---|
-| `GE 1.25 RA3` (deployed) | 0.792 (0.841) | 22.01 (21.58) | 33.68 (30.20) | 2.01 | 0.938 (0.932) | 1.274 (1.258) |
-| `GE 1.25 RA2` | 0.812 (0.837) | 22.46 (22.26) | 33.74 (30.20) | 2.03 | 0.942 (0.936) | 1.261 (1.253) |
-| `GE 1.5 RA3` | 0.809 (0.843) | 22.32 (22.12) | 33.97 (30.22) | 2.31 | 0.950 (0.950) | 1.394 (1.311) |
-| `GE 2.0 RA2` | 0.837 (0.880) | 23.53 (23.07) | 34.49 (30.26) | 2.81 | 0.974 (0.970) | 1.290 (1.355) |
-| `GE unconstrained RA2` | 0.807 (0.964) | 24.89 (21.82) | 37.48 (30.20) | 5.03 | 0.997 (0.977) | 1.171 (1.269) |
-| `Long-only max2%` | 0.807 (0.808) | 22.11 (21.69) | 33.50 (30.12) | 1.68 | 0.926 (0.922) | 1.335 (1.315) |
-| `LO minvar tradable` (floor) | 0.797 (0.793) | 13.09 (13.10) | 30.44 (29.34) | 0.57 | 0.921 (0.920) | 1.538 (1.561) |
-| `LO minvar unconstrained` | 0.792 (0.787) | 12.76 (12.61) | 52.67 (54.71) | 0.21 | 0.927 (0.913) | 1.598 (1.604) |
-| `LS minvar GE 1.25` | 0.825 (0.822) | 13.00 (12.99) | 31.05 (29.88) | 0.60 | 0.927 (0.926) | 1.449 (1.454) |
-| `LS minvar unconstrained` | 0.971 (0.957) | 12.57 (12.41) | 76.68 (78.68) | 0.29 | 0.938 (0.923) | 1.507 (1.506) |
+| `GE 1.25 RA3` (deployed) | 0.796 (0.792) | 21.82 (22.01) | 33.67 (33.68) | 2.00 (2.01) | 0.925 (0.938) | 1.313 (1.274) |
+| `GE 1.25 RA2` | 0.821 (0.812) | 22.37 (22.46) | 33.73 (33.74) | 2.03 (2.03) | 0.926 (0.942) | 1.279 (1.261) |
+| `GE 1.5 RA3` | 0.820 (0.809) | 22.07 (22.32) | 33.93 (33.97) | 2.30 (2.31) | 0.937 (0.950) | 1.305 (1.394) |
+| `GE 2.0 RA2` | 0.833 (0.837) | 23.47 (23.53) | 34.50 (34.49) | 2.82 (2.81) | 0.962 (0.974) | 1.290 (1.290) |
+| `GE unconstrained RA2` | 0.818 (0.807) | 24.54 (24.89) | 37.45 (37.48) | 5.01 (5.03) | 0.986 (0.997) | 1.200 (1.171) |
+| `Long-only max2%` | 0.809 (0.807) | 22.04 (22.11) | 33.49 (33.50) | 1.67 (1.68) | 0.909 (0.926) | 1.360 (1.335) |
+| `LO minvar tradable` (floor) | 0.801 (0.797) | 13.04 (13.09) | 30.43 (30.44) | 0.57 (0.57) | 0.923 (0.921) | 1.526 (1.538) |
+| `LO minvar unconstrained` | 0.800 (0.792) | 12.70 (12.76) | 51.86 (52.67) | 0.03 (0.21) | 0.934 (0.927) | 1.544 (1.598) |
+| `LS minvar GE 1.25` | 0.829 (0.825) | 13.00 (13.00) | 31.07 (31.05) | 0.62 (0.60) | 0.933 (0.927) | 1.433 (1.449) |
+| `LS minvar unconstrained` | 0.965 (0.971) | 12.58 (12.57) | 75.99 (76.68) | 0.11 (0.29) | 0.946 (0.938) | 1.552 (1.507) |
 
-No row has a solver fallback; `GE unconstrained RA2` had two in March 2020, and its 0.964 was an
-artefact of keeping the drifted book there. Forced turnover is mostly `limit` cuts of drifted
-positions back to their bounds (1.8% a period on `GE 1.25 RA3`). The mean-variance rows lost
-0.03-0.16 Sharpe from those cuts and the turnover budget they no longer eat; the minimum-variance
-floor moved by less than 0.005. `GE 1.25 RA3` no longer beats the floor on Sharpe.
+No row has a solver fallback. On the floor no rebalance holds a name without a daily price within
+`max_stale_days` of the date (0 of 332). The lag alone was measured on the floor: the same run with
+`data.availability_lag: false` gives Sharpe 0.797, vol 13.09, Vol Bias 0.921, QLIKE 1.538 against
+0.801, 13.04, 0.923, 1.526 with it, so the lag is a small improvement there, not a cost. These are
+gross-return backtests: trading costs are not deducted. `GE 1.25 RA3` still does not clearly beat
+the floor on Sharpe, and four other mean-variance rows are above it; one pairwise comparison does
+not settle alpha selection (see TODO.md).
 
 Every Sharpe, bias and turnover figure quoted in the dated sections below was measured before these
 fixes, on the forward-filled accounting and a GARCH cache that could serve one factor model's fits
