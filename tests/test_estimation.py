@@ -182,8 +182,9 @@ def _plain_fc(**kwargs):
     """A ``FactorCovSpec`` with the three full-block corrections turned off.
 
     Since 2026-09-20 the schema default is the "simple model" —
-    ``corr_shrink: 0.15``, ``eig_shrink: nonlinear`` and
-    ``gamma_calm_named: 2.5`` over the named block. So a bare
+    ``eig_shrink: nonlinear`` and a calm exponent over the named block
+    (``gamma_calm_named: 2.0``; ``corr_shrink`` was 0.15 until the
+    2026-09-24 re-fit set it to 0.0). So a bare
     ``FactorCovSpec()`` is no longer a neutral baseline, and almost every test
     in this module isolates *one* thing (an exponent, a half-life, a block
     structure, one of the shrinkages itself) and wants everything else out of

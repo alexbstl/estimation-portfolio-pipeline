@@ -5,7 +5,9 @@
 # `gamma_named: 1.25` / `gamma_pca: 0.75` since 2026-09-18 (a uniform
 # `gamma: 1.0` for the first half of that day), since 2026-09-20 the
 # "simple model" on top of it — `corr_shrink: 0.15`, `gamma_calm_named: 2.5`
-# over the named block only, `eig_shrink: nonlinear` and
+# over the named block only (re-fitted 2026-09-24 on the live model to
+# `corr_shrink: 0.0`, `gamma_calm_named: 2.0`, specs/constants_refit.yaml),
+# `eig_shrink: nonlinear` and
 # `factor_model.pca_variance: debiased` — and since 2026-09-21
 # `factor_model.exposure_timing: lagged`. `specs/champions.yaml` sets none of
 # them, so this spec's defaults block is byte-identical to that default and
@@ -124,11 +126,12 @@ experiment:
       # earns its keep if it stays behaviourally identical to
       # specs/champions.yaml, so it has to move whenever that default moves:
       #
-      #   corr_shrink 0.15       the named block's correlations, pulled that
-      #                          fraction toward the identity with every
-      #                          variance left exactly as it was.
-      #   gamma_calm_named 2.5   a steeper exponent below the calm knot
-      #                          (r = 1), on the NAMED block only.
+      #   corr_shrink 0.0        no pull of the named block's correlations
+      #                          toward the identity (0.15 until the
+      #                          2026-09-24 re-fit, specs/constants_refit.yaml).
+      #   gamma_calm_named 2.0   a steeper exponent below the calm knot
+      #                          (r = 1), on the NAMED block only (2.5 until
+      #                          the same re-fit).
       #   eig_shrink nonlinear   Ledoit-Wolf (2020) on the same block's
       #                          eigenvalues, the leading one kept exactly.
       #
@@ -143,8 +146,8 @@ experiment:
         method: vix
         gamma_named: 1.25
         gamma_pca: 0.75
-        corr_shrink: 0.15
-        gamma_calm_named: 2.5
+        corr_shrink: 0.0
+        gamma_calm_named: 2.0
         eig_shrink: nonlinear
 
     returns:

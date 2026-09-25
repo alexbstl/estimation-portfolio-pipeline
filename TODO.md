@@ -990,6 +990,14 @@ Deliberately left:
       sheet, CPI and the weekly H.10 FX / EIA energy prints have none, and `macro_kalman`,
       `SectorStress` (`idio.py`), the `macro` factor covariance, dynamic risk aversion and the
       risk-free rate still read by observation date. `macro_kalman` warns once; the rest are silent.
+- [x] **Named-block constants re-fitted on the live model (2026-09-24).** `specs/constants_refit.yaml`
+      (5 `corr_shrink` x 4 `gamma_calm_named` x 3 risk-only books), rule stated in its header,
+      applied by `scripts/refit_select.py`; per-VIX-bucket bias by `scripts/bucket_bias.py`.
+      Defaults now `corr_shrink: 0.0`, `gamma_calm_named: 2.0` (candidate Vol Bias 0.923 -> 0.984).
+      Artifacts under `audit/2026-09-24/artifacts/after/constants_refit/`.
+- [ ] **Stress-end calibration after the re-fit.** With `corr_shrink` off the candidate's top VIX
+      decile goes 0.99 -> 1.08 (under-forecast) and its MZ slope 1.02 -> 1.44; the rule did not score
+      buckets. Worth a look at a stress-side term that does not bring back the level error.
 - [ ] **Four old-timing comparisons re-run.** `simple_model_compare`, `vix_gamma_compare`,
       `industry_compare` and `corr_eig_compare` no longer pin contemporaneous exposures (next
       commit); their re-run under the live timing is pending.

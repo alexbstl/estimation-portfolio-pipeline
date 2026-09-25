@@ -1388,7 +1388,8 @@ class TestCalmExponentByBlock:
     (above). The calm side is not: the sub-industry dummies are *under*-
     forecast in calm weeks where the market is over-forecast, so the
     steepening that fixes the one makes the other worse. Since 2026-09-20 the
-    schema default is therefore ``gamma_calm_named: 2.5`` with
+    schema default is therefore a ``gamma_calm_named`` (2.0 since the
+    2026-09-24 re-fit) with
     ``gamma_calm_pca`` left None and the sub-industries never taking the named
     block's calm exponent — no calm term at all on those two, which keep one
     straight line on both sides of the knot.
@@ -1405,7 +1406,7 @@ class TestCalmExponentByBlock:
         named, industry, pca = self._slices()
         g, g_calm = est.exponents(fit), est.calm_exponents(fit)
 
-        assert np.all(g_calm[named] == 2.5)
+        assert np.all(g_calm[named] == 2.0)    # the 2026-09-24 re-fit (2.5 before)
         # "No calm term" is the calm exponent resolving to the block's own g_k,
         # which makes the hinge identically zero — not a zero exponent.
         assert np.array_equal(g_calm[industry], g[industry])
@@ -1419,7 +1420,7 @@ class TestCalmExponentByBlock:
             method="characteristic",
             factor_model=FactorModelSpec(n_factors=4))).factor_cov
         named, industry, pca = self._slices()
-        assert np.all(est.calm_exponents(fit)[named] == 2.5)
+        assert np.all(est.calm_exponents(fit)[named] == 2.0)
         assert np.array_equal(est.calm_exponents(fit)[industry],
                               est.exponents(fit)[industry])
         assert np.array_equal(est.calm_exponents(fit)[pca],

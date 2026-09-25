@@ -107,15 +107,16 @@ experiment:
         # defaults block pins the pre-2026-09-20 factor_cov for the legacy
         # rows, so this row spells out the "simple model" it is meant to
         # cover — `vix` at gamma_named 1.25 / gamma_pca 0.75 (left implicit,
-        # they are not pinned above), corr_shrink 0.15, the calm-side
-        # exponent 2.5 on the NAMED block only (the sub-industries never take
-        # it and gamma_calm_pca stays null, the default), and the nonlinear
-        # eigenvalue shrinkage. Keep it in step with `FactorCovSpec`: if that
-        # changes, this row is what makes the change visible in the gate.
+        # they are not pinned above), corr_shrink 0.0 and the calm-side
+        # exponent 2.0 on the NAMED block only (the 2026-09-24 re-fit on the
+        # live model, specs/constants_refit.yaml; 0.15 / 2.5 before; the
+        # sub-industries never take it and gamma_calm_pca stays null), and the
+        # nonlinear eigenvalue shrinkage. Keep it in step with `FactorCovSpec`:
+        # if that changes, this row is what makes the change visible in the gate.
         factor_cov:
           method: vix
-          corr_shrink: 0.15
-          gamma_calm_named: 2.5
+          corr_shrink: 0.0
+          gamma_calm_named: 2.0
           eig_shrink: nonlinear
       returns: { basis: { method: pca, n_factors: 10 } }
       backtest:
