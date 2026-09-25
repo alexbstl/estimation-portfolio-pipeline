@@ -916,3 +916,51 @@ macro estimator.
   today's classifications applied historically, delisting returns, costs
   absent from P&L, general solver feasibility checks, stale-result reuse,
   the execution layer, POET's diagonal, FWL horizons.
+
+---
+
+# Project closing entry — 2026-09-26
+
+Written against `f6501f1`. After the round-two assessment the owner decided
+three things and they are done: the macro estimator is disabled in the
+champion spec (`98f4c85`: `specs/champions.yaml` is now the risk-only book
+set with an equal-weight row; the estimator stays registered for the
+regression gate and the standing test; the trading node still runs the old
+champion from `main` until deployment is decided); the named-block constants
+were re-fitted on the live model; and the data were refreshed.
+
+**Constants.** A 60-row grid on today's default base with a rule pre-stated
+in the spec header (`specs/constants_refit.yaml`, `396d184`). Rule 1 chose
+no correlation shrinkage and a calm hinge of 2.0 (`8a10885`) and was found,
+after the fact, to have unscored costs: the top VIX decile went from
+calibrated to an 8% under-forecast and the MZ slope from 1.02 to 1.44. The
+rule was amended, transparently and dated, to score the worst of the
+all-weeks, calm-quintile and top-decile biases with the MZ slope bounded
+(rule 2, `e25c815`), and applied to the same run: `corr_shrink 0.10`,
+`gamma_calm_named 3.0`. Both rules, both results and the reason for the
+amendment are in the README and `docs/decisions.md`; the selection tables
+are under `audit/2026-09-24/artifacts/after/constants_refit/`.
+
+**Data.** The refresh (`764b00d`; macro skipped because no FRED key is set,
+now a one-line warning rather than an abort) moved the panel end to
+2026-09-24, brought BNY's full history from the vendor, appended a membership
+snapshot and added nine names with full history (the A09 caveat). It also
+exposed and led to two fixes: partial vendor days (a 73-of-678 day and two
+one-name days) are now dropped by a per-day coverage rule (`9f60d74`), and
+the membership history's share-class spellings are mapped to the panel's
+(`8c7d71d`), so Berkshire and Brown-Forman are members historically for the
+first time.
+
+**Candidate after all of it** (`f6501f1`, artifacts under
+`audit/2026-09-24/artifacts/after/champions_final/`): `LO minvar tradable`
+Sharpe 0.801, vol 13.1%, turnover 30.3% with 0.6% forced, vol bias 0.970,
+calm-quintile bias 0.943, top-decile bias 1.013, MZ slope 1.13, QLIKE 1.501;
+no solver fallbacks; no held name without a price within one trading day on
+any of 332 rebalances. Suite: 905 tests; gate 0 diff.
+
+**Open**, as listed in TODO.md: the deployment decision and the execution
+layer; POET's diagonal; the run manifest; the per-symbol feed investigation
+(BK's April stop, AVB's two price levels); macro release calendars for the
+non-daily series and the four macro readers still on observation dates; the
+13 new tickers without EDGAR facts; and the original findings on point-in-time
+eligibility, delisting returns, costs in P&L, solver checks and FWL horizons.

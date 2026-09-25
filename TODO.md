@@ -1035,9 +1035,10 @@ Deliberately left:
       re-fit rule 2, defaults 0.10 / 3.0, dc06d82. Champions re-run on all of it (README table,
       artifacts under `artifacts/after/champions_final/`): `LO minvar tradable` Sharpe 0.801, Vol
       Bias 0.970, calm 0.943, top decile 1.013, MZ 1.13, QLIKE 1.501; no fallbacks; no dead name held.
-- [ ] **Four old-timing comparisons re-run.** `simple_model_compare`, `vix_gamma_compare`,
-      `industry_compare` and `corr_eig_compare` no longer pin contemporaneous exposures (next
-      commit); their re-run under the live timing is pending.
+- [x] **Four old-timing comparisons re-run** (cef344d): `simple_model_compare`, `vix_gamma_compare`,
+      `industry_compare` and `corr_eig_compare` ran under the live timing; rankings and artifacts
+      under `audit/2026-09-24/artifacts/after/`. `simple_model_compare` reversed on the minvar
+      books, which is what led to the constants re-fit (rules 1 and 2).
 - [ ] Also still open from the report: point-in-time universe selection (A09), the partial-week
       bar (A10), FWL multi-week realization (A11), macro vintage/revision handling, EW benchmark
       membership, solver-solution checks and forced exits inside the solve, transaction costs in
