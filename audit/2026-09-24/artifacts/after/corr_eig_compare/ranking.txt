@@ -1,0 +1,56 @@
+
+=== GE 1.25 RA3 (MZ Slope) ===
+
+                             Before  After  Rank Before  Rank After
+Strategy                                                           
+GE 1.25 RA3                  0.3360 0.4360       4.0000      4.0000
+GE 1.25 RA3 B corr_eig       0.3400 0.4580       3.0000      3.0000
+GE 1.25 RA3 C corr_eig only  0.3000 0.4170       5.0000      5.0000
+GE 1.25 RA3 D no exempt      0.3430 0.4650       2.0000      2.0000
+GE 1.25 RA3 E corr25         0.3710 0.4710       1.0000      1.0000
+
+  Spearman rank correlation: 1.000
+  Best before: GE 1.25 RA3 E corr25
+  Best after:  GE 1.25 RA3 E corr25  [same]
+
+=== GE 1.5 RA2 (MZ Slope) ===
+
+                            Before  After  Rank Before  Rank After
+Strategy                                                          
+GE 1.5 RA2                  0.3270 0.4540       4.0000      4.0000
+GE 1.5 RA2 B corr_eig       0.3350 0.4700       2.0000      3.0000
+GE 1.5 RA2 C corr_eig only  0.2970 0.4260       5.0000      5.0000
+GE 1.5 RA2 D no exempt      0.3340 0.4780       3.0000      2.0000
+GE 1.5 RA2 E corr25         0.3520 0.4920       1.0000      1.0000
+
+  Spearman rank correlation: 0.900
+  Best before: GE 1.5 RA2 E corr25
+  Best after:  GE 1.5 RA2 E corr25  [same]
+
+=== LO minvar (MZ Slope) ===
+
+                           Before  After  Rank Before  Rank After
+Strategy                                                         
+LO minvar B corr_eig       1.1540 0.9530       3.0000      2.0000
+LO minvar C corr_eig only  1.9130 1.2390       5.0000      5.0000
+LO minvar D no exempt      1.1300 0.9440       2.0000      3.0000
+LO minvar E corr25         0.9440 0.8620       1.0000      4.0000
+LO minvar tradable         1.2770 1.0200       4.0000      1.0000
+
+  Spearman rank correlation: 0.000
+  Best before: LO minvar E corr25
+  Best after:  LO minvar tradable  [CHANGED]
+
+=== LS minvar (MZ Slope) ===
+
+                               Before  After  Rank Before  Rank After
+Strategy                                                             
+LS minvar unc B corr_eig       1.0820 1.2000       2.0000      3.0000
+LS minvar unc C corr_eig only  2.4480 1.7200       5.0000      5.0000
+LS minvar unc D no exempt      1.0610 1.1760       1.0000      2.0000
+LS minvar unc E corr25         0.8480 1.0200       3.0000      1.0000
+LS minvar unconstrained        1.1730 1.2670       4.0000      4.0000
+
+  Spearman rank correlation: 0.700
+  Best before: LS minvar unc D no exempt
+  Best after:  LS minvar unc E corr25  [CHANGED]

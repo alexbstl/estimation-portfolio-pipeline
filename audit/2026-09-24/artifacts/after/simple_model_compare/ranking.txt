@@ -1,0 +1,72 @@
+
+=== GE 1.25 RA3 (Vol Bias) ===
+
+                             Before  After  Rank Before  Rank After
+Strategy                                                           
+GE 1.25 RA3                  0.9210 0.8770       6.0000      8.0000
+GE 1.25 RA3 B corr25         0.8860 0.8580       9.0000      9.0000
+GE 1.25 RA3 C calm25         0.9760 0.9220       1.0000      2.0000
+GE 1.25 RA3 D corr25 calm25  0.9400 0.9070       5.0000      5.0000
+GE 1.25 RA3 E corr25 calm20  0.9170 0.8860       7.0000      6.0000
+GE 1.25 RA3 F corr15 calm25  0.9500 0.9090       4.0000      4.0000
+GE 1.25 RA3 G hl26 corr25    0.9100 0.8820       8.0000      7.0000
+GE 1.25 RA3 H full           0.9540 0.9210       3.0000      3.0000
+GE 1.25 RA3 I fitted         0.9680 0.9280       2.0000      1.0000
+
+  Spearman rank correlation: 0.933
+  Best before: GE 1.25 RA3 C calm25
+  Best after:  GE 1.25 RA3 I fitted  [CHANGED]
+
+=== GE 1.5 RA2 (Vol Bias) ===
+
+                            Before  After  Rank Before  Rank After
+Strategy                                                          
+GE 1.5 RA2                  0.9340 0.8850       6.0000      8.0000
+GE 1.5 RA2 B corr25         0.8950 0.8700       9.0000      9.0000
+GE 1.5 RA2 C calm25         0.9840 0.9340       1.0000      3.0000
+GE 1.5 RA2 D corr25 calm25  0.9520 0.9200       5.0000      5.0000
+GE 1.5 RA2 E corr25 calm20  0.9280 0.9000       7.0000      6.0000
+GE 1.5 RA2 F corr15 calm25  0.9620 0.9250       4.0000      4.0000
+GE 1.5 RA2 G hl26 corr25    0.9180 0.8950       8.0000      7.0000
+GE 1.5 RA2 H full           0.9640 0.9350       3.0000      2.0000
+GE 1.5 RA2 I fitted         0.9800 0.9420       2.0000      1.0000
+
+  Spearman rank correlation: 0.900
+  Best before: GE 1.5 RA2 C calm25
+  Best after:  GE 1.5 RA2 I fitted  [CHANGED]
+
+=== LO minvar (Vol Bias) ===
+
+                           Before  After  Rank Before  Rank After
+Strategy                                                         
+LO minvar B corr25         0.8950 0.8340       7.0000      9.0000
+LO minvar C calm25         1.2360 1.0190       9.0000      1.0000
+LO minvar D corr25 calm25  0.9480 0.8800       2.0000      5.0000
+LO minvar E corr25 calm20  0.9250 0.8610       4.0000      7.0000
+LO minvar F corr15 calm25  1.0370 0.9250       1.0000      4.0000
+LO minvar G hl26 corr25    0.9150 0.8570       6.0000      8.0000
+LO minvar H full           0.9460 0.8800       3.0000      5.0000
+LO minvar I fitted         1.0780 0.9480       5.0000      3.0000
+LO minvar tradable         1.1680 0.9650       8.0000      2.0000
+
+  Spearman rank correlation: -0.243
+  Best before: LO minvar F corr15 calm25
+  Best after:  LO minvar C calm25  [CHANGED]
+
+=== LS minvar (Vol Bias) ===
+
+                               Before  After  Rank Before  Rank After
+Strategy                                                             
+LS minvar unc B corr25         0.9070 0.8570       6.0000      8.0000
+LS minvar unc C calm25         1.5780 1.1620       9.0000      9.0000
+LS minvar unc D corr25 calm25  0.9630 0.9050       1.0000      3.0000
+LS minvar unc E corr25 calm20  0.9390 0.8850       3.0000      7.0000
+LS minvar unc F corr15 calm25  1.0820 0.9740       5.0000      2.0000
+LS minvar unc G hl26 corr25    0.9390 0.8880       3.0000      6.0000
+LS minvar unc H full           0.9490 0.8920       2.0000      5.0000
+LS minvar unc I fitted         1.1220 0.9810       7.0000      1.0000
+LS minvar unconstrained        1.5000 1.1060       8.0000      4.0000
+
+  Spearman rank correlation: 0.192
+  Best before: LS minvar unc D corr25 calm25
+  Best after:  LS minvar unc I fitted  [CHANGED]

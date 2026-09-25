@@ -1,0 +1,52 @@
+
+=== GE 1.25 RA3 (QLIKE) ===
+
+                        Before  After  Rank Before  Rank After
+Strategy                                                      
+GE 1.25 RA3             1.2740 1.3130       3.0000      4.0000
+GE 1.25 RA3 B all six   1.2660 1.2500       2.0000      2.0000
+GE 1.25 RA3 C three     1.2750 1.2440       4.0000      1.0000
+GE 1.25 RA3 D leverage  1.2570 1.3010       1.0000      3.0000
+
+  Spearman rank correlation: -0.400
+  Best before: GE 1.25 RA3 D leverage
+  Best after:  GE 1.25 RA3 C three  [CHANGED]
+
+=== GE 1.5 RA2 (QLIKE) ===
+
+                       Before  After  Rank Before  Rank After
+Strategy                                                     
+GE 1.5 RA2             1.2940 1.2730       1.0000      3.0000
+GE 1.5 RA2 B all six   1.3590 1.2860       4.0000      4.0000
+GE 1.5 RA2 C three     1.3240 1.2580       3.0000      1.0000
+GE 1.5 RA2 D leverage  1.2950 1.2650       2.0000      2.0000
+
+  Spearman rank correlation: 0.200
+  Best before: GE 1.5 RA2
+  Best after:  GE 1.5 RA2 C three  [CHANGED]
+
+=== LO minvar (QLIKE) ===
+
+                      Before  After  Rank Before  Rank After
+Strategy                                                    
+LO minvar B all six   1.5450 1.5130       4.0000      2.0000
+LO minvar C three     1.5250 1.5410       2.0000      4.0000
+LO minvar D leverage  1.4940 1.4720       1.0000      1.0000
+LO minvar tradable    1.5380 1.5260       3.0000      3.0000
+
+  Spearman rank correlation: 0.200
+  Best before: LO minvar D leverage
+  Best after:  LO minvar D leverage  [same]
+
+=== LS minvar (QLIKE) ===
+
+                          Before  After  Rank Before  Rank After
+Strategy                                                        
+LS minvar unc B all six   1.4540 1.4200       1.0000      1.0000
+LS minvar unc C three     1.4580 1.4680       2.0000      2.0000
+LS minvar unc D leverage  1.4750 1.5090       3.0000      3.0000
+LS minvar unconstrained   1.5070 1.5520       4.0000      4.0000
+
+  Spearman rank correlation: 1.000
+  Best before: LS minvar unc B all six
+  Best after:  LS minvar unc B all six  [same]

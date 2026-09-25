@@ -1,0 +1,67 @@
+
+=== GE 1.25 RA2 (Factor Bias Max) ===
+
+                      Before  After  Rank Before  Rank After
+Strategy                                                    
+GE 1.25 RA2           1.1490 1.0750       2.0000      1.0000
+GE 1.25 RA2 ind       2.1590 1.7300       4.0000      4.0000
+GE 1.25 RA2 ind+rate  2.1510 1.6590       3.0000      3.0000
+GE 1.25 RA2 rate      1.1470 1.0780       1.0000      2.0000
+
+  Spearman rank correlation: 0.800
+  Best before: GE 1.25 RA2 rate
+  Best after:  GE 1.25 RA2  [CHANGED]
+
+=== GE 1.25 RA3 (Factor Bias Max) ===
+
+                      Before   After  Rank Before  Rank After
+Strategy                                                     
+GE 1.25 RA3           1.1490  1.0750       2.0000      1.0000
+GE 1.25 RA3 ind       2.1590  1.7300       4.0000      4.0000
+GE 1.25 RA3 ind full 20.8880 26.3110       5.0000      5.0000
+GE 1.25 RA3 ind+rate  2.1510  1.6590       3.0000      3.0000
+GE 1.25 RA3 rate      1.1470  1.0780       1.0000      2.0000
+
+  Spearman rank correlation: 0.900
+  Best before: GE 1.25 RA3 rate
+  Best after:  GE 1.25 RA3  [CHANGED]
+
+=== GE 1.5 RA3 (Factor Bias Max) ===
+
+                     Before  After  Rank Before  Rank After
+Strategy                                                   
+GE 1.5 RA3           1.1490 1.0750       2.0000      1.0000
+GE 1.5 RA3 ind       2.1590 1.7300       4.0000      4.0000
+GE 1.5 RA3 ind+rate  2.1510 1.6590       3.0000      3.0000
+GE 1.5 RA3 rate      1.1470 1.0780       1.0000      2.0000
+
+  Spearman rank correlation: 0.800
+  Best before: GE 1.5 RA3 rate
+  Best after:  GE 1.5 RA3  [CHANGED]
+
+=== LO minvar (Factor Bias Max) ===
+
+                             Before   After  Rank Before  Rank After
+Strategy                                                            
+LO minvar tradable           1.1490  1.0750       2.0000      1.0000
+LO minvar tradable ind       2.1590  1.7300       4.0000      4.0000
+LO minvar tradable ind full 20.8880 26.3110       5.0000      5.0000
+LO minvar tradable ind+rate  2.1510  1.6590       3.0000      3.0000
+LO minvar tradable rate      1.1470  1.0780       1.0000      2.0000
+
+  Spearman rank correlation: 0.900
+  Best before: LO minvar tradable rate
+  Best after:  LO minvar tradable  [CHANGED]
+
+=== LS minvar (Factor Bias Max) ===
+
+                                  Before  After  Rank Before  Rank After
+Strategy                                                                
+LS minvar unconstrained           1.1490 1.0750       2.0000      1.0000
+LS minvar unconstrained ind       2.1590 1.7300       4.0000      4.0000
+LS minvar unconstrained ind+rate  2.1510 1.6590       3.0000      3.0000
+LS minvar unconstrained rate      1.1470 1.0780       1.0000      2.0000
+
+  Spearman rank correlation: 0.800
+  Best before: LS minvar unconstrained rate
+  Best after:  LS minvar unconstrained  [CHANGED]

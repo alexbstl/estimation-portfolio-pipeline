@@ -1,0 +1,48 @@
+
+=== GE 1.5 RA2 (MZ Slope) ===
+
+                              Before  After  Rank Before  Rank After
+Strategy                                                            
+GE 1.5 RA2 fitted             0.1870 0.2570       7.0000      7.0000
+GE 1.5 RA2 g0.5               0.3750 0.5130       3.0000      3.0000
+GE 1.5 RA2 named0.5-resid0    0.3760 0.5210       2.0000      2.0000
+GE 1.5 RA2 named0.5-resid0.5  0.3750 0.5130       3.0000      3.0000
+GE 1.5 RA2 named0.75-resid0   0.3490 0.4790       5.0000      5.0000
+GE 1.5 RA2 named1-resid0      0.3220 0.4560       6.0000      6.0000
+GE 1.5 RA2 sample             0.4020 0.5410       1.0000      1.0000
+
+  Spearman rank correlation: 1.000
+  Best before: GE 1.5 RA2 sample
+  Best after:  GE 1.5 RA2 sample  [same]
+
+=== LO RA2 (MZ Slope) ===
+
+                          Before  After  Rank Before  Rank After
+Strategy                                                        
+LO RA2 fitted             0.1860 0.2520       7.0000      7.0000
+LO RA2 g0.5               0.4150 0.5650       3.0000      1.0000
+LO RA2 named0.5-resid0    0.4160 0.5590       2.0000      3.0000
+LO RA2 named0.5-resid0.5  0.4150 0.5650       3.0000      1.0000
+LO RA2 named0.75-resid0   0.3970 0.5350       5.0000      5.0000
+LO RA2 named1-resid0      0.3610 0.5000       6.0000      6.0000
+LO RA2 sample             0.4310 0.5430       1.0000      4.0000
+
+  Spearman rank correlation: 0.673
+  Best before: LO RA2 sample
+  Best after:  LO RA2 g0.5  [CHANGED]
+
+=== LO minvar (MZ Slope) ===
+
+                             Before  After  Rank Before  Rank After
+Strategy                                                           
+LO minvar fitted             0.9210 0.6400       1.0000      2.0000
+LO minvar g0.5               2.7070 1.4460       4.0000      3.0000
+LO minvar named0.5-resid0    2.6970 1.4640       3.0000      5.0000
+LO minvar named0.5-resid0.5  2.7070 1.4460       4.0000      3.0000
+LO minvar named0.75-resid0   2.8940 1.6120       7.0000      7.0000
+LO minvar named1-resid0      2.7350 1.5810       6.0000      6.0000
+LO minvar sample             1.3170 0.7000       2.0000      1.0000
+
+  Spearman rank correlation: 0.855
+  Best before: LO minvar fitted
+  Best after:  LO minvar sample  [CHANGED]
