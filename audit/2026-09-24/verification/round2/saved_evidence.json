@@ -1,0 +1,391 @@
+{
+  "champions": {
+    "GE unconstrained RA2": {
+      "metrics": {
+        "Sharpe": 0.807,
+        "Ann. Vol": 24.89,
+        "Avg Turnover": 37.48,
+        "Forced Turnover": 5.03
+      },
+      "risk": {
+        "Vol Bias": 0.997,
+        "QLIKE": 1.171
+      },
+      "returns_max_abs_difference": 0.0,
+      "rebalance_ledger_identity_max_error": 6.938893903907228e-18,
+      "ledger_mean_turnover_percent": 37.477987257462495,
+      "ledger_mean_forced_percent": 5.025363114458735,
+      "tail_trades_omitted_from_turnover": 0.0
+    },
+    "GE 1.5 RA3": {
+      "metrics": {
+        "Sharpe": 0.809,
+        "Ann. Vol": 22.32,
+        "Avg Turnover": 33.97,
+        "Forced Turnover": 2.31
+      },
+      "risk": {
+        "Vol Bias": 0.95,
+        "QLIKE": 1.394
+      },
+      "returns_max_abs_difference": 0.0,
+      "rebalance_ledger_identity_max_error": 6.938893903907228e-18,
+      "ledger_mean_turnover_percent": 33.96644956210351,
+      "ledger_mean_forced_percent": 2.3139389086053486,
+      "tail_trades_omitted_from_turnover": 0.0
+    },
+    "GE 2.0 RA2": {
+      "metrics": {
+        "Sharpe": 0.837,
+        "Ann. Vol": 23.53,
+        "Avg Turnover": 34.49,
+        "Forced Turnover": 2.81
+      },
+      "risk": {
+        "Vol Bias": 0.974,
+        "QLIKE": 1.29
+      },
+      "returns_max_abs_difference": 0.0,
+      "rebalance_ledger_identity_max_error": 6.938893903907228e-18,
+      "ledger_mean_turnover_percent": 34.48515737049968,
+      "ledger_mean_forced_percent": 2.8107472349584,
+      "tail_trades_omitted_from_turnover": 0.0
+    },
+    "GE 1.25 RA3": {
+      "metrics": {
+        "Sharpe": 0.792,
+        "Ann. Vol": 22.01,
+        "Avg Turnover": 33.68,
+        "Forced Turnover": 2.01
+      },
+      "risk": {
+        "Vol Bias": 0.938,
+        "QLIKE": 1.274
+      },
+      "returns_max_abs_difference": 0.0,
+      "rebalance_ledger_identity_max_error": 6.938893903907228e-18,
+      "ledger_mean_turnover_percent": 33.68311091335086,
+      "ledger_mean_forced_percent": 2.010034911591213,
+      "tail_trades_omitted_from_turnover": 0.0
+    },
+    "GE 1.25 RA2": {
+      "metrics": {
+        "Sharpe": 0.812,
+        "Ann. Vol": 22.46,
+        "Avg Turnover": 33.74,
+        "Forced Turnover": 2.03
+      },
+      "risk": {
+        "Vol Bias": 0.942,
+        "QLIKE": 1.261
+      },
+      "returns_max_abs_difference": 0.0,
+      "rebalance_ledger_identity_max_error": 6.938893903907228e-18,
+      "ledger_mean_turnover_percent": 33.73730288531584,
+      "ledger_mean_forced_percent": 2.0292974953861362,
+      "tail_trades_omitted_from_turnover": 0.0
+    },
+    "Long-only max2%": {
+      "metrics": {
+        "Sharpe": 0.807,
+        "Ann. Vol": 22.11,
+        "Avg Turnover": 33.5,
+        "Forced Turnover": 1.68
+      },
+      "risk": {
+        "Vol Bias": 0.926,
+        "QLIKE": 1.335
+      },
+      "returns_max_abs_difference": 0.0,
+      "rebalance_ledger_identity_max_error": 3.469446951953614e-18,
+      "ledger_mean_turnover_percent": 33.501992517779996,
+      "ledger_mean_forced_percent": 1.6803087099974938,
+      "tail_trades_omitted_from_turnover": 0.0
+    },
+    "LS minvar unconstrained": {
+      "metrics": {
+        "Sharpe": 0.971,
+        "Ann. Vol": 12.57,
+        "Avg Turnover": 76.68,
+        "Forced Turnover": 0.29
+      },
+      "risk": {
+        "Vol Bias": 0.938,
+        "QLIKE": 1.507
+      },
+      "returns_max_abs_difference": 0.0,
+      "rebalance_ledger_identity_max_error": 0.0,
+      "ledger_mean_turnover_percent": 76.67570782521618,
+      "ledger_mean_forced_percent": 0.2863153165425414,
+      "tail_trades_omitted_from_turnover": 0.0
+    },
+    "LO minvar unconstrained": {
+      "metrics": {
+        "Sharpe": 0.792,
+        "Ann. Vol": 12.76,
+        "Avg Turnover": 52.67,
+        "Forced Turnover": 0.21
+      },
+      "risk": {
+        "Vol Bias": 0.927,
+        "QLIKE": 1.598
+      },
+      "returns_max_abs_difference": 0.0,
+      "rebalance_ledger_identity_max_error": 0.0,
+      "ledger_mean_turnover_percent": 52.668708781180875,
+      "ledger_mean_forced_percent": 0.20889111785407868,
+      "tail_trades_omitted_from_turnover": 0.0
+    },
+    "LO minvar tradable": {
+      "metrics": {
+        "Sharpe": 0.797,
+        "Ann. Vol": 13.09,
+        "Avg Turnover": 30.44,
+        "Forced Turnover": 0.57
+      },
+      "risk": {
+        "Vol Bias": 0.921,
+        "QLIKE": 1.538
+      },
+      "returns_max_abs_difference": 0.0,
+      "rebalance_ledger_identity_max_error": 3.469446951953614e-18,
+      "ledger_mean_turnover_percent": 30.44362221564503,
+      "ledger_mean_forced_percent": 0.5704896182643048,
+      "tail_trades_omitted_from_turnover": 0.0,
+      "targets_with_last_price_more_than_4_calendar_days_old": [
+        {
+          "date": "2026-04-17",
+          "ticker": "HOLX",
+          "target": 0.019999996069131297,
+          "last_price": "2026-04-07"
+        },
+        {
+          "date": "2026-09-04",
+          "ticker": "AVB",
+          "target": 0.01999999207706441,
+          "last_price": "2026-08-24"
+        }
+      ],
+      "may_1_six_name_weight": 0.0
+    },
+    "LS minvar GE 1.25": {
+      "metrics": {
+        "Sharpe": 0.825,
+        "Ann. Vol": 13.0,
+        "Avg Turnover": 31.05,
+        "Forced Turnover": 0.6
+      },
+      "risk": {
+        "Vol Bias": 0.927,
+        "QLIKE": 1.449
+      },
+      "returns_max_abs_difference": 0.0,
+      "rebalance_ledger_identity_max_error": 1.734723475976807e-18,
+      "ledger_mean_turnover_percent": 31.052340422424795,
+      "ledger_mean_forced_percent": 0.6007211122668635,
+      "tail_trades_omitted_from_turnover": 0.0
+    }
+  },
+  "comparison_specs": {
+    "exposure_timing_compare": {
+      "strategy_count": 8,
+      "exposure_timing": {
+        "LO minvar tradable": "contemporaneous",
+        "LO minvar tradable lagged": "lagged",
+        "LS minvar unconstrained": "contemporaneous",
+        "LS minvar unconstrained lagged": "lagged",
+        "GE 1.25 RA3": "contemporaneous",
+        "GE 1.25 RA3 lagged": "lagged",
+        "GE 1.5 RA2": "contemporaneous",
+        "GE 1.5 RA2 lagged": "lagged"
+      },
+      "metrics_rows": 10,
+      "risk_rows": 8
+    },
+    "exponent_refit_1": {
+      "strategy_count": 28,
+      "exposure_timing": {
+        "LO minvar tradable": "lagged",
+        "LO minvar B g0.95": "lagged",
+        "LO minvar C g0.95 calmoff": "lagged",
+        "LO minvar D g0.95 calm1.5": "lagged",
+        "LO minvar E g0.75": "lagged",
+        "LO minvar F g1.10": "lagged",
+        "LO minvar G g0.95 pca0.4": "lagged",
+        "LS minvar unconstrained": "lagged",
+        "LS minvar unc B g0.95": "lagged",
+        "LS minvar unc C g0.95 calmoff": "lagged",
+        "LS minvar unc D g0.95 calm1.5": "lagged",
+        "LS minvar unc E g0.75": "lagged",
+        "LS minvar unc F g1.10": "lagged",
+        "LS minvar unc G g0.95 pca0.4": "lagged",
+        "GE 1.25 RA3": "lagged",
+        "GE 1.25 RA3 B g0.95": "lagged",
+        "GE 1.25 RA3 C g0.95 calmoff": "lagged",
+        "GE 1.25 RA3 D g0.95 calm1.5": "lagged",
+        "GE 1.25 RA3 E g0.75": "lagged",
+        "GE 1.25 RA3 F g1.10": "lagged",
+        "GE 1.25 RA3 G g0.95 pca0.4": "lagged",
+        "GE 1.5 RA2": "lagged",
+        "GE 1.5 RA2 B g0.95": "lagged",
+        "GE 1.5 RA2 C g0.95 calmoff": "lagged",
+        "GE 1.5 RA2 D g0.95 calm1.5": "lagged",
+        "GE 1.5 RA2 E g0.75": "lagged",
+        "GE 1.5 RA2 F g1.10": "lagged",
+        "GE 1.5 RA2 G g0.95 pca0.4": "lagged"
+      },
+      "metrics_rows": 30,
+      "risk_rows": 28
+    },
+    "fund_risk_compare": {
+      "strategy_count": 16,
+      "exposure_timing": {
+        "LO minvar tradable": "lagged",
+        "LO minvar B all six": "lagged",
+        "LO minvar C three": "lagged",
+        "LO minvar D leverage": "lagged",
+        "LS minvar unconstrained": "lagged",
+        "LS minvar unc B all six": "lagged",
+        "LS minvar unc C three": "lagged",
+        "LS minvar unc D leverage": "lagged",
+        "GE 1.25 RA3": "lagged",
+        "GE 1.25 RA3 B all six": "lagged",
+        "GE 1.25 RA3 C three": "lagged",
+        "GE 1.25 RA3 D leverage": "lagged",
+        "GE 1.5 RA2": "lagged",
+        "GE 1.5 RA2 B all six": "lagged",
+        "GE 1.5 RA2 C three": "lagged",
+        "GE 1.5 RA2 D leverage": "lagged"
+      },
+      "metrics_rows": 18,
+      "risk_rows": 16
+    },
+    "industry_compare": {
+      "strategy_count": 22,
+      "exposure_timing": {
+        "GE 1.25 RA3": "contemporaneous",
+        "GE 1.25 RA2": "contemporaneous",
+        "GE 1.5 RA3": "contemporaneous",
+        "LO minvar tradable": "contemporaneous",
+        "LS minvar unconstrained": "contemporaneous",
+        "GE 1.25 RA3 rate": "contemporaneous",
+        "GE 1.25 RA2 rate": "contemporaneous",
+        "GE 1.5 RA3 rate": "contemporaneous",
+        "LO minvar tradable rate": "contemporaneous",
+        "LS minvar unconstrained rate": "contemporaneous",
+        "GE 1.25 RA3 ind": "contemporaneous",
+        "GE 1.25 RA2 ind": "contemporaneous",
+        "GE 1.5 RA3 ind": "contemporaneous",
+        "LO minvar tradable ind": "contemporaneous",
+        "LS minvar unconstrained ind": "contemporaneous",
+        "GE 1.25 RA3 ind+rate": "contemporaneous",
+        "GE 1.25 RA2 ind+rate": "contemporaneous",
+        "GE 1.5 RA3 ind+rate": "contemporaneous",
+        "LO minvar tradable ind+rate": "contemporaneous",
+        "LS minvar unconstrained ind+rate": "contemporaneous",
+        "GE 1.25 RA3 ind full": "contemporaneous",
+        "LO minvar tradable ind full": "contemporaneous"
+      },
+      "metrics_rows": 24,
+      "risk_rows": 22
+    },
+    "simple_model_compare": {
+      "strategy_count": 36,
+      "exposure_timing": {
+        "LO minvar tradable": "contemporaneous",
+        "LO minvar B corr25": "contemporaneous",
+        "LO minvar C calm25": "contemporaneous",
+        "LO minvar D corr25 calm25": "contemporaneous",
+        "LO minvar E corr25 calm20": "contemporaneous",
+        "LO minvar F corr15 calm25": "contemporaneous",
+        "LO minvar G hl26 corr25": "contemporaneous",
+        "LO minvar H full": "contemporaneous",
+        "LO minvar I fitted": "contemporaneous",
+        "LS minvar unconstrained": "contemporaneous",
+        "LS minvar unc B corr25": "contemporaneous",
+        "LS minvar unc C calm25": "contemporaneous",
+        "LS minvar unc D corr25 calm25": "contemporaneous",
+        "LS minvar unc E corr25 calm20": "contemporaneous",
+        "LS minvar unc F corr15 calm25": "contemporaneous",
+        "LS minvar unc G hl26 corr25": "contemporaneous",
+        "LS minvar unc H full": "contemporaneous",
+        "LS minvar unc I fitted": "contemporaneous",
+        "GE 1.25 RA3": "contemporaneous",
+        "GE 1.25 RA3 B corr25": "contemporaneous",
+        "GE 1.25 RA3 C calm25": "contemporaneous",
+        "GE 1.25 RA3 D corr25 calm25": "contemporaneous",
+        "GE 1.25 RA3 E corr25 calm20": "contemporaneous",
+        "GE 1.25 RA3 F corr15 calm25": "contemporaneous",
+        "GE 1.25 RA3 G hl26 corr25": "contemporaneous",
+        "GE 1.25 RA3 H full": "contemporaneous",
+        "GE 1.25 RA3 I fitted": "contemporaneous",
+        "GE 1.5 RA2": "contemporaneous",
+        "GE 1.5 RA2 B corr25": "contemporaneous",
+        "GE 1.5 RA2 C calm25": "contemporaneous",
+        "GE 1.5 RA2 D corr25 calm25": "contemporaneous",
+        "GE 1.5 RA2 E corr25 calm20": "contemporaneous",
+        "GE 1.5 RA2 F corr15 calm25": "contemporaneous",
+        "GE 1.5 RA2 G hl26 corr25": "contemporaneous",
+        "GE 1.5 RA2 H full": "contemporaneous",
+        "GE 1.5 RA2 I fitted": "contemporaneous"
+      },
+      "metrics_rows": 38,
+      "risk_rows": 36
+    },
+    "corr_eig_compare": {
+      "strategy_count": 20,
+      "exposure_timing": {
+        "LO minvar tradable": "contemporaneous",
+        "LO minvar B corr_eig": "contemporaneous",
+        "LO minvar C corr_eig only": "contemporaneous",
+        "LO minvar D no exempt": "contemporaneous",
+        "LO minvar E corr25": "contemporaneous",
+        "LS minvar unconstrained": "contemporaneous",
+        "LS minvar unc B corr_eig": "contemporaneous",
+        "LS minvar unc C corr_eig only": "contemporaneous",
+        "LS minvar unc D no exempt": "contemporaneous",
+        "LS minvar unc E corr25": "contemporaneous",
+        "GE 1.25 RA3": "contemporaneous",
+        "GE 1.25 RA3 B corr_eig": "contemporaneous",
+        "GE 1.25 RA3 C corr_eig only": "contemporaneous",
+        "GE 1.25 RA3 D no exempt": "contemporaneous",
+        "GE 1.25 RA3 E corr25": "contemporaneous",
+        "GE 1.5 RA2": "contemporaneous",
+        "GE 1.5 RA2 B corr_eig": "contemporaneous",
+        "GE 1.5 RA2 C corr_eig only": "contemporaneous",
+        "GE 1.5 RA2 D no exempt": "contemporaneous",
+        "GE 1.5 RA2 E corr25": "contemporaneous"
+      },
+      "metrics_rows": 22,
+      "risk_rows": 20
+    },
+    "vix_gamma_compare": {
+      "strategy_count": 21,
+      "exposure_timing": {
+        "GE 1.5 RA2 sample": "contemporaneous",
+        "GE 1.5 RA2 g0.5": "contemporaneous",
+        "GE 1.5 RA2 named0.5-resid0": "contemporaneous",
+        "GE 1.5 RA2 named0.75-resid0": "contemporaneous",
+        "GE 1.5 RA2 named0.5-resid0.5": "contemporaneous",
+        "GE 1.5 RA2 named1-resid0": "contemporaneous",
+        "GE 1.5 RA2 fitted": "contemporaneous",
+        "LO RA2 sample": "contemporaneous",
+        "LO RA2 g0.5": "contemporaneous",
+        "LO RA2 named0.5-resid0": "contemporaneous",
+        "LO RA2 named0.75-resid0": "contemporaneous",
+        "LO RA2 named0.5-resid0.5": "contemporaneous",
+        "LO RA2 named1-resid0": "contemporaneous",
+        "LO RA2 fitted": "contemporaneous",
+        "LO minvar sample": "contemporaneous",
+        "LO minvar g0.5": "contemporaneous",
+        "LO minvar named0.5-resid0": "contemporaneous",
+        "LO minvar named0.75-resid0": "contemporaneous",
+        "LO minvar named0.5-resid0.5": "contemporaneous",
+        "LO minvar named1-resid0": "contemporaneous",
+        "LO minvar fitted": "contemporaneous"
+      },
+      "metrics_rows": 23,
+      "risk_rows": 21
+    }
+  }
+}

@@ -1,4 +1,33 @@
-# Estimation and portfolio pipeline audit — 2026-09-24
+# Estimation and portfolio pipeline audit — consolidated report
+
+## Current checked status — code at dbb5909
+
+**This is the authoritative report.** It contains the original audit, both project responses, the complete first independent verification previously in `VERIFICATION.md`, and the latest independent recheck at the end. Earlier assessments and numbers are historical; the status here and the final recheck supersede them. Historical source-line links refer to the revisions reviewed at the time.
+
+The pipeline has improved substantially. The latest suite passes **858 tests with warnings treated as errors**; the saved regression comparison has **zero differences**. All ten saved champion return series reproduce exactly under the current accounting, and their rebalance ledger entries reconcile with target minus pre-trade weights to within `7e-18`. These are implementation and artifact consistency checks, not proof of executable performance or of the earlier model rankings.
+
+| Finding | Current assessment |
+|---|---|
+| A01/A02: holdings drift and fabricated initial return | Core fixes verified; missing-price liquidation assumptions and final-interval turnover remain open under V01/V02. |
+| A03: residual GARCH cache | Fix verified. Broader research conclusions require the separate comparison checks under V05. |
+| A07 / V03: dollar neutrality and first portfolio | Cash-start fix verified, including the default turnover limit. General solver validity/fallback checks remain open. |
+| A12/A15/A16/A18/A19 | Fixes verified in their tested scopes: typed keys, horizon purge, regression shape gate, clipping off, membership flag. |
+| A14: equal-weight benchmark | Partial; membership and a tradable beginning-of-period universe remain unresolved. |
+| A04/A05/A06/A08/A09/A10/A11/A13/A17 | Still open: macro basis/state/units, POET diagonal, point-in-time universe, partial-week/live timing, FWL horizons, fractional liquidation, stale-result reuse. |
+| V01: unavailable-name purchases | The repeated six-name 12% allocation is gone. Two material stale-price purchases remain, and weekly-return freshness is not a current execution-price check. |
+| V02: complete trading and forced turnover | Ledger and explicit forced-trade exemption verified for the earlier cases. Trades after the last rebalance are still omitted from turnover summaries. |
+| V04: macro availability | “VIX only” corrected in the response, but the dismissal of release timing remains unsupported. |
+| V05: comparison/ranking conclusions | Overclaims partly withdrawn. Seven saved comparison sets exist, but four still use contemporaneous exposure timing; the reruns do not fully validate today's defaults. |
+
+Latest independently checked champion numbers: **GE 1.25 RA3 Sharpe 0.792**, **LO minvar tradable 0.797**. Other macro-alpha rows have higher saved Sharpes than the floor, so this pair alone does not settle alpha selection. The macro implementation and execution path have not actually been removed from the repo.
+
+The final recheck below also documents a ticker-transition return gap, the correct source for the BK→BNY date, remaining daily-price staleness, and the limits of the research conclusions. No production code, market data, cache, baseline, backtest output, or execution configuration was changed in this consolidation/review.
+
+---
+
+# Original audit — 97a0883, 2026-09-24
+
+**Historical assessment; see the current status above for fixes made since this review.**
 
 **Assessment: the project is a useful research framework, but its current results are not reliable enough to establish an investable edge.** There are confirmed implementation errors in accounting, cache isolation, forecasting and diagnostics, plus material point-in-time data limitations. These affect different parts of the pipeline; they do not all affect every strategy. In particular, the macro forecast findings affect the macro champions, while the accounting, data and cache findings also matter to covariance-only comparisons.
 
@@ -344,6 +373,119 @@ are pinned to their installed majors.
 
 ---
 
+# Independent verification round 1 — c487087
+
+**Historical record, incorporated in full from VERIFICATION.md. Its unresolved/fixed statuses describe c487087, not the current checkout. The later response and final recheck below supersede those statuses.**
+
+# Independent verification of the appended project response
+
+Checked against `c487087` and the saved local outputs on 2026-09-24. The response itself is headed 2026-09-25. This is a verification of the response and its fixes, not another implementation pass. Production code, specs, caches, backtest outputs and trading configuration were not changed.
+
+**Assessment: the response accurately describes several real fixes and its quoted current results, but overstates how complete the accounting repair is and how much confidence the remaining research results deserve. The candidate minimum-variance book still contains a material tradability defect.**
+
+## Findings that change the assessment
+
+### V01 — P1: the candidate book repeatedly buys names without current prices
+
+The response describes missing-return positions being liquidated into cash as an accounting convention. In the actual saved candidate portfolio, this interacts with an incomplete eligibility check and becomes repeated simulated purchases and liquidations of unavailable names.
+
+On **2026-05-01**, `LO minvar tradable` targets approximately **2% each in AVB, BK, CTRA, EA, EQR and HOLX: 12% altogether**. All six have missing weekly returns on that date. Their last available daily prices as of that rebalance are April 15 for the first five and April 7 for HOLX. The following week, the new drift implementation liquidates the six positions into cash. The same six-name, 12% pattern repeats at several subsequent rebalances.
+
+The cause is visible in [select_window](../../pipeline/backtest.py:94): membership and at least 50% training-window return coverage suffice; there is no current-price/tradability test. The code can buy a name long after its most recent usable price, then [drift_weights](../../pipeline/backtest.py:583) assumes an exit at the last available price when the next return is missing. An unobserved price does not establish that such an exit could have executed.
+
+This is not just a bankruptcy/delisting-data caveat. It also happens with ordinary price gaps. I have not inferred why each vendor column is missing or that each company was delisted. The problem is that the simulation claims trades without prices supporting them.
+
+**Required correction:** distinguish eligibility for estimation from eligibility to trade; reject new orders without a valid execution price; represent held-but-unpriced positions separately from cash; and use explicit corporate-action or conservative missing-price policies. Then rerun the candidate. The current 0.793 Sharpe matches the artifact, but that does not validate an executable portfolio.
+
+### V02 — P1: turnover limits and reported trading remain incomplete
+
+There are two different gaps:
+
+1. **Membership exits are omitted from the optimization constraint.** [solve_step](../../pipeline/backtest.py:255) truncates previous holdings to the active names before solving. In a synthetic example, prior weights `(0.4, 0.4, 0.2)` become `(0.5, 0.5, 0)` when the third name exits. Actual L1 turnover is **0.40**, but the solver sees **0.20** and accepts a **0.30** cap. This was already open in the original audit; passing drifted weights does not resolve it.
+2. **The new automatic liquidations are omitted from reported turnover.** [performance_metrics](../../pipeline/metrics.py:83) counts only target minus pre-trade weights at rebalance dates. Missing-price positions have already disappeared from those pre-trade weights. Selling a 50% position into cash between rebalances and buying it back therefore reports 50% turnover instead of 100%.
+
+The saved outputs show that this affects the discussed portfolios:
+
+| Saved champion | Rebalances exceeding 30% L1 turnover* | Maximum rebalance turnover | Weeks with automatic liquidations** |
+|---|---:|---:|---:|
+| GE 1.25 RA3 | 34 | 36.91% | 2 |
+| LO minvar tradable | 5 | 31.93% | 18 |
+
+\* Exceedance greater than `1e-5` in weight units. These are measured from the saved target and pre-trade frames; not every individual exceedance has been attributed to a specific solver mechanism. \** Liquidation amount greater than `1e-8`; some events are numerically tiny. The largest is approximately 12% of NAV in the minimum-variance book.
+
+Thus the problem is broader than the two acknowledged March 2020 fallbacks in `GE unconstrained RA2`. An explicit exemption for forced trades can be a design choice, but the **full executed turnover must still be recorded** and the exempt component reported separately. A transaction ledger is needed alongside the drifting weight calculation.
+
+### V03 — P2: dollar neutrality is only partially fixed
+
+The contradictory net-exposure constraints were correctly repaired. However, the claim that dollar-neutral configurations are now feasible is incomplete under the schema defaults.
+
+[solve_optimization](../../pipeline/portfolio.py:153) still initializes the first previous portfolio to equal weights summing to one. The default turnover limit is 0.30. Any transition from net one to net zero requires L1 turnover of at least one, so the first dollar-neutral solve is infeasible. The reproduction returns fallback weights `[0.5, 0.5]`, still net one. With that previous book, later steps can remain stuck as well.
+
+The original audit test and the added project test omit the turnover limit, so both pass while missing this configuration. Initialize dollar-neutral books consistently (for example, from cash), define initial portfolio formation policy, and ensure failure handling cannot return a book violating net exposure. This does not affect the current long-only candidate, but A07 should be marked **partial**, not closed.
+
+### V04 — P1 for timing validation: the risk model is not “VIX only”
+
+The [response](../../audit/2026-09-24/REPORT.md:269) says the risk model's only macro input is VIX. The repo contradicts that:
+
+- [DEFAULT_STYLES](../../pipeline/estimation/characteristics.py:184) includes `rate_beta`.
+- [CharacteristicFactorModel.prepare](../../pipeline/estimation/factor_models.py:1058) reads `treasury_10y` and builds weekly yield changes.
+- [weekly_rate_changes](../../pipeline/estimation/characteristics.py:320) aligns by observation date, with no publication-time handling.
+- Even with lagged historical regressions, the forecast uses [current-date exposures](../../pipeline/estimation/factor_models.py:1309).
+
+Also, Stage B and the quantile experiment use Treasury yields, the term spread and HY OAS. “Daily market series” describes sampling frequency, not when observations became available. The official [Federal Reserve H.15 release](https://www.federalreserve.gov/releases/h15/) is posted at 4:15 p.m.; observation dates alone therefore cannot establish availability for the same-close trading assumed by this backtest. Exact historical impact needs a correctly timed rerun; I have not measured it here.
+
+The precise statement supported by the repo is that the macro Kalman implementation defects do not directly enter `risk_only` forecasts. It does **not** establish that the risk model is free of macro availability problems.
+
+### V05 — P1 for research conclusions: shared errors do not establish stable rankings
+
+Two statements in the response are not justified by the evidence presented:
+
+- [“The ranking of the week's comparisons stands”](../../audit/2026-09-24/REPORT.md:208) because rows shared GARCH fits. A wrong common diagonal variance interacts differently with each model's factor covariance and with each optimizer's holdings. The observed small changes in two champion rows do not validate the ordering of all models, shrinkage choices or earlier experiments. The response itself reports different effects on characteristic/FWL versus PCA regression rows.
+- [All listed limitations bias every row upward while preserving relative comparisons](../../audit/2026-09-24/REPORT.md:310). The sign is not guaranteed for all these limitations, particularly with short positions, and their effects depend on holdings and model construction. Current classifications affect a characteristic model differently from PCA; missing returns and turnover costs affect different holdings differently. In this verification, the missing-price liquidation patterns already differ sharply between the two champion books.
+
+A defensible replacement is: **the two reported champion comparisons are locally insensitive to the cache correction; broader ranking stability remains unverified.** Rerun the comparisons supporting the chosen risk-model defaults on clean, consistently timed data, including the fixed-exposure covariance evaluation already proposed. “Shared inputs” is not a robustness test.
+
+Similarly, discovering that a macro forecaster predicts the wrong state, uses inconsistent units and mishandles its basis does not strengthen a statistical conclusion that the intended model has no signal. It strengthens the case for withdrawing that implementation. Retiring it can be reasonable without claiming that its broken forecasts tested the intended hypothesis. The separate negative Stage A/B/C results should retain their own narrower interpretations.
+
+## What I verified and accept
+
+| Item | Verification result |
+|---|---|
+| Project test suite | **837 passed**, `pytest tests -q -W error`, 105.20 seconds. |
+| Original audit checks | **7 pass / 12 fail** with `--runxfail`, as the response says. Two failures are stale test calls: A03's changed API and A15's omitted horizon. |
+| Adapted A03/A15 checks | **Both pass**. Different residual panels get distinct fits; identical panels reuse a fit. An explicit two-week horizon correctly purges crossing selection labels. The production scoring caller passes its horizon. |
+| New follow-up cases | **Four reproduced failures**: stale-price purchases, missing forced-liquidation turnover, exits outside the turnover constraint, and default dollar-neutral infeasibility. |
+| Saved regression comparison | **PASS, maximum difference 0** against the current reset baseline. This is a comparison of saved files, not an independently rerun full walk-forward. |
+| Spec construction | **36 top-level YAML files, 518 strategies**, no construction failures; 18 dropped-option warnings from PCA inheritance. The response's count of 37 files differs from this checkout. |
+| Quoted saved tables | Both the cold-cache and current champion Sharpe/volatility/turnover/risk figures match the local parquet tables. |
+| Current return accounting | Recomputed both champions' returns from saved targets and current clipped/NaN-bearing returns: maximum difference **0**. Saved pre-trade weights agree within `1.1e-17`. This verifies implementation consistency, subject to V01/V02. |
+| POET distinction | Agreed: the named POET adapter still has A08; the default characteristic model removes residual PCA contributions before its remaining residual variance. The exact A08 double-counting argument should not be generalized to that default branch. |
+| Credential/environment change | No hard-coded FRED default in the current configuration; missing-key guard and cached offline behavior are tested. NumPy/pandas major bounds are present. Credential rotation cannot be verified from the repo. |
+
+The re-saved regression baseline is useful for detecting subsequent changes, but it is not independent evidence of financial correctness. The cleared historical cache, its prior timestamps, every earlier command's flags, and the historical maximum-weight deltas cannot be fully reconstructed from current artifacts alone. The current baseline metadata records its last reset and explanation; it is not a complete run manifest.
+
+## Status of the original findings
+
+- **Fixed in the tested scope:** A01 (ordinary hold-between-rebalances drift), A02, A03, A12, A15, A16, A18, A19. A01 still needs the trade accounting and tradability work above.
+- **Partial:** A07 (net constraint fixed; initialization/fallback wrong under default turnover), A14 (zero-fill dilution reduced; membership and an investable start-of-period benchmark remain unresolved).
+- **Unchanged and reproducible:** A04, A05, A06, A08, A09, A10, A11, A13, A17. The response acknowledges these. Labeling a path “pending retirement” does not disable it; macro Kalman remains in the champion spec and execution configuration is unchanged.
+
+For A11, the first-week risk realization is correctly the narrow unaffected case. The repo also saves multiweek factor realizations and computes horizon diagnostics, so the unresolved FWL bug still affects those outputs. A14's new available-return mean is a descriptive average selected using that week's availability, not yet a point-in-time tradable benchmark. Neither should be marked fully repaired.
+
+## Evidence and reproduction
+
+All new material is confined to this verification note and the [verification directory](../../audit/2026-09-24/verification). The original report/response and original audit tests are preserved.
+
+- [Follow-up cases](../../audit/2026-09-24/verification/test_response.py) and [results](../../audit/2026-09-24/verification/response_checks.txt).
+- [Original audit rerun](../../audit/2026-09-24/verification/original_checks.txt).
+- [Saved-artifact inspection script](../../audit/2026-09-24/verification/inspect_response.py) and [JSON evidence](../../audit/2026-09-24/verification/saved_evidence.json), including dates and tickers for the automatic liquidations.
+- [Regression comparison](../../audit/2026-09-24/verification/regression_comparison.txt).
+
+Run the follow-up cases with `.venv/bin/python -m pytest audit/2026-09-24/verification/test_response.py -q --runxfail` to expose the four failures. Without `--runxfail`, they are strict expected failures so a future fix is flagged. The inspection script is read-only; no fresh downloads, historical model fits or broker calls are needed.
+
+
+---
+
 # Response to the verification round — 2026-09-25
 
 Written against `146fe34`. All four follow-up reproductions in
@@ -503,3 +645,105 @@ the floor.
   corporate-action data; the one-off decision scripts to check in; macro
   Kalman and POET retirement; the execution layer; the run manifest; FRED
   key rotation by its owner.
+
+---
+
+# Independent verification round 2 — dbb5909
+
+This recheck covers the latest project response, commits `2d14da8..dbb5909`, the earlier `VERIFICATION.md`, and current saved artifacts. The first verification is preserved above, not treated as a current list of failures. New evidence is in [verification/round2](../../audit/2026-09-24/verification/round2).
+
+## Fixes accepted and earlier findings updated
+
+**V03 / A07 is fixed for the reproduced case.** The first solve now starts from cash with the turnover bound disabled for portfolio formation. The original verification's default-turnover dollar-neutral case passes. The initial portfolio and its trade are recorded. This does not close the separate general solver-status, feasibility and fallback concerns.
+
+**The two old V02 tests need different expectations under the chosen policy.** Forced exits may legitimately be exempt from the discretionary turnover cap when that policy is explicit. Likewise, target minus pre-trade weights is no longer the reporting source once a transaction ledger exists. I therefore do not count the two remaining failures in the old six-test file as evidence that the original ledger fix failed. Adapted checks verify that the 20% membership exit is recorded and exempt, and that the 50% missing-price liquidation plus 50% repurchase totals 100% trading, including 50% forced turnover.
+
+**The repeated V01 six-name allocation is removed.** On May 1, the saved floor now holds zero across AVB, BNY, CTRA, EA, EQR and HOLX, versus the approximately 12% in the earlier artifact. The new recency test and ticker mapping are real changes. The two residual stale-price purchases below mean this is mitigation, not a complete execution-price fix.
+
+**The response's four headline champion rows match the current saved tables.** The complete figures include:
+
+| Book | Sharpe | Annual vol (%) | Avg turnover (%) | Forced turnover (%) | Vol bias | QLIKE |
+|---|---:|---:|---:|---:|---:|---:|
+| GE 1.25 RA3 | 0.792 | 22.01 | 33.68 | 2.01 | 0.938 | 1.274 |
+| LO minvar tradable | 0.797 | 13.09 | 30.44 | 0.57 | 0.921 | 1.538 |
+| GE unconstrained RA2 | 0.807 | 24.89 | 37.48 | 5.03 | 0.997 | 1.171 |
+| LS minvar unconstrained | 0.971 | 12.57 | 76.68 | 0.29 | 0.938 | 1.507 |
+
+Turnover is the implementation's mean L1 trading per rebalance period, including the initial portfolio formation. “Forced” currently labels exit/limit/unpriced rows, not the subsequent cash-redeployment buying. These are gross-return backtests: trading costs still are not deducted from returns.
+
+## R01 / V01 — P1: recency of a weekly return still does not establish a tradable price
+
+The latest response calls the two remaining purchases names bought in their “last priced week,” with nothing known at the rebalance about their impending disappearance. The data does not support that description:
+
+| Saved floor rebalance | Name | Target | Latest daily price known at that date | Already stale by |
+|---|---|---:|---|---:|
+| 2026-04-17 | HOLX | approximately 2% | 2026-04-07 | 10 calendar days |
+| 2026-09-04 | AVB | approximately 2% | 2026-08-24 | 11 calendar days |
+
+These are **already missing prices**, not just unforeseeable future delistings. The default `max_stale_weeks: 1` expressly tolerates the gap. It limits its duration but does not provide a transaction price.
+
+Setting the parameter to zero is also insufficient in general. [compute_returns](../../pipeline/data/universe.py:21) uses each week's last available observation and labels it Friday; [select_window](../../pipeline/backtest.py:108) checks the dates of those weekly returns. The new synthetic check stops a feed on Tuesday January 21, 2020. The stock remains eligible on the normal trading Friday January 24, even with zero stale weeks, because its Tuesday price produced a Friday-labeled weekly return.
+
+**Required:** validate the actual daily execution quote/bar as of the trading decision, with exchange-calendar handling, and distinguish portfolio valuation from executable liquidation. The unchanged assumption that an unpriced position can be sold at its last price still needs an explicit, defensible policy. Weekly aggregation must not manufacture a current execution price.
+
+## R02 / V02 — P2: the ledger records final-interval trades, but the metric drops them
+
+[ledger_turnover](../../pipeline/metrics.py:25) assigns each trade to the next rebalance, then discards trades after the final rebalance. The walk-forward now records such trades, and its return series includes the final holding interval. The turnover summary therefore does not count every simulated trade over the same return sample.
+
+A synthetic 50% missing-price liquidation in the week after the last rebalance appears in the ledger but produces **zero** reported total and forced turnover. Handle a terminal partial period or otherwise expose and include its turnover. The period denominator should be documented consistently.
+
+**Scope:** none of the ten inspected current champion ledgers has a nonzero trade after its last rebalance. This is a reproduced edge-case defect, not an explanation for the current champion figures.
+
+## R03 — P2: ticker splicing is incomplete, and its stated event date is wrong
+
+[apply_universe_config](../../pipeline/data/universe.py:231) splices the already-computed price, daily-return and weekly-return panels independently. Joining returns this way cannot recover a return across the symbol boundary. For the same security with OLD at 100, followed by NEW at 110 and 121, the merged prices imply a 10% transition return; the merged returns omit it. A subsequent download providing complete overlapping history may repair the input, but the current splice itself does not. Recompute returns from the canonical, consistently adjusted price history after joining it, with corporate-action/identity checks.
+
+There is also a factual correction to the response and the [rename-map comment](../../pipeline/data/config.py:19). BNY's official **May 11, 2026** announcement says BK→BNY trading was expected to take effect **May 21, 2026**, not April 15. The map's direction is supported; the claimed date and inference that it explains the April 15 feed stop are not. See [BNY's announcement](https://www.bny.com/corporate/global/en/about-us/newsroom/press-release/bny-announces-planned-change-of-stock-ticker-symbol-to-bny-130465.html).
+
+Missing local data alone is not evidence of an acquisition or ticker event. Earlier inspected raw columns for AVB, EA and EQR also had observations later than April, so the blanket explanation that all these names returned nothing since April should not replace a per-symbol data investigation. Appending today's constituent snapshot can improve future collection, but it does not reconstruct the membership changes missing between the last historical snapshot and today.
+
+## R04 / V04 — P1: macro publication timing remains unresolved
+
+The response correctly retracts “VIX only,” but then dismisses the Treasury publication lag as minutes and immaterial at weekly frequency. That is not established by the data path or the source.
+
+The pipeline downloads FRED observations and aligns them by observation date. At this check, the official [FRED DGS10 page](https://fred.stlouisfed.org/series/DGS10) shows the **September 23 observation updated September 24 at 3:16 p.m. CDT**. An earlier page snapshot similarly shows Friday September 18's observation updated Monday September 21. The [Federal Reserve H.15 release](https://www.federalreserve.gov/releases/h15/) is posted at 4:15 p.m. The source used by the repo cannot be assumed available at the observation day's equity close merely because the underlying Treasury market traded that day.
+
+Weekly frequency does not remove a boundary violation: a Friday-close forecast still must use information available at that close. The response's admitted one-day HY OAS lag also matters to whether the Stage B experiment implemented its intended information set, even if its result was negative.
+
+This does not assert a measured economic impact from the lag, or prove that this cached VIX/DGS10 history contains revisions. It means “no revision risk” and “immaterial lag” have not been validated here. The actionable fix is availability-aware inputs or execution after the inputs are published, followed by a measured comparison. The relevant timing requirement applies to these existing inputs as well as future ones.
+
+## R05 / V05 — research evidence improved, but conclusions remain narrower than the response
+
+**The seven comparison sets are present.** The current specs contain 151 strategy rows across these seven files, and their saved risk tables contain those rows. Resolving the specs confirms that industry, simple-model, correlation-eigenvalue and VIX-gamma comparisons all retain contemporaneous exposure timing. Exponent and fundamental comparisons use lagged timing; the exposure-timing experiment includes both by design. Thus the response's important caveat about four old-timing comparisons is accurate.
+
+Those four runs test the old model under the new accounting/cache, not the choices together in today's lagged default. They cannot completely close V05 for that default. Also, the old full comparison tables and a reproducible before/after ranking analysis were not found among the audit evidence; the exact claimed rank correlations and “no decision reversed” are project-reported, not independently reproduced in this recheck. Preserving both runs with manifests and checking in the comparison/decision scripts would make those claims independently testable. No new hour-long fitting run was performed here.
+
+**The final claim that the rerun settles alpha selection is too strong.** The selected GE 1.25 RA3 has lower saved Sharpe than the floor, but other macro rows have higher saved Sharpes: GE 2.0 RA2 **0.837**, GE 1.25 RA2 **0.812**, GE 1.5 RA3 **0.809**, and the long-only macro row **0.807**, versus **0.797** for the floor. This does not prove alpha—risk exposures differ, costs remain absent, and the macro implementation is still defective. It does mean one pairwise Sharpe comparison cannot establish that no alpha book justifies itself. Source-level tests, a correctly implemented forecast and genuinely held-out net portfolio comparisons are separate questions.
+
+Likewise, merely counting forced trades cannot lower a gross-return Sharpe when costs are not subtracted. Changes to forced-trade policy, tradability and initial holdings change portfolio weights and returns; ledger reporting alone does not. The response should attribute the changed results to those implementation changes, not to the act of recording trading.
+
+Finally, “withdrawn as an implementation” is a research decision, not yet a code/execution change: `macro_kalman` remains callable, [champions.yaml](../../specs/champions.yaml) selects it for the macro rows, and the [trading cron](../../trading/cron_biweekly_trade.sh:17) still selects GE 1.25 RA3. External trading-node state was not checked; the repo does not enforce retirement.
+
+## Current verification evidence and limits
+
+| Check | Independently observed result |
+|---|---|
+| Full project suite | **858 passed in 98.74 seconds**, warnings treated as errors. |
+| Previous six verification cases, `--runxfail` | **4 passed, 2 failed**; the two failures are superseded reporting/policy expectations, explained above. |
+| New round-two checks, `--runxfail` | **2 passed, 3 failed**: adapted ledger/exemption cases pass; actual-price freshness, final-interval turnover and cross-ticker return continuity fail. |
+| Saved regression comparison | **PASS, maximum difference 0** against the current reset baseline. |
+| Ten saved champion return series | Recomputed from current targets/data: **maximum difference 0** for every row. |
+| Ten rebalance ledgers | Signed non-unpriced trades reconcile with target minus pre-trade holdings; **maximum error below 7e-18**. Ledger mean turnover and forced turnover reproduce the rounded saved metrics. |
+| Historical solver fallback counts / exact rerun commands | Not independently established from saved return/weight tables; a new full fit was not run. |
+| Production changes during this review | None. Only report/verification documents and offline audit evidence added or changed. |
+
+Evidence: [test_current.py](../../audit/2026-09-24/verification/round2/test_current.py), [current_checks.txt](../../audit/2026-09-24/verification/round2/current_checks.txt), [previous_checks.txt](../../audit/2026-09-24/verification/round2/previous_checks.txt), [project_tests.txt](../../audit/2026-09-24/verification/round2/project_tests.txt), [regression_comparison.txt](../../audit/2026-09-24/verification/round2/regression_comparison.txt), [inspection script](../../audit/2026-09-24/verification/round2/inspect_current.py), and [saved_evidence.json](../../audit/2026-09-24/verification/round2/saved_evidence.json).
+
+Run `.venv/bin/python -m pytest audit/2026-09-24/verification/round2/test_current.py -q --runxfail` to expose the three current failures. Without that flag, only those three are strict expected failures; the two adapted ledger checks are ordinary passing tests. The earlier verification and its evidence are historical snapshots, not instructions to overwrite old evidence with new outputs. In particular, its old inspection script assumes the old `BK` column and predates the trade ledger; use the round-two script for this checkout.
+
+## Next corrective work
+
+1. Require an executable price at the actual decision/trading time; settle the valuation and liquidation policy for held-but-unpriced assets. Correct ticker continuity and document event sources.
+2. Align macro availability and execution timestamps, then rerun the candidate and the four currently old-timing decision comparisons under today's intended model.
+3. Complete terminal-period turnover reporting and retain both sides of every model comparison with a run manifest and checked-in analysis scripts.
+4. Resolve the still-open original findings in the current-status table, including point-in-time data, costs, macro/POET repair or actual retirement, stale output reuse and execution reconciliation. Decisions to postpone or retire a feature are not completed fixes.

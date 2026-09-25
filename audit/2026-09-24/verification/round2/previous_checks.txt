@@ -1,0 +1,47 @@
+...FF.                                                                   [100%]
+=================================== FAILURES ===================================
+________________ test_turnover_limit_includes_membership_exits _________________
+
+    @pytest.mark.xfail(strict=True, reason='Exiting names are removed before the solver measures turnover')
+    def test_turnover_limit_includes_membership_exits():
+        dates = pd.date_range('2020-01-03', periods=2, freq='W-FRI')
+        train = pd.DataFrame(0., index=dates, columns=['A', 'B'])
+        window = Window(dates, np.array([True, True, False]), train.columns, train, train)
+        bt = BacktestSpec(constraints=ConstraintsSpec(max_position=1., turnover_limit=.3))
+        previous = pd.Series([.4, .4, .2], index=['A', 'B', 'C'])
+        est = SimpleNamespace(B=np.ones((2, 1)), F=np.eye(1), D_diag=np.ones(2))
+        active = solve_step(ProblemCache(bt, bt.constraints.to_dict(), False), bt,
+                            est, np.zeros(2), window, previous,
+                            pd.Series(0, index=previous.index), 2., False, True)
+        full = scatter_to_universe(active, window.active_mask, 3)
+        total_traded = np.abs(full - previous.to_numpy()).sum()
+>       assert total_traded <= .3 + 1e-6, (full, total_traded)
+E       AssertionError: (array([0.5, 0.5, 0. ]), np.float64(0.40000000000003216))
+E       assert np.float64(0.40000000000003216) <= (0.3 + 1e-06)
+
+audit/2026-09-24/verification/test_response.py:73: AssertionError
+____________ test_reported_trades_include_the_synthetic_liquidation ____________
+
+    @pytest.mark.xfail(strict=True, reason='Missing-price liquidation is absent from target-minus-pretrade turnover')
+    def test_reported_trades_include_the_synthetic_liquidation():
+        dates = pd.date_range('2020-01-03', periods=3, freq='W-FRI')
+        returns = pd.DataFrame([[0., 0.], [0., np.nan], [0., 0.]],
+                               index=dates, columns=['A', 'B'])
+        initial = np.array([.5, .5])
+        pre = drift_between(initial, returns, dates[0], dates[-1])
+        # The implementation liquidates B's 0.5 to cash in week 1, then the
+        # next target buys B's 0.5 back. No price changes: exactly 1.0 total L1.
+        reported_turnover = np.abs(initial - pre).sum()
+>       assert reported_turnover == pytest.approx(1.0), (pre, reported_turnover)
+E       AssertionError: (array([0.5, 0. ]), np.float64(0.5))
+E       assert np.float64(0.5) == 1.0 ± 1.0e-06
+E         
+E         comparison failed
+E         Obtained: 0.5
+E         Expected: 1.0 ± 1.0e-06
+
+audit/2026-09-24/verification/test_response.py:86: AssertionError
+=========================== short test summary info ============================
+FAILED audit/2026-09-24/verification/test_response.py::test_turnover_limit_includes_membership_exits
+FAILED audit/2026-09-24/verification/test_response.py::test_reported_trades_include_the_synthetic_liquidation
+2 failed, 4 passed in 9.97s
