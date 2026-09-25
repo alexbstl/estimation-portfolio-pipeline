@@ -15,6 +15,7 @@ from pipeline.backtest import (ProblemCache, Window, backtest_returns, drift_bet
                                run_walk_forward, scatter_to_universe, select_window,
                                solve_step, turnover_budget)
 from pipeline.metrics import ledger_turnover, performance_metrics
+from pipeline.portfolio import make_parametric_problem, solve_optimization
 from pipeline.estimation import build_covariance_estimator
 from pipeline.estimation.factor_models import build_factor_model
 from pipeline.returns import (RankKCorrection, ReturnEstimate, ReturnEstimator,
@@ -450,17 +451,19 @@ class TestHoldingsLedger:
         saved = pd.read_parquet(tmp_path / "backtest" / "pre_trade_weights.parquet")
         pd.testing.assert_frame_equal(saved, pre, check_freq=False)
 
-        assert pre.iloc[0].isna().all()                    # nothing held before the first trade
+        assert (pre.iloc[0] == 0).all()                    # the book starts from cash
         weekly = data["weekly_ret"]
         for k in range(1, len(targets)):
             expected = drift_between(targets.iloc[k - 1].to_numpy(dtype=float), weekly,
                                      targets.index[k - 1], targets.index[k])
             np.testing.assert_allclose(pre.iloc[k].to_numpy(dtype=float), expected)
 
-        # The turnover limit binds on the trades actually made.
+        # The turnover limit binds on the trades actually made — after the
+        # first rebalance, which buys the whole book from cash.
         assert result["n_solver_fallbacks"] == 0
-        trades = (targets - pre).abs().sum(axis=1).iloc[1:]
-        assert trades.max() <= ConstraintsSpec().turnover_limit + 1e-4
+        trades = (targets - pre).abs().sum(axis=1)
+        assert trades.iloc[0] == pytest.approx(1.0)
+        assert trades.iloc[1:].max() <= ConstraintsSpec().turnover_limit + 1e-4
         # And the reported turnover is the same trades.
         metrics = performance_metrics(result["oos_returns"].iloc[:, 0], weights=targets,
                                       pre_trade_weights=pre)
@@ -547,7 +550,7 @@ class TestTradeLedger:
         assert unpriced.index[0] == weekly.index[121]
 
         total, forced = ledger_turnover(trades, targets.index)
-        at_rebalance = (targets - pre).abs().sum(axis=1).iloc[1:]
+        at_rebalance = (targets - pre).abs().sum(axis=1)
         np.testing.assert_allclose(total - forced, at_rebalance, atol=1e-12)
         metrics = performance_metrics(result["oos_returns"].iloc[:, 0], weights=targets,
                                       trades=trades)
@@ -589,6 +592,35 @@ class TestTradability:
         assert list(window.active_mask) == [True, b_active]
 
 
+class TestCashStart:
+    """The first rebalance buys from cash, outside the turnover limit (audit V03)."""
+
+    def test_dollar_neutral_with_default_turnover_is_feasible(self):
+        constraints = ConstraintsSpec(long_only=False, dollar_neutral=True,
+                                      max_position=1.).to_dict()
+        prob, params = make_parametric_problem(2, 1, constraints)
+        weights = solve_optimization(prob, params, np.array([.1, -.1]), np.ones((2, 1)),
+                                     np.eye(1), np.ones(2), None, 2, 1, max_position=1.)
+        assert prob.status in ("optimal", "optimal_inaccurate"), (prob.status, weights)
+        assert weights.sum() == pytest.approx(0., abs=1e-7)
+        assert weights[0] > 0 > weights[1]
+
+    def test_the_first_book_is_not_anchored_to_equal_weight(self, data, cov_estimator,
+                                                           tmp_path):
+        """With a 0.3 limit from 1/N the first minvar book could move at most
+        0.3 away from equal weight; from cash it is the solve's own choice, and
+        the ledger records the whole of it as one rebalance."""
+        bt = _backtest_spec(strategy="minvar")
+        result = _run(bt, data, cov_estimator, tmp_path, "risk_only")
+        first = result["oos_weights"].iloc[0]
+        assert np.abs(first - 1.0 / N_TICKERS).sum() > ConstraintsSpec().turnover_limit
+
+        trades = result["trades"]
+        opening = trades.loc[[result["oos_weights"].index[0]]]
+        assert set(opening["kind"]) == {"rebalance"}
+        assert opening["weight"].abs().sum() == pytest.approx(1.0)
+
+
 class TestSolverFallbacks:
     """Every solver failing is reported and counted, not swallowed."""
 
@@ -600,6 +632,10 @@ class TestSolverFallbacks:
             long_only=True, max_position=1.0, factor_exp_limit=0.01,
             turnover_limit=None))
 
+    # The book never leaves cash, so the metrics score an all-zero return
+    # series, which the GARCH and Student-t fits complain about.
+    @pytest.mark.filterwarnings("ignore::RuntimeWarning")
+    @pytest.mark.filterwarnings("ignore:The optimizer returned code")
     def test_infeasible_problem_warns_and_is_counted(self, market_data, tmp_path):
         # market_data carries no macro/vix data; pin factor_cov explicitly since
         # the schema default (vix) requires it.
@@ -615,8 +651,9 @@ class TestSolverFallbacks:
 
         n_steps = len(result["oos_weights"])
         assert result["n_solver_fallbacks"] == n_steps
-        # The fallback is the previous step's weights, so they still sum to one.
-        assert np.allclose(result["oos_weights"].sum(axis=1).values, 1.0, atol=1e-6)
+        # The fallback is the book already held; the first solve starts from
+        # cash, so a problem that never solves never leaves it.
+        assert (result["oos_weights"] == 0).all().all()
 
     def test_feasible_problem_reports_no_fallbacks(self, data, cov_estimator, tmp_path):
         result = _run(_backtest_spec(), data, cov_estimator, tmp_path, "risk_only")

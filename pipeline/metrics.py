@@ -31,8 +31,8 @@ def ledger_turnover(trades, rebalance_dates):
     for want of a price between two rebalances is counted with the buy-back
     that follows it. Trades after the last rebalance reach no period and are
     left out. Forced is every kind but ``rebalance``: exits, limit cuts and
-    unpriced liquidations. The first rebalance, which builds the book from
-    nothing, is not counted.
+    unpriced liquidations. The first rebalance, which buys the whole book from
+    cash, counts like any other.
     """
     period = np.searchsorted(rebalance_dates, trades.index, side="left")
     in_sample = period < len(rebalance_dates)
@@ -41,7 +41,7 @@ def ledger_turnover(trades, rebalance_dates):
     is_forced = (trades["kind"] != "rebalance").to_numpy()[in_sample]
     total = size.groupby(level=0).sum().reindex(rebalance_dates, fill_value=0.0)
     forced = size[is_forced].groupby(level=0).sum().reindex(rebalance_dates, fill_value=0.0)
-    return total.iloc[1:], forced.iloc[1:]
+    return total, forced
 
 
 def performance_metrics(returns, freq=52, var_level=0.05, garch_p=1, garch_o=0, garch_q=1,
@@ -56,8 +56,9 @@ def performance_metrics(returns, freq=52, var_level=0.05, garch_p=1, garch_o=0, 
     want of a price. Runs saved before the ledger fall back to target minus
     ``pre_trade_weights`` (the drifted book before each rebalance), and before
     that to target minus previous target; neither sees the forced trades
-    between rebalances, so ``Forced Turnover`` is NaN for them. The first
-    rebalance, which builds the book from nothing, is not counted.
+    between rebalances, so ``Forced Turnover`` is NaN for them, and they do
+    not count the first rebalance, which the ledger does: it buys the whole
+    book from cash.
     """
     ann_ret = returns.mean() * freq
     ann_vol = returns.std() * np.sqrt(freq)

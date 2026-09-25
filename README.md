@@ -175,13 +175,20 @@ cutting a drifted book back inside ±2% used up the whole budget). Nothing is hi
 exemption: every trade, forced or not, goes into the ledger and into the reported turnover, and the
 forced part is reported on its own as `Forced Turnover`.
 
+**The first rebalance starts from cash (2026-09-24, audit V03).** Nothing is held before the first
+trade, so the first solve starts from zero weights with the turnover limit off, and the ledger
+records the whole target as that rebalance's trade (it counts in the reported turnover like any
+other). It used to start from 1/N at net one, which anchored every book's first rebalances to
+equal weight and made a dollar-neutral first solve infeasible (net one to net zero is at least 1.0
+of turnover against a 0.3 limit).
+
 The quadratic form is written as two `sum_squares` terms rather than a `quad_form`, which is exactly
 why the contract is `(B, F, D_diag)` with `D_diag` a vector. The transaction-cost term is
 `tc_penalty * ||w - w_prev||_1`, or, when `tax_multiplier > 1`, an asymmetric version: a flat buy
 penalty plus a per-asset sell penalty that decays linearly from `tc_penalty * tax_multiplier` at
 age 0 to plain `tc_penalty` once a position has been held `holding_threshold_weeks`. Risk aversion
 is a `cp.Parameter`, updated per step. Solver order is CLARABEL warm-started, CLARABEL cold, SCS;
-if all three fail the step keeps the book it holds (1/N on the first step), and says so:
+if all three fail the step keeps the book it holds (cash, on the first step), and says so:
 each distinct failure warns once with the step's N/K and the active constraint set, the count comes
 back as `n_solver_fallbacks`, and the runner prints a per-strategy `SOLVER FALLBACKS` block. An
 infeasible constraint set — `factor_exp_limit` against a factor model with a market column, say —
@@ -3229,7 +3236,7 @@ Strategy directory names are the strategy label with spaces and punctuation repl
 | CF VaR / ES (5%) | Cornish-Fisher quantile, adjusted for skew and excess kurtosis |
 | t VaR / ES (5%) | Parametric Student-t, MLE fit |
 | FHS VaR / ES (5%) | Filtered historical simulation: GARCH(1,1) standardised residuals rescaled by current vol |
-| Avg / Med Turnover | Two-sided turnover per rebalance period: the sum of `|weight|` over every trade in the ledger (`trades.parquet`), a trade belonging to the period that ends at the first rebalance on or after it, so a position sold for want of a price is counted with its buy-back; the first rebalance is not counted. A run saved without the ledger falls back to target minus the drifted pre-trade book, and before that to target minus previous target |
+| Avg / Med Turnover | Two-sided turnover per rebalance period: the sum of `|weight|` over every trade in the ledger (`trades.parquet`), a trade belonging to the period that ends at the first rebalance on or after it, so a position sold for want of a price is counted with its buy-back; the first rebalance, which buys the whole book from cash, counts like any other. A run saved without the ledger falls back to target minus the drifted pre-trade book, and before that to target minus previous target, and neither counts the first rebalance |
 | Forced Turnover | The part of the turnover no solve chose: `exit`, `limit` and `unpriced` trades (NaN for a run saved without the ledger) |
 | ST Turnover %, ST Weight % | Share of turnover and of weight in positions younger than the holding threshold |
 | Avg HHI, Avg Gini, Eff N | Concentration of the weight vector |

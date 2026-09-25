@@ -144,9 +144,10 @@ def solve_optimization(prob, params, mu, B_t, F, D_diag, w_prev, N, K,
     """Update parameters and solve. Returns weight vector.
 
     ``turnover_budget`` is the L1 trade allowed from ``w_prev`` at this solve;
-    None means the configured ``turnover_limit``.
+    None means the configured ``turnover_limit``. With ``w_prev`` None nothing
+    is held yet: the solve starts from cash with no turnover limit.
 
-    When every solver fails the previous weights are returned, and that is
+    When every solver fails the previous weights (cash, on a first solve) are returned, and that is
     reported rather than swallowed: ``stats`` (a ``SolverStats``) counts it and
     warns, naming the dimensions and ``constraints_dict``.
     """
@@ -156,10 +157,15 @@ def solve_optimization(prob, params, mu, B_t, F, D_diag, w_prev, N, K,
     if constituent_mask is not None:
         ub[~constituent_mask] = 0.0
 
-    # First step: use mask-consistent equal weight as starting point
-    # (1/N over all assets violates ub=0 constraint for non-members,
-    # making the turnover constraint infeasible)
-    if w_prev is not None:
+    # Nothing held yet (``w_prev`` None): the book starts from cash, and the
+    # turnover limit is off for this solve. Starting from 1/N instead anchored
+    # every book's first rebalances to equal weight, and made a dollar-neutral
+    # first solve infeasible, since net one to net zero is at least 1.0 of
+    # turnover (audit V03).
+    starts_from_cash = w_prev is None
+    if starts_from_cash:
+        fallback = np.zeros(N)
+    else:
         fallback = w_prev.copy()
         # Force-liquidate positions in stocks no longer in the constituent mask.
         # Without this, the turnover constraint can become infeasible when the
@@ -175,11 +181,6 @@ def solve_optimization(prob, params, mu, B_t, F, D_diag, w_prev, N, K,
                 else:
                     n_members = constituent_mask.sum()
                     fallback[constituent_mask] = (1.0 / n_members) if n_members > 0 else 0.0
-    elif constituent_mask is not None:
-        n_members = constituent_mask.sum()
-        fallback = np.where(constituent_mask, 1.0 / n_members, 0.0)
-    else:
-        fallback = np.ones(N) / N
 
     F_chol = cholesky(F + 1e-8 * np.eye(K), check_finite=False)
     params["mu"].value = mu
@@ -197,8 +198,13 @@ def solve_optimization(prob, params, mu, B_t, F, D_diag, w_prev, N, K,
         params["lb"].value = lb
 
     if "turnover_budget" in params:
-        params["turnover_budget"].value = (params["turnover_limit"] if turnover_budget is None
-                                           else turnover_budget)
+        if starts_from_cash:
+            # No feasible book is further from cash than N times the widest
+            # bound, so this budget switches the limit off.
+            turnover_budget = N * max(abs(lower), upper)
+        elif turnover_budget is None:
+            turnover_budget = params["turnover_limit"]
+        params["turnover_budget"].value = turnover_budget
 
     # Dynamic risk aversion (per-step)
     if ra_t is not None:

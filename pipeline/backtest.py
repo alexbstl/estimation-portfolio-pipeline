@@ -838,10 +838,12 @@ def run_walk_forward(bt: BacktestSpec, data: dict, output_dir: Path,
     # Storage — w_prev and holding_age are indexed by ticker, since the active
     # sub-universe changes from step to step. ``pre_trade_weights`` is the book
     # just before each rebalance: the previous target, drifted by the weeks
-    # held since. Its first row stays NaN — nothing is held before the first
-    # trade, and building the first book is not counted as turnover.
+    # held since. Its first row is zero: the book starts from cash, and the
+    # first rebalance buys the whole target (a ``rebalance`` trade in the
+    # ledger, with no turnover limit on it — see ``solve_optimization``).
     oos_weights = pd.DataFrame(index=rebalance_dates, columns=universe, dtype=float)
     pre_trade_weights = pd.DataFrame(index=rebalance_dates, columns=universe, dtype=float)
+    pre_trade_weights.iloc[0] = 0.0
     rp_weights = pd.DataFrame(index=rebalance_dates, columns=universe, dtype=float)
     mu_diagnostics = []
     risk_diagnostics = []
@@ -918,9 +920,10 @@ def run_walk_forward(bt: BacktestSpec, data: dict, output_dir: Path,
                 risk_parity_weights(Sigma_t), window.active_mask, N_full)
 
         oos_weights.loc[date] = w_opt_full
+        w_pre = np.zeros(N_full) if w_prev_series is None else w_prev_series.to_numpy(dtype=float)
+        trades.extend(rebalance_trades(date, universe, w_pre, w_opt_full,
+                                       window.active_mask, bt.constraints))
         if w_prev_series is not None:
-            trades.extend(rebalance_trades(date, universe, w_prev_series.to_numpy(dtype=float),
-                                           w_opt_full, window.active_mask, bt.constraints))
             update_holding_stats(w_prev_series, w_opt_full, holding_age,
                                  bt.rebalance_freq, bt.holding_threshold_weeks,
                                  st_turnover_frac, st_weight_frac)
