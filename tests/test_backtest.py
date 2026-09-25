@@ -3,12 +3,15 @@
 No network, no cached parquet: the data dict is built here and every strategy
 runs in a couple of seconds with a sample-variance idiosyncratic model.
 """
+from types import SimpleNamespace
+from unittest.mock import patch
+
 import numpy as np
 import pandas as pd
 import pytest
 
 from pipeline.backtest import (backtest_returns, drift_between, drift_weights,
-                               run_walk_forward)
+                               run_walk_forward, select_window)
 from pipeline.metrics import performance_metrics
 from pipeline.estimation import build_covariance_estimator
 from pipeline.estimation.factor_models import build_factor_model
@@ -460,6 +463,38 @@ class TestHoldingsLedger:
         metrics = performance_metrics(result["oos_returns"].iloc[:, 0], weights=targets,
                                       pre_trade_weights=pre)
         assert metrics["Avg Turnover"] == pytest.approx(round(trades.mean() * 100, 2))
+
+
+class TestTradability:
+    """A name is bought only with a current price (audit V01)."""
+
+    def _panel(self):
+        dates = pd.date_range("2020-01-03", periods=6, freq="W-FRI")
+        raw = pd.DataFrame({"A": np.zeros(6), "B": [0., 0., 0., np.nan, np.nan, np.nan]},
+                           index=dates)
+        return dates, raw
+
+    def test_dont_buy_a_name_without_a_current_price(self, tmp_path):
+        """B has a history but its feed stopped two weeks before the rebalance."""
+        dates, raw = self._panel()
+        data = {"weekly_ret": raw, "daily_ret": raw, "universe": raw.columns,
+                "hist_constituents": None}
+        cov = SimpleNamespace(n_factors=0, prepare_walk_forward=lambda *a, **k: None)
+        bt = BacktestSpec(strategy="equal", window_weeks=4, rebalance_freq=2)
+        with patch("pipeline.backtest.performance_metrics",
+                   new=lambda r: pd.Series({"stub": 0.})):
+            out = run_walk_forward(bt, data, tmp_path, cov, object(), verbose=False)
+        assert out["oos_weights"].loc[dates[4], "B"] == 0.0
+        assert out["oos_weights"].loc[dates[4], "A"] == 1.0
+
+    @pytest.mark.parametrize("max_stale_weeks, b_active", [(1, False), (2, True)])
+    def test_max_stale_weeks_is_the_allowed_gap(self, max_stale_weeks, b_active):
+        """At dates[4], B's last return is dates[2]: two weeks old."""
+        dates, raw = self._panel()
+        bt = BacktestSpec(window_weeks=4, max_stale_weeks=max_stale_weeks)
+        window = select_window(dates[4], bt, raw.columns, raw, raw.fillna(0),
+                               raw.fillna(0), None)
+        assert list(window.active_mask) == [True, b_active]
 
 
 class TestSolverFallbacks:

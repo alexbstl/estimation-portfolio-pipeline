@@ -582,6 +582,11 @@ class BacktestSpec:
     l2_reg: float = 0.0
     tax_multiplier: float = 1.0
     holding_threshold_weeks: int = 52
+    # A name can be bought only if it has a weekly return at the rebalance
+    # date or at most this many weeks before it. The vendor stops serving a
+    # symbol when it delists or changes ticker, and without this test the
+    # optimizer kept buying such names at their last price (audit V01).
+    max_stale_weeks: int = 1
 
     constraints: ConstraintsSpec = field(default_factory=ConstraintsSpec)
     dynamic_ra: DynamicRASpec = field(default_factory=DynamicRASpec)

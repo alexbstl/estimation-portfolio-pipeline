@@ -39,11 +39,20 @@ The last columns say whether the ticker is in the clean universe today, and
 whether it is a current index member. A flagged *current member* is the row to
 read first: it is either a false positive or a live data bug.
 
+Before the report, one line lists the **stale columns**: tickers whose last
+price is more than ``--stale-days`` before the end of the panel. The vendor
+stops serving a symbol when it delists or changes ticker (BK became BNY in
+April 2026), and the column simply ends, so a dead feed is otherwise
+invisible. The backtest will not buy such a name (``backtest.max_stale_weeks``),
+but a current member in this list means the membership or the ticker map is
+out of date.
+
 Usage:
     python scripts/price_health.py
     python scripts/price_health.py --ratio 3 --window 41
     python scripts/price_health.py --dates TIE       # show the flagged closes
     python scripts/price_health.py --out health.parquet
+    python scripts/price_health.py --stale-days 30
 """
 import argparse
 from pathlib import Path
@@ -59,7 +68,7 @@ from pipeline.data.prices import (  # noqa: E402
     flag_price_discontinuities,
     price_discontinuity_mask,
 )
-from pipeline.data.universe import get_clean_universe  # noqa: E402
+from pipeline.data.universe import get_clean_universe, last_valid_date  # noqa: E402
 
 OUTPUT_DIR = Path("output")
 
@@ -90,6 +99,21 @@ def _annotate(report, weekly, universe, current, last_in):
             if t in weekly.columns and weekly[t].count() else float("nan")
             for t in out.index]
     return out
+
+
+def _print_stale(prices, current, stale_days):
+    """One line: the columns whose last price is ``stale_days`` before the panel end."""
+    end = prices.index.max()
+    last = last_valid_date(prices)
+    stale = last[last < end - pd.Timedelta(days=stale_days)].sort_values()
+    members = [t for t in stale.index if t in current]
+    print(f"Stale columns: {len(stale)} tickers with no price in the last "
+          f"{stale_days} days before {end.date()}"
+          f"{' (current members: ' + ', '.join(members) + ')' if members else ''}")
+    recent = stale[stale >= end - pd.Timedelta(days=365)]
+    if len(recent):
+        print("  within the last year: " + ", ".join(
+            f"{t} {d.date()}" for t, d in recent.items()))
 
 
 def _print_report(report):
@@ -148,6 +172,8 @@ def main() -> int:
     parser.add_argument("--dates", nargs="*", default=None,
                         help="print the flagged closes for these tickers "
                              "(no names = every flagged ticker)")
+    parser.add_argument("--stale-days", type=int, default=7,
+                        help="list tickers with no price this many days before the panel end")
     parser.add_argument("--out", type=Path, default=None,
                         help="also write the report to this parquet file")
     args = parser.parse_args()
@@ -170,6 +196,8 @@ def main() -> int:
           f"{prices.index.min().date()}..{prices.index.max().date()}")
     print(f"Test: |close / median of the surrounding {args.window} closes| > "
           f"{args.ratio:g}\n")
+    _print_stale(prices, current, args.stale_days)
+    print()
     _print_report(report)
 
     if report.empty:

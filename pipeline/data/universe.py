@@ -24,6 +24,17 @@ def compute_returns(prices):
     return daily, weekly
 
 
+def last_valid_date(frame: pd.DataFrame) -> pd.Series:
+    """The date of each column's last non-NaN value (NaT for an empty column).
+
+    The one definition of "when did this name last have a price". The vendor
+    stops serving a symbol on delisting or a ticker change and the column just
+    ends, so this is how a dead feed shows up: the price-health script reads it
+    over the whole panel, the backtest over the weeks up to a rebalance date.
+    """
+    return pd.to_datetime(frame.apply(lambda column: column.last_valid_index()))
+
+
 def _missing_fraction_in_span(prices):
     """Fraction of missing daily prices inside each ticker's own listed span.
 

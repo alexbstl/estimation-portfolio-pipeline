@@ -86,9 +86,15 @@ cache.
 **1. Window and active universe** — `select_window` cuts the training window at the rebalance date
 (`window_weeks` back for a rolling window, everything for an expanding one) and works out which
 tickers are *active*: an index member at that date under point-in-time membership, **and** with at
-least 50% non-missing weekly returns inside the window (`MIN_DATA_COVERAGE`). Coverage is measured
-on the raw returns, before NaNs are filled. Everything downstream runs in that sub-universe; weights
-are scattered back into a full-universe vector only for storage.
+least 50% non-missing weekly returns inside the window (`MIN_DATA_COVERAGE`), **and** tradable at that
+date — its last raw weekly return is at the rebalance date or at most `backtest.max_stale_weeks`
+(default 1) weeks before it. Coverage is measured on the raw returns, before NaNs are filled. The
+tradability test exists because the price vendor stops serving a symbol when it delists or changes
+ticker: before it, a dead name stayed active on its history, its zero-filled returns made it look
+like the least risky name in the universe, and minvar bought it at a price that no longer existed
+(audit V01, 2026-09-24). A name that fails the test cannot be bought and is not in that step's
+estimation sub-universe. Everything downstream runs in that sub-universe; weights are scattered back
+into a full-universe vector only for storage.
 
 **2. Degenerate cases short-circuit** — fewer active names than factors, or the `equal` benchmark
 strategy, get 1/N over the actives and skip the rest.
@@ -383,7 +389,7 @@ only what differs.
 | `covariance.sector_stress` | `enabled: false`, `lookback: 52`, `scale: 1.0`, `cap: 3.0` |
 | `returns` | `method: "risk_only"`, `frequency: "weekly"`, `basis: null`, `params: {}` — the default was `bl` until it was removed (2026-09-25); no spec relied on it |
 | `returns.basis` | `null` = the risk model's own factors. Otherwise a `FactorModelSpec`, same keys as `covariance.factor_model` |
-| `backtest` | `strategy: "meanvar"`, `window_type: "rolling"`, `window_weeks: 260`, `rebalance_freq: 1`, `warmup_weeks: 104`, `risk_aversion: 3.0`, `tc_penalty: 0.0`, `l2_reg: 0.0`, `tax_multiplier: 1.0`, `holding_threshold_weeks: 52` |
+| `backtest` | `strategy: "meanvar"`, `window_type: "rolling"`, `window_weeks: 260`, `rebalance_freq: 1`, `warmup_weeks: 104`, `risk_aversion: 3.0`, `tc_penalty: 0.0`, `l2_reg: 0.0`, `tax_multiplier: 1.0`, `holding_threshold_weeks: 52`, `max_stale_weeks: 1` — a name is bought only if it has a weekly return at the rebalance date or at most `max_stale_weeks` weeks before it (see step 1 of [*How one rebalance step works*](#how-one-rebalance-step-works)) |
 | `backtest.constraints` | `long_only: true`, `dollar_neutral: false`, `max_position: 0.05`, `min_position: null`, `gross_exposure: null`, `factor_exp_limit: null`, `turnover_limit: 0.3` — `factor_exp_limit` is off by default (meaningless for a factor model with a market intercept column, see below); set it explicitly for a PCA-family model that wants it |
 | `backtest.dynamic_ra` | `enabled: false`, `gamma: 2.0`, `cap: 20.0`, `floor: 0.0` |
 | `evaluation` | `benchmark: "spy"`, `extra_benchmarks: []`, `rank_by: "Info Ratio"`, `risk_free: "treasury_3m"`, `holdout_start: null` — `holdout_start` is a date that splits the OOS sample into a selection and a holdout window; `null` is a single full-sample evaluation, unchanged from before the field existed. See [*Selection and holdout windows*](#selection-and-holdout-windows) |

@@ -4,7 +4,8 @@ Walk-forward backtest: proper OOS evaluation with re-estimation at each rebalanc
 One step of ``run_walk_forward``, in the order the loop reads:
 
 1. ``select_window`` cuts the training window at the rebalance date and works out
-   the *active* sub-universe — index members with enough data in the window.
+   the *active* sub-universe — index members with enough data in the window
+   and a current price.
    Everything downstream lives in that sub-universe; weights are scattered back
    to the full universe only for storage.
 2. Degenerate cases short-circuit: fewer active names than factors, or the
@@ -39,7 +40,7 @@ import numpy as np
 import pandas as pd
 from tqdm import tqdm
 
-from .data import get_constituent_mask
+from .data import get_constituent_mask, last_valid_date
 from .metrics import performance_metrics
 from .portfolio import (
     SolverStats, factor_model_cov, make_parametric_problem, solve_optimization,
@@ -83,8 +84,12 @@ def select_window(date, bt: BacktestSpec, universe, weekly_raw, weekly_filled,
     """Cut the training window at ``date`` and pick the active sub-universe.
 
     A ticker is active when it is an index member at ``date`` (point-in-time
-    membership) and has data for at least ``MIN_DATA_COVERAGE`` of the window —
-    coverage is measured on the raw returns, before NaNs were filled with zeros.
+    membership), has data for at least ``MIN_DATA_COVERAGE`` of the window —
+    coverage is measured on the raw returns, before NaNs were filled with zeros
+    — and is tradable at ``date``: its last raw weekly return is at ``date`` or
+    at most ``bt.max_stale_weeks`` weeks before it. Coverage alone let a name
+    whose feed had died stay active on its history, and its zero-filled
+    returns made it look riskless, so minvar bought it (audit V01).
     """
     all_dates = weekly_filled.index
     date_loc = all_dates.get_loc(date)
@@ -93,7 +98,9 @@ def select_window(date, bt: BacktestSpec, universe, weekly_raw, weekly_filled,
 
     is_member = get_constituent_mask(date, universe, hist_constituents)
     has_data = (weekly_raw.loc[train_dates].notna().mean() >= MIN_DATA_COVERAGE).values
-    active_mask = is_member & has_data
+    oldest_fresh = all_dates[max(0, date_loc - bt.max_stale_weeks)]
+    is_tradable = (last_valid_date(weekly_raw.loc[:date]) >= oldest_fresh).values
+    active_mask = is_member & has_data & is_tradable
     active_tickers = universe[active_mask]
 
     # Daily returns run up to the rebalance date, and back to the start of the

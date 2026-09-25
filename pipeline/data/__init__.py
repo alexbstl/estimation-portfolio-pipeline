@@ -45,7 +45,12 @@ from .prices import (
     price_discontinuity_mask,
 )
 from .store import collect_data, load_data, update_data
-from .universe import apply_universe_config, compute_returns, get_clean_universe
+from .universe import (
+    apply_universe_config,
+    compute_returns,
+    get_clean_universe,
+    last_valid_date,
+)
 
 __all__ = [
     "DataConfig",
@@ -55,6 +60,7 @@ __all__ = [
     "get_constituent_mask",
     "compute_returns",
     "get_clean_universe",
+    "last_valid_date",
     "apply_universe_config",
     "get_sp500_tickers",
     "download_historical_constituents",
