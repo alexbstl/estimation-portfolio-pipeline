@@ -395,28 +395,40 @@ def _asof_panel(fundamentals: pd.DataFrame, column: str,
 
 
 def _mask_to_validity(panel: pd.DataFrame, fundamentals: pd.DataFrame) -> pd.DataFrame:
-    """Blank the cells of ``panel`` outside each ticker's identity window.
+    """Blank the cells of ``panel`` outside each ticker's identity windows.
 
-    Only tickers with a ``valid_from`` or a ``valid_to`` are touched -- that is
-    the handful of recycled symbols an override resolved to their former holder.
-    Everything else has ``NaT`` at both ends, meaning "this identity owns the
-    symbol for the whole sample", and is left exactly as it was. A frame written
-    before the identity columns existed has neither and is also left alone, so
-    an old ``fundamentals.parquet`` still reads.
+    Only tickers with a ``valid_from`` or a ``valid_to`` are touched -- the
+    recycled symbols an override resolved to their former holder, and the
+    chains (``fundamentals.TICKER_CIK_CHAINS``: one ticker, several filers over
+    time). Everything else has ``NaT`` at both ends, meaning "this identity owns
+    the symbol for the whole sample", and is left exactly as it was. A frame
+    written before the identity columns existed has neither and is also left
+    alone, so an old ``fundamentals.parquet`` still reads.
+
+    A ticker may carry several windows, one per filer of a chain, and a date is
+    kept when *any* of them covers it: Exxon Mobil Corp's window ends on
+    2026-06-30 and ExxonMobil Holdings' starts on 2026-07-01, and XOM is owned
+    throughout. The forward fill across that switch is what should happen -- the
+    last number the business reported stands until the new filer reports.
     """
     if "valid_from" not in fundamentals.columns or panel.empty:
         return panel
-    bounds = (fundamentals.dropna(subset=["valid_from", "valid_to"], how="all")
-                          .groupby("ticker")[["valid_from", "valid_to"]].first())
+    bounded = set(fundamentals.dropna(subset=["valid_from", "valid_to"],
+                                      how="all")["ticker"])
+    windows = (fundamentals[fundamentals["ticker"].isin(bounded)]
+               [["ticker", "valid_from", "valid_to"]].drop_duplicates())
     dates = panel.index.to_numpy(dtype="datetime64[ns]")
-    for ticker, row in bounds.iterrows():
+    for ticker, spans in windows.groupby("ticker"):
         if ticker not in panel.columns:
             continue
-        inside = np.ones(len(panel), dtype=bool)
-        if pd.notna(row["valid_from"]):
-            inside &= dates >= np.datetime64(row["valid_from"], "ns")
-        if pd.notna(row["valid_to"]):
-            inside &= dates <= np.datetime64(row["valid_to"], "ns")
+        inside = np.zeros(len(panel), dtype=bool)
+        for start, end in zip(spans["valid_from"], spans["valid_to"]):
+            covered = np.ones(len(panel), dtype=bool)
+            if pd.notna(start):
+                covered &= dates >= np.datetime64(start, "ns")
+            if pd.notna(end):
+                covered &= dates <= np.datetime64(end, "ns")
+            inside |= covered
         panel.loc[~inside, ticker] = np.nan
     return panel
 

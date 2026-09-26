@@ -52,7 +52,11 @@ removed (``docs/decisions.md``).
 symbols get recycled. Every row therefore carries the ``cik`` it came from, the
 filer's ``name_at_time`` on the filing date, and the window that identity owns
 the ticker for -- see "Point-in-time identity" below, which is also where the
-resolution rules and the recycled-symbol override table live.
+resolution rules and the recycled-symbol override table live. **Nor is one
+filer.** A holding-company reorganisation moves a ticker to a new CIK while the
+business carries on (XOM, 2026), so a ticker can be a *chain* of filers, each
+for its own dates -- see "Identity chains", ``TICKER_CIK_CHAINS`` and the
+detector ``find_reorganisations`` that proposes new ones at refresh time.
 
 **Downloads are hardened the way ``macro.py``'s are**: every request is
 retried, HTTP status is checked, the raw JSON is cached gzipped under
@@ -70,7 +74,9 @@ import os
 import re
 import time
 import warnings
+import xml.etree.ElementTree as ET
 from pathlib import Path
+from typing import NamedTuple, Optional
 
 import numpy as np
 import pandas as pd
@@ -694,6 +700,431 @@ def _name_matches(submissions, name, first_in, last_in) -> bool:
 
 
 # ---------------------------------------------------------------------------
+# Identity chains: one ticker, several filers over time
+# ---------------------------------------------------------------------------
+
+# ``resolve_identity`` answers with *one* filer per ticker. That is wrong in a
+# specific, common way: a holding-company reorganisation. On 2026-07-01 Exxon
+# Mobil Corp (CIK 34088) became a subsidiary of a new registrant, ExxonMobil
+# Holdings Corp (CIK 2115436); every XOM share was exchanged one-for-one, the
+# symbol moved to the new parent, and SEC's ticker file now points at a CIK with
+# one filing. The index member is the same business throughout, so the right
+# answer is both filers, each for its own dates:
+#
+#     XOM   34088    Exxon Mobil Corp           ..          -> 2026-06-30
+#           2115436  ExxonMobil Holdings Corp   2026-07-01  -> ..
+#
+# That is a **chain**. Each link's facts are kept only inside the link's dates,
+# the links are concatenated in filing-date order, and every row keeps its own
+# ``cik``, ``name_at_time``, ``valid_from`` and ``valid_to`` — so the frame still
+# says which filer each number came from.
+#
+# A link records *how* the ticker reached its filer (``via``):
+#
+# ``"first"``     the first link of the chain.
+# ``"exchange"``  a holding-company reorganisation or redomicile: each share of
+#                 the previous filer was exchanged for one share of this one.
+#                 Same business, one share history, so the chain is put on one
+#                 basis — a split after the link restates the counts before it,
+#                 exactly as ``split_adjust_shares`` does within one filer — and
+#                 the link itself is never read as a split, whatever the counts
+#                 do across it.
+# ``"handover"``  anything else: the symbol passed to a different filer with a
+#                 separate share history (a recycled symbol, a merger that
+#                 created a new registrant, the same business re-listed after
+#                 a buyout). No common basis; each side is split-adjusted on its
+#                 own, and a jump in the counts across the link is real and is
+#                 left alone.
+#
+# Only one-for-one exchanges are ``"exchange"``. A merger or spin-off moves the
+# share count for real, and smoothing it would invent a company that never
+# existed; so would chaining an acquired company to its acquirer, which is
+# never done — an acquisition ends a window, it does not extend it.
+#
+# ``verified`` and the evidence string work as in ``TICKER_CIK_OVERRIDES``: a
+# link is applied only when it is verified *and* the CIK's own EDGAR name
+# history carries ``filer`` at a time overlapping the link's dates. The evidence
+# is what one submissions fetch showed: the names, and the filer's filing span.
+
+class Link(NamedTuple):
+    """One filer's stretch of a ticker's history — one row of ``TICKER_CIK_CHAINS``."""
+    cik: int
+    filer: str                 # the name the filer carried during the link
+    valid_from: Optional[str]  # None: open, from the start of the sample
+    valid_to: Optional[str]    # None: open, to today
+    via: str                   # "first", "exchange" or "handover" (see above)
+    verified: bool
+    evidence: str
+
+
+# Every link below was checked on 2026-09-26 with one submissions fetch per CIK
+# (the evidence string is what it showed: the EDGAR names, the filing span, and
+# the succession filings — 8-K12B is a successor registrant taking over a
+# listing, 25-NSE a delisting, 15-12B a deregistration). Dates are the day the
+# ticker moved; each handover link starts when the new filer took the symbol,
+# so a gap between links (Dell's buyout years) is a gap in the frame too.
+# Mergers that went through a new holding company are ``"exchange"`` when each
+# share of the ticker's company became one share of the new one (the other
+# party's holders were paid in new shares, so the count jumps across the link
+# and that jump is kept); only DD's 1.282 exchange ratio makes it a handover.
+TICKER_CIK_CHAINS = {
+    # ticker: [Link(cik, filer, valid_from, valid_to, via, verified, evidence), ...]
+    "XOM": [
+        Link(34088,   "Exxon Mobil Corp",         None,         "2026-06-30", "first",    True,
+             "EXXON MOBIL CORP since 1999-11-30; last 10-Q 2026-08-03 co-filed with the "
+             "holding company; 25-NSE 2026-07-02"),
+        Link(2115436, "ExxonMobil Holdings Corp", "2026-07-01", None,         "exchange", True,
+             "EXXONMOBIL HOLDINGS CORP; first filing 8-K12B 2026-07-01; holding-company "
+             "reorganisation, one-for-one"),
+    ],
+    "PSKY": [
+        Link(813828,  "Paramount Global",         None,         "2025-08-06", "first",    True,
+             "PARAMOUNT GLOBAL since 2022-02-15 (VIACOMCBS, CBS, VIACOM before); last 10-Q "
+             "2025-07-31; 25-NSE 2025-08-07"),
+        Link(2041610, "Paramount Skydance",       "2025-08-07", None,         "exchange", True,
+             "PLUTO GLOBAL until 2025-08-01; 8-K12B 2025-08-07; Skydance merger: each "
+             "Paramount share one PSKY share (or cash)"),
+    ],
+    "APA": [
+        Link(6769,    "Apache Corp",              None,         "2021-02-28", "first",    True,
+             "APACHE CORP; 25-NSE 2021-03-04; 10-Qs to 2024-11 as a subsidiary (cut)"),
+        Link(1841666, "APA Corp",                 "2021-03-01", None,         "exchange", True,
+             "APA CORP; first filing 8-K12B 2021-03-01; holding-company reorganisation, "
+             "one-for-one"),
+    ],
+    "AVGO": [
+        Link(1441634, "Avago Technologies Ltd",   None,         "2016-01-31", "first",    True,
+             "AVAGO TECHNOLOGIES LTD, filings 2008-08..2017-02; 25-NSE 2016-01-29"),
+        Link(1649338, "Broadcom Ltd",             "2016-02-01", "2018-04-03", "exchange", True,
+             "BROADCOM LTD 2016-01-22..2018-04-04; 8-K12B 2016-02-02; Broadcom Corp "
+             "merger: each Avago share one Broadcom Ltd share"),
+        Link(1730168, "Broadcom Inc",             "2018-04-04", None,         "exchange", True,
+             "BROADCOM INC; 8-K12B 2018-04-04; redomicile Singapore -> Delaware, "
+             "one-for-one (find_reorganisations found this link)"),
+    ],
+    "BLK": [
+        Link(1364742, "BlackRock Inc",            None,         "2024-09-30", "first",    True,
+             "BLACKROCK INC to 2024-09-26 (BlackRock Finance now); last 10-Q 2024-08-06; "
+             "25-NSE 2024-10-02"),
+        Link(2012383, "BlackRock Inc",            "2024-10-01", None,         "exchange", True,
+             "BLACKROCK FUNDING DE until 2024-10-01; GIP acquisition: each BlackRock "
+             "share one new share"),
+    ],
+    "CEG": [
+        Link(1004440, "Constellation Energy Group", None,       "2012-03-12", "first",    True,
+             "CONSTELLATION ENERGY GROUP INC; acquired by Exelon, 25-NSE 2012-03-13"),
+        Link(1868275, "Constellation Energy Corp", "2022-02-01", None,        "handover", True,
+             "CONSTELLATION ENERGY CORP (Constellation Newholdco to 2021-11-12); 10-12B "
+             "2021-12-08; spun off from Exelon 2022-02-01, a different company"),
+    ],
+    "CI": [
+        Link(701221,  "Cigna Corp",               None,         "2018-12-19", "first",    True,
+             "CIGNA CORP to 2018-12-19 (Cigna Holding Co now); last 10-Q 2018-11-01; "
+             "25-NSE 2018-12-21"),
+        Link(1739940, "Cigna Corp",               "2018-12-20", None,         "exchange", True,
+             "HALFMOON PARENT until 2018-12-20; 8-K12B 2018-12-20; Express Scripts "
+             "merger: each Cigna share one new share"),
+    ],
+    "DD": [
+        Link(30554,   "DuPont E I de Nemours & Co", None,       "2017-08-31", "first",    True,
+             "DUPONT E I DE NEMOURS & CO (EIDP now); 25-NSE 2017-09-01; 10-Qs to 2019 "
+             "as a DowDuPont subsidiary (cut)"),
+        Link(1666700, "DowDuPont",                "2017-09-01", None,         "handover", True,
+             "DOWDUPONT 2016-03-01..2019-05-31, DuPont de Nemours since; Dow-DuPont merger "
+             "of equals, 1.282 new shares per DuPont share: not one-for-one"),
+    ],
+    "DELL": [
+        Link(826083,  "Dell Inc",                 None,         "2013-10-29", "first",    True,
+             "DELL INC; taken private 2013-10-29 (25-NSE); last 10-Q 2013-08-28"),
+        Link(1571996, "Dell Technologies",        "2018-12-28", None,         "handover", True,
+             "DELL TECHNOLOGIES (Denali Holding 2013-07..2016-07, the buyout vehicle); "
+             "listed as DELL again 2018-12-28"),
+    ],
+    "DIS": [
+        Link(1001039, "Walt Disney Co",           None,         "2019-03-19", "first",    True,
+             "WALT DISNEY CO to 2019-03-18 (TWDC Enterprises 18 now); last 10-Q "
+             "2019-02-05; 25-NSE 2019-03-20"),
+        Link(1744489, "Walt Disney Co",           "2019-03-20", None,         "exchange", True,
+             "TWDC HOLDCO 613 until 2018-06-28; 21st Century Fox acquisition closed "
+             "2019-03-20: each Disney share one new share"),
+    ],
+    "DOW": [
+        Link(29915,   "Dow Chemical Co",          None,         "2017-08-31", "first",    True,
+             "DOW CHEMICAL CO; merger of equals into DowDuPont, 25-NSE 2017-09-01; "
+             "10-Qs to 2026 as a subsidiary (cut)"),
+        Link(1751788, "Dow Inc",                  "2019-04-01", None,         "handover", True,
+             "DOW INC; 10-12B 2018-09-07; spun off from DowDuPont 2019-04-01"),
+    ],
+    "ETN": [
+        Link(31277,   "Eaton Corp",               None,         "2012-11-29", "first",    True,
+             "EATON CORP; last 10-Q 2012-10-31; 25-NSE 2012-12-06"),
+        Link(1551182, "Eaton Corp plc",           "2012-11-30", None,         "exchange", True,
+             "EATON CORP PLC, filings from 2012-06; Cooper Industries acquisition closed "
+             "2012-11-30: each Eaton share one Eaton plc share"),
+    ],
+    "FOX": [
+        Link(1308161, "Twenty-First Century Fox", None,         "2019-03-18", "first",    True,
+             "TWENTY-FIRST CENTURY FOX since 2013-06-24 (News Corp before); last 10-Q "
+             "2019-02-06; acquired by Disney, 25-NSE 2019-03-20"),
+        Link(1754301, "Fox Corp",                 "2019-03-19", None,         "handover", True,
+             "FOX CORP; 10-12B 2019-01-07; spun off from 21st Century Fox 2019-03-19"),
+    ],
+    "FOXA": [
+        Link(1308161, "Twenty-First Century Fox", None,         "2019-03-18", "first",    True,
+             "as FOX"),
+        Link(1754301, "Fox Corp",                 "2019-03-19", None,         "handover", True,
+             "as FOX"),
+    ],
+    "GOOG": [
+        Link(1288776, "Google Inc",               None,         "2015-10-01", "first",    True,
+             "GOOGLE INC; 25-NSE 2015-10-02"),
+        Link(1652044, "Alphabet Inc",             "2015-10-02", None,         "exchange", True,
+             "ALPHABET INC, filings from 2015-10-02; holding-company reorganisation, "
+             "one-for-one in every class"),
+    ],
+    "GOOGL": [
+        Link(1288776, "Google Inc",               None,         "2015-10-01", "first",    True,
+             "as GOOG"),
+        Link(1652044, "Alphabet Inc",             "2015-10-02", None,         "exchange", True,
+             "as GOOG"),
+    ],
+    "HLT": [
+        Link(47580,   "Hilton Hotels Corp",       None,         "2007-10-24", "first",    True,
+             "HILTON HOTELS CORP; taken private 2007-10-24 (15-12B); no XBRL facts"),
+        Link(1585689, "Hilton Worldwide Holdings", "2013-12-12", None,        "handover", True,
+             "HILTON WORLDWIDE HOLDINGS, filings from 2013-09; listed as HLT 2013-12-12"),
+    ],
+    "ICE": [
+        Link(1174746, "IntercontinentalExchange Inc", None,     "2013-11-12", "first",    True,
+             "INTERCONTINENTALEXCHANGE INC; last 10-Q 2013-11-05; 25-NSE 2013-11-13"),
+        Link(1571949, "IntercontinentalExchange Group", "2013-11-13", None,   "exchange", True,
+             "INTERCONTINENTALEXCHANGE GROUP to 2014-05-29; NYSE Euronext acquisition "
+             "closed 2013-11-13: each ICE share one new share"),
+    ],
+    "IR": [
+        Link(1160497, "Ingersoll-Rand Co Ltd",    None,         "2009-06-30", "first",    True,
+             "INGERSOLL RAND CO LTD (Bermuda); 25-NSE and 15-12B 2009-07-01; no XBRL facts"),
+        Link(1466258, "Ingersoll-Rand plc",       "2009-07-01", "2020-03-01", "exchange", True,
+             "INGERSOLL-RAND PLC 2009-07-01..2020-02-24; redomicile to Ireland, "
+             "one-for-one; renamed Trane Technologies (TT)"),
+        Link(1699150, "Ingersoll Rand Inc",       "2020-03-02", None,         "handover", True,
+             "GARDNER DENVER HOLDINGS until 2020-02-26; merged with Ingersoll-Rand's "
+             "industrial arm and took IR 2020-03-02"),
+    ],
+    "MDT": [
+        Link(64670,   "Medtronic Inc",            None,         "2015-01-25", "first",    True,
+             "MEDTRONIC INC; 25-NSE 2015-01-30; last 10-Q 2015-02-27"),
+        Link(1613103, "Medtronic plc",            "2015-01-26", None,         "exchange", True,
+             "MEDTRONIC PLC; Covidien acquisition closed 2015-01-26: each Medtronic share "
+             "one Medtronic plc share"),
+    ],
+    "Q": [
+        Link(1478242, "Quintiles IMS Holdings",   None,         "2017-11-03", "first",    True,
+             "QUINTILES IMS HOLDINGS 2016-10-03..2017-11-03, IQVIA since (ticker IQV)"),
+        Link(2058873, "Qnity Electronics",        "2025-11-01", None,         "handover", True,
+             "QNITY ELECTRONICS; 10-12B 2025-04-24; spun off from DuPont 2025-11-01"),
+    ],
+    "SNDK": [
+        Link(1000180, "SanDisk Corp",             None,         "2016-05-12", "first",    True,
+             "SANDISK CORP; acquired by Western Digital, 25-NSE 2016-05-12"),
+        Link(2023554, "Sandisk Corp",             "2025-02-24", None,         "handover", True,
+             "SANDISK CORP (new); 10-12B 2024-11-25; spun off from Western Digital "
+             "2025-02-24"),
+    ],
+    "TT": [
+        Link(836102,  "Trane Inc",                None,         "2008-06-05", "first",    True,
+             "TRANE INC from 2007-11-13 (American Standard before); acquired by "
+             "Ingersoll-Rand, 15-12B 2008-06-05; no XBRL facts"),
+        Link(1466258, "Trane Technologies plc",   "2020-03-02", None,         "handover", True,
+             "Ingersoll-Rand plc (ticker IR) until renamed TRANE TECHNOLOGIES 2020-02-24; "
+             "its 2009-2020 filings are IR's history"),
+    ],
+}
+
+# The chain detector (``find_reorganisations``). A current member whose filer
+# first filed more than ``REORG_LATE_DAYS`` after the ticker entered the index
+# cannot have been the member for the whole window, so it is a candidate for a
+# chain. Its predecessor's last *periodic report* must fall within
+# ``REORG_GAP_DAYS`` of the new filer's first filing, which is how a share
+# exchange looks from EDGAR: the old registrant files its last 10-Q and the new
+# one takes over. Periodic reports, not any filing, because the old registrant
+# usually survives as a subsidiary with bonds outstanding and keeps filing
+# other forms, and because a shell that merely shares a name (Dell's "Denali
+# Holding LLC") files no 10-Q at all. "Within" rather than "before", because
+# the two registrants often co-file the first report after the exchange:
+# Exxon Mobil Corp's last 10-Q is dated 2026-08-03, a month after ExxonMobil
+# Holdings' first filing, and is the same document.
+REORG_LATE_DAYS = 365
+REORG_GAP_DAYS = 120
+PERIODIC_FORMS = frozenset({"10-K", "10-Q", "10-K405", "10-KT", "10-QT"})
+
+# SEC's list of every name every filer has ever used, ``NAME:CIK:`` per line —
+# the only place a *former* registrant can be found by name, since both ticker
+# files list current listings only. Forty megabytes that change slowly, so it is
+# cached for half a year.
+CIK_LOOKUP_URL = "https://www.sec.gov/Archives/edgar/cik-lookup-data.txt"
+LOOKUP_MAX_AGE_DAYS = 180
+
+
+def name_stem(name) -> str:
+    """``normalize_company_name`` with the spaces taken out as well.
+
+    EDGAR writes the same company as "EXXON MOBIL CORP" under one CIK and
+    "ExxonMobil Holdings Corp" under the next; after the suffixes go, only the
+    space differs. The comparison stays exact apart from that.
+    """
+    return normalize_company_name(name).replace(" ", "")
+
+
+def cik_lookup_index(text: str) -> dict:
+    """``{name stem: {cik, ...}}`` from the body of ``cik-lookup-data.txt``."""
+    index = {}
+    for line in (text or "").splitlines():
+        name, _, rest = line.rpartition(":")[0].rpartition(":")
+        if not name or not rest.strip().isdigit():
+            continue
+        stem = name_stem(name)
+        if stem:
+            index.setdefault(stem, set()).add(int(rest))
+    return index
+
+
+def last_periodic_report(submissions):
+    """The date of the filer's latest 10-K or 10-Q, or ``NaT``.
+
+    Read from the inline ``filings.recent`` block (the latest thousand
+    filings); a filer whose last periodic report is older than that is long
+    gone, and ``NaT`` is the right answer for it here.
+    """
+    recent = ((submissions or {}).get("filings") or {}).get("recent") or {}
+    dates = [d for form, d in zip(recent.get("form") or [], recent.get("filingDate") or [])
+             if form in PERIODIC_FORMS and d]
+    return pd.Timestamp(max(dates)) if dates else pd.NaT
+
+
+def _stems(submissions) -> set:
+    """Every name stem a filer has used, current and former."""
+    names = [n for n, _, _ in name_history(submissions)]
+    names.append(normalize_company_name((submissions or {}).get("name")))
+    return {n.replace(" ", "") for n in names if n}
+
+
+def find_reorganisations(members: dict, load_submissions, lookup) -> tuple:
+    """Chains for current members whose filer is too young -> ``(accepted, report)``.
+
+    ``members`` is ``{ticker: (cik, first_in)}`` for tickers still in the index;
+    ``lookup`` is ``cik_lookup_index``'s dict, or a zero-argument callable that
+    builds it, so the forty-megabyte file is read only if some member is a
+    candidate. For each member:
+
+    1. **Candidate.** Its filer first filed more than ``REORG_LATE_DAYS`` after
+       ``first_in``.
+    2. **Predecessors by name.** Every other CIK that has ever carried one of
+       the filer's name stems (``cik-lookup-data.txt``).
+    3. **Confirmation**, one submissions fetch each: the predecessor started
+       filing before the new filer did, its last periodic report
+       (``last_periodic_report``) is within ``REORG_GAP_DAYS`` of the new
+       filer's first filing, and the names agree: the predecessor's name at its
+       last report, the new filer's name at its first filing and the new
+       filer's name today all have the same stem. The last condition is the
+       one that matters for a *rename*: Trane Technologies started in 2009 as
+       Ingersoll-Rand plc, and took the TT symbol only with its 2020 rename, so
+       Ingersoll-Rand's 2009 predecessor is not TT's history.
+
+    Exactly one predecessor passing is accepted, as a two-link ``"exchange"``
+    chain switching on the new filer's first filing date; the download then
+    reports the share-count ratio across the link, which for a genuine
+    reorganisation is one. None or several is not guessed at; the report
+    lists every predecessor looked at, and why it passed or failed, for a person
+    to settle in ``TICKER_CIK_CHAINS``. Report columns: ``ticker``, ``cik``,
+    ``name``, ``first_filed``, ``candidate``, ``candidate_name``,
+    ``candidate_last`` (its last 10-K/10-Q), ``verdict``.
+    """
+    accepted, rows = {}, []
+    index = None
+    for ticker, (cik, first_in) in sorted(members.items()):
+        subs = load_submissions(cik)
+        first, _ = filing_span(subs)
+        if pd.isna(first_in) or pd.isna(first) \
+                or first <= _naive(first_in) + pd.Timedelta(days=REORG_LATE_DAYS):
+            continue
+        if index is None:
+            index = lookup() if callable(lookup) else lookup
+        stems = _stems(subs)
+        candidates = sorted(set().union(*(index.get(s, set()) for s in stems)) - {int(cik)})
+        name = (subs or {}).get("name", "")
+        base = {"ticker": ticker, "cik": int(cik), "name": name, "first_filed": first}
+
+        passing = []
+        for candidate in candidates:
+            csubs = load_submissions(candidate)
+            c_first, _ = filing_span(csubs)
+            c_last = last_periodic_report(csubs)
+            gap = (first - c_last).days if pd.notna(c_last) else None
+            if pd.isna(c_first) or c_first >= first:
+                verdict = "started filing after the new filer"
+            elif gap is None:
+                verdict = "no 10-K or 10-Q"
+            elif abs(gap) > REORG_GAP_DAYS:
+                verdict = f"last 10-K/10-Q {gap} days before the new filer's first filing"
+            elif len({name_stem(name_at(csubs, c_last)), name_stem(name_at(subs, first)),
+                      name_stem(subs.get("name"))}) != 1:
+                verdict = "names differ at the switch"
+            else:
+                verdict = "passes"
+                passing.append((candidate, csubs))
+            rows.append({**base, "candidate": candidate,
+                         "candidate_name": (csubs or {}).get("name", ""),
+                         "candidate_last": c_last, "verdict": verdict})
+        if not candidates:
+            rows.append({**base, "candidate": None, "candidate_name": "",
+                         "candidate_last": pd.NaT, "verdict": "no predecessor by name"})
+
+        if len(passing) == 1:
+            old, osubs = passing[0]
+            switch = first.normalize()
+            accepted[ticker] = [
+                Link(old, osubs.get("name", ""), None,
+                     str((switch - pd.Timedelta(days=1)).date()), "first", True,
+                     "found by find_reorganisations"),
+                Link(int(cik), name, str(switch.date()), None, "exchange", True,
+                     "found by find_reorganisations"),
+            ]
+        elif len(passing) > 1:
+            for row in rows:
+                if row["ticker"] == ticker and row["verdict"] == "passes":
+                    row["verdict"] = "passes, but ambiguous"
+    cols = ["ticker", "cik", "name", "first_filed", "candidate", "candidate_name",
+            "candidate_last", "verdict"]
+    return accepted, pd.DataFrame(rows, columns=cols)
+
+
+def chain_identities(links, load_submissions, ticker: str = "") -> list:
+    """The applicable links of a chain -> identity dicts, in date order.
+
+    Each dict is what ``resolve_identity`` returns (``cik``, ``submissions``,
+    ``valid_from``, ``valid_to``, ``how``) plus the link's ``via``. A link that is unverified, or whose CIK's name history does not
+    carry ``filer`` within the link's dates, is left out with a warning — its
+    stretch of the ticker's history is then empty, never another filer's.
+    """
+    out = []
+    for link in links:
+        start = _naive(pd.Timestamp(link.valid_from)) if link.valid_from else pd.NaT
+        end = _naive(pd.Timestamp(link.valid_to)) if link.valid_to else pd.NaT
+        subs = load_submissions(link.cik) if link.verified else None
+        if not (link.verified and _name_matches(subs, link.filer, start, end)):
+            warnings.warn(
+                f"{ticker}: the chain link to {link.filer} (CIK {link.cik}) is not "
+                f"confirmed against EDGAR, so it is not applied and "
+                f"{link.valid_from or '..'} -> {link.valid_to or '..'} stays empty.")
+            continue
+        out.append({"cik": int(link.cik), "submissions": subs,
+                    "valid_from": start, "valid_to": end, "how": "chain",
+                    "via": link.via})
+    return out
+
+
+# ---------------------------------------------------------------------------
 # Pulling the facts out of one company's JSON
 # ---------------------------------------------------------------------------
 
@@ -1107,6 +1538,34 @@ def _split_ratio(ratio: float) -> float:
     return 1.0
 
 
+def adjust_chain_shares(pieces) -> list:
+    """A chain's share counts, split-adjusted link by link onto a common basis.
+
+    ``pieces`` is ``[(via, raw shares Series)]`` in link order (see
+    ``TICKER_CIK_CHAINS``); the adjusted Series come back in the same order.
+
+    Within a link, ``split_adjust_shares`` as for any filer. Across an
+    ``"exchange"`` link each old share *became* one new share, so the old
+    filer's counts are on the new filer's basis already and additionally take
+    every split the new filer made later: they are multiplied by the factor the
+    new filer's first count received. The link is never itself read as a split.
+    Across a ``"handover"`` there is no common basis, so the adjustment
+    restarts: the earlier filer is put on its own last filing's basis and
+    nothing after the link touches it.
+    """
+    out = [None] * len(pieces)
+    carry = 1.0          # the factor later links impose on this one's counts
+    for i in range(len(pieces) - 1, -1, -1):
+        via, raw = pieces[i]
+        adjusted = split_adjust_shares(raw) * carry
+        out[i] = adjusted
+        if via != "exchange":
+            carry = 1.0
+        elif len(raw) and raw.iloc[0] > 0:
+            carry = adjusted.iloc[0] / raw.iloc[0]
+    return out
+
+
 # ---------------------------------------------------------------------------
 # The download
 # ---------------------------------------------------------------------------
@@ -1115,7 +1574,7 @@ def download_fundamentals(tickers, cache_dir, verbose: bool = True,
                           facts_max_age_days: float = FACTS_MAX_AGE_DAYS,
                           submissions_max_age_days: float = SUBMISSIONS_MAX_AGE_DAYS,
                           timeout: float = 30,
-                          windows=None, names=None) -> pd.DataFrame:
+                          windows=None, names=None, report=None) -> pd.DataFrame:
     """Shares, book equity, the annual columns and SIC for ``tickers`` -> the long frame.
 
     Columns ``COLUMNS``, one row per company filing that reported either fact,
@@ -1132,10 +1591,12 @@ def download_fundamentals(tickers, cache_dir, verbose: bool = True,
                      can be read and checked by eye.
     ``valid_from`` / ``valid_to``
                      the dates between which this identity owns the ticker,
-                     ``NaT`` for "always" -- set only where an override resolved
-                     a recycled symbol, because outside its window the symbol
+                     ``NaT`` for "always". Set where an override resolved a
+                     recycled symbol, because outside its window the symbol
                      belongs to a different company and the row must not be
-                     carried forward onto it. ``_asof_panel`` enforces it.
+                     carried forward onto it; and on every row of a chain
+                     (``TICKER_CIK_CHAINS``), where each filer owns the ticker
+                     for its own link. ``_asof_panel`` enforces them.
 
     ``windows`` is ``{ticker: (first_in, last_in)}`` -- the index membership
     window each ticker is being asked about, from ``membership_windows``. It is
@@ -1144,6 +1605,19 @@ def download_fundamentals(tickers, cache_dir, verbose: bool = True,
     wrong company (see "Point-in-time identity"). ``names`` is
     ``{ticker: company name}`` where one is known (today's constituent table),
     which lets the resolver corroborate rather than infer.
+
+    Three passes. (1) Every ticker is resolved to a chain of filers: its
+    ``TICKER_CIK_CHAINS`` entry if it has one, else ``resolve_identity``'s one
+    filer. (2) The current members among them go through
+    ``find_reorganisations``; a chain it accepts replaces the single filer, and
+    the verbose summary lists it with the instruction to promote it into the
+    table. (3) Each link's facts are pulled, kept inside the link's dates, and
+    the links concatenated; ``adjust_chain_shares`` puts the share counts on one
+    basis. Pass a dict as ``report`` to get the two tables behind the verbose
+    summary back: ``report["chain_links"]``, one row per link switch (both
+    filers, the switch date, the ratio of the last old share count to the first
+    new one, the filings on each side), and ``report["reorganisations"]``, the
+    detector's.
 
     A ticker neither SEC ticker file knows (renamed, delisted, or a share class
     SEC files under a different symbol), and a ticker whose only candidate filer
@@ -1164,53 +1638,63 @@ def download_fundamentals(tickers, cache_dir, verbose: bool = True,
             cache_dir / "submissions" / f"CIK{int(cik):010d}.json.gz",
             submissions_max_age_days, timeout=timeout, missing_ok=True)
 
-    rows, unknown, recycled, no_facts = [], [], [], []
-    iterator = tqdm(tickers, desc="Fetching EDGAR fundamentals", disable=not verbose)
-    for ticker in iterator:
-        identity = resolve_identity(ticker, windows.get(ticker), cik_map,
-                                    load_submissions, names.get(ticker))
-        if identity is None:
-            (unknown if ticker not in cik_map else recycled).append(ticker)
-            continue
-
-        cik = identity["cik"]
-        submissions = identity["submissions"]
-        facts = fetch_json(
-            COMPANY_FACTS_URL.format(cik=cik),
-            cache_dir / "companyfacts" / f"CIK{cik:010d}.json.gz",
+    def load_facts(cik):
+        return fetch_json(
+            COMPANY_FACTS_URL.format(cik=int(cik)),
+            cache_dir / "companyfacts" / f"CIK{int(cik):010d}.json.gz",
             facts_max_age_days, timeout=timeout, missing_ok=True)
-        sic = extract_sic(submissions)
 
-        if not facts:
+    def load_lookup():
+        return cik_lookup_index(fetch_text(
+            CIK_LOOKUP_URL, cache_dir / "cik-lookup-data.txt.gz",
+            LOOKUP_MAX_AGE_DAYS, timeout=max(timeout, 300)))
+
+    # 1. Who held each ticker: a chain of one or more filers, or nothing.
+    chains, unknown, recycled = {}, [], []
+    for ticker in tickers:
+        if ticker in TICKER_CIK_CHAINS:
+            links = chain_identities(TICKER_CIK_CHAINS[ticker], load_submissions, ticker)
+        else:
+            identity = resolve_identity(ticker, windows.get(ticker), cik_map,
+                                        load_submissions, names.get(ticker))
+            links = [dict(identity, via="first")] if identity else []
+        if links:
+            chains[ticker] = links
+        else:
+            (unknown if ticker not in cik_map else recycled).append(ticker)
+
+    # 2. Current members whose filer is too young for its window: find the
+    #    predecessor it took the ticker over from.
+    members = {t: (links[0]["cik"], windows[t][0]) for t, links in chains.items()
+               if len(links) == 1 and links[0]["how"] in ("name", "current holder")
+               and t in windows and pd.isna(windows[t][1])}
+    accepted, reorganisations = find_reorganisations(members, load_submissions,
+                                                     load_lookup)
+    for ticker, links in accepted.items():
+        chains[ticker] = chain_identities(links, load_submissions, ticker) \
+            or chains[ticker]
+
+    # 3. The facts, link by link.
+    rows, link_rows, no_facts = [], [], []
+    iterator = tqdm(sorted(chains), desc="Fetching EDGAR fundamentals",
+                    disable=not verbose)
+    for ticker in iterator:
+        pieces = []
+        for link in chains[ticker]:
+            facts = load_facts(link["cik"])
+            frame, raw_shares = _link_frame(ticker, link, facts) if facts \
+                else (None, None)
+            pieces.append((link, frame, raw_shares))
+        pieces = [p for p in pieces if p[1] is not None]
+        if not pieces:
             no_facts.append(ticker)
             continue
 
-        shares = split_adjust_shares(extract_shares(facts))
-        equity = extract_book_equity(facts)
-        frame = pd.DataFrame({"shares": shares, "book_equity": equity})
-        # The annual columns join on the same filing date: a 10-K's cover
-        # page, balance sheet and income statement are one filing, so its row
-        # carries all of them; a 10-Q's row has the annual columns NaN, and the
-        # point-in-time join carries the last 10-K's numbers across it.
-        frame = frame.join(extract_annual_fundamentals(facts), how="outer")
-        if frame.empty:
-            no_facts.append(ticker)
-            continue
-        frame = frame.dropna(how="all")
-        if frame.empty:
-            no_facts.append(ticker)
-            continue
-
-        frame = frame.sort_index()
-        frame.insert(0, "ticker", ticker)
-        frame.insert(1, "cik", cik)
-        frame.insert(2, "name_at_time",
-                     [name_at(submissions, d) for d in frame.index])
-        frame.insert(3, "filed", frame.index)
-        frame["sic"] = sic
-        frame["valid_from"] = identity["valid_from"]
-        frame["valid_to"] = identity["valid_to"]
-        rows.append(frame.reset_index(drop=True))
+        adjusted = adjust_chain_shares([(link["via"], raw) for link, _, raw in pieces])
+        for (link, frame, _), shares in zip(pieces, adjusted):
+            frame["shares"] = shares.reindex(frame["filed"]).to_numpy()
+            rows.append(frame)
+        link_rows += _link_report(ticker, pieces)
 
     if not rows:
         warnings.warn("EDGAR returned no fundamentals for any requested ticker.")
@@ -1223,22 +1707,117 @@ def download_fundamentals(tickers, cache_dir, verbose: bool = True,
     out["sic"] = out["sic"].astype("Int64")
     out["cik"] = out["cik"].astype("Int64")
     out = out[COLUMNS].sort_values(["ticker", "filed"]).reset_index(drop=True)
+    links = pd.DataFrame(link_rows, columns=LINK_REPORT_COLUMNS)
+    if report is not None:
+        report.update(chain_links=links, reorganisations=reorganisations)
 
     if verbose:
-        print(f"  EDGAR: {out['ticker'].nunique()}/{len(tickers)} tickers, "
-              f"{len(out)} filings, "
-              f"{out['filed'].min().date()} -> {out['filed'].max().date()}")
-        if unknown:
-            print(f"    {len(unknown)} ticker(s) in neither SEC ticker file "
-                  f"(renamed or delisted), e.g. {unknown[:8]}")
-        if recycled:
-            print(f"    {len(recycled)} recycled ticker(s): today's holder of the "
-                  f"symbol cannot be the index member, and the former holder's "
-                  f"CIK is unknown, e.g. {recycled[:8]}")
-        if no_facts:
-            print(f"    {len(no_facts)} ticker(s) with a CIK but no usable facts, "
-                  f"e.g. {no_facts[:8]}")
+        _print_summary(out, tickers, unknown, recycled, no_facts, links, accepted,
+                       reorganisations)
     return out
+
+
+def _link_frame(ticker: str, link: dict, facts: dict):
+    """One link's rows, cut at the chain's switches -> ``(frame, raw shares)``.
+
+    ``frame`` has every column of ``COLUMNS`` but with ``shares`` still raw;
+    the chain's split adjustment happens once all links are in, because a split
+    after a link restates the counts before it. ``(None, None)`` when nothing
+    is left.
+
+    Only the *switches* are cut: a chain link loses its filings after its
+    ``valid_to`` (the old registrant often keeps filing as a subsidiary — Apache
+    filed 10-Qs until 2024, three years after APA took the ticker) and a later
+    link its filings before its ``valid_from`` (a merger shell's pre-closing
+    10-Q), so two filers' rows never interleave. A first link keeps its earlier
+    filings, because the as-of join needs the last one filed before the window
+    opens, and ``_asof_panel``'s validity mask hides it until then. Identities
+    that are not chains are not cut at all, as before chains existed.
+    """
+    shares = extract_shares(facts)
+    frame = pd.DataFrame({"shares": shares, "book_equity": extract_book_equity(facts)})
+    # The annual columns join on the same filing date: a 10-K's cover page,
+    # balance sheet and income statement are one filing, so its row carries
+    # all of them; a 10-Q's row has the annual columns NaN, and the
+    # point-in-time join carries the last 10-K's numbers across it.
+    frame = frame.join(extract_annual_fundamentals(facts), how="outer")
+    frame = frame.dropna(how="all")
+    start, end = link["valid_from"], link["valid_to"]
+    inside = np.ones(len(frame), dtype=bool)
+    if link["how"] == "chain":
+        if pd.notna(end):
+            inside &= frame.index <= end
+        if pd.notna(start) and link["via"] != "first":
+            inside &= frame.index >= start
+    frame = frame[inside].sort_index()
+    if frame.empty:
+        return None, None
+
+    submissions = link["submissions"]
+    frame.insert(0, "ticker", ticker)
+    frame.insert(1, "cik", link["cik"])
+    frame.insert(2, "name_at_time", [name_at(submissions, d) for d in frame.index])
+    frame.insert(3, "filed", frame.index)
+    frame["sic"] = extract_sic(submissions)
+    frame["valid_from"] = start
+    frame["valid_to"] = end
+    raw_shares = frame["shares"].dropna()
+    return frame.reset_index(drop=True), raw_shares
+
+
+LINK_REPORT_COLUMNS = ["ticker", "old_cik", "old_name", "new_cik", "new_name",
+                       "switch", "via", "share_ratio", "filings_before",
+                       "filings_after"]
+
+
+def _link_report(ticker: str, pieces) -> list:
+    """One row per switch in a chain; ``share_ratio`` is last old / first new count."""
+    out = []
+    for (old, old_frame, old_raw), (new, new_frame, new_raw) in zip(pieces, pieces[1:]):
+        ratio = (old_raw.iloc[-1] / new_raw.iloc[0]
+                 if len(old_raw) and len(new_raw) else float("nan"))
+        out.append({"ticker": ticker,
+                    "old_cik": old["cik"], "old_name": old_frame["name_at_time"].iloc[-1],
+                    "new_cik": new["cik"], "new_name": new_frame["name_at_time"].iloc[0],
+                    "switch": new["valid_from"], "via": new["via"],
+                    "share_ratio": ratio, "filings_before": len(old_frame),
+                    "filings_after": len(new_frame)})
+    return out
+
+
+def _print_summary(out, tickers, unknown, recycled, no_facts, links, accepted,
+                   reorganisations) -> None:
+    """The download's verbose report: coverage, the misses, and the chains."""
+    print(f"  EDGAR: {out['ticker'].nunique()}/{len(tickers)} tickers, "
+          f"{len(out)} filings, "
+          f"{out['filed'].min().date()} -> {out['filed'].max().date()}")
+    if unknown:
+        print(f"    {len(unknown)} ticker(s) in neither SEC ticker file "
+              f"(renamed or delisted), e.g. {unknown[:8]}")
+    if recycled:
+        print(f"    {len(recycled)} recycled ticker(s): today's holder of the "
+              f"symbol cannot be the index member, and the former holder's "
+              f"CIK is unknown, e.g. {recycled[:8]}")
+    if no_facts:
+        print(f"    {len(no_facts)} ticker(s) with a CIK but no usable facts, "
+              f"e.g. {no_facts[:8]}")
+
+    if not links.empty:
+        print(f"    {len(links)} chain link(s) (one ticker, several filers):")
+        with pd.option_context("display.width", 200, "display.max_columns", 20):
+            print(links.to_string(index=False))
+    if accepted:
+        print(f"    find_reorganisations accepted {len(accepted)} chain(s): "
+              f"{sorted(accepted)}. Check each against the table above and "
+              f"promote it into fundamentals.TICKER_CIK_CHAINS.")
+    unsettled = reorganisations[~reorganisations["ticker"].isin(list(accepted))] \
+        if not reorganisations.empty else reorganisations
+    if not unsettled.empty:
+        print(f"    {unsettled['ticker'].nunique()} current member(s) whose filer is "
+              f"too young for its window and no single predecessor passed; "
+              f"settle them in TICKER_CIK_CHAINS:")
+        with pd.option_context("display.width", 200, "display.max_columns", 20):
+            print(unsettled.to_string(index=False))
 
 
 # ---------------------------------------------------------------------------

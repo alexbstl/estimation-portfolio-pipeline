@@ -21,6 +21,11 @@ Three layers are covered, in the order the data flows through them:
 ``TestIdentityInTheDownloadedFrame`` / ``TestPointInTimeJoin``
                          point-in-time identity: a recycled symbol must resolve
                          to the company that held it *then*, or to nothing.
+``TestIdentityChains`` / ``TestFindReorganisations``
+                         one ticker, several filers over time: each filer's rows
+                         inside its link, one share basis across a one-for-one
+                         exchange, and a detector that accepts only a single
+                         confirmed predecessor.
 """
 import json
 from pathlib import Path
@@ -903,3 +908,180 @@ class TestAnnualStyles:
             assert factor_group(style) == "style"
         assert cmod.DEFAULT_STYLES == ["beta", "momentum", "reversal",
                                        "volatility", "rate_beta"]
+
+
+# ---------------------------------------------------------------------------
+# Identity chains: one ticker, several filers over time
+# ---------------------------------------------------------------------------
+#
+# The case these cover is a holding-company reorganisation (XOM, 2026-07-01):
+# the old registrant files up to the switch *and after it*, as a subsidiary;
+# the new one files a shell report before the switch, then takes over. The
+# ticker is one business throughout, so the frame must carry the old filer's
+# rows to the switch and the new filer's after it, never interleaved.
+
+def _facts(shares=None, equity=None):
+    """A company-facts document from ``{filed: value}`` share and equity dicts."""
+    def entries(values, unit):
+        return [{"end": filed, "val": value, "filed": filed, "form": "10-Q",
+                 "fp": "Q1", "accn": f"acc-{filed}"}
+                for filed, value in (values or {}).items()]
+    return {"facts": {
+        "dei": {"EntityCommonStockSharesOutstanding":
+                {"units": {"shares": entries(shares, "shares")}}},
+        "us-gaap": {"StockholdersEquity": {"units": {"USD": entries(equity, "USD")}}},
+    }}
+
+
+def _subs(cik, name, first, last, former=(), forms=None):
+    """A submissions document: the name, former names, and a filing span."""
+    dates = [first, last]
+    return {"cik": str(cik), "name": name, "sic": "2911",
+            "formerNames": [{"name": n, "from": a, "to": b} for n, a, b in former],
+            "filings": {"recent": {"filingDate": dates,
+                                   "form": list(forms or ["10-Q", "10-Q"])},
+                        "files": []}}
+
+
+OLD_FILER = _subs(1001, "Oldco Corp", "1995-01-01", "2026-09-01")
+NEW_FILER = _subs(2002, "Oldco Holdings Corp", "2021-06-01", "2026-09-01")
+
+CHAIN = {"OLD": [
+    fmod.Link(1001, "Oldco Corp", None, "2021-06-30", "first", True, "test"),
+    fmod.Link(2002, "Oldco Holdings Corp", "2021-07-01", None, "exchange", True, "test"),
+]}
+
+
+class TestIdentityChains:
+    def _download(self, monkeypatch, tmp_path, chains, old_facts, new_facts):
+        by_cik = {1001: (OLD_FILER, old_facts), 2002: (NEW_FILER, new_facts)}
+        monkeypatch.setattr(fmod, "ticker_to_cik",
+                            lambda cache_dir, timeout=30: {"OLD": 2002})
+
+        def fake_fetch(url, cache_path, max_age_days, timeout=30, missing_ok=False):
+            subs, facts = by_cik[int(url.rsplit("CIK", 1)[1].split(".")[0])]
+            return facts if "companyfacts" in url else subs
+
+        monkeypatch.setattr(fmod, "fetch_json", fake_fetch)
+        self.report = {}
+        with mock.patch.object(fmod, "TICKER_CIK_CHAINS", chains):
+            return download_fundamentals(["OLD"], tmp_path, verbose=False,
+                                         report=self.report)
+
+    def test_each_filer_is_kept_inside_its_link_and_the_rows_are_in_date_order(
+            self, monkeypatch, tmp_path):
+        old = _facts(shares={"2021-02-01": 1e8, "2021-05-01": 1e8,
+                             "2021-08-01": 9e7},            # a subsidiary filing
+                     equity={"2021-02-01": 5e8, "2021-05-01": 5e8, "2021-08-01": 1e6})
+        new = _facts(shares={"2021-06-15": 1e3 * 1e3,         # the pre-switch shell
+                             "2021-08-02": 1e8, "2021-11-01": 1e8},
+                     equity={"2021-06-15": 1.0, "2021-08-02": 5e8, "2021-11-01": 5e8})
+        out = self._download(monkeypatch, tmp_path, CHAIN, old, new)
+
+        assert list(out["filed"]) == list(pd.to_datetime(
+            ["2021-02-01", "2021-05-01", "2021-08-02", "2021-11-01"]))
+        assert list(out["cik"]) == [1001, 1001, 2002, 2002]
+        assert list(out["name_at_time"]) == ["OLDCO", "OLDCO", "OLDCO", "OLDCO"]
+        assert (out.loc[out["cik"] == 1001, "valid_to"] == pd.Timestamp("2021-06-30")).all()
+        assert (out.loc[out["cik"] == 2002, "valid_from"] == pd.Timestamp("2021-07-01")).all()
+        report = self.report["chain_links"]
+        assert report.iloc[0]["share_ratio"] == pytest.approx(1.0)
+        assert (report.iloc[0]["filings_before"], report.iloc[0]["filings_after"]) == (2, 2)
+
+    def test_a_later_split_restates_the_old_filer_but_the_link_is_not_a_split(
+            self, monkeypatch, tmp_path):
+        """An exchange: one basis. The 2x jump at the link is a merger and stays."""
+        old = _facts(shares={"2021-02-01": 1e8, "2021-05-01": 1e8})
+        new = _facts(shares={"2021-08-02": 2e8, "2022-02-01": 8e8})   # 4-for-1 later
+        out = self._download(monkeypatch, tmp_path, CHAIN, old, new)
+        np.testing.assert_allclose(out["shares"], [4e8, 4e8, 8e8, 8e8])
+
+    def test_a_handover_keeps_each_filer_on_its_own_basis(self, monkeypatch, tmp_path):
+        chain = {"OLD": [CHAIN["OLD"][0], CHAIN["OLD"][1]._replace(via="handover")]}
+        old = _facts(shares={"2021-02-01": 1e8, "2021-05-01": 1e8})
+        new = _facts(shares={"2021-08-02": 2e8, "2022-02-01": 8e8})
+        out = self._download(monkeypatch, tmp_path, chain, old, new)
+        np.testing.assert_allclose(out["shares"], [1e8, 1e8, 8e8, 8e8])
+
+    def test_the_join_carries_the_ticker_across_the_switch(self):
+        """Two windows for one ticker: the union is kept, not the first one."""
+        frame = pd.DataFrame({
+            "ticker": ["OLD", "OLD"], "filed": pd.to_datetime(["2021-05-01", "2021-08-02"]),
+            "shares": [1e8, 1.1e8],
+            "valid_from": [pd.NaT, pd.Timestamp("2021-07-01")],
+            "valid_to": [pd.Timestamp("2021-06-30"), pd.NaT]})
+        weekly = pd.DatetimeIndex(pd.to_datetime(["2021-07-02", "2021-08-06"]))
+        panel = cmod._asof_panel(frame, "shares", weekly)
+        assert panel.loc[weekly[0], "OLD"] == 1e8        # old filer, carried forward
+        assert panel.loc[weekly[1], "OLD"] == 1.1e8
+
+    def test_every_shipped_chain_link_is_confirmed_and_contiguous_in_order(self):
+        for ticker, links in fmod.TICKER_CIK_CHAINS.items():
+            assert all(link.verified for link in links), ticker
+            assert links[0].via == "first" and all(l.via != "first" for l in links[1:])
+            for before, after in zip(links, links[1:]):
+                assert pd.Timestamp(before.valid_to) < pd.Timestamp(after.valid_from), ticker
+
+    def test_no_ticker_is_in_both_tables(self):
+        chained = set(fmod.TICKER_CIK_CHAINS)
+        assert not chained & {t for t, _, _ in fmod.TICKER_CIK_OVERRIDES}
+
+
+class TestFindReorganisations:
+    """The detector: accept exactly one confirmed predecessor, never guess."""
+
+    NEW = _subs(2002, "Oldco Holdings Corp", "2021-07-01", "2026-09-01",
+                forms=["8-K12B", "10-Q"])
+    MEMBERS = {"OLD": (2002, pd.Timestamp("2006-10-31"))}
+
+    def _run(self, by_cik, index):
+        return fmod.find_reorganisations(self.MEMBERS, lambda cik: by_cik.get(int(cik)),
+                                         index)
+
+    def test_one_candidate_passing_is_accepted_as_an_exchange(self):
+        predecessor = _subs(1001, "OLDCO CORP /NJ/", "1995-01-01", "2021-05-10")
+        stranger = _subs(3003, "Oldco Inc", "1995-01-01", "2003-01-01")   # died in 2003
+        accepted, report = self._run({2002: self.NEW, 1001: predecessor, 3003: stranger},
+                                     {"OLDCO": {1001, 2002, 3003}})
+        links = accepted["OLD"]
+        assert [l.cik for l in links] == [1001, 2002]
+        assert [l.via for l in links] == ["first", "exchange"]
+        assert links[1].valid_from == "2021-07-01" and links[0].valid_to == "2021-06-30"
+        verdicts = dict(zip(report["candidate"], report["verdict"]))
+        assert verdicts[1001] == "passes"
+        assert verdicts[3003].startswith("last 10-K/10-Q")
+
+    def test_two_candidates_passing_are_both_rejected_as_ambiguous(self):
+        one = _subs(1001, "Oldco Corp", "1995-01-01", "2021-05-10")
+        two = _subs(3003, "Oldco Co", "1999-01-01", "2021-06-20")
+        accepted, report = self._run({2002: self.NEW, 1001: one, 3003: two},
+                                     {"OLDCO": {1001, 2002, 3003}})
+        assert accepted == {}
+        assert set(report["verdict"]) == {"passes, but ambiguous"}
+
+    def test_a_filer_that_renamed_into_the_ticker_is_not_a_reorganisation(self):
+        """Trane Technologies was Ingersoll-Rand plc at its first filing."""
+        renamed = _subs(2002, "Newname plc", "2009-07-01", "2026-09-01",
+                        former=[("Oldco plc", "2009-07-01", "2020-02-24")])
+        predecessor = _subs(1001, "Oldco Co Ltd", "1995-01-01", "2009-05-08")
+        accepted, report = fmod.find_reorganisations(
+            {"TT": (2002, pd.Timestamp("2007-11-30"))},
+            lambda cik: {2002: renamed, 1001: predecessor}.get(int(cik)),
+            {"OLDCO": {1001, 2002}})
+        assert accepted == {}
+        assert report["verdict"].iloc[0] == "names differ at the switch"
+
+    def test_a_filer_old_enough_for_its_window_is_not_looked_at(self):
+        """The forty-megabyte lookup is not even built."""
+        def never():
+            raise AssertionError("lookup built for no candidate")
+        accepted, report = fmod.find_reorganisations(
+            {"OLD": (1001, pd.Timestamp("2006-10-31"))},
+            lambda cik: _subs(1001, "Oldco Corp", "1995-01-01", "2026-09-01"), never)
+        assert accepted == {} and report.empty
+
+    def test_the_lookup_file_is_read_by_name_stem(self):
+        index = fmod.cik_lookup_index(
+            "EXXON MOBIL CORP:0000034088:\nEXXONMOBIL HOLDINGS CORP:0002115436:\n"
+            ":0001003197:\n")
+        assert index["EXXONMOBIL"] == {34088, 2115436}
