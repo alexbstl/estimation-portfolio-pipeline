@@ -26,6 +26,9 @@ Three layers are covered, in the order the data flows through them:
                          inside its link, one share basis across a one-for-one
                          exchange, and a detector that accepts only a single
                          confirmed predecessor.
+``TestShareClasses``     a multi-class filer's count summed from its cover pages
+                         (Berkshire's A at 1,500 B), the weighted-average
+                         fallback, and the ``shares_source`` label.
 """
 import json
 from pathlib import Path
@@ -787,6 +790,8 @@ class TestAnnualExtraction:
             return submissions
         monkeypatch.setattr(fmod, "fetch_json", fake_fetch)
         monkeypatch.setattr(fmod, "ticker_to_cik", lambda *a, **k: {"ANN": 9999999})
+        # No share count at all reads as a multi-class filer; no cover pages here.
+        monkeypatch.setattr(fmod, "fetch_cover_shares", lambda *a, **k: None)
         out = download_fundamentals(["ANN"], tmp_path, verbose=False)
         assert list(out.columns) == fmod.COLUMNS
         row = out.set_index("filed").loc[K20]
@@ -1085,3 +1090,125 @@ class TestFindReorganisations:
             "EXXON MOBIL CORP:0000034088:\nEXXONMOBIL HOLDINGS CORP:0002115436:\n"
             ":0001003197:\n")
         assert index["EXXONMOBIL"] == {34088, 2115436}
+
+
+# ---------------------------------------------------------------------------
+# Share classes: the cover page when the undimensioned total is missing
+# ---------------------------------------------------------------------------
+
+def _instance(classes, total=None, cover="2026-07-15", stale=None):
+    """A cut-down XBRL instance: per-class cover counts, optionally a total."""
+    ctx, facts = [], []
+    for i, (member, value) in enumerate(classes.items()):
+        ctx.append(f"""<xbrli:context id="c{i}"><xbrli:entity>
+          <xbrli:identifier scheme="http://www.sec.gov/CIK">0000000001</xbrli:identifier>
+          <xbrli:segment><xbrldi:explicitMember dimension="us-gaap:StatementClassOfStockAxis"
+            >{member}</xbrldi:explicitMember></xbrli:segment></xbrli:entity>
+          <xbrli:period><xbrli:instant>{cover}</xbrli:instant></xbrli:period></xbrli:context>""")
+        facts.append(f'<dei:EntityCommonStockSharesOutstanding contextRef="c{i}" '
+                     f'unitRef="shares" decimals="INF">{value}</dei:EntityCommonStockSharesOutstanding>')
+    if stale:        # an older date's class count in the same filing: not the cover
+        ctx.append("""<xbrli:context id="old"><xbrli:entity><xbrli:identifier scheme="x">1</xbrli:identifier>
+          <xbrli:segment><xbrldi:explicitMember dimension="us-gaap:StatementClassOfStockAxis"
+            >us-gaap:CommonClassAMember</xbrldi:explicitMember></xbrli:segment></xbrli:entity>
+          <xbrli:period><xbrli:instant>2025-01-01</xbrli:instant></xbrli:period></xbrli:context>""")
+        facts.append(f'<dei:EntityCommonStockSharesOutstanding contextRef="old" '
+                     f'unitRef="shares">{stale}</dei:EntityCommonStockSharesOutstanding>')
+    if total is not None:
+        ctx.append("""<xbrli:context id="t"><xbrli:entity><xbrli:identifier scheme="x">1</xbrli:identifier>
+          </xbrli:entity><xbrli:period><xbrli:instant>2026-07-15</xbrli:instant></xbrli:period></xbrli:context>""")
+        facts.append(f'<dei:EntityCommonStockSharesOutstanding contextRef="t" '
+                     f'unitRef="shares">{total}</dei:EntityCommonStockSharesOutstanding>')
+    return f"""<?xml version="1.0" encoding="utf-8"?>
+<xbrli:xbrl xmlns:xbrli="http://www.xbrl.org/2003/instance"
+            xmlns:xbrldi="http://xbrl.org/2006/xbrldi"
+            xmlns:dei="http://xbrl.sec.gov/dei/2024"
+            xmlns:us-gaap="http://fasb.org/us-gaap/2024">
+{''.join(ctx)}{''.join(facts)}</xbrli:xbrl>""".encode()
+
+
+def _no_total_facts(cik_filed, weighted=None):
+    """Company facts for a filer with equity on every filing and no share total."""
+    equity = [{"end": d, "val": 1e9, "filed": d, "form": "10-Q", "fp": "Q2",
+               "accn": f"acc-{d}"} for d in cik_filed]
+    wab = [{"start": s, "end": e, "val": v, "filed": d, "form": "10-Q", "accn": f"acc-{d}"}
+           for d, s, e, v in (weighted or [])]
+    return {"facts": {"us-gaap": {
+        "StockholdersEquity": {"units": {"USD": equity}},
+        "WeightedAverageNumberOfSharesOutstandingBasic": {"units": {"shares": wab}}}}}
+
+
+class TestShareClasses:
+    def test_the_classes_at_the_cover_date_are_read_and_summed(self):
+        xml = _instance({"us-gaap:CommonClassAMember": 5_868_000_000,
+                         "goog:CapitalClassCMember": 5_527_000_000},
+                        stale=1_000_000)
+        cover = fmod.parse_cover_shares(xml)
+        assert cover["cover_date"] == "2026-07-15"
+        assert cover["total"] is None
+        assert cover["classes"] == {"CommonClassAMember": 5.868e9,
+                                    "CapitalClassCMember": 5.527e9}
+        assert fmod.class_sum(cover["classes"], cik=1) == pytest.approx(11.395e9)
+
+    def test_berkshire_counts_a_class_a_share_as_1500_b_shares(self):
+        classes = fmod.parse_cover_shares(_instance(
+            {"us-gaap:CommonClassAMember": 488_450,
+             "us-gaap:CommonClassBMember": 1_408_035_161}))["classes"]
+        assert fmod.class_sum(classes, cik=1067983) == pytest.approx(
+            488_450 * 1500 + 1_408_035_161)
+        assert fmod.class_sum(classes, cik=1) == pytest.approx(488_450 + 1_408_035_161)
+
+    def test_a_multi_class_filer_is_read_and_labelled(self):
+        filed = ["2021-04-28", "2021-07-28", "2022-10-25"]
+        covers = {"acc-2021-04-28": {"classes": {"A": 3.0e8, "C": 3.7e8}},
+                  "acc-2021-07-28": {"classes": {"A": 3.0e8, "C": 3.6e8}},
+                  "acc-2022-10-25": {"classes": {"A": 6.0e9, "C": 7.2e9}}}   # after 20:1
+        shares, source = fmod.fill_share_counts(
+            pd.to_datetime(filed), _no_total_facts(filed), 1,
+            lambda cik, accn: covers[accn])
+        assert list(source) == ["dei_class_sum"] * 3
+        assert shares.iloc[0] == pytest.approx(6.7e8)
+        # the combined series still split-adjusts: 6.6e8 -> 13.2e9 is a 20-for-1
+        adjusted = split_adjust_shares(shares)
+        assert adjusted.iloc[0] == pytest.approx(6.7e8 * 20)
+
+    def test_where_no_class_parses_the_weighted_average_stands_in(self):
+        filed = ["2021-04-28", "2021-07-28"]
+        facts = _no_total_facts(filed, weighted=[
+            ("2021-04-28", "2020-04-01", "2021-03-31", 9.9e8),   # the year to date...
+            ("2021-04-28", "2021-01-01", "2021-03-31", 1.0e9),   # ...and the quarter
+            ("2021-07-28", "2021-04-01", "2021-06-30", 1.1e9)])
+        shares, source = fmod.fill_share_counts(pd.to_datetime(filed), facts, 1,
+                                                lambda cik, accn: None)
+        assert list(source) == ["weighted_basic", "weighted_basic"]
+        assert list(shares) == [1.0e9, 1.1e9]                    # the quarter, not the YTD
+
+    def test_berkshire_before_the_2010_split_uses_the_weighted_average_in_b_shares(self):
+        filed = ["2009-11-06", "2010-05-07"]
+        facts = _no_total_facts(filed, weighted=[
+            ("2009-11-06", "2009-07-01", "2009-09-30", 1_550_000)])
+        read = mock.Mock(return_value={"classes": {"CommonClassAMember": 9.4e5,
+                                                   "CommonClassBMember": 1.1e9}})
+        shares, source = fmod.fill_share_counts(pd.to_datetime(filed), facts, 1067983, read)
+        assert list(source) == ["weighted_basic", "dei_class_sum"]
+        assert shares.iloc[0] == pytest.approx(1_550_000 * 1500)
+        assert read.call_count == 1                              # 2009 was never read
+
+    def test_a_filer_with_a_total_on_most_filings_is_not_read(self):
+        filed = pd.to_datetime(["2020-02-14", "2020-05-08", "2020-08-07"])
+        facts = _facts(shares={"2020-02-14": 1e8, "2020-05-08": 1e8},
+                       equity={d: 1e9 for d in ("2020-02-14", "2020-05-08", "2020-08-07")})
+        read = mock.Mock()
+        shares, source = fmod.fill_share_counts(filed, facts, 1, read)
+        read.assert_not_called()
+        assert list(source) == ["dei_total", "dei_total", None]
+
+    def test_the_instance_is_picked_from_the_filing_index(self):
+        listing = {"directory": {"item": [{"name": n} for n in (
+            "FilingSummary.xml", "goog-20260630_cal.xml", "goog-20260630_htm.xml",
+            "goog-20260630_lab.xml", "goog-20260630.htm")]}}
+        assert fmod._instance_name(listing) == "goog-20260630_htm.xml"
+        old = {"directory": {"item": [{"name": "goog-20150930.xml"},
+                                      {"name": "goog-20150930_pre.xml"}]}}
+        assert fmod._instance_name(old) == "goog-20150930.xml"
+        assert fmod._instance_name({"directory": {"item": [{"name": "a.htm"}]}}) is None

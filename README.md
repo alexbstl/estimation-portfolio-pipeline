@@ -3336,6 +3336,31 @@ daily form.
   rows (13 since 2012; GE, CCI, CTVA, AEP) carry a *negative* payment — a filer's sign error on
   either leg, present before the fix too; winsorization bounds them and nothing flips them.
 
+  **Share counts of multi-class filers (2026-09-26).** A company with several classes of common
+  stock (Alphabet, Meta, Fox, News Corp, Brown-Forman, Berkshire, ...) reports the cover-page
+  count *per class*, on the `us-gaap:StatementClassOfStockAxis` dimension, and many never file the
+  undimensioned total; the company-facts API drops dimensioned facts, so 31 current members had no
+  share count at all. For a filer missing the total on more than half its filings
+  (`MULTI_CLASS_MIN_MISSING`), each such 10-K/10-Q is now read at the source — the filing index,
+  then the XBRL instance (EDGAR's extracted `*_htm.xml` for inline filings) — and the per-class
+  counts at the cover date are summed; the parsed result is cached per filing under
+  `output/cache/edgar/cover/`. Where no class parses, the period's
+  `us-gaap:WeightedAverageNumberOfSharesOutstandingBasic` stands in. The new column
+  `shares_source` says which: `dei_total`, `dei_class_sum` or `weighted_basic`. **The class sum is
+  a first-order approximation**: it counts every class as one share of the same company, so
+  times the listed class's price it is the market cap only when the classes are worth about the
+  same — true where they differ in votes (Alphabet, Meta, Fox), wrong where they differ in
+  economic weight. The one such case here is handled by name: **Berkshire's Class A counts as
+  1,500 Class B shares** (from the 2010-01-21 B split; earlier Berkshire filings use the weighted
+  average, which Berkshire reports in A-equivalents, times 1,500), and Berkshire's undimensioned
+  count, which is Class-A-scale, is never used. **No other conversion ratio is modelled.** Split
+  adjustment runs on the combined series as before. Two known soft spots: an undimensioned
+  "total" can itself be one class (News Corp's 2009-10 filings, years before FOX/FOXA entered the
+  index), and a weighted average can count only the economic class (one TKO filing).
+  Measured on the 2026-09-26 pull: 3,342 filings read, all 31 current members now have a count
+  (current members with shares 472 → 503 of 503), and the frame's counts split 39,098
+  `dei_total`, 3,500 `dei_class_sum`, 163 `weighted_basic`.
+
   **A ticker is not an identity (fixed 2026-09-20).** SEC's two ticker files say who holds a
   symbol *today*, and symbols get recycled, so before this fix every ticker resolved to its
   present-day holder no matter which decade the join was about: `STI` was SunTrust from 2006 to

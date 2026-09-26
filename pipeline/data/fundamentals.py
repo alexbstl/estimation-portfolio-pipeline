@@ -69,6 +69,7 @@ is single-threaded.
 from __future__ import annotations
 
 import gzip
+import io
 import json
 import os
 import re
@@ -127,7 +128,12 @@ EQUITY_CONCEPTS = (
 # The columns of fundamentals.parquet, in order. ``cik``, ``name_at_time``,
 # ``valid_from`` and ``valid_to`` are the point-in-time identity of the row —
 # see "Point-in-time identity" below for why a ticker alone is not one.
-COLUMNS = ["ticker", "cik", "name_at_time", "filed", "shares", "book_equity",
+# ``shares_source`` says where the share count came from — see "Share classes"
+# below: ``dei_total`` (the cover page's undimensioned total), ``dei_class_sum``
+# (the per-class counts summed) or ``weighted_basic`` (the period's weighted
+# average), empty where there is no count.
+COLUMNS = ["ticker", "cik", "name_at_time", "filed", "shares", "shares_source",
+           "book_equity",
            "profitability", "investment", "accruals", "leverage",
            "net_income", "payout_amount",
            "sic", "valid_from", "valid_to"]
@@ -284,6 +290,27 @@ def fetch_text(url: str, cache_path: Path, max_age_days: float,
             if attempt < MAX_ATTEMPTS:
                 time.sleep(RETRY_BACKOFF * attempt)
     return (_fallback(cached, url, last_error) or {}).get("text", "")
+
+
+def _get(url: str, timeout: float = 30) -> requests.Response:
+    """One GET under the rate limit and the retry loop; raises the last error.
+
+    For the EDGAR archive documents that are not cached as fetched (a filing's
+    index and XBRL instance: only what is parsed out of them is kept).
+    """
+    last_error = None
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        try:
+            _throttle()
+            resp = requests.get(url, headers={**_headers(), "Accept": "*/*"},
+                                timeout=timeout)
+            resp.raise_for_status()
+            return resp
+        except (requests.RequestException, RuntimeError) as e:
+            last_error = e
+            if attempt < MAX_ATTEMPTS:
+                time.sleep(RETRY_BACKOFF * attempt)
+    raise last_error
 
 
 def _fallback(cached, url: str, error):
@@ -1172,6 +1199,244 @@ def extract_shares(facts: dict) -> pd.Series:
     return shares[shares >= MIN_PLAUSIBLE_SHARES]
 
 
+# ---------------------------------------------------------------------------
+# Share classes: the cover page, when the total is missing
+# ---------------------------------------------------------------------------
+
+# **The gap.** A company with more than one class of common stock reports the
+# cover-page count *per class* — Alphabet's A, B and C, Fox's A and B, Meta's A
+# and B — as ``dei:EntityCommonStockSharesOutstanding`` facts on the
+# ``us-gaap:StatementClassOfStockAxis`` dimension, and many of them never file
+# the undimensioned total. The company-facts API drops every dimensioned fact,
+# so for these filers ``extract_shares`` finds nothing at all: 31 current index
+# members on 2026-09-26, GOOGL and META among them.
+#
+# **The repair.** For those filers only, each filing that lacks a total is read
+# at the source: the filing index, then the XBRL instance (EDGAR publishes an
+# extracted ``*_htm.xml`` instance for inline-XBRL filings, and older filings
+# are an instance to begin with), and the per-class counts at the cover date are
+# summed. Each filing's parsed result is cached under ``cover/`` for good — a
+# filed document never changes — so this costs two requests per filing once.
+# Where no per-class count can be parsed, the period's
+# ``us-gaap:WeightedAverageNumberOfSharesOutstandingBasic`` stands in: it is in
+# the company facts, it is a total over all classes, and it is within a few per
+# cent of the cover count for a company that is not issuing or retiring stock
+# fast.
+#
+# **What the class sum is.** A first-order approximation: it treats every class
+# as one share of the same company, so multiplied by the listed class's price it
+# is the market capitalisation only when the classes trade at about the same
+# price — true of Alphabet, Fox, News Corp and Meta, whose classes differ in
+# votes, not in economic claims. Where the classes differ in economic weight it
+# is wrong, and the one such case in this universe is handled by name:
+# Berkshire Hathaway, where one Class A share converts into 1,500 Class B
+# shares, so the count is kept in B-equivalents (``CLASS_CONVERSIONS``).
+# Berkshire's undimensioned count is not a B-count either (it is Class A-scale,
+# about a million), so it is never used. No other conversion ratio is
+# modelled.
+
+# A filer's cover pages are read only when more than this share of its filings
+# lack an undimensioned total. A filer that is simply missing a few early or
+# placeholder counts is not a multi-class filer, and the point-in-time join
+# carries its previous count across the hole.
+MULTI_CLASS_MIN_MISSING = 0.5
+
+CLASS_AXIS = "StatementClassOfStockAxis"
+WEIGHTED_SHARES_CONCEPT = ("us-gaap", "WeightedAverageNumberOfSharesOutstandingBasic",
+                           "shares")
+FILING_INDEX_URL = "https://www.sec.gov/Archives/edgar/data/{cik}/{accn}/index.json"
+FILING_FILE_URL = "https://www.sec.gov/Archives/edgar/data/{cik}/{accn}/{name}"
+
+# Share classes worth more than one listed share, by CIK:
+# ``{cik: (in force from, {member text: listed shares per share})}``. A class
+# whose XBRL member name contains the key is multiplied by the value. Filings
+# before the start date are not class-summed at all and fall to the weighted
+# average: Berkshire's ratio was 1 A = 30 B until its 50-for-1 B split of
+# 2010-01-21, and a sum on the old ratio would sit next to the new one looking
+# like a 1.5-for-1 split. ``WEIGHTED_CONVERSIONS`` is the same conversion for
+# the weighted-average fallback, which Berkshire reports in Class A
+# equivalents — so times 1,500 it is in today's B shares at any date.
+CLASS_CONVERSIONS = {
+    1067983: ("2010-01-21", {"ClassA": 1500.0}),   # Berkshire Hathaway: 1 A = 1,500 B
+}
+WEIGHTED_CONVERSIONS = {
+    1067983: 1500.0,
+}
+
+
+def parse_cover_shares(xml: bytes) -> dict:
+    """The cover-page share counts in one XBRL instance.
+
+    -> ``{"cover_date": "YYYY-MM-DD" or None, "total": float or None,
+    "classes": {member: count}}``. ``total`` is the undimensioned
+    ``dei:EntityCommonStockSharesOutstanding``; ``classes`` are the facts on the
+    class-of-stock axis alone, at the latest date any of them carries (the cover
+    date), keyed by the member's local name (``CommonClassAMember``). Namespace
+    prefixes vary by filer and taxonomy year, so everything is matched on local
+    names. An unparseable document is an empty result, not an error.
+    """
+    contexts, facts = {}, []
+    try:
+        for _, elem in ET.iterparse(io.BytesIO(xml), events=("end",)):
+            tag = elem.tag.rsplit("}", 1)[-1]
+            if tag == "context":
+                instant, dims = None, []
+                for child in elem.iter():
+                    local = child.tag.rsplit("}", 1)[-1]
+                    if local == "instant":
+                        instant = (child.text or "").strip()
+                    elif local == "explicitMember":
+                        dims.append((child.get("dimension", ""), (child.text or "").strip()))
+                contexts[elem.get("id")] = (instant, dims)
+            elif tag == "EntityCommonStockSharesOutstanding":
+                facts.append((elem.get("contextRef"), (elem.text or "").strip()))
+    except ET.ParseError:
+        return {"cover_date": None, "total": None, "classes": {}}
+
+    total, by_date = None, {}
+    for ref, text in facts:
+        try:
+            value = float(text)
+        except ValueError:
+            continue
+        instant, dims = contexts.get(ref, (None, []))
+        if not dims:
+            total = value
+        elif len(dims) == 1 and dims[0][0].rsplit(":", 1)[-1] == CLASS_AXIS and instant:
+            by_date.setdefault(instant, {})[dims[0][1].rsplit(":", 1)[-1]] = value
+    cover_date = max(by_date) if by_date else None
+    return {"cover_date": cover_date, "total": total,
+            "classes": by_date.get(cover_date, {})}
+
+
+def class_sum(classes: dict, cik: int) -> float:
+    """The per-class counts added up, in the listed class's shares (``CLASS_CONVERSIONS``)."""
+    weights = CLASS_CONVERSIONS.get(int(cik), (None, {}))[1]
+    total = 0.0
+    for member, count in classes.items():
+        total += count * next((w for key, w in weights.items() if key in member), 1.0)
+    return total
+
+
+def extract_weighted_shares(facts: dict, cik: int) -> pd.Series:
+    """Weighted-average basic shares by filing date: the period the filing is about.
+
+    The latest ``end`` in the filing and, among those, the shortest period — a
+    10-Q reports the quarter and the year to date with the same end, and the
+    quarter is the nearer to the cover date. Converted with
+    ``WEIGHTED_CONVERSIONS``; placeholders dropped as in ``extract_shares``.
+    """
+    taxonomy, concept, unit = WEIGHTED_SHARES_CONCEPT
+    entries = (facts.get("facts", {}).get(taxonomy, {})
+                    .get(concept, {}).get("units", {}).get(unit, []))
+    best = {}
+    for entry in entries:
+        filed, end, start, val = (entry.get(k) for k in ("filed", "end", "start", "val"))
+        if not (filed and end and start) or val is None:
+            continue
+        key = (end, -(pd.Timestamp(end) - pd.Timestamp(start)).days)
+        if filed not in best or key >= best[filed][0]:
+            best[filed] = (key, float(val))
+    series = pd.Series({pd.Timestamp(k): v[1] for k, v in best.items()}, dtype=float)
+    series = series.sort_index() * WEIGHTED_CONVERSIONS.get(int(cik), 1.0)
+    return series[series >= MIN_PLAUSIBLE_SHARES]
+
+
+def _periodic_accessions(facts: dict) -> dict:
+    """``{filed: accession}`` of the filer's 10-K and 10-Q filings, from a few core concepts."""
+    out = {}
+    concepts = [SHARES_CONCEPT, WEIGHTED_SHARES_CONCEPT, *EQUITY_CONCEPTS,
+                ("us-gaap", "Assets", "USD")]
+    for taxonomy, concept, unit in concepts:
+        for entry in (facts.get("facts", {}).get(taxonomy, {})
+                      .get(concept, {}).get("units", {}).get(unit, [])):
+            if entry.get("form") in PERIODIC_FORMS and entry.get("filed") and entry.get("accn"):
+                out.setdefault(pd.Timestamp(entry["filed"]), entry["accn"])
+    return out
+
+
+def fill_share_counts(filed_dates, facts: dict, cik: int, read_cover=None):
+    """One share count per filing date, and where it came from -> ``(shares, source)``.
+
+    ``shares`` is ``extract_shares`` (``dei_total``) wherever a filing has it.
+    For a filer missing it on more than ``MULTI_CLASS_MIN_MISSING`` of
+    ``filed_dates`` — the multi-class case — each remaining 10-K/10-Q is read
+    with ``read_cover(cik, accession)`` (a ``parse_cover_shares`` result, or
+    None) and its classes summed (``dei_class_sum``); what is still missing
+    takes the period's weighted average (``weighted_basic``). A filer in
+    ``CLASS_CONVERSIONS`` never uses the undimensioned total, which for
+    Berkshire is not a count of the listed class. Both Series are indexed by
+    ``filed_dates``; ``source`` is None where there is no count.
+    """
+    dates = pd.DatetimeIndex(filed_dates)
+    total = extract_shares(facts)
+    if int(cik) in CLASS_CONVERSIONS:
+        total = total.iloc[0:0]
+    shares = total.reindex(dates)
+    source = pd.Series(np.where(shares.notna(), "dei_total", None), index=dates, dtype=object)
+    missing = shares.isna()
+    if not len(dates) or missing.mean() <= MULTI_CLASS_MIN_MISSING:
+        return shares, source
+
+    accessions = _periodic_accessions(facts)
+    since = CLASS_CONVERSIONS.get(int(cik), (None, {}))[0]
+    if read_cover is not None:
+        for date in dates[missing.to_numpy()]:
+            accn = accessions.get(date)
+            if since is not None and date < pd.Timestamp(since):
+                continue
+            cover = read_cover(cik, accn) if accn else None
+            count = class_sum(cover["classes"], cik) if cover and cover.get("classes") else 0.0
+            if count >= MIN_PLAUSIBLE_SHARES:
+                shares[date], source[date] = count, "dei_class_sum"
+
+    weighted = extract_weighted_shares(facts, cik)
+    for date in dates[shares.isna().to_numpy()]:
+        if date in weighted.index:
+            shares[date], source[date] = weighted[date], "weighted_basic"
+    return shares, source
+
+
+def _instance_name(listing: dict):
+    """The XBRL instance among a filing's documents, or None.
+
+    Inline filings carry EDGAR's extracted instance ``*_htm.xml``; older ones
+    their own ``*.xml``. The linkbases (``_cal``, ``_def``, ``_lab``,
+    ``_pre``) and ``FilingSummary.xml`` are not it.
+    """
+    items = (listing or {}).get("directory", {}).get("item", [])
+    names = [i.get("name", "") for i in items]
+    xml = [n for n in names if n.lower().endswith(".xml") and n != "FilingSummary.xml"
+           and not re.search(r"_(cal|def|lab|pre)\.xml$", n, re.I)]
+    inline = [n for n in xml if n.lower().endswith("_htm.xml")]
+    return (inline or xml or [None])[0]
+
+
+def fetch_cover_shares(cik: int, accession: str, cache_dir, timeout: float = 30):
+    """One filing's ``parse_cover_shares`` result, read once and cached for good.
+
+    Two requests: the filing's ``index.json``, then its instance. A filing with
+    no instance caches an empty result (it will not grow one). A failed request
+    warns and returns None without caching, so the next refresh tries again.
+    """
+    path = Path(cache_dir) / "cover" / f"{accession}.json.gz"
+    cached = _read_cache(path)
+    if cached is not None:
+        return cached
+    folder = accession.replace("-", "")
+    try:
+        listing = _get(FILING_INDEX_URL.format(cik=int(cik), accn=folder), timeout).json()
+        name = _instance_name(listing)
+        result = {"cover_date": None, "total": None, "classes": {}} if name is None \
+            else parse_cover_shares(_get(FILING_FILE_URL.format(
+                cik=int(cik), accn=folder, name=name), timeout).content)
+    except (requests.RequestException, ValueError, RuntimeError) as e:
+        warnings.warn(f"EDGAR cover page of {accession} (CIK {cik}) failed ({e}).")
+        return None
+    _write_cache(path, result)
+    return result
+
+
 def extract_book_equity(facts: dict) -> pd.Series:
     """Book equity by filing date, narrowest concept first.
 
@@ -1644,6 +1909,9 @@ def download_fundamentals(tickers, cache_dir, verbose: bool = True,
             cache_dir / "companyfacts" / f"CIK{int(cik):010d}.json.gz",
             facts_max_age_days, timeout=timeout, missing_ok=True)
 
+    def read_cover(cik, accession):
+        return fetch_cover_shares(cik, accession, cache_dir, timeout=timeout)
+
     def load_lookup():
         return cik_lookup_index(fetch_text(
             CIK_LOOKUP_URL, cache_dir / "cik-lookup-data.txt.gz",
@@ -1682,7 +1950,7 @@ def download_fundamentals(tickers, cache_dir, verbose: bool = True,
         pieces = []
         for link in chains[ticker]:
             facts = load_facts(link["cik"])
-            frame, raw_shares = _link_frame(ticker, link, facts) if facts \
+            frame, raw_shares = _link_frame(ticker, link, facts, read_cover) if facts \
                 else (None, None)
             pieces.append((link, frame, raw_shares))
         pieces = [p for p in pieces if p[1] is not None]
@@ -1717,7 +1985,7 @@ def download_fundamentals(tickers, cache_dir, verbose: bool = True,
     return out
 
 
-def _link_frame(ticker: str, link: dict, facts: dict):
+def _link_frame(ticker: str, link: dict, facts: dict, read_cover=None):
     """One link's rows, cut at the chain's switches -> ``(frame, raw shares)``.
 
     ``frame`` has every column of ``COLUMNS`` but with ``shares`` still raw;
@@ -1733,6 +2001,10 @@ def _link_frame(ticker: str, link: dict, facts: dict):
     filings, because the as-of join needs the last one filed before the window
     opens, and ``_asof_panel``'s validity mask hides it until then. Identities
     that are not chains are not cut at all, as before chains existed.
+
+    The share count is ``fill_share_counts``'s, with ``shares_source`` beside
+    it; ``read_cover`` is its cover-page reader, and is only called for the
+    filings of a multi-class filer that are left after the cut.
     """
     shares = extract_shares(facts)
     frame = pd.DataFrame({"shares": shares, "book_equity": extract_book_equity(facts)})
@@ -1752,6 +2024,9 @@ def _link_frame(ticker: str, link: dict, facts: dict):
     frame = frame[inside].sort_index()
     if frame.empty:
         return None, None
+    shares, source = fill_share_counts(frame.index, facts, link["cik"], read_cover)
+    frame["shares"] = shares.to_numpy()
+    frame["shares_source"] = source.to_numpy()
 
     submissions = link["submissions"]
     frame.insert(0, "ticker", ticker)
@@ -1801,6 +2076,10 @@ def _print_summary(out, tickers, unknown, recycled, no_facts, links, accepted,
     if no_facts:
         print(f"    {len(no_facts)} ticker(s) with a CIK but no usable facts, "
               f"e.g. {no_facts[:8]}")
+    sources = out["shares_source"].value_counts()
+    print("    share counts by source: "
+          + ", ".join(f"{name} {int(sources.get(name, 0))}"
+                      for name in ("dei_total", "dei_class_sum", "weighted_basic")))
 
     if not links.empty:
         print(f"    {len(links)} chain link(s) (one ticker, several filers):")
