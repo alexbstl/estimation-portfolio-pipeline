@@ -17,7 +17,8 @@ before the run.
 ## Files
 
 - `metrics.parquet`, `risk_metrics.parquet`: copied from `output/backtest_compare/constants_refit/`.
-- `selection.txt` / `selection.csv`: `python scripts/refit_select.py output/backtest_compare/constants_refit`,
+- `selection.txt` / `selection.csv`: `python scripts/refit_select.py --rule 1 output/backtest_compare/constants_refit`
+  (script as of `396d184`; the script's default became rule 2 in `e25c815`, so `--rule 1` is required now),
   the rule applied to the candidate book (`fails` names the constraints a setting breaks: a QLIKE,
   b `% Out`, c an LS book's Vol Bias).
 - `bucket_bias_candidate.csv`: `python scripts/bucket_bias.py output/backtest_compare/constants_refit
@@ -42,8 +43,8 @@ The owner amended the rule because rule 1 scored neither the stress end nor the 
 the amendment is dated in the spec's header. Applied to this same run (no rows re-run; the run
 predates the 2026-09-24 panel repairs, acceptable for choosing a constant).
 
-- `selection_rule2.txt` / `selection_rule2.csv`: `python scripts/refit_select.py
-  output/backtest_compare/constants_refit --save .../selection_rule2.csv` (committed in `dc06d82`).
+- `selection_rule2.txt` / `selection_rule2.csv`: `python scripts/refit_select.py --rule 2
+  output/backtest_compare/constants_refit --save .../selection_rule2.csv` (script as of `e25c815` (the run was made under `dc06d82`, rewritten to `e25c815` when the commit trailer was corrected; identical tree)).
   All 60 rows with the three bucket biases (all weeks, Q1 calm, top VIX decile), MZ slope, QLIKE and
   `% Out`, then the rule on the candidate (`fails`: a MZ slope outside [0.85, 1.15], b QLIKE,
   c an LS book's all-weeks bias).
@@ -53,3 +54,7 @@ predates the 2026-09-24 panel repairs, acceptable for choosing a constant).
 Winner: `corr_shrink 0.10`, `gamma_calm_named 3.0` (worst-of 0.059: bias 0.977 all, 0.941 calm,
 1.016 top decile; MZ slope 1.128; QLIKE 1.527). The one setting with a smaller worst-of,
 `0.05 / 3.0` (0.046), fails the MZ band at 1.263. These are the schema defaults since.
+
+## Per-row observations (added 2026-09-25, catalog audit C01)
+
+`<strategy>/backtest/` holds risk_diagnostics.parquet, oos_returns.parquet for every row, so `scripts/refit_select.py --rule 2` and `scripts/bucket_bias.py` regenerate from this directory (point them at this directory, which mirrors the run layout). Input identity: this run was made on the 2026-09-18 panel, which the 2026-09-24 refresh and the partial-day repair have since overwritten; its bytes are not recoverable, so the run is reproducible in its rankings and selections from these files but not re-runnable bit for bit. The general run-manifest item (A17) stays open.

@@ -909,7 +909,7 @@ not keep yet.
 
 ## Audit 2026-09-24
 
-The audit (`audit/2026-09-24/REPORT.md`, untracked) found defects in accounting, caching,
+The audit (`audit/2026-09-24/REPORT.md`) found defects in accounting, caching,
 validation and diagnostics. Fixed in this batch, one commit each, with a test that reproduces the
 defect and the regression gate run after every step:
 
@@ -942,6 +942,14 @@ Deliberately left:
       owner's decision 2026-09-24: disabled in `specs/champions.yaml` (defaults `risk_only`, the six
       alpha rows removed, an `EW` row added); still registered, not repaired, covered by
       `regression_small.yaml` and the standing test's context row. `docs/decisions.md` has the line.
+- [x] **Commit index for this section** (current-branch hashes; three earlier references pointed at
+      pre-rewrite objects and were repaired 2026-09-25 after the validator's catalog audit, C03):
+      audit batch db8c1f5 f1d522e e2393ce 441d684 8d03ed7 200cf0c 318bfec 99dcf17 60138b5;
+      verification batch 2d14da8 2a6bdbc 03a695f 5bdad54 fba2b07; availability batch b2cf598
+      ce4a95f caebf7c 42bcf2a bce7750 72c42ce 34207bd cef344d; champion spec 98f4c85 (macro
+      rows removed); constants re-fit 396d184 (spec, scripts, artifacts) 8a10885 (rule-1
+      defaults) e25c815 (rule-2 defaults); data refresh 764b00d (macro skipped without a FRED
+      key); closing batch 9f60d74 8c7d71d f6501f1 (final champions artifacts).
 - [ ] **Deployment decision.** The trading node still runs `GE 1.25 RA3` (`macro_kalman`) from
       `main`; the candidate is `LO minvar tradable`. Pending the owner, with the execution layer.
 - [ ] **POET (A08 double-counted diagonal)** — retirement pending a decision; not repaired meanwhile.
@@ -1031,8 +1039,8 @@ Deliberately left:
       middle of the VIX range, Q3 0.81 / Q4 1.09 on the candidate.
 - [x] **Closing batch (2026-09-24)**, one commit each, tests and the regression gate between
       steps, baseline re-saved with a note each time: partial vendor days dropped
-      (`data.min_day_coverage`) 8a4e23c; share-class aliases (`TICKER_ALIASES`) 84d1a74; constants
-      re-fit rule 2, defaults 0.10 / 3.0, dc06d82. Champions re-run on all of it (README table,
+      (`data.min_day_coverage`) 9f60d74; share-class aliases (`TICKER_ALIASES`) 8c7d71d; constants
+      re-fit rule 2, defaults 0.10 / 3.0, e25c815. Champions re-run on all of it (README table,
       artifacts under `artifacts/after/champions_final/`): `LO minvar tradable` Sharpe 0.801, Vol
       Bias 0.970, calm 0.943, top decile 1.013, MZ 1.13, QLIKE 1.501; no fallbacks; no dead name held.
 - [x] **Four old-timing comparisons re-run** (cef344d): `simple_model_compare`, `vix_gamma_compare`,

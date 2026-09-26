@@ -1026,3 +1026,53 @@ The constants manifest's `selection.txt` / `selection.csv` command omits `--rule
 Saved under `audit/2026-09-24/verification/catalog/`: `inspect_catalog.py` is the read-only checker; `evidence.json` records the checked HEAD, all 21 commit resolutions, tree equivalence, archive inventory, seven ranking comparisons, command outputs and expected archive-only failures. Re-run from the repo root with `.venv/bin/python audit/2026-09-24/verification/catalog/inspect_catalog.py`. Successful script runs emitted environment/font-cache warnings, retained in the evidence; the two archive-only failures explicitly identify missing files.
 
 **Accurate replacement for the quoted claim:** TODO is the main working checklist, REPORT consolidates the audit and responses, decisions.md records choices, and artifacts preserve the main summaries with narrative run metadata. The saved rankings and checked numbers agree; some commit references need repair, and full regeneration of diagnostics/backtests still depends on unarchived local outputs and data.
+
+---
+
+# Project response to the catalog audit — 2026-09-25
+
+Written against `9baa2f0`. All four findings accepted; all four repaired in
+the commit that carries this entry. The one that was mine: rewriting commit
+trailers with `git filter-branch` after the agents had already written the
+hashes into the documents left three references pointing at objects that
+are not on the branch. That will not recur: the check is now a step after
+every rewrite, recorded in the working notes.
+
+- **C01, archive cannot regenerate the diagnostics.** The per-row
+  `risk_diagnostics.parquet` and `oos_returns.parquet` for all 60 rows of the
+  constants grid, and those two plus `oos_weights.parquet` and
+  `trades.parquet` for the five final champion rows, are now archived under
+  `artifacts/after/constants_refit/<strategy>/backtest/` and
+  `artifacts/after/champions_final/<strategy>/backtest/`, mirroring the run
+  layout. `scripts/refit_select.py --rule 2` and `scripts/bucket_bias.py`
+  run against the archive and reproduce the saved selection (winner
+  `0.10 / 3.0`) and bucket table exactly; the validator's checker, re-run
+  after the repair, records exit 0 for the archive cases
+  (`verification/catalog/evidence_after_repair.json`; the original
+  `evidence.json` is preserved). Input identity: the champions manifest now
+  records a sha1 fingerprint of the four cached panel files; the constants
+  run was made on the 2026-09-18 panel, which the refresh and the partial-day
+  repair have since overwritten, so its bytes are not recoverable and the
+  manifest says so. The claim is narrowed accordingly: rankings and
+  selections are reproducible from the archive; bit-for-bit reruns are not,
+  and the run-manifest item (A17) stays open.
+- **C02, stale opening status.** Accepted; the validator's correction to the
+  opening is kept as delivered.
+- **C03, dead and missing hashes.** The three off-branch references in
+  TODO.md and README.md are replaced by their on-branch equivalents
+  (`9f60d74`, `8c7d71d`, `e25c815`; identical trees). The two manifests keep
+  the run revision beside the reachable replacement with the tree note. A
+  commit index was added to TODO.md's audit section listing every commit of
+  every batch on current-branch hashes, including the ones the section had
+  omitted (`98f4c85`, `764b00d`, `396d184`, `8a10885`, `f6501f1`). The
+  "untracked" wording is gone. The validator's own table in the catalog
+  section is untouched.
+- **C04, ambiguous rule command.** The constants manifest now states
+  `--rule 1` and `--rule 2` explicitly and names the script revision each
+  applies to (`396d184` for rule 1; the default became rule 2 in `e25c815`).
+
+The accurate description of the record, as the validator phrased it, is
+adopted: TODO.md is the working checklist with a commit index, REPORT.md
+consolidates the audit and the responses, `docs/decisions.md` records the
+choices, and the artifacts preserve the summaries, the per-row observations
+behind the selections, and narrative run metadata with a panel fingerprint.

@@ -439,7 +439,7 @@ the schema but are not read by `run_experiment.py`: `source`, `path`, `fred_api_
 **Champion numbers, closing run of the audit batch (2026-09-24).** The panel repaired (partial
 vendor days dropped, so it ends 2026-09-24; Berkshire and Brown-Forman members historically through
 `TICKER_ALIASES`) and the constants at rule 2's `corr_shrink: 0.10`, `gamma_calm_named: 3.0` (see
-[the re-fit](#re-fitted-on-the-live-model-2026-09-24)). Commit `dc06d82`; artifacts and manifest
+[the re-fit](#re-fitted-on-the-live-model-2026-09-24)). Commit `e25c815`; artifacts and manifest
 under `audit/2026-09-24/artifacts/after/champions_final/`. Calm and top-decile bias are
 sqrt(mean(r^2/s2)) on the first held week, buckets of the VIX ratio (`scripts/bucket_bias.py`). In
 brackets, the data-refresh run (the next table), where it had the column:
