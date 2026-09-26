@@ -520,10 +520,9 @@ def _overlaps(a_start, a_end, b_start, b_end) -> bool:
 # a ``"former"`` entry; at any time for a ``"successor"``, since taking the name
 # later is what makes it a successor). An unconfirmed entry is a *claim*, and
 # applying an unchecked CIK would swap one wrong company for another, so
-# ``resolve_identity`` skips it and leaves the ticker unresolved. Confirming the
-# rest needs one submissions fetch per CIK, which needs ``SEC_USER_AGENT``; they
-# are listed here so that it is a loop over a table rather than the same
-# research problem done twice.
+# ``resolve_identity`` skips it and leaves the ticker unresolved. Every entry
+# below is confirmed; a new one goes in with ``False`` until one submissions
+# fetch (https://data.sec.gov/submissions/CIK##########.json) has checked it.
 TICKER_CIK_OVERRIDES = {
     # (ticker, window start, window end): (cik, company, kind, verified)
     ("EQ",   "2006-10-31", "2009-06-30"): (33213,  "Equitable Resources", "former", True),
@@ -539,22 +538,28 @@ TICKER_CIK_OVERRIDES = {
                                            "successor", True),
     ("DNB",  "2008-12-31", "2016-12-30"): (1799208, "Dun & Bradstreet", "successor", True),
 
-    # Unconfirmed: no cached submissions document for the CIK, so the claim
-    # cannot be checked offline. Each needs one fetch of
-    # https://data.sec.gov/submissions/CIK##########.json before it is used.
-    ("STI",  "2006-10-31", "2019-11-29"): (750556,  "SunTrust Banks", "former", False),
-    ("PX",   "2006-10-31", "2018-09-28"): (884905,  "Praxair", "former", False),
-    ("SE",   "2007-01-31", "2016-12-30"): (1373835, "Spectra Energy", "former", False),
-    ("TE",   "2006-10-31", "2016-06-30"): (350563,  "TECO Energy", "former", False),
-    ("LU",   "2006-10-31", "2006-11-30"): (1006240, "Lucent Technologies", "former", False),
-    ("WB",   "2006-10-31", "2008-12-31"): (36995,   "Wachovia", "former", False),
-    ("ACT",  "2013-01-31", "2015-05-29"): (1578845, "Actavis", "former", False),
-    ("KG",   "2006-10-31", "2010-11-30"): (1047699, "King Pharmaceuticals", "former", False),
-    ("ADCT", "2006-10-31", "2007-06-29"): (61478,   "ADC Telecommunications", "former", False),
-    ("BEAM", "2011-10-31", "2014-04-30"): (1042565, "Beam Inc", "former", False),
-    ("DV",   "2009-06-30", "2012-09-28"): (730464,  "DeVry Education Group", "former", False),
-    ("SLE",  "2006-10-31", "2012-05-31"): (23666,   "Sara Lee", "former", False),
-    ("MI",   "2006-10-31", "2011-06-30"): (62741,   "Marshall & Ilsley", "former", False),
+    # Former holders confirmed 2026-09-26, one submissions fetch each: the
+    # filer carried the named company's name while the ticker was in the index,
+    # and its filing life overlaps the window.
+    ("STI",  "2006-10-31", "2019-11-29"): (750556,  "SunTrust Banks", "former", True),
+    ("PX",   "2006-10-31", "2018-09-28"): (884905,  "Praxair", "former", True),
+    ("SE",   "2007-01-31", "2016-12-30"): (1373835, "Spectra Energy", "former", True),
+    ("TE",   "2006-10-31", "2016-06-30"): (350563,  "TECO Energy", "former", True),
+    ("LU",   "2006-10-31", "2006-11-30"): (1006240, "Lucent Technologies", "former", True),
+    ("WB",   "2006-10-31", "2008-12-31"): (36995,   "Wachovia", "former", True),
+    ("ACT",  "2013-01-31", "2015-05-29"): (1578845, "Actavis", "former", True),
+    ("KG",   "2006-10-31", "2010-11-30"): (1047699, "King Pharmaceuticals", "former", True),
+    ("ADCT", "2006-10-31", "2007-06-29"): (61478,   "ADC Telecommunications", "former", True),
+    ("SLE",  "2006-10-31", "2012-05-31"): (23666,   "Sara Lee", "former", True),
+    ("MI",   "2006-10-31", "2011-06-30"): (62741,   "Marshall & Ilsley", "former", True),
+    # Beam: the CIK first listed here (1042565) is a 1997 oil-and-gas
+    # partnership. Beam Inc filed under Fortune Brands' CIK, which carries
+    # "BEAM INC" from 2011-10-06 to 2014-04-30 and is now Beam Suntory.
+    ("BEAM", "2011-10-31", "2014-04-30"): (789073,  "Beam Inc", "former", True),
+    # DeVry: the CIK was right but the name was not the one in force during the
+    # window. It was "DEVRY INC" until 2013-11-05 and "DeVry Education Group"
+    # only after the ticker had left the index (the filer is Covista now).
+    ("DV",   "2009-06-30", "2012-09-28"): (730464,  "DeVry Inc", "former", True),
 }
 
 
@@ -567,6 +572,13 @@ def membership_windows(hist_constituents) -> pd.DataFrame:
     same company across the gap far more often than not, and the resolver only
     ever asks whether a filer's life overlaps the window at all.
 
+    A ticker in the latest snapshot is still in the index, so its window has
+    not closed: ``last_in`` is ``NaT`` (open) for it. Closing it at that
+    snapshot would ask a company added today to have filed today. Casey's,
+    added in the 2026-09-24 snapshot with its last filing on 2026-09-08 and a
+    Wikipedia name ("Casey's") that does not match EDGAR's, failed the
+    filing-date test that way and was left unresolved.
+
     Note what this table does **not** carry: the company's name. The membership
     source is ``(date, ticker)`` pairs and nothing else, which is why the
     resolver leans on filing dates rather than on matching names -- there is no
@@ -577,6 +589,8 @@ def membership_windows(hist_constituents) -> pd.DataFrame:
         return pd.DataFrame(columns=["ticker", "first_in", "last_in"])
     grouped = hist_constituents.groupby("ticker")["date"].agg(["min", "max"])
     grouped.columns = ["first_in", "last_in"]
+    still_in = grouped["last_in"] == hist_constituents["date"].max()
+    grouped["last_in"] = grouped["last_in"].mask(still_in)
     return grouped.reset_index()
 
 
@@ -607,7 +621,10 @@ def resolve_identity(ticker: str, window, cik_map: dict, load_submissions,
        company takes over the symbol mid-window and passes, which is right --
        DowDuPont's numbers are the right numbers for DD. A company that first
        filed after the ticker had already left the index fails, which is also
-       right: it cannot be the index member.
+       right: it cannot be the index member. A ticker still in the index
+       (``last_in`` open, see ``membership_windows``) passes whatever the
+       dates say: today's holder of the symbol is today's member, and a
+       company added this month need not have filed since.
 
     Returns None when none of the three holds. The caller drops the ticker
     entirely, which is the point: no filings, no SIC, mean exposure, ``Unknown``
@@ -647,7 +664,9 @@ def resolve_identity(ticker: str, window, cik_map: dict, load_submissions,
                 "valid_from": pd.NaT, "valid_to": pd.NaT, "how": "name"}
 
     first_filed, last_filed = filing_span(subs)
-    if pd.isna(first_filed) or _overlaps(first_filed, last_filed, first_in, last_in):
+    still_in_index = pd.isna(last_in)
+    if still_in_index or pd.isna(first_filed) \
+            or _overlaps(first_filed, last_filed, first_in, last_in):
         return {"cik": int(cik), "submissions": subs,
                 "valid_from": pd.NaT, "valid_to": pd.NaT, "how": "current holder"}
     return None

@@ -1268,7 +1268,10 @@ class TestUpdateDataFundamentals:
             hist_constituents=hist, constituents=current)
 
         assert seen["tickers"] == ["BRK-B"]
-        assert seen["windows"] == {"BRK-B": (dates[0], dates[-1])}
+        first_in, last_in = seen["windows"]["BRK-B"]
+        assert list(seen["windows"]) == ["BRK-B"]
+        assert first_in == dates[0]
+        assert pd.isna(last_in)                  # still in the index: open
         assert seen["names"] == {"BRK-B": "Berkshire Hathaway"}
 
     def test_the_flag_turns_it_off_without_touching_the_cache(

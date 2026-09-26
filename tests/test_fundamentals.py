@@ -548,11 +548,32 @@ class TestIdentityResolution:
 
     def test_membership_windows_are_the_outer_bounds_of_the_snapshots(self):
         hist = pd.DataFrame({
-            "date": pd.to_datetime(["2010-01-29", "2010-02-26", "2012-05-31"]),
-            "ticker": ["RCY", "RCY", "RCY"]})
+            "date": pd.to_datetime(["2010-01-29", "2010-02-26", "2012-05-31",
+                                    "2026-09-24"]),
+            "ticker": ["RCY", "RCY", "RCY", "NOW"]})
         window = fmod.membership_windows(hist).set_index("ticker").loc["RCY"]
         assert window["first_in"] == pd.Timestamp("2010-01-29")
         assert window["last_in"] == pd.Timestamp("2012-05-31")
+
+    def test_a_ticker_in_the_latest_snapshot_has_an_open_window(self):
+        """Casey's: added 2026-09-24, last filed 2026-09-08, name spelt differently."""
+        hist = pd.DataFrame({
+            "date": pd.to_datetime(["2012-05-31", "2026-09-24", "2026-09-24"]),
+            "ticker": ["OLD", "OLD", "NEW"]})
+        windows = fmod.membership_windows(hist).set_index("ticker")
+        assert pd.isna(windows.loc["NEW", "last_in"])
+        caseys = {"cik": "726958", "name": "CASEYS GENERAL STORES INC",
+                  "formerNames": [],
+                  "filings": {"recent": {"filingDate": ["1994-01-12", "2026-09-08"]},
+                              "files": []}}
+        identity = fmod.resolve_identity(
+            "NEW", tuple(windows.loc["NEW"]), {"NEW": 726958},
+            _loader({726958: caseys}), constituent_name="Casey's")
+        assert identity["cik"] == 726958
+
+    def test_every_shipped_override_is_confirmed(self):
+        """An unconfirmed entry is never applied, so it should not stay in the table."""
+        assert all(verified for *_, verified in fmod.TICKER_CIK_OVERRIDES.values())
 
 
 class TestIdentityInTheDownloadedFrame:
