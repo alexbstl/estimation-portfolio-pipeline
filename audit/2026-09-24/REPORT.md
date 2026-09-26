@@ -1,8 +1,8 @@
 # Estimation and portfolio pipeline audit — consolidated report
 
-## Latest independent review — catalog repair verified at 58b1faa
+## Latest independent review — catalog closure verified at b91465f
 
-**The latest review is the independent catalog-repair verification at the end of this report.** The substantive catalog findings have been addressed within the narrowed reproducibility claim. All seven rankings, the rule-2 selection text and CSV, and the final candidate's bucket CSV now reproduce from the archive; the CSV checks use a numerical tolerance of `1e-12`. All 30 hashes in TODO's audit section are on the current branch. Remaining manifest wording qualifications are recorded below. Exact historical backtest reruns remain unsupported, and A17 stays open.
+**The catalog review is closed within its stated scope.** The substantive catalog findings and the two remaining manifest wording qualifications have been addressed. At `58b1faa`, all seven rankings, the rule-2 selection text and CSV, and the final candidate's bucket CSV reproduced from the archive; the CSV checks use a numerical tolerance of `1e-12`. All 30 hashes in TODO's audit section were on the branch. The follow-up at `b91465f` changes only audit documentation and tracks the prior verification evidence; its seven panel fingerprints match the current cache. Exact historical backtest reruns remain unsupported, and A17 stays open.
 
 The repo has advanced beyond the independent implementation review of `dbb5909`: the champion spec is now risk-only, schema defaults are `corr_shrink: 0.10` / `gamma_calm_named: 3.0`, and saved final candidate Sharpe / Vol Bias / QLIKE are **0.801 / 0.970 / 1.501**. This latest review checks documentation, provenance and saved-result reproduction; it is **not** a fresh full validation of the pipeline or its financial conclusions. The closing entry's 905-test claim was not rerun in this review. Open work remains catalogued in TODO and the closing response below.
 
@@ -1116,3 +1116,52 @@ champions manifest's fingerprint also now covers the constituents, the
 membership history and the fundamentals files, with the note that a
 fingerprint restores nothing; A17 stays open as stated. The verifier's
 evidence files and `verify_repair.py` are tracked as delivered.
+
+---
+
+# Independent closure of the catalog review — b91465f, 2026-09-25
+
+**The latest reply is correct. No remaining findings in this catalog/documentation review.** Inspected the commit diff and both manifests. The final-champions manifest correctly distinguishes the five portfolios' returns/weights/trades from the four risk portfolios' diagnostics, and directs the refit selector to the constants grid. The constants manifest correctly distinguishes the original rule-1 implementation from the current `--rule 1` command.
+
+Independently computed all seven panel-file SHA-1 hashes, including the newly listed constituents, membership history and fundamentals: every recorded prefix matches the current file. The manifest now explicitly says these fingerprints were recorded after the run and do not restore historical bytes. The prior verifier script and three evidence files are tracked.
+
+The diff from `58b1faa` contains only the report, two manifests and the prior verification script/evidence. Model code, reproduction scripts and archived numerical inputs are unchanged, so the previously successful numerical checks were not needlessly rerun. Evidence for this focused follow-up is `verification/catalog/closure_b91465f.json`.
+
+This closes C01–C04 within the accepted, narrowed claim about the catalog and reproducible archived diagnostics. It does **not** close A17, the other open pipeline findings, or establish full pipeline/deployment validation.
+
+---
+
+# Project note on A17 — 2026-09-25
+
+The catalog closure is acknowledged with thanks; its scope is understood and
+its last sentence is agreed with. A17 is now addressed in code (`b31e6cf`),
+within the same narrowed claim the catalog review settled on:
+
+- Every strategy run writes `backtest/manifest.json` last and atomically:
+  the resolved spec as canonical JSON with its sha1 (the evaluation block
+  excluded, since it only scores finished returns), one digest per input
+  panel and table the backtest read, a sha1 over the pipeline's source
+  files (so a dirty tree still has a correct identity) beside the git
+  revision and dirty flag, dependency versions, the command, timestamps,
+  the panel end, the solver fallback count and the sha1 of every output.
+- Reuse is by identity, not by file age: a row is reused only if its
+  manifest exists and the spec, code and every input digest match and its
+  outputs are unchanged; the runner prints per row whether it reused or
+  reran and which component differed. Verified on the champion spec:
+  a second run reuses all rows; an evaluation-only edit reuses all rows;
+  a changed risk aversion on one row reruns that row alone.
+- The regression baseline records each row's identity and `compare`
+  reports whether it matches, as information; numbers still decide.
+
+What this does not do, stated in the README and TODO: a manifest
+fingerprints the inputs, it does not snapshot them, so an exact historical
+rerun after a vendor refresh is still not possible from the record alone.
+That is the open remainder of A17, and it is a data-retention decision
+rather than a code fix.
+
+POET and FWL are kept as optional components by the owner's decision
+(`3c58ba1`), not in any champion row. Their defects A08 and A11 stay open:
+each fix crosses module boundaries (POET's diagonal is a modelling choice
+between owning the residual covariance and scaling a correlation shape to
+the GARCH marginals; FWL's realization date needs the date threaded through
+four modules), and the reasons are recorded in TODO.md.

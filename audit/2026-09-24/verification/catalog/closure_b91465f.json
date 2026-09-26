@@ -1,0 +1,57 @@
+{
+  "head": "b91465fa4a3e5fc41dc74dd696c7b97533af7525",
+  "panel_fingerprints": [
+    {
+      "file": "output/data/prices.parquet",
+      "recorded_prefix": "0600d5b5ab15",
+      "actual_sha1": "0600d5b5ab1517dedcf0c8fba0d3241a35bc799f",
+      "matches": true
+    },
+    {
+      "file": "output/data/returns_daily.parquet",
+      "recorded_prefix": "d1e5b2417679",
+      "actual_sha1": "d1e5b24176791683bf3af525d60d80f39f15bab6",
+      "matches": true
+    },
+    {
+      "file": "output/data/returns_weekly.parquet",
+      "recorded_prefix": "da89d13c20ca",
+      "actual_sha1": "da89d13c20ca060411c1bd2edd1666085e744a35",
+      "matches": true
+    },
+    {
+      "file": "output/data/macro.parquet",
+      "recorded_prefix": "9a5a8e379f52",
+      "actual_sha1": "9a5a8e379f5259a4555fa274257124d0cb3f4ad7",
+      "matches": true
+    },
+    {
+      "file": "output/data/constituents.parquet",
+      "recorded_prefix": "6425ec08b0ed",
+      "actual_sha1": "6425ec08b0ed275b9898ddccf1a542db555f79a5",
+      "matches": true
+    },
+    {
+      "file": "output/data/sp500_historical_constituents.parquet",
+      "recorded_prefix": "59f779eb5fa4",
+      "actual_sha1": "59f779eb5fa4e72b9197afa63a0029caddd6eb92",
+      "matches": true
+    },
+    {
+      "file": "output/data/fundamentals.parquet",
+      "recorded_prefix": "c618bdf60352",
+      "actual_sha1": "c618bdf6035230710da0d3319b18b010ec9e7206",
+      "matches": true
+    }
+  ],
+  "changed_files": [
+    "audit/2026-09-24/REPORT.md",
+    "audit/2026-09-24/artifacts/after/champions_final/MANIFEST.md",
+    "audit/2026-09-24/artifacts/after/constants_refit/MANIFEST.md",
+    "audit/2026-09-24/verification/catalog/archive_inventory_58b1faa.json",
+    "audit/2026-09-24/verification/catalog/evidence_independent_58b1faa.json",
+    "audit/2026-09-24/verification/catalog/reproduction_58b1faa.json",
+    "audit/2026-09-24/verification/catalog/verify_repair.py"
+  ],
+  "scope": "Manifest wording, fingerprint checks, and tracking of prior verification; no model or archived numerical inputs changed."
+}

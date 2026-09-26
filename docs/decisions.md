@@ -48,6 +48,6 @@ The alpha-signal diagnostics (`scripts/alpha_signal.py` on `specs/archive/alpha_
 
 ## Kept, and other decisions
 
-- **Backtest reuse by run identity, not file age** (2026-09-25, audit A17) — a saved strategy is reused only when its `backtest/manifest.json` matches the current spec, code and input digests; the one-day age rule (`MAX_BACKTEST_AGE_DAYS`) was removed. README "Run identity".
-- **`POETResidual` (`covariance.method: poet`, `residual.method: poet`)** — kept as optional (2026-09-25), not in any champion row; defect A08 open (fix not contained in its module, see TODO).
-- **`FWLFactorModel` (`factor_model.method: fwl`, `hybrid_fwl`)** — kept as optional (2026-09-25), not in any champion row; defect A11 open (fix not contained in its module, see TODO).
+- **Backtest reuse by run identity, not file age** (2026-09-25, audit A17, b31e6cf) — a saved strategy is reused only when its `backtest/manifest.json` matches the current spec, code and input digests; the one-day age rule (`MAX_BACKTEST_AGE_DAYS`) was removed. README "Run identity".
+- **`POETResidual` (`covariance.method: poet`, `residual.method: poet`)** — kept as optional (2026-09-25, 3c58ba1), not in any champion row; defect A08 open (fix not contained in its module, see TODO).
+- **`FWLFactorModel` (`factor_model.method: fwl`, `hybrid_fwl`)** — kept as optional (2026-09-25, 3c58ba1), not in any champion row; defect A11 open (fix not contained in its module, see TODO).
