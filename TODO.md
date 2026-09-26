@@ -985,8 +985,14 @@ Deliberately left:
       age rule (`MAX_BACKTEST_AGE_DAYS`) is gone: a row is reused only when spec, code and inputs
       match, and the runner prints why each row was reused or rerun; `evaluation:` changes reuse.
       `scripts/regression.py` records and reports identities (information, not a failure).
-      README "Run identity". **Remaining limitation:** a manifest fingerprints the inputs, it does
-      not snapshot them — it detects that a panel changed but cannot restore the old one, so an
+      README "Run identity". The independent verification found three gaps, closed 2026-09-25:
+      **R1** a run owns a complete output set (staged in `backtest.tmp-<pid>`, published whole,
+      readers use only manifest-listed files, an unlisted file forces a rerun); **R2** fit caches
+      are namespaced by the sources and package versions each kind is fitted by (`FitIdentity`,
+      `cache_health.py` reports stale namespaces); **R3** the numerical environment (solvers
+      included) is part of reuse, with `--reuse-across-environments` as the explicit override.
+      **Remaining limitation:** historical input retention — a manifest fingerprints the inputs, it
+      does not snapshot them — it detects that a panel changed but cannot restore the old one, so an
       exact rerun after a vendor refresh is still impossible without an immutable data store.
 - [x] **New, found by the fix: a drifted levered book can make the turnover limit infeasible.**
       `GE unconstrained RA2` (gross ~4.4x, no `gross_exposure`) falls back on 2020-03-13 and

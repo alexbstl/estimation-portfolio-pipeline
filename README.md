@@ -35,18 +35,21 @@ python run_experiment.py specs/regression_small.yaml   # first run downloads ~15
 | `--update-data` | Incremental fetch now, ignoring the 7-day staleness gate. |
 | `--force-redownload` | Re-download everything from scratch (also forces the backtests). |
 | `--jobs N` | Run N strategies at a time in separate processes. |
-| `--no-cache` | Neither read nor write the on-disk GARCH fit cache. |
+| `--reuse-across-environments` | Reuse a saved backtest whose only difference is the numerical package versions; each such row prints the versions that differ. |
+| `--no-cache` | Neither read nor write the on-disk fit cache. |
 
 Data is refreshed automatically when the cached parquet is more than 7 days old. A strategy's saved
-backtest is reused only when its run manifest matches the current spec, code and input data
-([Run identity](#run-identity)); `--force-backtest` reruns everything.
+backtest is reused only when its run manifest matches the current spec, code, input data and
+numerical environment ([Run identity](#run-identity)); `--force-backtest` reruns everything.
 
 Everything lands under `output/` (gitignored): market data in `output/data/`, results in
 `output/backtest_compare/<output_subdir>/`, cached fits in `output/cache/` (GARCH parameters under
-`garch/`, characteristic panels under `characteristic/`). Cached fits carry a digest of the returns
-they were fitted to, so a data refresh invalidates the ones it touched rather than serving them
-stale; `python scripts/cache_health.py` reports what the cache holds and how much of it today's
-keys can still reach, and `--prune` deletes the rest.
+`garch/<namespace>/`, characteristic panels under `characteristic/<namespace>/`). Cached fits carry
+a digest of the returns they were fitted to, so a data refresh invalidates the ones it touched
+rather than serving them stale, and sit under a namespace hashed from the code and packages that
+fitted them ([Run identity](#run-identity)); `python scripts/cache_health.py` reports what the
+cache holds, which namespaces are stale, and how much of today's namespace today's keys can still
+reach, and `--prune` deletes the rest.
 
 ### Tests and the regression gate
 
@@ -82,22 +85,45 @@ Each strategy's `backtest/manifest.json` says what its output was computed from
   benchmark returns (`null` when absent).
 - **code** — sha1 over the contents of every `.py` under `pipeline/` plus `run_experiment.py`, so an
   uncommitted edit has its own identity; the git revision and a dirty flag for the record.
-- **dependencies** — python, numpy, pandas, cvxpy, arch, scipy and scikit-learn versions, recorded
-  but not compared.
+- **dependencies** — the numerical environment: python, numpy, pandas, scipy, scikit-learn, cvxpy,
+  the solvers it hands problems to (clarabel, scs) and arch.
 - **the run** — command line, start/end, runtime, panel end date, solver fallbacks, and the sha1 of
   every file the run wrote.
 
-The manifest is written last, atomically, and a rerun deletes the old one first, so a manifest
-present means the run completed. Without `--force-backtest` a strategy is **reused only if** its
-manifest exists, its spec sha1, code sha1 and every input digest equal the current ones, and the
-files it lists are unchanged; otherwise it is rerun. The runner prints one line per strategy,
-`reused` or `rerun` and why (`spec changed: backtest.risk_aversion 20.0 -> 25.0`,
-`inputs changed: weekly_ret, daily_ret`, `code changed: pipeline/backtest.py`, `no manifest`). An
-evaluation-only change reuses every row and re-scores it. `scripts/regression.py save` records each
-row's identity in `baseline.json`, and `compare` says whether it matches; a mismatch is information,
-not a failure — the numbers decide.
+**A run owns a complete output set.** The runner writes a strategy into a clean staging directory
+(`backtest.tmp-<pid>` beside `backtest/`), writes the manifest there last, and only then swaps it
+into place. So a published `backtest/` holds exactly the files its manifest lists: an optional
+output the new run did not produce (risk diagnostics after a row turns equal-weight, the signal
+files, a factor forecast) is gone, not left behind to be scored against the new portfolio, and a
+run that fails leaves the previous one untouched. Everything that reads a strategy's outputs goes
+through `run_manifest.manifest_outputs`, never through what happens to be on disk. Files derived
+later (`risk_diagnostics_rolling.parquet`, the `scripts/alpha_signal.py` tables) live in the
+strategy directory beside `backtest/`, not in it.
 
-What a manifest does not do: it **fingerprints** the inputs, it does not snapshot them. It can tell
+Without `--force-backtest` a strategy is **reused only if** its manifest exists, its spec sha1,
+code sha1, every input digest and every package version equal the current ones, the files it lists
+are unchanged, and no file it does not list is in `backtest/`; otherwise it is rerun. The runner
+prints one line per strategy, `reused` or `rerun` and why (`spec changed: backtest.risk_aversion
+20.0 -> 25.0`, `inputs changed: weekly_ret, daily_ret`, `code changed: pipeline/backtest.py`,
+`environment changed: cvxpy 1.7.0 -> 1.8.0`, `no manifest`). A result computed under other package
+versions is not the same result, so an upgrade reruns by default; `--reuse-across-environments` is
+the explicit override, and each row it reuses says which versions differ. An evaluation-only change
+reuses every row and re-scores it. `scripts/regression.py save` records each row's identity in
+`baseline.json`, and `compare` says whether it matches, with the environment reported apart from
+spec, code and inputs; a mismatch is information, not a failure — the numbers decide.
+
+**Fit caches are versioned by the code that produced them.** A cached fit is only reusable by the
+code that produced it. Each kind of fit declares a `FitIdentity` beside its key — the source files
+it runs through and the packages it runs on (`GarchIdioVar.FIT`: `idio.py`, `garch.py`, numpy,
+scipy, pandas, arch; `characteristic_panel.PANEL_FIT`: the panel, style and membership modules,
+numpy, pandas) — and its entries are filed under `output/cache/<kind>/<namespace>/`, the namespace
+a short hash of those files' contents and those versions. Editing the GARCH fitter or upgrading
+`arch` therefore starts the GARCH fits in a fresh namespace and leaves the panels alone. A kind
+with no declared identity is refused. Old namespaces stay on disk; `scripts/cache_health.py` lists
+each with its size and whether it is current, and says how to delete the stale ones.
+
+What a manifest does not do (the remaining limitation): it **fingerprints** the inputs, it does
+not snapshot them. It can tell
 that today's panel is not the one a result came from, but it cannot restore that panel; a vendor
 refresh still makes an old result unreproducible.
 
@@ -2645,8 +2671,8 @@ roughly the PCA one's. Two consequences worth knowing:
   regression are clipped to `data.max_weekly_return`, the same clip the backtest applies, because
   the raw panel holds a few hundred-fold penny-stock artefacts.
 * The panels are memoised in the shared on-disk fit cache, one entry per date under
-  `output/cache/characteristic/` (~105 KB each, ~80 MB for the full history), alongside
-  `output/cache/garch/`. They are deterministic, so parallel workers racing on the same date is
+  `output/cache/characteristic/<namespace>/` (~105 KB each, ~80 MB for the full history),
+  alongside `output/cache/garch/<namespace>/`. They are deterministic, so parallel workers racing on the same date is
   harmless. `--no-cache` turns the disk cache off; the model then keeps its panels in memory for
   the run instead, so each date is still computed once rather than once per rebalance. Deleting
   `output/cache/characteristic/` forces a recompute without touching the GARCH fits. The key is
