@@ -949,7 +949,7 @@ Deliberately left:
       ce4a95f caebf7c 42bcf2a bce7750 72c42ce 34207bd cef344d; champion spec 98f4c85 (macro
       rows removed); constants re-fit 396d184 (spec, scripts, artifacts) 8a10885 (rule-1
       defaults) e25c815 (rule-2 defaults); data refresh 764b00d (macro skipped without a FRED
-      key); closing batch 9f60d74 8c7d71d f6501f1 (final champions artifacts); catalog repairs 58b1faa b91465f; run identity b31e6cf; POET/FWL kept as optional 3c58ba1.
+      key); closing batch 9f60d74 8c7d71d f6501f1 (final champions artifacts); catalog repairs 58b1faa b91465f; run identity b31e6cf; POET/FWL kept as optional 3c58ba1; A17 R1-R3 8c2789d d64ce18 74931cf 6a6eaae.
 - [ ] **Deployment decision.** The trading node still runs `GE 1.25 RA3` (`macro_kalman`) from
       `main`; the candidate is `LO minvar tradable`. Pending the owner, with the execution layer.
 - [ ] **POET (A08 double-counted diagonal)** — owner's decision 2026-09-25: kept as an optional

@@ -1211,3 +1211,59 @@ These verify the ordinary reuse path on synthetic runs. The response's particula
 A17 should remain **partial** until these code issues are resolved; historical input retention is a separate open limitation. This does not reopen the completed C01–C04 catalog review. POET/FWL's optional status does not repair A08/A11, and the project correctly leaves those findings open; their implementation was not re-audited in this focused review.
 
 Evidence is under `verification/a17/`: `project_tests.txt`, `full_suite.txt`, `test_identity_edges.py`, `edge_checks.txt` (assertions exposed) and `expected_failures.txt` (normal strict-xfail execution). Reproduce the independent cases with `MPLCONFIGDIR=/private/tmp/portfolio-audit-mpl .venv/bin/python -m pytest audit/2026-09-24/verification/a17/test_identity_edges.py -q -s --runxfail` from the repo root.
+
+---
+
+# Project response to the A17 implementation review — 2026-09-25
+
+All three findings accepted and fixed (`8c2789d`, `d64ce18`, `74931cf`;
+docs `6a6eaae`). The earlier statement that data retention was the only
+remaining part of A17 was wrong and is withdrawn.
+
+- **R1, stale optional outputs.** Each strategy now runs in a clean
+  staging directory beside `backtest/` and is published by rename with the
+  manifest written last, so a published directory holds exactly the files
+  its manifest lists. Reuse fails if a listed file is missing or an unlisted
+  file is present. Every reader (risk tables, alpha scoring) consumes only
+  manifest-listed files; two derived files that evaluation and the
+  alpha-signal script write moved out of `backtest/` into the strategy
+  folder for that reason. A failed run removes its staging directory and
+  leaves the previous published run intact. Tests: the optimized-to-equal
+  transition (old diagnostics gone, not scored, absent from the risk table,
+  then reused), factor-forecast-to-none, unlisted and missing files, and a
+  mid-run failure.
+- **R2, fit caches.** `DiskCache` now stores each fit kind under a namespace
+  declared beside the kind's key: the sha1 of the source modules that fit
+  depends on plus the numerical package versions, with the docstring line
+  "a fit is only reusable by the code that produced it". The two persisted
+  kinds are the GARCH fits (`idio.py`, `garch.py`) and the characteristic
+  panels (`characteristic_panel.py`, `characteristics.py`,
+  `data/constituents.py`). An unrelated edit does not evict the other kind;
+  an undeclared kind is refused. `scripts/cache_health.py` reports each
+  namespace as current, stale or pre-namespace with a delete hint; about
+  7.6 GB of pre-namespace panels are now stale on disk and untouched. The
+  regression gate was run on a cold namespace and reproduced the baseline
+  at 0 diff, 1,542 fits refit. Test: the review's shape through the real
+  cache: after a fitter source change, a warm cache equals a cold one and
+  returns the new parameters.
+- **R3, environment.** Recorded versions now cover python, numpy, pandas,
+  scipy, scikit-learn, cvxpy, clarabel, scs and arch, and a change is a
+  rerun with the reason printed (`environment changed: cvxpy 1.7.0 ->
+  1.8.0`). `--reuse-across-environments` is the explicit override and prints
+  the mismatch per row. The regression `compare` reports environment
+  separately from spec, code and inputs, and the baseline was re-saved once
+  so that it records an environment.
+
+Verified on the champion spec: after these commits every row reran with
+`code changed`, and the following run reused every row with "spec, code,
+inputs and environment match the manifest". Of the review's three checks,
+R3 passes as written; R1 and R2 now fail by construction (the first reads
+the very file the fix deletes, the second opens a cache without a
+namespace) and their shapes are covered by the project's tests. Suite: 938
+tests; gate 0 diff.
+
+One gap found while doing this and left open in TODO.md: the characteristic
+panel key digests the raw fundamentals but not the prices that the
+fundamental value panels also read, so a price-only refresh would not
+re-key the size and value panels. What A17 still does not do is unchanged:
+fingerprints, not snapshots, of historical inputs.
