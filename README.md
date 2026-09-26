@@ -3382,10 +3382,36 @@ daily form.
   whatever its filing dates (a company added this month need not have filed since), and the
   windows use the panel's spelling (`BRKB` is `BRK-B`, `BK` is `BNY`). The membership
   snapshots are monthly and have gaps, so the window is sometimes short — that is why the successor kind exists, and why the test is deliberately
-  conservative: a missing identity is recoverable, a wrong one is invisible. The known remaining
-  hole is on the other side: a *current* member whose symbol moved to a reincorporated holding
-  company (XOM → a CIK first filing 2026-07, DIS → 2018-06, DD → 2016-03, GOOGL → 2015-10, and
-  22 more) keeps the successor's CIK and so has fundamentals only back to the reorganisation.
+  conservative: a missing identity is recoverable, a wrong one is invisible. The 19 recycled
+  symbols that stayed unresolved until 2026-09-26 (ALTR, APC, CBH, DYN, HMA, LB, LIFE, MMI, MON,
+  MOT, NU, NYX, PD, PLL, POM, S, SII, STR, XL) and PARA are now confirmed entries, each with what
+  happened to the company and when; an acquisition ends a window (the acquirer is never used),
+  a spin-off or split keeps the continuing parent. CBH, DYN and PD predate XBRL and contribute no
+  rows.
+
+  **One ticker, several filers: identity chains (2026-09-26).** A holding-company
+  reorganisation moves a ticker to a new CIK while the business carries on: on 2026-07-01 XOM
+  moved from Exxon Mobil Corp (CIK 34088) to ExxonMobil Holdings (2115436), which had one
+  filing. `fundamentals.TICKER_CIK_CHAINS` lets a ticker resolve to a dated chain of filers,
+  each link verified against EDGAR with its evidence (names, filing span, the 8-K12B / 25-NSE
+  succession filings). Each link's facts are kept inside its dates — the old registrant often
+  keeps filing as a subsidiary, Apache until 2024 — and every row keeps its own `cik`,
+  `name_at_time` and `valid_from`/`valid_to`; the validity mask keeps the union of a ticker's
+  windows, so the last number carries across the switch. A link is **`exchange`** when each
+  share of the old filer became one share of the new (holding-company reorganisations, and
+  mergers done through a new parent where the ticker's holders were exchanged one-for-one): one
+  split basis, so a later split restates the earlier counts, but the link itself is never read
+  as a split and the count jump of a merger is kept. Anything else is a **`handover`** (a
+  recycled symbol, a re-listing after a buyout, DD's 1.282-for-1 merger of equals): each side
+  keeps its own basis. 23 chains: XOM, PSKY, APA, AVGO, BLK, CEG, CI, DD, DELL, DIS, DOW, ETN,
+  FOX, FOXA, GOOG, GOOGL, HLT, ICE, IR, MDT, Q, SNDK, TT. At every refresh
+  `find_reorganisations` looks at the current members whose filer first filed more than a year
+  after the ticker entered the index, finds predecessors by name in SEC's
+  `cik-lookup-data.txt`, and accepts one only if it is the *single* candidate whose last
+  10-K/10-Q falls within 120 days of the new filer's first filing and whose name agrees at the
+  switch; the refresh prints what it accepted, with the instruction to promote it into the
+  table, and every candidate it could not settle. On 2026-09-26 it found XOM and AVGO's 2018
+  redomicile (both promoted) and has nothing left to settle.
 
   Measured on the 2026-09-20 pull (1005-name superset, about ten minutes at the rate limit,
   171 MB of gzipped JSON cache): **684 of 1005** tickers resolved, 41,979 filings,
@@ -3394,7 +3420,11 @@ daily form.
   ~290 names that resolve to nothing are almost all renamed or acquired — SEC's ticker files are
   current listings only — and 33 more are the unresolved recycled symbols above.
   Refreshed 2026-09-26 (1015 tickers after the spelling map): **707** resolved, 42,708 filings,
-  and all 503 current members have filings; the thin ones are listed in TODO.md.
+  and all 503 current members have filings. After the chains, the class sums and the recycled
+  symbols (same day, same 1015): **723** tickers with facts, 43,920 filings, **503 of 503**
+  current members with a share count (472 before), no unresolved recycled symbol, and the
+  share of index members with a filed share count, averaged over the snapshots, 0.676 → 0.724.
+  What remains is listed in TODO.md.
 - **ETFs** — 13 tickers (SPY, the 11 sector SPDRs, GLD) downloaded via yfinance as the observable
   factor block for `fwl`. GLD stands in for gold since the FRED London-fix series was withdrawn.
 - **Benchmarks** — `DataConfig.benchmark_tickers` (SPY, QQQ) is downloaded the same way into its

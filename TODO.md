@@ -895,7 +895,7 @@ not keep yet.
 ## Data Layer — known issues found during the 2026-09 rework (behaviour preserved, not yet fixed)
 
 - [x] `get_clean_universe(max_missing=...)` now filters: it drops tickers whose missing-daily-price fraction *within their own first-to-last valid price span* exceeds the threshold (span-relative so late listings and delistings aren't penalised; a full-history measure would have dropped 111 names instead of 5). Universe 677 → 672 at `max_missing=0.20` (dropped LTR, QCI, HPC, NTH, PBG); `specs/regression_small.yaml` re-baselined, worst Sharpe move 0.011.
-- [x] **Reused ticker symbols, the fundamentals side — fixed 2026-09-20.** `ticker_to_cik` read SEC's *current* registries, so a recycled symbol returned today's holder's shares, book equity, name and SIC code for a window that belonged to someone else (STI → Solidion rather than SunTrust, SE → Sea Ltd rather than Spectra Energy, PX → Ridgepost rather than Praxair; 16 of the ~145 names the SIC fallback resolved). Identity is now resolved per `(ticker, index-membership window)` and the frame carries `cik` / `name_at_time` / `valid_from` / `valid_to`; a filer whose EDGAR filing history is disjoint from the window is *unresolved* rather than guessed. **41 of 716** superset tickers with a cached filer fail the window test: 8 resolved by a confirmed `TICKER_CIK_OVERRIDES` entry (3 former holders — EQ/IAC/NCRA; 5 successor reincorporations — ASH/ADT/NE/IGT/DNB) and **33 unresolved**, of which 13 have a CIK named in the table awaiting one submissions fetch each (`SEC_USER_AGENT` needed): STI 750556, PX 884905, SE 1373835, TE 350563, LU 1006240, WB 36995, ACT 1578845, KG 1047699, ADCT 61478, BEAM 1042565, DV 730464, SLE 23666, MI 62741. The 20 with no known former CIK: ALTR, APC, CBH, DYN, HMA, LB, LIFE, MMI, MON, MOT, NU, NYX, PD, PLL, POM, S, SII, STR, XL, XOM. See the README's data section. (2026-09-26: all 13 checked against EDGAR and confirmed; BEAM's CIK was a 1997 partnership and is now Fortune Brands/Beam Inc 789073, DV's name corrected to "DeVry Inc". The 2026-09-26 refresh reports 19 recycled tickers unresolved, the list above without XOM.)
+- [x] **Reused ticker symbols, the fundamentals side — fixed 2026-09-20.** `ticker_to_cik` read SEC's *current* registries, so a recycled symbol returned today's holder's shares, book equity, name and SIC code for a window that belonged to someone else (STI → Solidion rather than SunTrust, SE → Sea Ltd rather than Spectra Energy, PX → Ridgepost rather than Praxair; 16 of the ~145 names the SIC fallback resolved). Identity is now resolved per `(ticker, index-membership window)` and the frame carries `cik` / `name_at_time` / `valid_from` / `valid_to`; a filer whose EDGAR filing history is disjoint from the window is *unresolved* rather than guessed. **41 of 716** superset tickers with a cached filer fail the window test: 8 resolved by a confirmed `TICKER_CIK_OVERRIDES` entry (3 former holders — EQ/IAC/NCRA; 5 successor reincorporations — ASH/ADT/NE/IGT/DNB) and **33 unresolved**, of which 13 have a CIK named in the table awaiting one submissions fetch each (`SEC_USER_AGENT` needed): STI 750556, PX 884905, SE 1373835, TE 350563, LU 1006240, WB 36995, ACT 1578845, KG 1047699, ADCT 61478, BEAM 1042565, DV 730464, SLE 23666, MI 62741. The 20 with no known former CIK: ALTR, APC, CBH, DYN, HMA, LB, LIFE, MMI, MON, MOT, NU, NYX, PD, PLL, POM, S, SII, STR, XL, XOM. See the README's data section. (2026-09-26: all 13 checked against EDGAR and confirmed; BEAM's CIK was a 1997 partnership and is now Fortune Brands/Beam Inc 789073, DV's name corrected to "DeVry Inc". The 2026-09-26 refresh reports 19 recycled tickers unresolved, the list above without XOM.) (Later on 2026-09-26: all 19 confirmed and added, and XOM resolved as a chain; see the item on thin EDGAR history below.)
 - [ ] **Reused ticker symbols, the price side — measured 2026-09-20, not fixed.** The mechanism is *not* the one recorded here before ("both price histories in one column, splice shows up as an enormous weekly return"). Measured on the recycled set: of the 31 recycled tickers whose membership window reaches into the price panel, **28 hold no prices at all inside their own membership window** — yfinance serves the symbol's *current* holder and nothing else, so the column is one clean company's history, mislabelled. The other 3 (KG, SII, XOM) are also single-company columns, continuous with a maximum internal gap of 2 business days. There is no splice in this set, and the large weekly returns in it (MI +626%, EQ +334%, STI +286%) are inside the new company's own micro-cap history, not at a handover. Consequences, quantified: **26 of the 41 pass `get_clean_universe`** (`max_missing=0.20`, `min_weeks=156`) and enter the estimation cross-section carrying returns from years in which the name was never an index member — while being absent from the years it was. In the `LS minvar unconstrained sic` run all 26 draw **zero weight** (the constituent mask excludes them exactly when they have prices), so the cost today is in the factor-return regression's cross-section and the sector dummy counts, not in the portfolio.
 - [x] **Interleaved price columns — measured 2026-09-20, fixed 2026-09-21 with a level test.** The splice the item above described does exist, on a *different* set: 32 tickers carry a weekly |return| over 100%, and some of them alternate between two companies' price levels *within the same days*. `pipeline/data/prices.py` now carries `flag_price_discontinuities(prices, window=21, ratio=5.0)`: every close against the median of the surrounding 21 trading days **excluding the day itself**, flagged past 5x, and each flag classified as a **spike** the level reverts across (a bad print) or a **shift** it changes across (a splice or an unadjusted corporate action) — a ticker with both is **mixed**, which is the interleaved-listing signature. `get_clean_universe` gained `max_discontinuities` (0) and `discontinuity_action` (`drop_ticker` | `mask_days`), typed on `DataConfig`; `scripts/price_health.py` prints the report. **20 of 1005 tickers flag**, 9 of them in the 672-name clean universe (TIE, BOL, CFC, AAZ, BMC, PTV, NCC, GME, BKNG); the default `drop_ticker` takes it to **663**, `mask_days` to **665** (it repairs NCC's 48 isolated prints and GME's two squeeze days). Two corrections to what was recorded here before, both from the level test rather than the 90/10 percentile ratio: **PTV's spread is mostly a genuine reverse-split-adjusted decay** from $1.1M to $0.04 over 2011-2017 — only three closes in Feb 2016 are the wrong listing ($0.04 against a $2.00 level), followed by a real shift to $0.025 — and **STI does not flag at all**: its 499 -> 5 path over 2022-2026 is one company's (Solidion's), so STI is purely the *identity* defect of the item above, not a price defect. **The regression baseline moves** with the clean universe: re-baseline deliberately.
 - [x] **Unadjusted corporate actions in the cached price panel — found 2026-09-21 by the level test, fixed the same day.** `update_data` appended only the new bars for a ticker it already had. yfinance's `auto_adjust=True` retro-divides every action across the whole series it serves, so after a split (or an ex-dividend) the cached history stayed on the old scale and the file carried a step at the action date — **BKNG's 2026-03-30 25:1** sat in `output/data/prices.parquet` as 4062.14 on 03-27 against 164.70 on 03-30, a -96% weekly return on a name that was an index member that week, and the only current member the 5x test flagged. **The fix is an overlap, not a split calendar**: the incremental fetch now starts `PRICE_OVERLAP_DAYS` (30 trading days) *before* the last cached date and `prices.price_adjustment_report` reads the vendor's adjustment straight off `new / cached` across it — ratio 1 (append as before), a constant `c != 1` (rescale the cached column by `c`, exact for a split and a dividend alike), not constant (the action fell inside the overlap and an earlier run already appended across it, so re-download that column in full and warn). The bundle carries a `price_adjustments` report; a run that rescales or re-downloads **moves the regression baseline** and has to be followed by a deliberate re-save. Measured on the first real run (2026-09-21, updating the 2026-04-15 panel): 655 of 1005 columns needed something — 5 plain rescales (PSX, EQT, EBAY, WMT, COST, all 0.988-0.997) and 650 full re-downloads, 478 factors in (0.9, 1) (the accumulated dividend drift that also made historical market caps wrong), and the real actions in the tail (BKNG 25:1, KLAC 10:1, CVNA 5:1, CRWD 4:1, APH/MNST 2:1, FDX, DD 2.975, reverse splits POM 18x and NCRA 30x). BKNG now runs 161.69 -> 163.89 across 03-30, `scripts/price_health.py --members-only` flags no current member, and the clean universe is 665 (was 663; +BKNG +EMC +GENZ +KVUE, -MI -NFX, where MI is a recycled listing whose splice is in the newly appended bars). The detection limit of the *level* test is unchanged and still worth knowing for panels that predate the fix: a shift of factor r reads as `(r + 1) / 2`, so the 5x test catches 9:1 and up — a 4:1 or 2:1 unadjusted split sits in an old panel unflagged. `scripts/price_health.py --members-only --ratio 1.8` is the wider net (it also picks up PCG's 2019 bankruptcy and GL's 2024 -47% day, both real).
@@ -1048,23 +1048,51 @@ Deliberately left:
       dates). All 503 current members have filings (492 before); the superset 707 of 1015
       tickers (687 before), 42,708 filings. The remaining thin or stale current members are the
       open item below.
-- [ ] **Current members with thin EDGAR history (2026-09-26 refresh).** Every current member
-      resolves; these are the ones whose numbers are short or stale, none fixable by an override
-      in the one-CIK-per-ticker model. **XOM** (1 filing): SEC's ticker file points at ExxonMobil
-      Holdings Corp (CIK 2115436, filing since 2026-07-01), the new holding company; the history
-      is under Exxon Mobil Corp (CIK 34088), whose XBRL facts end with the 2026-05-04 10-Q. Needs
-      two identities per ticker (the predecessor's rows up to the reorganisation, the new
-      parent's after), which is the README's "current member whose symbol moved to a
-      reincorporated holding company" hole, 26 names in all. **PSKY** (6 filings): Paramount
-      Skydance is a new registrant since 2025; the history is Paramount Global's under `PARA`,
-      which is not in `TICKER_RENAMES` on the price side either. **Q** (4, Qnity, a 2025
-      spin-off), **FDXF** and **HONA** (1 each, 2026 spin-offs): genuinely new filers. **C**:
-      Citigroup filed 10-Qs on 2026-05-07 and 2026-08-06, but its company-facts document (refetched
-      2026-09-26) ends at the 2026-02-20 10-K; an EDGAR-side gap, recheck on a later refresh.
-      Separately, 31 current members have book equity but no share count (GOOGL, META, BF-B, FOX,
-      NWS, ...; BRK-B has one on only 6 of its 68 filings): mostly multi-class filers, which report
-      the cover-page count per class, and the company-facts API carries no dimensioned facts, so
-      there is no `dei:EntityCommonStockSharesOutstanding` total to read.
+- [x] **Current members with thin EDGAR history, holding-company reorganisations and the 19
+      recycled symbols — fixed 2026-09-26** (`pipeline/data/fundamentals.py`, README
+      "Fundamentals"). Three changes, one refresh. (1) **Identity chains**: a ticker can resolve
+      to a dated chain of filers (`TICKER_CIK_CHAINS`, 23 verified chains: XOM, PSKY, APA, AVGO,
+      BLK, CEG, CI, DD, DELL, DIS, DOW, ETN, FOX, FOXA, GOOG, GOOGL, HLT, ICE, IR, MDT, Q, SNDK,
+      TT), each link's facts kept inside its dates, each row keeping its own `cik`; an
+      `"exchange"` link (one share became one share) shares a split basis, a `"handover"` does
+      not, and no link is ever read as a split. `find_reorganisations` proposes chains for
+      current members at every refresh (it found XOM and AVGO's 2018 redomicile, both promoted;
+      it has nothing left to settle). XOM now has 70 filings (was 1), PSKY 71 (6). (2)
+      **Multi-class share counts**: the per-class cover-page counts summed from each filing's
+      XBRL instance (`shares_source` = `dei_class_sum`), weighted-average basic as the fallback,
+      Berkshire's A at 1,500 B; all 31 current members that had no count now have one. (3)
+      **The 19 recycled symbols** plus PARA got confirmed `TICKER_CIK_OVERRIDES` entries (case
+      and event date beside each); none needed a chain. Refresh (1015 tickers): 723 with facts
+      (707), 43,920 filings (42,708), current members with shares 503/503 (472), member-date
+      share coverage averaged over the snapshots 0.676 -> 0.724.
+- [ ] **EDGAR identity, what remains after 2026-09-26.**
+      * **Mergers through a new holding company are `"exchange"`** where each share of the
+        ticker's company became one new share (AVGO 2016, BLK, CI, DIS, ETN, ICE, MDT, PSKY):
+        the count jump at the link is kept, but a *later* split restates the earlier filer's
+        counts. That matters for AVGO (10:1 in 2024) and ICE (5:1 in 2016), whose price
+        columns are split-adjusted across the whole history. Owner to confirm this reading of
+        "basis adjustment only for one-for-one reorganisations".
+      * **Mergers of equals, owner's judgement**: DD (DuPont to DowDuPont 2017-09-01, 1.282 new
+        per old share) and DOW (Dow Chemical to 2017-08-31, Dow Inc from its 2019-04-01
+        spin-off) are chained as handovers, not exchanges; the DowDuPont years are DD's.
+      * **TT and IR**: Ingersoll-Rand plc's 2009-2020 filings now sit under IR (the ticker it
+        held) and no longer under TT (TT is Trane Inc to 2008-06, Trane Technologies from
+        2020-03-02). The price vendor follows the *security*, so IR's price column is Gardner
+        Denver's for 2017-2020 and TT's is Ingersoll-Rand plc's: the recycled-symbol price-side
+        item above, not fixable here.
+      * **No usable numbers despite a confirmed identity**: CBH, DYN, PD (pre-XBRL), HMA (XBRL
+        from 2010, window 2006-2007), and the old links of HLT, IR (Bermuda) and TT.
+      * **The five `"successor"` overrides** (ASH, ADT, NE, IGT, DNB) use a CIK whose facts start
+        years after the window; each could become a chain to its predecessor's CIK.
+      * **Class sums, soft spots**: an undimensioned total can itself be one class (News Corp's
+        2009-10 filings under FOX/FOXA, before either entered the index); one TKO filing's
+        weighted average counts only Class A; 159 of 3,342 cover pages read had no per-class
+        count (no instance, or pre-dei). There is no inline-`.htm` fallback; EDGAR's extracted
+        instance covered every inline filing read.
+      * **PSKY on the price side**: `PARA` is not in `TICKER_RENAMES`, so PARA and PSKY stay two
+        price columns (PARA now resolves to Paramount Global for 2022-02..2025-07).
+      * Unchanged from before: Q (2025), FDXF and HONA (2026) are genuinely new filers; C's
+        company facts ended at the 2026-02-20 10-K on 2026-09-26, recheck on a later refresh.
 - [ ] **The 2026 stale names** (HOLX, SATS, CTRA, EA, EQR, AVB) are still without vendor prices after
       the refresh and are no longer in the current constituent list; BK came back as BNY.
 - [x] **Availability batch (validator round 2, `REPORT.md` "Independent verification round 2")**,
