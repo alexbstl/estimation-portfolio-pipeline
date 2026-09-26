@@ -16,7 +16,8 @@ workflow is:
 mu_diagnostics,risk_diagnostics}.parquet`` plus the top-level
 ``metrics.parquet`` and ``risk_metrics.parquet`` into the baseline directory
 (overwriting) and records the git commit, the date and the spec path in
-``baseline.json``.
+``baseline.json``, with each row's run identity from its
+``backtest/manifest.json`` (spec sha1, code sha1, input digests).
 
 ``compare`` aligns each pair of frames on index and columns and reports the
 maximum absolute difference and how many entries exceed ``--tol``. A strategy
@@ -29,6 +30,11 @@ it required. The reporting tables (``metrics.parquet``,
 ``risk_metrics.parquet``) are the reporting layer rather than a pipeline output,
 so there a new column or a re-ordered set of rows is reported as information and
 only a moved value on a shared row/column fails.
+
+``compare`` also says whether each row's run identity matches the baseline's.
+A mismatch is not a failure by itself — the numbers decide; the identity
+explains them (a changed spec or code with zero diff is a neutral refactor,
+changed inputs with a diff is a data refresh, not a code regression).
 
 The baseline lives under ``output/``, which is gitignored — it is a local
 artefact, not a committed fixture, and is re-created by running the suite on a
@@ -162,6 +168,53 @@ def compare_metrics(baseline_path: Path, run_path: Path, tol: float,
     return m
 
 
+def row_identities(root: Path) -> dict:
+    """``{row: {spec_sha1, code_sha1, inputs}}`` from each row's run manifest.
+
+    A row without a manifest (a run from before manifests) maps to None.
+    """
+    identities = {}
+    for name in strategy_dirs(root):
+        path = root / name / "backtest" / "manifest.json"
+        if not path.exists():
+            identities[name] = None
+            continue
+        manifest = json.loads(path.read_text())
+        identities[name] = {"spec_sha1": manifest.get("spec_sha1"),
+                            "code_sha1": manifest.get("code", {}).get("sha1"),
+                            "inputs": manifest.get("inputs")}
+    return identities
+
+
+def identity_differences(old: dict | None, new: dict | None) -> str:
+    """'' when two row identities match, else which components differ."""
+    if old is None or new is None:
+        return "no manifest on " + ("both sides" if old is None and new is None
+                                    else "the baseline" if old is None else "the run")
+    parts = [label for label, key in (("spec", "spec_sha1"), ("code", "code_sha1"))
+             if old.get(key) != new.get(key)]
+    old_inputs, new_inputs = old.get("inputs") or {}, new.get("inputs") or {}
+    moved = [k for k in sorted(set(old_inputs) | set(new_inputs))
+             if old_inputs.get(k) != new_inputs.get(k)]
+    if moved:
+        parts.append("inputs (" + ", ".join(moved) + ")")
+    return ", ".join(parts)
+
+
+def print_identity_check(baseline_ids: dict | None, run_ids: dict) -> None:
+    """One line per row: does its run identity match the baseline's? Information only."""
+    print("Run identity vs baseline (information only; the numbers decide):")
+    if baseline_ids is None:
+        print("  baseline predates run manifests — nothing to compare")
+        return
+    for name in sorted(set(baseline_ids) | set(run_ids)):
+        if name not in baseline_ids or name not in run_ids:
+            continue
+        differs = identity_differences(baseline_ids[name], run_ids[name])
+        print(f"  {name}: {'matches' if not differs else 'differs: ' + differs}")
+    print()
+
+
 # ---------------------------------------------------------------------------
 # save
 # ---------------------------------------------------------------------------
@@ -203,6 +256,7 @@ def save(src: Path, dst: Path, spec: str, commit: str = None, note: str = None) 
         "spec": spec,
         "source": str(src),
         "strategies": names,
+        "identity": row_identities(src),
     }
     if note:
         meta["note"] = note
@@ -228,6 +282,7 @@ def compare(src: Path, baseline: Path, tol: float) -> int:
         return 1
 
     meta_path = baseline / "baseline.json"
+    meta = {}
     if meta_path.exists():
         meta = json.loads(meta_path.read_text())
         print(f"Baseline: commit {meta.get('commit')}  saved {meta.get('date')}  "
@@ -235,6 +290,7 @@ def compare(src: Path, baseline: Path, tol: float) -> int:
         if meta.get("note"):
             print(f"          note: {meta['note']}")
     print(f"Comparing {src}\n      vs {baseline}\n      tol {tol:g}\n")
+    print_identity_check(meta.get("identity"), row_identities(src))
 
     base_names = strategy_dirs(baseline)
     new_names = strategy_dirs(src)

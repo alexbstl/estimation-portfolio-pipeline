@@ -31,14 +31,15 @@ python run_experiment.py specs/regression_small.yaml   # first run downloads ~15
 
 | Flag | Effect |
 | --- | --- |
-| `--force-backtest` | Re-run every backtest regardless of age. Never triggers a download. |
+| `--force-backtest` | Re-run every backtest even when its saved run matches (see [Run identity](#run-identity)). Never triggers a download. |
 | `--update-data` | Incremental fetch now, ignoring the 7-day staleness gate. |
 | `--force-redownload` | Re-download everything from scratch (also forces the backtests). |
 | `--jobs N` | Run N strategies at a time in separate processes. |
 | `--no-cache` | Neither read nor write the on-disk GARCH fit cache. |
 
-Data is refreshed automatically when the cached parquet is more than 7 days old, and backtest
-results younger than 1 day are reused unless `--force-backtest` is given.
+Data is refreshed automatically when the cached parquet is more than 7 days old. A strategy's saved
+backtest is reused only when its run manifest matches the current spec, code and input data
+([Run identity](#run-identity)); `--force-backtest` reruns everything.
 
 Everything lands under `output/` (gitignored): market data in `output/data/`, results in
 `output/backtest_compare/<output_subdir>/`, cached fits in `output/cache/` (GARCH parameters under
@@ -67,6 +68,38 @@ characteristic risk model, the deployed `LO minvar tradable` floor, raw and OLS 
 and sector stress. `scripts/regression.py save` freezes the current run as the new
 baseline. The baseline lives in `output/regression_baseline/` and so is **not** committed — it is a
 local artefact, re-created by running the suite on a commit whose behaviour you trust.
+
+### Run identity
+
+Each strategy's `backtest/manifest.json` says what its output was computed from
+([`pipeline/run_manifest.py`](pipeline/run_manifest.py)):
+
+- **spec** — the resolved strategy (covariance, returns, backtest, and the data fields that shape the
+  panel) as canonical JSON, and its sha1. The `evaluation:` block is not in it: it only scores
+  finished returns. Credentials are never recorded.
+- **inputs** — a digest of each loaded input the backtest reads: `weekly_ret`, `daily_ret`, `macro`,
+  `prices`, the universe list, the constituents and membership tables, fundamentals, and the ETF and
+  benchmark returns (`null` when absent).
+- **code** — sha1 over the contents of every `.py` under `pipeline/` plus `run_experiment.py`, so an
+  uncommitted edit has its own identity; the git revision and a dirty flag for the record.
+- **dependencies** — python, numpy, pandas, cvxpy, arch, scipy and scikit-learn versions, recorded
+  but not compared.
+- **the run** — command line, start/end, runtime, panel end date, solver fallbacks, and the sha1 of
+  every file the run wrote.
+
+The manifest is written last, atomically, and a rerun deletes the old one first, so a manifest
+present means the run completed. Without `--force-backtest` a strategy is **reused only if** its
+manifest exists, its spec sha1, code sha1 and every input digest equal the current ones, and the
+files it lists are unchanged; otherwise it is rerun. The runner prints one line per strategy,
+`reused` or `rerun` and why (`spec changed: backtest.risk_aversion 20.0 -> 25.0`,
+`inputs changed: weekly_ret, daily_ret`, `code changed: pipeline/backtest.py`, `no manifest`). An
+evaluation-only change reuses every row and re-scores it. `scripts/regression.py save` records each
+row's identity in `baseline.json`, and `compare` says whether it matches; a mismatch is information,
+not a failure — the numbers decide.
+
+What a manifest does not do: it **fingerprints** the inputs, it does not snapshot them. It can tell
+that today's panel is not the one a result came from, but it cannot restore that panel; a vendor
+refresh still makes an old result unreproducible.
 
 ---
 
@@ -3468,6 +3501,7 @@ output/                                  (gitignored in full)
     └── <Strategy_Name>/
         ├── stock_bias_deciles.parquet   # only if scripts/stock_bias_deciles.py was run
         └── backtest/
+            ├── manifest.json            # run identity; written last, so present = completed
             ├── oos_weights.parquet      # rebalance dates x full universe: the targets
             ├── pre_trade_weights.parquet # the same shape: the drifted book just before each trade
             ├── trades.parquet           # the ledger: date, ticker, weight, kind of every trade

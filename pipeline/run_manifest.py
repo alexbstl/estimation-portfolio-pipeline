@@ -1,0 +1,322 @@
+"""What a finished backtest was computed from, and whether it can be reused.
+
+A strategy's saved output is only worth reusing if it was produced by the same
+strategy spec, the same code and the same input panels as the run being asked
+for. The file's age says none of that, so the runner no longer looks at it
+(audit A17). Instead each finished strategy writes ``backtest/manifest.json``:
+
+* ``identity`` — the resolved strategy spec (canonical JSON and its sha1), a
+  digest of every loaded panel the backtest reads, a sha1 over the pipeline's
+  source, and, for the record only, the git revision and dependency versions;
+* how the run went — command line, start/end, runtime, panel end date, solver
+  fallbacks — and the sha1 of every output file it wrote.
+
+The manifest is written last and atomically, so its presence means the run
+completed. ``reuse_decision`` compares it with the identity of the run being
+asked for and names what differs.
+
+A manifest *fingerprints* the inputs; it does not snapshot them. It can say
+that today's panel is not the one a result was computed from, but it cannot
+bring the old panel back.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import platform
+import subprocess
+import tempfile
+from dataclasses import asdict
+from datetime import datetime
+from importlib import metadata
+from pathlib import Path
+
+import pandas as pd
+
+from .cache import array_digest
+
+MANIFEST_VERSION = 1
+MANIFEST_FILE = "manifest.json"
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+# The data-spec fields that shape the panel a backtest sees. Credentials and
+# the paper/live switch are left out: they change who is asked, not what comes
+# back (and a key must never be written to disk).
+DATA_FIELDS = ("source", "path", "start_date", "use_historical_constituents",
+               "min_price", "max_weekly_return", "min_day_coverage",
+               "price_source", "fred_series", "availability_lag")
+
+# The loaded data the backtest and its estimators read, each digested on its
+# own so a mismatch names the panel that moved. Absent entries are recorded
+# as None (the fundamentals slice on an installation that never pulled it).
+INPUT_KEYS = ("weekly_ret", "daily_ret", "macro", "prices", "universe",
+              "constituents", "hist_constituents", "fundamentals",
+              "etf_weekly_ret", "etf_daily_ret", "benchmark_weekly_ret")
+
+DEPENDENCIES = ("numpy", "pandas", "cvxpy", "arch", "scipy", "scikit-learn")
+
+
+# ---------------------------------------------------------------------------
+# Identity
+# ---------------------------------------------------------------------------
+
+def _sha1(data: bytes) -> str:
+    return hashlib.sha1(data).hexdigest()
+
+
+def canonical_spec(cov_spec, ret_spec, bt_spec, data_spec) -> dict:
+    """The resolved strategy as a plain dict: everything that shapes its numbers.
+
+    The ``evaluation:`` block is not here — it only scores finished returns,
+    so changing it must not force a rerun. ``idiosyncratic.n_jobs`` is dropped
+    because the runner sets it from ``--jobs``: it changes speed, not results.
+    """
+    covariance = asdict(cov_spec)
+    covariance.get("idiosyncratic", {}).pop("n_jobs", None)
+    data = asdict(data_spec)
+    return {"covariance": covariance,
+            "returns": asdict(ret_spec),
+            "backtest": asdict(bt_spec),
+            "data": {field: data.get(field) for field in DATA_FIELDS}}
+
+
+def spec_json(spec: dict) -> str:
+    """Canonical JSON: sorted keys, no whitespace, so equal specs hash equal.
+
+    ``20`` and ``20.0`` still serialise differently; that costs a needless
+    rerun, never a stale reuse.
+    """
+    return json.dumps(spec, sort_keys=True, separators=(",", ":"), default=str)
+
+
+def frame_digest(value) -> str | None:
+    """Digest of one loaded input: its values and its row/column labels.
+
+    Numeric panels go through ``cache.array_digest``; tables with text columns
+    (membership, fundamentals) through pandas' fixed-key row hash. The labels
+    are hashed too, since ``array_digest`` sees only the numbers.
+    """
+    if value is None:
+        return None
+    if isinstance(value, (list, tuple, pd.Index)):
+        return _sha1("\n".join(map(str, value)).encode())[:16]
+    frame = value.to_frame() if isinstance(value, pd.Series) else value
+    digest = hashlib.sha1()
+    numeric = all(pd.api.types.is_numeric_dtype(t) for t in frame.dtypes)
+    if numeric:
+        digest.update(array_digest(frame).encode())
+    else:
+        rows = pd.util.hash_pandas_object(frame, index=False).to_numpy()
+        digest.update(rows.tobytes())
+    digest.update("\n".join(map(str, frame.columns)).encode())
+    digest.update("\n".join(map(str, frame.index)).encode())
+    return digest.hexdigest()[:16]
+
+
+def input_digests(data: dict) -> dict:
+    """``{name: digest}`` for every entry of ``INPUT_KEYS`` (None when absent)."""
+    return {key: frame_digest(data.get(key)) for key in INPUT_KEYS}
+
+
+def _git(root: Path, *args) -> str | None:
+    try:
+        out = subprocess.run(["git", *args], cwd=root, capture_output=True,
+                             text=True, check=True)
+        return out.stdout
+    except (OSError, subprocess.CalledProcessError):
+        return None
+
+
+def source_files(root: Path = REPO_ROOT) -> list[str]:
+    """The ``.py`` files whose content defines a backtest, relative to ``root``.
+
+    Every file under ``pipeline/`` git tracks or would add (not ignored), plus
+    ``run_experiment.py``. Without git (a copied tree) every ``.py`` there.
+    """
+    listed = _git(root, "ls-files", "--cached", "--others", "--exclude-standard",
+                  "--", "pipeline", "run_experiment.py")
+    if listed is None:
+        files = [p.relative_to(root).as_posix() for p in (root / "pipeline").rglob("*.py")]
+        files += ["run_experiment.py"] if (root / "run_experiment.py").exists() else []
+    else:
+        files = [line for line in listed.splitlines() if line.endswith(".py")]
+    return sorted(f for f in set(files) if (root / f).is_file())
+
+
+def code_identity(root: Path = REPO_ROOT) -> dict:
+    """sha1 over the *contents* of the source files, plus the git state for the record.
+
+    Hashing the working-tree contents rather than trusting the revision is
+    what gives an uncommitted edit its own identity. The per-file hashes let
+    a mismatch say which files changed.
+    """
+    root = Path(root)
+    files = {name: _sha1((root / name).read_bytes())[:12] for name in source_files(root)}
+    revision = _git(root, "rev-parse", "HEAD")
+    status = _git(root, "status", "--porcelain", "--", "pipeline", "run_experiment.py")
+    return {"sha1": _sha1(spec_json(files).encode()),
+            "files": files,
+            "git_revision": revision.strip() if revision else None,
+            "dirty": bool(status.strip()) if status is not None else None}
+
+
+def dependency_versions() -> dict:
+    versions = {"python": platform.python_version()}
+    for package in DEPENDENCIES:
+        try:
+            versions[package] = metadata.version(package)
+        except metadata.PackageNotFoundError:
+            versions[package] = None
+    return versions
+
+
+def run_identity(cov_spec, ret_spec, bt_spec, data_spec, data: dict, *,
+                 inputs: dict = None, code: dict = None) -> dict:
+    """Everything a strategy's output depends on, as one JSON-ready dict.
+
+    ``inputs`` and ``code`` are the same for every strategy of a run, so the
+    runner computes them once and passes them in; left out, they are computed
+    here.
+    """
+    spec = canonical_spec(cov_spec, ret_spec, bt_spec, data_spec)
+    return {"manifest_version": MANIFEST_VERSION,
+            "spec": spec,
+            "spec_sha1": _sha1(spec_json(spec).encode()),
+            "inputs": inputs if inputs is not None else input_digests(data),
+            "code": code if code is not None else code_identity(),
+            "dependencies": dependency_versions()}
+
+
+# ---------------------------------------------------------------------------
+# The manifest file
+# ---------------------------------------------------------------------------
+
+def manifest_path(bt_dir: Path) -> Path:
+    return Path(bt_dir) / MANIFEST_FILE
+
+
+def read_manifest(bt_dir: Path) -> dict | None:
+    path = manifest_path(bt_dir)
+    if not path.exists():
+        return None
+    try:
+        return json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def discard_manifest(bt_dir: Path) -> None:
+    """Remove a previous run's manifest before its outputs are overwritten.
+
+    A rerun that fails half way would otherwise leave the old manifest
+    vouching for a mix of old and new files.
+    """
+    manifest_path(bt_dir).unlink(missing_ok=True)
+
+
+def file_sha1(path: Path) -> str:
+    digest = hashlib.sha1()
+    with open(path, "rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def write_manifest(bt_dir: Path, identity: dict, *, started: datetime,
+                   finished: datetime, command: str, panel_end,
+                   n_solver_fallbacks: int) -> dict:
+    """Write ``manifest.json`` for a finished run; call it after every output.
+
+    ``outputs`` lists the files this run wrote (modified since ``started``),
+    each with its sha1. Written to a temporary file and moved into place with
+    ``os.replace``, so a reader sees no manifest or a whole one.
+    """
+    bt_dir = Path(bt_dir)
+    cutoff = started.timestamp()
+    outputs = {path.name: file_sha1(path)
+               for path in sorted(bt_dir.iterdir())
+               if path.is_file() and path.name != MANIFEST_FILE
+               and not path.name.endswith(".tmp")
+               and path.stat().st_mtime >= cutoff}
+    manifest = {**identity,
+                "command": command,
+                "started": started.isoformat(timespec="seconds"),
+                "finished": finished.isoformat(timespec="seconds"),
+                "runtime_seconds": round((finished - started).total_seconds(), 1),
+                "panel_end": str(pd.Timestamp(panel_end).date()) if panel_end is not None else None,
+                "n_solver_fallbacks": int(n_solver_fallbacks),
+                "outputs": outputs}
+    fd, tmp_path = tempfile.mkstemp(dir=bt_dir, suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as handle:
+            json.dump(manifest, handle, indent=2, sort_keys=True, default=str)
+            handle.write("\n")
+        os.replace(tmp_path, manifest_path(bt_dir))
+    except BaseException:
+        Path(tmp_path).unlink(missing_ok=True)
+        raise
+    return manifest
+
+
+# ---------------------------------------------------------------------------
+# The reuse rule
+# ---------------------------------------------------------------------------
+
+def _changed_keys(old: dict, new: dict, prefix: str = "") -> list[str]:
+    """Dotted paths of the leaves that differ between two nested dicts."""
+    changed = []
+    for key in sorted(set(old) | set(new), key=str):
+        a, b = old.get(key), new.get(key)
+        path = f"{prefix}{key}"
+        if isinstance(a, dict) and isinstance(b, dict):
+            changed += _changed_keys(a, b, path + ".")
+        elif a != b:
+            changed.append(f"{path} {a!r} -> {b!r}")
+    return changed
+
+
+def _first(items: list, n: int = 3) -> str:
+    more = f" (+{len(items) - n} more)" if len(items) > n else ""
+    return ", ".join(items[:n]) + more
+
+
+def reuse_decision(bt_dir: Path, identity: dict) -> tuple[bool, str]:
+    """``(reuse, why)`` for one strategy's saved output against ``identity``.
+
+    Reused only when a manifest exists, its version, spec sha1, code sha1 and
+    every input digest equal the current ones, and every output file it lists
+    is still there unchanged. Anything else is a rerun, and ``why`` names the
+    first component that differed. Dependency versions are recorded but not
+    compared: a library upgrade is visible in the manifest, not a reason on
+    its own to recompute everything.
+    """
+    manifest = read_manifest(bt_dir)
+    if manifest is None:
+        return False, "no manifest (never run, interrupted, or saved before manifests)"
+    if manifest.get("manifest_version") != identity["manifest_version"]:
+        return False, (f"manifest version {manifest.get('manifest_version')} "
+                       f"-> {identity['manifest_version']}")
+    if manifest.get("spec_sha1") != identity["spec_sha1"]:
+        changed = _changed_keys(manifest.get("spec", {}), identity["spec"])
+        return False, f"spec changed: {_first(changed) or 'unknown fields'}"
+    if manifest.get("code", {}).get("sha1") != identity["code"]["sha1"]:
+        old_files = manifest.get("code", {}).get("files", {})
+        new_files = identity["code"]["files"]
+        changed = [name for name in sorted(set(old_files) | set(new_files))
+                   if old_files.get(name) != new_files.get(name)]
+        return False, f"code changed: {_first(changed) or 'unknown files'}"
+    old_inputs = manifest.get("inputs", {})
+    moved = [key for key in identity["inputs"]
+             if old_inputs.get(key) != identity["inputs"][key]]
+    if moved:
+        return False, f"inputs changed: {_first(moved, 6)}"
+    for name, sha1 in manifest.get("outputs", {}).items():
+        path = Path(bt_dir) / name
+        if not path.exists():
+            return False, f"output {name} is missing"
+        if file_sha1(path) != sha1:
+            return False, f"output {name} was modified after the run"
+    if "oos_returns.parquet" not in manifest.get("outputs", {}):
+        return False, "manifest lists no oos_returns.parquet"
+    return True, "spec, code and inputs match the manifest"

@@ -955,7 +955,16 @@ Deliberately left:
 - [ ] **POET (A08 double-counted diagonal)** — retirement pending a decision; not repaired meanwhile.
 - [ ] **Execution layer (A13 fractional liquidation, order reconciliation, `trading/`)** — pending
       the deployment decision.
-- [ ] **Run manifest (A17 stale output reuse)** — scheduled.
+- [x] **Run manifest (A17 stale output reuse)** — done 2026-09-25. Each strategy writes
+      `backtest/manifest.json` last and atomically: resolved spec (sha1), input digests (returns,
+      macro, prices, universe, membership, fundamentals, ETF/benchmark returns), code sha1 over
+      `pipeline/` and `run_experiment.py`, dependency versions, run record and output hashes. The
+      age rule (`MAX_BACKTEST_AGE_DAYS`) is gone: a row is reused only when spec, code and inputs
+      match, and the runner prints why each row was reused or rerun; `evaluation:` changes reuse.
+      `scripts/regression.py` records and reports identities (information, not a failure).
+      README "Run identity". **Remaining limitation:** a manifest fingerprints the inputs, it does
+      not snapshot them — it detects that a panel changed but cannot restore the old one, so an
+      exact rerun after a vendor refresh is still impossible without an immutable data store.
 - [x] **New, found by the fix: a drifted levered book can make the turnover limit infeasible.**
       `GE unconstrained RA2` (gross ~4.4x, no `gross_exposure`) falls back on 2020-03-13 and
       2020-03-27: after the COVID weeks the drifted book is ~5x gross and needs 0.15-0.19 of L1

@@ -45,3 +45,7 @@ The alpha-signal diagnostics (`scripts/alpha_signal.py` on `specs/archive/alpha_
 ## Calibration (`covariance.calibration`)
 
 - **`vra`** (`pipeline/estimation/calibration.py`, `VolatilityRegimeAdjustment`, `CalibrationSpec`) — Barra's volatility regime adjustment: scale F and D by the trailing RMS forecast bias of an equal-weight reference portfolio (`mode: total`) or of the factor and specific blocks separately (`mode: blocks`). At `window: 52` it put the mean-variance rows' `Vol Bias` on 0.98-1.01 at no Sharpe cost but **halved the MZ slope** (`GE 1.25` 0.423 -> 0.23; a trailing scale raises Sigma after a spike and lowers it after the storm), `window: 26` was noisier and cost Sharpe (`LO` 0.776 -> 0.735), and it made minimum variance *worse* calibrated (`LO minvar` `Vol Bias` 1.389 -> 1.54-1.79). With the specific-risk shrinkage, blocks-mode took tradable minvar's `% Out [0.8,1.25]` 20.4 -> 59.9. It was the only calibration method, so the whole `Calibration` component went with it. `specs/archive/vra_compare.yaml`, c7ca0b6; `specs/archive/dshrink_compare.yaml`, 3504400.
+
+## Kept, and other decisions
+
+- **Backtest reuse by run identity, not file age** (2026-09-25, audit A17) — a saved strategy is reused only when its `backtest/manifest.json` matches the current spec, code and input digests; the one-day age rule (`MAX_BACKTEST_AGE_DAYS`) was removed. README "Run identity".

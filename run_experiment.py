@@ -12,11 +12,17 @@ Usage:
     python run_experiment.py specs/my_experiment.yaml --update-data
     python run_experiment.py specs/my_experiment.yaml --jobs 4
     python run_experiment.py specs/my_experiment.yaml --no-cache
+
+A strategy whose saved ``backtest/manifest.json`` matches the current spec,
+code and input data is reused rather than rerun (``pipeline/run_manifest.py``);
+``--force-backtest`` reruns everything.
 """
 import argparse
 import os
+import sys
 import time
 from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
 
 import pandas as pd
@@ -33,13 +39,13 @@ from pipeline.data import DataConfig, load_data, collect_data, update_data
 from pipeline.evaluation import (FULL, HOLDOUT, RELATIVE_VS, SELECTION,
                                  evaluate_windows, relative_groups, window_filename)
 from pipeline.alpha_diagnostics import alpha_metrics_table
+from pipeline import run_manifest
 
 
 OUTPUT_DIR = Path("output")
 CACHE_SUBDIR = Path("cache")   # relative to the output dir; one folder per kind of fit
 SUPPRESS_DPP_WARNING = True
 MAX_DATA_AGE_DAYS = 7
-MAX_BACKTEST_AGE_DAYS = 1
 
 
 def _build_ret_estimator(ret_spec):
@@ -83,6 +89,11 @@ def _compare_dir(spec, output_dir: Path) -> Path:
     """Where the per-experiment comparison outputs live."""
     compare_dir = Path(output_dir) / "backtest_compare"
     return compare_dir / spec.output_subdir if spec.output_subdir else compare_dir
+
+
+def _backtest_dir(compare_dir: Path, strategy_name: str) -> Path:
+    """Where one strategy's backtest outputs and its manifest live."""
+    return Path(compare_dir) / _label_to_dirname(strategy_name) / "backtest"
 
 
 # The risk table's rolling-calibration columns, in the order the summary line
@@ -305,10 +316,11 @@ def _evaluate_and_save(spec, strategy_names, all_series, data, compare_dir: Path
     Absolute (``performance_metrics`` plus ``Excess Sharpe``), benchmark-relative,
     and the risk-forecast table built from the per-step risk diagnostics.
 
-    Both paths through ``run_experiment`` call this, the cached one included:
+    It runs on every call of ``run_experiment``, reused strategies included:
     scoring is seconds of work on top of hours of backtesting, and everything it
     reads — the spec's ``evaluation:`` block, the saved weights, the per-step
-    risk diagnostics — is on disk either way. That is what lets an
+    risk diagnostics — is on disk either way. The evaluation block is not part
+    of a run's identity (``pipeline/run_manifest.py``), which is what lets an
     evaluation-only change (another ``extra_benchmarks`` entry, a different
     ``rank_by``, a ``holdout_start``) take effect without re-running the
     backtests it does not touch.
@@ -437,7 +449,12 @@ def run_strategy(spec_path, strategy_name: str, output_dir: Path, flags: dict,
     back here is only what the parent needs to assemble the summary files.
 
     ``flags`` carries: ``cache_dir`` (Path or None), ``garch_jobs`` (int),
-    ``verbose`` (bool).
+    ``verbose`` (bool) and optionally ``command`` (the command line, for the
+    manifest — a worker's own ``sys.argv`` is the pool's, not the user's).
+
+    The strategy's ``backtest/manifest.json`` is removed before the run and
+    written after every output (``pipeline/run_manifest.py``), so a run that
+    fails leaves no manifest and is rerun next time.
     """
     output_dir = Path(output_dir)
     spec = load_spec(spec_path)
@@ -447,6 +464,7 @@ def run_strategy(spec_path, strategy_name: str, output_dir: Path, flags: dict,
 
     if data is None:
         data = load_data(output_dir, _data_config(spec.data))
+    identity = run_manifest.run_identity(cov_spec, ret_spec, bt_spec, spec.data, data)
 
     # Nested parallelism: GarchIdioVar fits assets in parallel too. When the
     # runner is already spreading strategies over processes, each strategy gets
@@ -478,9 +496,13 @@ def run_strategy(spec_path, strategy_name: str, output_dir: Path, flags: dict,
             tqdm.write(f"  cov: {cov_spec.method}")
         tqdm.write("=" * 60)
 
+    bt_dir = _backtest_dir(_compare_dir(spec, output_dir), strategy_name)
+    if bt_dir.is_dir():
+        run_manifest.discard_manifest(bt_dir)
+    started = datetime.now()
     t_start = time.perf_counter()
     result = run_walk_forward(
-        bt_spec, data, _compare_dir(spec, output_dir) / _label_to_dirname(strategy_name),
+        bt_spec, data, bt_dir.parent,
         cov_estimator, ret_estimator,
         alpha_factor_model=alpha_factor_model,
         alpha_basis_name=alpha_basis_name,
@@ -493,8 +515,22 @@ def run_strategy(spec_path, strategy_name: str, output_dir: Path, flags: dict,
         verbose=verbose,
     )
     elapsed = time.perf_counter() - t_start
+    run_manifest.write_manifest(
+        bt_dir, identity, started=started, finished=datetime.now(),
+        command=flags.get("command", ""), panel_end=data["weekly_ret"].index[-1],
+        n_solver_fallbacks=result["n_solver_fallbacks"])
 
-    oos = result["oos_returns"]
+    return _strategy_result(strategy_name, result["oos_returns"], elapsed,
+                            result["n_solver_fallbacks"])
+
+
+def _strategy_result(strategy_name: str, oos: pd.DataFrame, elapsed: float,
+                     n_solver_fallbacks: int) -> dict:
+    """What the parent needs from one strategy, from its ``oos_returns`` frame.
+
+    Shared by a fresh run and a reused one, so the summary files cannot tell
+    them apart.
+    """
     strategy_col = [c for c in oos.columns
                     if c not in ("EW_Bench", "RP_Bench", "Smoothed_OOS")][0]
     return {
@@ -504,8 +540,46 @@ def run_strategy(spec_path, strategy_name: str, output_dir: Path, flags: dict,
         "rp_bench": (oos["RP_Bench"].rename("RP Benchmark")
                      if "RP_Bench" in oos.columns else None),
         "elapsed": elapsed,
-        "n_solver_fallbacks": result["n_solver_fallbacks"],
+        "n_solver_fallbacks": n_solver_fallbacks,
     }
+
+
+def _reused_result(strategy_name: str, bt_dir: Path) -> dict:
+    """A reused strategy's result, read back from its saved output and manifest.
+
+    ``elapsed`` is the runtime the manifest recorded, so ``timings.parquet``
+    keeps describing what each saved output cost to compute.
+    """
+    manifest = run_manifest.read_manifest(bt_dir)
+    oos = pd.read_parquet(bt_dir / "oos_returns.parquet")
+    return _strategy_result(strategy_name, oos, manifest.get("runtime_seconds", 0.0),
+                            manifest.get("n_solver_fallbacks", 0))
+
+
+def plan_strategies(spec, strategy_names, data, compare_dir: Path,
+                    force_backtest: bool) -> tuple[list, list]:
+    """Split the strategies into ``(to_run, to_reuse)`` and say why for each.
+
+    Without ``--force-backtest`` a strategy's saved output is reused only when
+    its manifest matches the current spec, code and inputs
+    (``run_manifest.reuse_decision``). Prints one line per strategy.
+    """
+    to_run, to_reuse = [], []
+    if force_backtest:
+        print("\nAll strategies rerun: --force-backtest")
+        return list(strategy_names), []
+    inputs = run_manifest.input_digests(data)
+    code = run_manifest.code_identity()
+    print("\nReuse check (spec, code and inputs against each saved manifest):")
+    width = max(len(name) for name in strategy_names)
+    for name in strategy_names:
+        cov, ret, bt = resolve_strategy(spec, name)
+        identity = run_manifest.run_identity(cov, ret, bt, spec.data, data,
+                                             inputs=inputs, code=code)
+        reuse, why = run_manifest.reuse_decision(_backtest_dir(compare_dir, name), identity)
+        print(f"  {name:<{width}}  {'reused' if reuse else 'rerun '}  {why}")
+        (to_reuse if reuse else to_run).append(name)
+    return to_run, to_reuse
 
 
 def run_strategies(spec_path, strategy_names, output_dir: Path, flags: dict,
@@ -564,41 +638,8 @@ def run_experiment(spec_path: Path, force_redownload=False, force_backtest=False
           f"{data['weekly_ret'].index[0].date()} -> {data['weekly_ret'].index[-1].date()}")
 
     compare_dir = _compare_dir(spec, output_dir)
-
-    # Check staleness
-    if not force_backtest:
-        all_fresh = True
-        for name in strategy_names:
-            pq = compare_dir / _label_to_dirname(name) / "backtest" / "oos_returns.parquet"
-            if not pq.exists():
-                all_fresh = False
-                break
-            age = (time.time() - pq.stat().st_mtime) / 86400
-            if age > MAX_BACKTEST_AGE_DAYS:
-                all_fresh = False
-                break
-        if all_fresh:
-            print(f"All backtest parquets exist and <{MAX_BACKTEST_AGE_DAYS}d old — skipping.")
-            all_series_path = compare_dir / "all_oos_returns.parquet"
-            if all_series_path.exists():
-                # Re-score the cached returns rather than reprint the saved
-                # tables, so the spec's evaluation block is honoured here too.
-                windows = _evaluate_and_save(
-                    spec, strategy_names, pd.read_parquet(all_series_path), data,
-                    compare_dir)
-            else:
-                # Backtests from before the combined series was saved. Only the
-                # full-sample tables were ever written, so that is the one
-                # window there is to print.
-                metrics = pd.read_parquet(compare_dir / "metrics.parquet")
-                relative_path = compare_dir / "relative_metrics.parquet"
-                relative = (pd.read_parquet(relative_path)
-                            if relative_path.exists() else None)
-                risk_path = compare_dir / "risk_metrics.parquet"
-                risk = pd.read_parquet(risk_path) if risk_path.exists() else None
-                windows = {FULL: (metrics, relative, risk)}
-            _print_metrics(windows, compare_dir)
-            return compare_dir
+    to_run, to_reuse = plan_strategies(spec, strategy_names, data, compare_dir,
+                                       force_backtest)
 
     # Run backtests
     cache_dir = output_dir / CACHE_SUBDIR if use_cache else None
@@ -607,13 +648,19 @@ def run_experiment(spec_path: Path, force_redownload=False, force_backtest=False
         # One strategy per process still leaves the GARCH fits all the cores.
         "garch_jobs": -1 if jobs <= 1 else max(1, (os.cpu_count() or 1) // jobs),
         "verbose": jobs <= 1,
+        "command": " ".join(sys.argv),
     }
-    print(f"\nRunning {len(strategy_names)} strategy backtests"
-          f"{f' across {jobs} processes' if jobs > 1 else ''}...")
-
     t_total_start = time.perf_counter()
-    results = run_strategies(spec_path, strategy_names, output_dir, flags, data, jobs)
+    fresh = {}
+    if to_run:
+        print(f"\nRunning {len(to_run)} strategy backtests"
+              f"{f' across {jobs} processes' if jobs > 1 else ''}...")
+        fresh = {result["name"]: result for result in
+                 run_strategies(spec_path, to_run, output_dir, flags, data, jobs)}
     t_total = time.perf_counter() - t_total_start
+    results = [fresh[name] if name in fresh
+               else _reused_result(name, _backtest_dir(compare_dir, name))
+               for name in strategy_names]
 
     # Collect the return series in strategy order
     oos_returns = {}
@@ -647,17 +694,18 @@ def run_experiment(spec_path: Path, force_redownload=False, force_backtest=False
 
     # Summary
     print(f"\n{'='*60}")
-    print(f"All {len(strategy_names)} backtests complete in {t_total:.1f}s ({t_total/60:.1f}min)")
+    print(f"{len(to_run)} backtests run in {t_total:.1f}s ({t_total/60:.1f}min), "
+          f"{len(to_reuse)} reused")
     if cache_dir is not None:
         print(f"Fit cache: {len(DiskCache(cache_dir))} entries in {cache_dir}")
     else:
         print("Fit cache: disabled (--no-cache)")
     print("=" * 60)
 
-    print(f"\nPer-strategy timings:")
+    print(f"\nPer-strategy timings (a reused row shows its recorded runtime):")
     for label, t in sorted(timings.items(), key=lambda x: x[1], reverse=True):
-        print(f"  {label:30s} {t:6.1f}s")
-    print(f"  {'TOTAL':30s} {t_total:6.1f}s")
+        print(f"  {label:30s} {t:6.1f}s{'' if label in fresh else '  (reused)'}")
+    print(f"  {'TOTAL this run':30s} {t_total:6.1f}s")
 
     # A strategy whose optimizer never solved would otherwise look like any
     # other row in the metrics table, so say so here.
@@ -688,8 +736,8 @@ def main():
     parser.add_argument("--force-redownload", action="store_true",
                         help="Force re-download of all market data")
     parser.add_argument("--force-backtest", action="store_true",
-                        help="Force re-run of all backtests regardless of cache "
-                             "(does not trigger a data download)")
+                        help="Re-run every backtest even when its saved manifest "
+                             "matches (does not trigger a data download)")
     parser.add_argument("--update-data", action="store_true",
                         help="Force an incremental data fetch, ignoring the "
                              f"{MAX_DATA_AGE_DAYS}-day staleness gate")
