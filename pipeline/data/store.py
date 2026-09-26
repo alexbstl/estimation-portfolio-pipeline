@@ -107,6 +107,13 @@ def _refresh_fundamentals(cfg: DataConfig, tickers, output_dir: Path, verbose=Tr
     recycled-symbol bug — see ``fundamentals``' "Point-in-time identity". They
     are optional only so that a caller with neither still gets the old
     behaviour rather than an exception.
+
+    The tickers and both membership tables are first put into the price
+    panel's spelling with ``rename_tickers``, the same mapping ``_data_bundle``
+    gives the backtest. The fundamentals are joined to the panel's columns, so
+    they must be keyed the same way; and a window built from the raw history
+    would see ``BRKB`` and ``BRK-B`` as two tickers, leaving Berkshire's window
+    one snapshot long.
     """
     data_dir = output_dir / "data"
     path = data_dir / FUNDAMENTALS_FILE
@@ -115,6 +122,10 @@ def _refresh_fundamentals(cfg: DataConfig, tickers, output_dir: Path, verbose=Tr
     if not cfg.fundamentals:
         return cached if cached is not None \
             else pd.DataFrame(columns=FUNDAMENTAL_COLUMNS)
+
+    tickers = sorted(set(rename_tickers(pd.DataFrame({"ticker": list(tickers)}))["ticker"]))
+    hist_constituents = rename_tickers(hist_constituents)
+    constituents = rename_tickers(constituents)
 
     windows = {row.ticker: (row.first_in, row.last_in)
                for row in membership_windows(hist_constituents).itertuples()}

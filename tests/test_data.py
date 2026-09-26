@@ -1244,6 +1244,33 @@ class TestUpdateDataFundamentals:
 
         assert calls["fundamental_tickers"] == sorted(EXISTING + [NEW_TICKER])
 
+    def test_edgar_windows_use_the_panel_spelling(self, tmp_path, monkeypatch):
+        """``BRKB`` in the history is ``BRK-B``: one ticker with the full window.
+
+        Built from the raw history the window would be the last snapshot only,
+        and the frame would be keyed ``BRKB``, a symbol the price panel lacks.
+        """
+        seen = {}
+
+        def fake_fundamentals(tickers, cache_dir, verbose=True, windows=None,
+                              names=None, **kwargs):
+            seen.update(tickers=sorted(tickers), windows=windows, names=names)
+            return pd.DataFrame(columns=fundamentals_module.COLUMNS)
+
+        monkeypatch.setattr(store_mod, "download_fundamentals", fake_fundamentals)
+        dates = pd.to_datetime(["2010-02-26", "2018-06-29", "2026-09-24"])
+        hist = pd.DataFrame({"date": dates, "ticker": ["BRKB", "BRKB", "BRK-B"]})
+        current = pd.DataFrame({"ticker": ["BRK-B"], "name": ["Berkshire Hathaway"]})
+        (tmp_path / "data").mkdir()
+
+        store_mod._refresh_fundamentals(
+            DataConfig(), ["BRKB", "BRK-B"], tmp_path, verbose=False,
+            hist_constituents=hist, constituents=current)
+
+        assert seen["tickers"] == ["BRK-B"]
+        assert seen["windows"] == {"BRK-B": (dates[0], dates[-1])}
+        assert seen["names"] == {"BRK-B": "Berkshire Hathaway"}
+
     def test_the_flag_turns_it_off_without_touching_the_cache(
             self, tmp_path, monkeypatch):
         output_dir, _ = _seed_output_dir(tmp_path, pd.Timestamp.now().normalize())
