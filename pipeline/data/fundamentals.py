@@ -809,6 +809,14 @@ def _name_matches(submissions, name, first_in, last_in) -> bool:
 #                 exactly as ``split_adjust_shares`` does within one filer — and
 #                 the link itself is never read as a split, whatever the counts
 #                 do across it.
+# ``"ratio"``     an exchange at a ratio other than one: each share of the
+#                 previous filer became ``ratio`` shares of this one (DuPont,
+#                 1.282 DowDuPont shares). As ``"exchange"``, but the previous
+#                 filer's counts are also multiplied by ``ratio``, which puts
+#                 them in new-company shares — the unit the price column is in
+#                 when the vendor carries one adjusted series across the merger.
+#                 Only share counts are restated: book equity, earnings and every
+#                 other company total are the filer's own and are left alone.
 # ``"handover"``  anything else: the symbol passed to a different filer with a
 #                 separate share history (a recycled symbol, a merger that
 #                 created a new registrant, the same business re-listed after
@@ -816,7 +824,9 @@ def _name_matches(submissions, name, first_in, last_in) -> bool:
 #                 own, and a jump in the counts across the link is real and is
 #                 left alone.
 #
-# Only one-for-one exchanges are ``"exchange"``. A merger or spin-off moves the
+# Only one-for-one exchanges are ``"exchange"``, and an exchange at another
+# ratio is ``"ratio"`` only where the price column runs through the link as one
+# series. A merger or spin-off moves the
 # share count for real, and smoothing it would invent a company that never
 # existed; so would chaining an acquired company to its acquirer, which is
 # never done — an acquisition ends a window, it does not extend it.
@@ -832,9 +842,10 @@ class Link(NamedTuple):
     filer: str                 # the name the filer carried during the link
     valid_from: Optional[str]  # None: open, from the start of the sample
     valid_to: Optional[str]    # None: open, to today
-    via: str                   # "first", "exchange" or "handover" (see above)
+    via: str                   # "first", "exchange", "ratio" or "handover" (see above)
     verified: bool
     evidence: str
+    ratio: float = 1.0         # new shares per old share; not 1.0 only on a "ratio" link
 
 
 # Every link below was checked on 2026-09-26 with one submissions fetch per CIK
@@ -846,7 +857,8 @@ class Link(NamedTuple):
 # Mergers that went through a new holding company are ``"exchange"`` when each
 # share of the ticker's company became one share of the new one (the other
 # party's holders were paid in new shares, so the count jumps across the link
-# and that jump is kept); only DD's 1.282 exchange ratio makes it a handover.
+# and that jump is kept); DD, where each DuPont share became 1.282 DowDuPont
+# shares, is the one ``"ratio"`` link.
 TICKER_CIK_CHAINS = {
     # ticker: [Link(cik, filer, valid_from, valid_to, via, verified, evidence), ...]
     "XOM": [
@@ -909,9 +921,15 @@ TICKER_CIK_CHAINS = {
         Link(30554,   "DuPont E I de Nemours & Co", None,       "2017-08-31", "first",    True,
              "DUPONT E I DE NEMOURS & CO (EIDP now); 25-NSE 2017-09-01; 10-Qs to 2019 "
              "as a DowDuPont subsidiary (cut)"),
-        Link(1666700, "DowDuPont",                "2017-09-01", None,         "handover", True,
+        # The ratio is the merger agreement's (2015-12-11): 1.282 DowDuPont
+        # shares per DuPont share, 1.00 per Dow share. The cached counts agree:
+        # DowDuPont's 2,339.4M shares issued at 2017-09-30, less Dow's last
+        # 1,223.4M, is 1.286 per DuPont share on DuPont's last 867.8M. The DD
+        # price column is one adjusted series with no step at the merger, so
+        # DuPont's counts are restated into DowDuPont shares to match it.
+        Link(1666700, "DowDuPont",                "2017-09-01", None,         "ratio",    True,
              "DOWDUPONT 2016-03-01..2019-05-31, DuPont de Nemours since; Dow-DuPont merger "
-             "of equals, 1.282 new shares per DuPont share: not one-for-one"),
+             "of equals, 1.282 new shares per DuPont share", ratio=1.282),
     ],
     "DELL": [
         Link(826083,  "Dell Inc",                 None,         "2013-10-29", "first",    True,
@@ -928,11 +946,13 @@ TICKER_CIK_CHAINS = {
              "TWDC HOLDCO 613 until 2018-06-28; 21st Century Fox acquisition closed "
              "2019-03-20: each Disney share one new share"),
     ],
+    # One link, not a chain: Dow Chemical (CIK 29915, DOW until 2017-08-31)
+    # and Dow Inc are separate companies, and the DOW price column starts
+    # 2019-03-20 with Dow Inc. Dow Chemical has no price in the panel, so its
+    # filings could never produce an exposure; the link only stopped the
+    # resolver from finding it. ``valid_from`` keeps Dow Inc off the old years.
     "DOW": [
-        Link(29915,   "Dow Chemical Co",          None,         "2017-08-31", "first",    True,
-             "DOW CHEMICAL CO; merger of equals into DowDuPont, 25-NSE 2017-09-01; "
-             "10-Qs to 2026 as a subsidiary (cut)"),
-        Link(1751788, "Dow Inc",                  "2019-04-01", None,         "handover", True,
+        Link(1751788, "Dow Inc",                  "2019-04-01", None,         "first",    True,
              "DOW INC; 10-12B 2018-09-07; spun off from DowDuPont 2019-04-01"),
     ],
     "ETN": [
@@ -1183,7 +1203,8 @@ def chain_identities(links, load_submissions, ticker: str = "") -> list:
     """The applicable links of a chain -> identity dicts, in date order.
 
     Each dict is what ``resolve_identity`` returns (``cik``, ``submissions``,
-    ``valid_from``, ``valid_to``, ``how``) plus the link's ``via``. A link that is unverified, or whose CIK's name history does not
+    ``valid_from``, ``valid_to``, ``how``) plus the link's ``via`` and
+    ``ratio``. A link that is unverified, or whose CIK's name history does not
     carry ``filer`` within the link's dates, is left out with a warning — its
     stretch of the ticker's history is then empty, never another filer's.
     """
@@ -1200,7 +1221,7 @@ def chain_identities(links, load_submissions, ticker: str = "") -> list:
             continue
         out.append({"cik": int(link.cik), "submissions": subs,
                     "valid_from": start, "valid_to": end, "how": "chain",
-                    "via": link.via})
+                    "via": link.via, "ratio": float(link.ratio)})
     return out
 
 
@@ -1859,14 +1880,16 @@ def _split_ratio(ratio: float) -> float:
 def adjust_chain_shares(pieces) -> list:
     """A chain's share counts, split-adjusted link by link onto a common basis.
 
-    ``pieces`` is ``[(via, raw shares Series)]`` in link order (see
+    ``pieces`` is ``[(via, ratio, raw shares Series)]`` in link order (see
     ``TICKER_CIK_CHAINS``); the adjusted Series come back in the same order.
 
     Within a link, ``split_adjust_shares`` as for any filer. Across an
     ``"exchange"`` link each old share *became* one new share, so the old
     filer's counts are on the new filer's basis already and additionally take
     every split the new filer made later: they are multiplied by the factor the
-    new filer's first count received. The link is never itself read as a split.
+    new filer's first count received. A ``"ratio"`` link is the same with each
+    old share becoming ``ratio`` new ones, so the old counts are multiplied by
+    ``ratio`` as well. Neither link is ever itself read as a split.
     Across a ``"handover"`` there is no common basis, so the adjustment
     restarts: the earlier filer is put on its own last filing's basis and
     nothing after the link touches it.
@@ -1874,13 +1897,13 @@ def adjust_chain_shares(pieces) -> list:
     out = [None] * len(pieces)
     carry = 1.0          # the factor later links impose on this one's counts
     for i in range(len(pieces) - 1, -1, -1):
-        via, raw = pieces[i]
+        via, ratio, raw = pieces[i]
         adjusted = split_adjust_shares(raw) * carry
         out[i] = adjusted
-        if via != "exchange":
+        if via not in ("exchange", "ratio"):
             carry = 1.0
         elif len(raw) and raw.iloc[0] > 0:
-            carry = adjusted.iloc[0] / raw.iloc[0]
+            carry = ratio * adjusted.iloc[0] / raw.iloc[0]
     return out
 
 
@@ -1978,7 +2001,7 @@ def download_fundamentals(tickers, cache_dir, verbose: bool = True,
         else:
             identity = resolve_identity(ticker, windows.get(ticker), cik_map,
                                         load_submissions, names.get(ticker))
-            links = [dict(identity, via="first")] if identity else []
+            links = [dict(identity, via="first", ratio=1.0)] if identity else []
         if links:
             chains[ticker] = links
         else:
@@ -2011,7 +2034,8 @@ def download_fundamentals(tickers, cache_dir, verbose: bool = True,
             no_facts.append(ticker)
             continue
 
-        adjusted = adjust_chain_shares([(link["via"], raw) for link, _, raw in pieces])
+        adjusted = adjust_chain_shares([(link["via"], link["ratio"], raw)
+                                        for link, _, raw in pieces])
         for (link, frame, _), shares in zip(pieces, adjusted):
             frame["shares"] = shares.reindex(frame["filed"]).to_numpy()
             rows.append(frame)

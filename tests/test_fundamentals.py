@@ -1008,6 +1008,27 @@ class TestIdentityChains:
         out = self._download(monkeypatch, tmp_path, chain, old, new)
         np.testing.assert_allclose(out["shares"], [1e8, 1e8, 8e8, 8e8])
 
+    def test_a_ratio_link_restates_the_old_counts_into_new_shares_and_nothing_else(
+            self, monkeypatch, tmp_path):
+        """DD's case: 1.5 new per old here, then a 4-for-1 later; equity untouched."""
+        chain = {"OLD": [CHAIN["OLD"][0],
+                         CHAIN["OLD"][1]._replace(via="ratio", ratio=1.5)]}
+        old = _facts(shares={"2021-02-01": 1e8, "2021-05-01": 1e8},
+                     equity={"2021-02-01": 5e8, "2021-05-01": 5e8})
+        new = _facts(shares={"2021-08-02": 2e8, "2022-02-01": 8e8},
+                     equity={"2021-08-02": 9e8, "2022-02-01": 9e8})
+        out = self._download(monkeypatch, tmp_path, chain, old, new)
+        np.testing.assert_allclose(out["shares"], [6e8, 6e8, 8e8, 8e8])
+        np.testing.assert_allclose(out["book_equity"], [5e8, 5e8, 9e8, 9e8])
+
+    def test_dd_is_a_ratio_link_and_dow_is_dow_inc_alone(self):
+        dd = fmod.TICKER_CIK_CHAINS["DD"]
+        assert [(l.cik, l.via, l.ratio) for l in dd] == [(30554, "first", 1.0),
+                                                        (1666700, "ratio", 1.282)]
+        dow = fmod.TICKER_CIK_CHAINS["DOW"]
+        assert [(l.cik, l.valid_from, l.valid_to) for l in dow] == \
+            [(1751788, "2019-04-01", None)]
+
     def test_the_join_carries_the_ticker_across_the_switch(self):
         """Two windows for one ticker: the union is kept, not the first one."""
         frame = pd.DataFrame({
@@ -1024,6 +1045,8 @@ class TestIdentityChains:
         for ticker, links in fmod.TICKER_CIK_CHAINS.items():
             assert all(link.verified for link in links), ticker
             assert links[0].via == "first" and all(l.via != "first" for l in links[1:])
+            for link in links:
+                assert (link.ratio != 1.0) == (link.via == "ratio") and link.ratio > 0, ticker
             for before, after in zip(links, links[1:]):
                 assert pd.Timestamp(before.valid_to) < pd.Timestamp(after.valid_from), ticker
 
