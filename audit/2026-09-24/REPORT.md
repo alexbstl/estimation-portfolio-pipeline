@@ -1,10 +1,18 @@
 # Estimation and portfolio pipeline audit — consolidated report
 
-## Current checked status — code at dbb5909
+## Latest independent review — documentation and provenance at fb2263d
 
-**This is the authoritative report.** It contains the original audit, both project responses, the complete first independent verification previously in `VERIFICATION.md`, and the latest independent recheck at the end. Earlier assessments and numbers are historical; the status here and the final recheck supersede them. Historical source-line links refer to the revisions reviewed at the time.
+**The latest review is the catalog audit at the end of this report.** The four documentation locations exist and the checked numbers agree, but the claim of a complete commit catalog and a self-contained reproducible archive is too strong. All seven saved comparison rankings reproduce exactly. Rule 2 and final champion bucket diagnostics reproduce using local output files, but cannot be regenerated from the archive alone. Three catalog hashes identify off-branch commits with trees identical to their current-branch replacements; several completed changes have no hash in TODO.
 
-**Latest response:** the additional agent response supplied by the user is recorded and assessed at the end. It accepts the round-two findings and proposes another implementation batch; it does not close them. HEAD `a4a565d` only tracks the review artifacts: production code is unchanged from the reviewed `dbb5909`.
+The repo has advanced beyond the independent implementation review of `dbb5909`: the champion spec is now risk-only, schema defaults are `corr_shrink: 0.10` / `gamma_calm_named: 3.0`, and saved final candidate Sharpe / Vol Bias / QLIKE are **0.801 / 0.970 / 1.501**. This latest review checks documentation, provenance and saved-result reproduction; it is **not** a fresh full validation of the pipeline or its financial conclusions. The closing entry's 905-test claim was not rerun in this review. Open work remains catalogued in TODO and the closing response below.
+
+This report consolidates the original audit, independent verification and project responses. Read dated sections as historical assessments of their stated revisions. Source-line links in those sections refer to the versions reviewed then.
+
+## Historical checked status — code at dbb5909 (superseded as current status)
+
+**Historical implementation-review snapshot.** The following status and table describe `dbb5909`, before the subsequent availability, calibration and closing batches. They must not be read as the current checkout's status.
+
+**Response at that review:** the additional agent response supplied by the user accepts the round-two findings and proposes another implementation batch; it does not close them. At that point HEAD `a4a565d` only tracked the review artifacts: production code was unchanged from the reviewed `dbb5909`.
 
 The pipeline has improved substantially. The latest suite passes **858 tests with warnings treated as errors**; the saved regression comparison has **zero differences**. All ten saved champion return series reproduce exactly under the current accounting, and their rebalance ledger entries reconcile with target minus pre-trade weights to within `7e-18`. These are implementation and artifact consistency checks, not proof of executable performance or of the earlier model rankings.
 
@@ -964,3 +972,57 @@ layer; POET's diagonal; the run manifest; the per-symbol feed investigation
 non-daily series and the four macro readers still on observation dates; the
 13 new tickers without EDGAR facts; and the original findings on point-in-time
 eligibility, delisting returns, costs in P&L, solver checks and FWL horizons.
+
+---
+
+# Independent catalog and artifact audit — fb2263d, 2026-09-25
+
+**Verdict: substantially accurate as a map of the documentation, but overstated on completeness and reproducibility.** Reviewed the user's quoted four-location claim against this checkout, commit history, the archived files and their reproduction scripts. No model code, data, backtest outputs or deployment settings were changed. This is a focused documentation/provenance audit, not a rerun of the full pipeline or test suite.
+
+## What checks out
+
+- TODO's audit section contains exactly **21 distinct commit hashes**. Checked entries and outstanding work are present, although completed and unresolved work are interleaved under historical headings.
+- REPORT contains the original findings, independent verification, project responses and closing entry. The responses include hashes and before/after figures.
+- `docs/decisions.md` records the macro-Kalman champion exclusion, both calibration rules and prior rejected options. `specs/champions.yaml` uses `risk_only`; `pipeline/specs/schema.py` defaults are 0.10 / 3.0, consistent with the decision record. This confirms repository configuration, not the external trading node's state.
+- **All 18 archived run directories have a MANIFEST.md.** The before/after champions and seven comparison sets are present, as are the constants grid and final champions.
+- Re-executing `scripts/compare_runs.py` on the archived tables reproduces **all seven ranking.txt files exactly**. Rule 1 can also be regenerated from archived `risk_metrics.parquet`, selecting 0.0 / 2.0.
+- Final champion metrics and risk metrics exactly equal the current local saved tables. Every populated Sharpe, volatility, turnover, forced-turnover, Vol Bias, MZ, QLIKE and out-of-band field in `champions_table.csv` agrees with the corresponding archived table. The README's candidate headline agrees: Sharpe 0.801, volatility 13.13%, turnover 30.29%, forced turnover 0.59%, Vol Bias 0.970, MZ 1.131, QLIKE 1.501. This does not independently recompute returns or every README column.
+- With the **local output directories**, the current selection script reproduces `selection_rule2.txt` exactly, including the 0.10 / 3.0 winner. Local final-champion diagnostics reproduce calm bias 0.943 and top-decile bias 1.013. Thus the archive limitation below is not evidence that these numbers are wrong.
+
+## C01 — P2: the artifact archive cannot independently regenerate every quoted result
+
+`scripts/refit_select.py --rule 2` needs each strategy's `backtest/risk_diagnostics.parquet` and `backtest/oos_returns.parquet` through `scripts/bucket_bias.py:49`. Neither file type is archived. Running rule 2 against `artifacts/after/constants_refit` fails with `FileNotFoundError`; running bucket diagnostics against `artifacts/after/champions_final` fails the same way. Both succeed against the mutable local `output/backtest_compare` directories. Saved selection/bucket CSVs preserve derived answers but do not substitute for the observations used to compute them.
+
+The manifests identify code/specs, commands and panel end dates, but do not snapshot or fingerprint the historical input panels. Consequently they also do not establish an exact backtest rerun after vendor refreshes. The before snapshots cover the availability comparison, not every earlier audit stage; they are not a complete provenance chain for all historical numbers quoted in TODO. A17 remains explicitly open.
+
+**Required correction:** narrow the claim to reproducible rankings and saved summary evidence, or archive the per-date forecasts/returns needed by the scripts, plus weights/trades and input identity for the corresponding accounting/staleness claims. A complete rerun record should pin the resolved spec, code, dependency versions and immutable input data. Do not mark the general run-manifest issue closed because these narrative manifests exist.
+
+## C02 — P2: REPORT's opening status contradicted the later implementation
+
+Before this review, REPORT called its `dbb5909` status authoritative, said production code was unchanged, reported macro rows still in champions and four comparisons not rerun, and gave candidate Sharpe 0.797. Later responses and the current repo supersede those statements. Appending a closing entry did not resolve the contradictory opening instructions.
+
+**Corrected in this review:** the opening now identifies this audit's limited scope and marks the old status historical. The historical findings and evidence remain intact. A current catalog is not equivalent to independent validation of every later fix; the closing entry's 905-test / zero-regression-difference claims remain project-reported in this review.
+
+## C03 — P3: 21 hashes is true, but “every fix with its commit hash” is not
+
+Examples missing their implementation hashes from the TODO audit section include the macro champion exclusion (`98f4c85`), skipping macro refresh without a FRED key (`764b00d`), and the initial refit scripts/default change (`396d184`, `8a10885`). The final champion artifact commit (`f6501f1`) is also absent. Some appear in REPORT, so the information is distributed rather than fully indexed in the claimed working catalog. The 21 also include a README change and artifact preservation, so they are not a count of distinct defect fixes. TODO still calls the now-tracked REPORT “untracked.”
+
+Three hashes resolve locally but are not ancestors of HEAD:
+
+| Catalog hash | Current-branch replacement | Tree comparison |
+|---|---|---|
+| `8a4e23c` | `9f60d74` — partial vendor days | Identical |
+| `84d1a74` | `8c7d71d` — share-class aliases | Identical |
+| `dc06d82` | `e25c815` — rule 2 constants | Identical |
+
+The last also appears in README and artifact manifests. These are **traceability defects, not different implementations**: a reader cannot rely on an off-branch object being present in another clone. Use current-history hashes in the catalog; where a manifest records the actual run revision, preserve it with the reachable replacement and verified tree equivalence. Add the missing hashes rather than creating a duplicate changelog.
+
+## C04 — P3: the recorded rule-1 reproduction command now selects rule 2
+
+The constants manifest's `selection.txt` / `selection.csv` command omits `--rule 1`. The current script defaults to rule 2. The historical command was appropriate for the earlier script, but the manifest refers ambiguously to files “as committed next” rather than pinning that script revision. Under the current checkout it produces the wrong selection, or fails against the archive because rule-2 inputs are absent. State `--rule 1` and `--rule 2` explicitly and pin the relevant script revision.
+
+## Reproduction evidence
+
+Saved under `audit/2026-09-24/verification/catalog/`: `inspect_catalog.py` is the read-only checker; `evidence.json` records the checked HEAD, all 21 commit resolutions, tree equivalence, archive inventory, seven ranking comparisons, command outputs and expected archive-only failures. Re-run from the repo root with `.venv/bin/python audit/2026-09-24/verification/catalog/inspect_catalog.py`. Successful script runs emitted environment/font-cache warnings, retained in the evidence; the two archive-only failures explicitly identify missing files.
+
+**Accurate replacement for the quoted claim:** TODO is the main working checklist, REPORT consolidates the audit and responses, decisions.md records choices, and artifacts preserve the main summaries with narrative run metadata. The saved rankings and checked numbers agree; some commit references need repair, and full regeneration of diagnostics/backtests still depends on unarchived local outputs and data.
