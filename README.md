@@ -3351,10 +3351,12 @@ daily form.
   the right CIK where it is known, as a former holder (used inside the window only) or a successor
   entity (Ashland Global really is Ashland; used throughout), and an entry is applied only once
   its CIK has been confirmed against that filer's own EDGAR name history. **41 of the 716**
-  superset tickers with a cached filer fail the window test; 8 are resolved by a confirmed
-  override and 33 are unresolved, 13 of them pending one submissions fetch each for a CIK the
-  table already names. The membership snapshots are monthly and have gaps, so the window is
-  sometimes short — that is why the successor kind exists, and why the test is deliberately
+  superset tickers with a cached filer failed the window test on 2026-09-20; since 2026-09-26
+  all 21 override entries are confirmed and applied, and 19 recycled symbols remain unresolved
+  (no former CIK known). A ticker still in the index resolves to today's holder of the symbol
+  whatever its filing dates (a company added this month need not have filed since), and the
+  windows use the panel's spelling (`BRKB` is `BRK-B`, `BK` is `BNY`). The membership
+  snapshots are monthly and have gaps, so the window is sometimes short — that is why the successor kind exists, and why the test is deliberately
   conservative: a missing identity is recoverable, a wrong one is invisible. The known remaining
   hole is on the other side: a *current* member whose symbol moved to a reincorporated holding
   company (XOM → a CIK first filing 2026-07, DIS → 2018-06, DD → 2016-03, GOOGL → 2015-10, and
@@ -3366,6 +3368,8 @@ daily form.
   (Before the identity fix: 714 tickers and 42,361 filings, 30 of them another company's.) The
   ~290 names that resolve to nothing are almost all renamed or acquired — SEC's ticker files are
   current listings only — and 33 more are the unresolved recycled symbols above.
+  Refreshed 2026-09-26 (1015 tickers after the spelling map): **707** resolved, 42,708 filings,
+  and all 503 current members have filings; the thin ones are listed in TODO.md.
 - **ETFs** — 13 tickers (SPY, the 11 sector SPDRs, GLD) downloaded via yfinance as the observable
   factor block for `fwl`. GLD stands in for gold since the FRED London-fix series was withdrawn.
 - **Benchmarks** — `DataConfig.benchmark_tickers` (SPY, QQQ) is downloaded the same way into its
