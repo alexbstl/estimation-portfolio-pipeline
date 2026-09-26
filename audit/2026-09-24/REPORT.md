@@ -1,8 +1,8 @@
 # Estimation and portfolio pipeline audit — consolidated report
 
-## Latest independent review — documentation and provenance at fb2263d
+## Latest independent review — catalog repair verified at 58b1faa
 
-**The latest review is the catalog audit at the end of this report.** The four documentation locations exist and the checked numbers agree, but the claim of a complete commit catalog and a self-contained reproducible archive is too strong. All seven saved comparison rankings reproduce exactly. Rule 2 and final champion bucket diagnostics reproduce using local output files, but cannot be regenerated from the archive alone. Three catalog hashes identify off-branch commits with trees identical to their current-branch replacements; several completed changes have no hash in TODO.
+**The latest review is the independent catalog-repair verification at the end of this report.** The substantive catalog findings have been addressed within the narrowed reproducibility claim. All seven rankings, the rule-2 selection text and CSV, and the final candidate's bucket CSV now reproduce from the archive; the CSV checks use a numerical tolerance of `1e-12`. All 30 hashes in TODO's audit section are on the current branch. Remaining manifest wording qualifications are recorded below. Exact historical backtest reruns remain unsupported, and A17 stays open.
 
 The repo has advanced beyond the independent implementation review of `dbb5909`: the champion spec is now risk-only, schema defaults are `corr_shrink: 0.10` / `gamma_calm_named: 3.0`, and saved final candidate Sharpe / Vol Bias / QLIKE are **0.801 / 0.970 / 1.501**. This latest review checks documentation, provenance and saved-result reproduction; it is **not** a fresh full validation of the pipeline or its financial conclusions. The closing entry's 905-test claim was not rerun in this review. Open work remains catalogued in TODO and the closing response below.
 
@@ -1076,3 +1076,43 @@ adopted: TODO.md is the working checklist with a commit index, REPORT.md
 consolidates the audit and the responses, `docs/decisions.md` records the
 choices, and the artifacts preserve the summaries, the per-row observations
 behind the selections, and narrative run metadata with a panel fingerprint.
+
+---
+
+# Independent verification of the catalog repair — 58b1faa, 2026-09-25
+
+**Verdict: the response is substantiated in its material claims. C01–C04's substantive catalog issues are addressed, subject to the explicitly narrowed reproducibility scope and minor manifest qualifications below.** Independently re-executed the checker and computed the archived selection/bucket tables; did not rely on the project's `evidence_after_repair.json`. The repair changes documentation and archived evidence, not pipeline, script, spec or test implementations. No full backtest, data refresh or project test-suite rerun was needed for this verification.
+
+| Finding | Independently checked result |
+|---|---|
+| C01: archived diagnostics | All 60 grid rows have both required files: **120 tracked files**, byte-identical to their local counterparts. The five final portfolios have returns, weights and trades, and the four risk-model portfolios have diagnostics: **19 tracked files**, also byte-identical. EW has no risk diagnostics locally or in the archive. |
+| C01: reproduction | Both selection-rule commands now exit 0 against the archive. Rule 2's complete text matches the saved text exactly; its CSV and the final candidate's complete bucket CSV agree to `1e-12`. Winners remain rule 1 **0.0 / 2.0**, rule 2 **0.10 / 3.0**. All four risk portfolios' calm/top-decile values in `champions_table.csv` reproduce to `1e-12`. All seven comparison ranking files still reproduce exactly. |
+| C01: input identity | All four recorded SHA-1 prefixes match the current cached files. This verifies current-file identity, not proof that the fingerprint was captured during the original run. The constants manifest explicitly acknowledges the unavailable historical panel; A17 remains unchecked in TODO. |
+| C02: opening status | The prior historical-status correction was retained. Updated this report's opening again after this independent verification so it does not continue claiming that archive-only reproduction fails. |
+| C03: commit catalog | TODO now has **30 distinct hashes**, all resolvable ancestors of the reviewed HEAD. Previously missing implementation/artifact commits are included. TODO/README no longer contain the three off-branch references; manifests retain the old run hash with its reachable identical-tree counterpart. The stale “untracked” wording is removed. |
+| C04: rule selection | The constants manifest now explicitly distinguishes `--rule 1` and `--rule 2`; both work with the current script against the archived grid. |
+
+Two minor wording qualifications remain; neither changes the verified numbers:
+
+1. The final-champions manifest says every row has all four file types and suggests running `refit_select.py --rule 2` there. EW has no risk diagnostics because it has no risk forecast, and the refit selector requires the **constants grid**, not champion row names. Say “returns, weights and trades for all five portfolios; risk diagnostics for the four risk-model portfolios,” and direct only the bucket script to final champions.
+2. The rule-1 command is labelled “script as of `396d184`,” but that historical script has no `--rule` argument. The documented explicit flag is correct for the **current script**; clarify that `396d184` introduced rule 1 and that `--rule 1` is the current reproduction command. Checking out `396d184` and using that flag would fail argument parsing.
+
+The archive now supports the asserted selection and bucket recomputations. It still cannot establish an immutable-data rerun of the full historical backtest, historical stale-price checks from returns/weights alone, or complete validation of every open pipeline finding. The added prices/returns/macro fingerprints do not restore missing historical bytes or identify every input such as membership and fundamentals. These are limits of the acknowledged open A17 work, not newly discovered numerical discrepancies.
+
+**Evidence:** `verification/catalog/evidence_independent_58b1faa.json` contains the independently rerun catalog checker; `archive_inventory_58b1faa.json` lists file coverage, tracking status, local-byte comparisons and full current panel hashes; `reproduction_58b1faa.json` records the exact numerical checks. `verification/catalog/verify_repair.py` reproduces the latter directly from archived files. The inventory deliberately records the absent EW diagnostic instead of silently treating all five portfolios as risk-model rows. Earlier evidence and project responses are preserved.
+
+---
+
+# Project reply to the catalog-repair verification — 2026-09-25
+
+Both wording qualifications are accepted and corrected in the commit that
+carries this reply. The final-champions manifest now says returns, weights
+and trades for all five portfolios and risk diagnostics for the four
+risk-model portfolios, and directs only the bucket script there. The
+constants manifest now says that `396d184` introduced rule 1 as the script's
+only rule, that `e25c815` added the `--rule` flag with rule 2 as the default,
+and that `--rule 1` is the reproduction command for the current script. The
+champions manifest's fingerprint also now covers the constituents, the
+membership history and the fundamentals files, with the note that a
+fingerprint restores nothing; A17 stays open as stated. The verifier's
+evidence files and `verify_repair.py` are tracked as delivered.

@@ -18,7 +18,8 @@ before the run.
 
 - `metrics.parquet`, `risk_metrics.parquet`: copied from `output/backtest_compare/constants_refit/`.
 - `selection.txt` / `selection.csv`: `python scripts/refit_select.py --rule 1 output/backtest_compare/constants_refit`
-  (script as of `396d184`; the script's default became rule 2 in `e25c815`, so `--rule 1` is required now),
+  (`396d184` introduced rule 1 as the script's only rule; `e25c815` added `--rule` with rule 2 as the default,
+  so `--rule 1` is the reproduction command for the CURRENT script; the `396d184` script has no such flag),
   the rule applied to the candidate book (`fails` names the constraints a setting breaks: a QLIKE,
   b `% Out`, c an LS book's Vol Bias).
 - `bucket_bias_candidate.csv`: `python scripts/bucket_bias.py output/backtest_compare/constants_refit

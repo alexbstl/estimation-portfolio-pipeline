@@ -1,0 +1,14 @@
+{
+  "rule2_winner": [
+    0.1,
+    3.0
+  ],
+  "selection_csv_matches": true,
+  "candidate_bucket_csv_matches": true,
+  "champion_bucket_rows_checked": [
+    "LS minvar unconstrained",
+    "LS minvar GE 1.25",
+    "LO minvar tradable",
+    "LO minvar unconstrained"
+  ]
+}

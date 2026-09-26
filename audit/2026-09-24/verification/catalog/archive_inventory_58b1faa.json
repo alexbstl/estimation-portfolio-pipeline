@@ -1,0 +1,998 @@
+{
+  "constants_refit": {
+    "rows": 60,
+    "files": [
+      {
+        "strategy": "LS minvar unconstrained cs0.00 calmoff",
+        "file": "risk_diagnostics.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar unconstrained cs0.00 calmoff",
+        "file": "oos_returns.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar unconstrained cs0.00 calm2.0",
+        "file": "risk_diagnostics.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar unconstrained cs0.00 calm2.0",
+        "file": "oos_returns.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar unconstrained cs0.00 calm2.5",
+        "file": "risk_diagnostics.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar unconstrained cs0.00 calm2.5",
+        "file": "oos_returns.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar unconstrained cs0.05 calmoff",
+        "file": "risk_diagnostics.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar unconstrained cs0.05 calmoff",
+        "file": "oos_returns.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar unconstrained cs0.00 calm3.0",
+        "file": "risk_diagnostics.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar unconstrained cs0.00 calm3.0",
+        "file": "oos_returns.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar unconstrained cs0.05 calm2.0",
+        "file": "risk_diagnostics.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar unconstrained cs0.05 calm2.0",
+        "file": "oos_returns.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar unconstrained cs0.05 calm2.5",
+        "file": "risk_diagnostics.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar unconstrained cs0.05 calm2.5",
+        "file": "oos_returns.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar unconstrained cs0.05 calm3.0",
+        "file": "risk_diagnostics.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar unconstrained cs0.05 calm3.0",
+        "file": "oos_returns.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar unconstrained cs0.10 calmoff",
+        "file": "risk_diagnostics.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar unconstrained cs0.10 calmoff",
+        "file": "oos_returns.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar unconstrained cs0.10 calm2.0",
+        "file": "risk_diagnostics.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar unconstrained cs0.10 calm2.0",
+        "file": "oos_returns.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar unconstrained cs0.10 calm2.5",
+        "file": "risk_diagnostics.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar unconstrained cs0.10 calm2.5",
+        "file": "oos_returns.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar unconstrained cs0.10 calm3.0",
+        "file": "risk_diagnostics.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar unconstrained cs0.10 calm3.0",
+        "file": "oos_returns.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar unconstrained cs0.15 calmoff",
+        "file": "risk_diagnostics.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar unconstrained cs0.15 calmoff",
+        "file": "oos_returns.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar unconstrained cs0.15 calm2.0",
+        "file": "risk_diagnostics.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar unconstrained cs0.15 calm2.0",
+        "file": "oos_returns.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar unconstrained cs0.15 calm2.5",
+        "file": "risk_diagnostics.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar unconstrained cs0.15 calm2.5",
+        "file": "oos_returns.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar unconstrained cs0.15 calm3.0",
+        "file": "risk_diagnostics.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar unconstrained cs0.15 calm3.0",
+        "file": "oos_returns.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar unconstrained cs0.25 calmoff",
+        "file": "risk_diagnostics.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar unconstrained cs0.25 calmoff",
+        "file": "oos_returns.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar unconstrained cs0.25 calm2.0",
+        "file": "risk_diagnostics.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar unconstrained cs0.25 calm2.0",
+        "file": "oos_returns.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar unconstrained cs0.25 calm2.5",
+        "file": "risk_diagnostics.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar unconstrained cs0.25 calm2.5",
+        "file": "oos_returns.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar unconstrained cs0.25 calm3.0",
+        "file": "risk_diagnostics.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar unconstrained cs0.25 calm3.0",
+        "file": "oos_returns.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar GE 1.25 cs0.25 calm3.0",
+        "file": "risk_diagnostics.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar GE 1.25 cs0.25 calm3.0",
+        "file": "oos_returns.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar GE 1.25 cs0.25 calm2.5",
+        "file": "risk_diagnostics.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar GE 1.25 cs0.25 calm2.5",
+        "file": "oos_returns.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar GE 1.25 cs0.25 calm2.0",
+        "file": "risk_diagnostics.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar GE 1.25 cs0.25 calm2.0",
+        "file": "oos_returns.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar GE 1.25 cs0.25 calmoff",
+        "file": "risk_diagnostics.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar GE 1.25 cs0.25 calmoff",
+        "file": "oos_returns.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar GE 1.25 cs0.05 calm2.0",
+        "file": "risk_diagnostics.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar GE 1.25 cs0.05 calm2.0",
+        "file": "oos_returns.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar GE 1.25 cs0.05 calmoff",
+        "file": "risk_diagnostics.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar GE 1.25 cs0.05 calmoff",
+        "file": "oos_returns.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar GE 1.25 cs0.05 calm2.5",
+        "file": "risk_diagnostics.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar GE 1.25 cs0.05 calm2.5",
+        "file": "oos_returns.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar GE 1.25 cs0.05 calm3.0",
+        "file": "risk_diagnostics.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar GE 1.25 cs0.05 calm3.0",
+        "file": "oos_returns.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar GE 1.25 cs0.00 calm2.0",
+        "file": "risk_diagnostics.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar GE 1.25 cs0.00 calm2.0",
+        "file": "oos_returns.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar GE 1.25 cs0.00 calm2.5",
+        "file": "risk_diagnostics.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar GE 1.25 cs0.00 calm2.5",
+        "file": "oos_returns.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar GE 1.25 cs0.00 calm3.0",
+        "file": "risk_diagnostics.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar GE 1.25 cs0.00 calm3.0",
+        "file": "oos_returns.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar GE 1.25 cs0.10 calmoff",
+        "file": "risk_diagnostics.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar GE 1.25 cs0.10 calmoff",
+        "file": "oos_returns.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar GE 1.25 cs0.00 calmoff",
+        "file": "risk_diagnostics.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar GE 1.25 cs0.00 calmoff",
+        "file": "oos_returns.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar GE 1.25 cs0.10 calm2.0",
+        "file": "risk_diagnostics.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar GE 1.25 cs0.10 calm2.0",
+        "file": "oos_returns.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar GE 1.25 cs0.10 calm2.5",
+        "file": "risk_diagnostics.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar GE 1.25 cs0.10 calm2.5",
+        "file": "oos_returns.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar GE 1.25 cs0.10 calm3.0",
+        "file": "risk_diagnostics.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar GE 1.25 cs0.10 calm3.0",
+        "file": "oos_returns.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar GE 1.25 cs0.15 calm3.0",
+        "file": "risk_diagnostics.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar GE 1.25 cs0.15 calm3.0",
+        "file": "oos_returns.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar GE 1.25 cs0.15 calm2.5",
+        "file": "risk_diagnostics.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar GE 1.25 cs0.15 calm2.5",
+        "file": "oos_returns.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar GE 1.25 cs0.15 calm2.0",
+        "file": "risk_diagnostics.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar GE 1.25 cs0.15 calm2.0",
+        "file": "oos_returns.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar GE 1.25 cs0.15 calmoff",
+        "file": "risk_diagnostics.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar GE 1.25 cs0.15 calmoff",
+        "file": "oos_returns.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LO minvar tradable cs0.05 calmoff",
+        "file": "risk_diagnostics.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LO minvar tradable cs0.05 calmoff",
+        "file": "oos_returns.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LO minvar tradable cs0.10 calmoff",
+        "file": "risk_diagnostics.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LO minvar tradable cs0.10 calmoff",
+        "file": "oos_returns.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LO minvar tradable cs0.05 calm2.0",
+        "file": "risk_diagnostics.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LO minvar tradable cs0.05 calm2.0",
+        "file": "oos_returns.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LO minvar tradable cs0.10 calm2.0",
+        "file": "risk_diagnostics.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LO minvar tradable cs0.10 calm2.0",
+        "file": "oos_returns.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LO minvar tradable cs0.00 calmoff",
+        "file": "risk_diagnostics.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LO minvar tradable cs0.00 calmoff",
+        "file": "oos_returns.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LO minvar tradable cs0.05 calm2.5",
+        "file": "risk_diagnostics.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LO minvar tradable cs0.05 calm2.5",
+        "file": "oos_returns.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LO minvar tradable cs0.10 calm2.5",
+        "file": "risk_diagnostics.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LO minvar tradable cs0.10 calm2.5",
+        "file": "oos_returns.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LO minvar tradable cs0.10 calm3.0",
+        "file": "risk_diagnostics.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LO minvar tradable cs0.10 calm3.0",
+        "file": "oos_returns.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LO minvar tradable cs0.05 calm3.0",
+        "file": "risk_diagnostics.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LO minvar tradable cs0.05 calm3.0",
+        "file": "oos_returns.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LO minvar tradable cs0.00 calm2.0",
+        "file": "risk_diagnostics.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LO minvar tradable cs0.00 calm2.0",
+        "file": "oos_returns.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LO minvar tradable cs0.15 calmoff",
+        "file": "risk_diagnostics.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LO minvar tradable cs0.15 calmoff",
+        "file": "oos_returns.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LO minvar tradable cs0.25 calm2.5",
+        "file": "risk_diagnostics.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LO minvar tradable cs0.25 calm2.5",
+        "file": "oos_returns.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LO minvar tradable cs0.25 calm3.0",
+        "file": "risk_diagnostics.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LO minvar tradable cs0.25 calm3.0",
+        "file": "oos_returns.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LO minvar tradable cs0.25 calm2.0",
+        "file": "risk_diagnostics.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LO minvar tradable cs0.25 calm2.0",
+        "file": "oos_returns.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LO minvar tradable cs0.00 calm2.5",
+        "file": "risk_diagnostics.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LO minvar tradable cs0.00 calm2.5",
+        "file": "oos_returns.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LO minvar tradable cs0.15 calm2.0",
+        "file": "risk_diagnostics.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LO minvar tradable cs0.15 calm2.0",
+        "file": "oos_returns.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LO minvar tradable cs0.15 calm2.5",
+        "file": "risk_diagnostics.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LO minvar tradable cs0.15 calm2.5",
+        "file": "oos_returns.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LO minvar tradable cs0.15 calm3.0",
+        "file": "risk_diagnostics.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LO minvar tradable cs0.15 calm3.0",
+        "file": "oos_returns.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LO minvar tradable cs0.25 calmoff",
+        "file": "risk_diagnostics.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LO minvar tradable cs0.25 calmoff",
+        "file": "oos_returns.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LO minvar tradable cs0.00 calm3.0",
+        "file": "risk_diagnostics.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LO minvar tradable cs0.00 calm3.0",
+        "file": "oos_returns.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      }
+    ]
+  },
+  "champions_final": {
+    "rows": 5,
+    "files": [
+      {
+        "strategy": "LO minvar unconstrained",
+        "file": "risk_diagnostics.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LO minvar unconstrained",
+        "file": "oos_returns.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LO minvar unconstrained",
+        "file": "oos_weights.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LO minvar unconstrained",
+        "file": "trades.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "EW",
+        "file": "risk_diagnostics.parquet",
+        "exists": false,
+        "tracked": false,
+        "equals_local": false
+      },
+      {
+        "strategy": "EW",
+        "file": "oos_returns.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "EW",
+        "file": "oos_weights.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "EW",
+        "file": "trades.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar unconstrained",
+        "file": "risk_diagnostics.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar unconstrained",
+        "file": "oos_returns.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar unconstrained",
+        "file": "oos_weights.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar unconstrained",
+        "file": "trades.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LO minvar tradable",
+        "file": "risk_diagnostics.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LO minvar tradable",
+        "file": "oos_returns.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LO minvar tradable",
+        "file": "oos_weights.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LO minvar tradable",
+        "file": "trades.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar GE 1.25",
+        "file": "risk_diagnostics.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar GE 1.25",
+        "file": "oos_returns.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar GE 1.25",
+        "file": "oos_weights.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      },
+      {
+        "strategy": "LS minvar GE 1.25",
+        "file": "trades.parquet",
+        "exists": true,
+        "tracked": true,
+        "equals_local": true
+      }
+    ]
+  },
+  "panel_sha1": {
+    "prices": "0600d5b5ab1517dedcf0c8fba0d3241a35bc799f",
+    "returns_daily": "d1e5b24176791683bf3af525d60d80f39f15bab6",
+    "returns_weekly": "da89d13c20ca060411c1bd2edd1666085e744a35",
+    "macro": "9a5a8e379f5259a4555fa274257124d0cb3f4ad7"
+  }
+}
