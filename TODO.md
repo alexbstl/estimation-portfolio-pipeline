@@ -952,7 +952,30 @@ Deliberately left:
       key); closing batch 9f60d74 8c7d71d f6501f1 (final champions artifacts).
 - [ ] **Deployment decision.** The trading node still runs `GE 1.25 RA3` (`macro_kalman`) from
       `main`; the candidate is `LO minvar tradable`. Pending the owner, with the execution layer.
-- [ ] **POET (A08 double-counted diagonal)** — retirement pending a decision; not repaired meanwhile.
+- [ ] **POET (A08 double-counted diagonal)** — owner's decision 2026-09-25: kept as an optional
+      component (`POETResidual`), not retired, in no champion row. **Not fixed: the fix is not
+      contained in `pipeline/estimation/residual.py`.** `absorb` returns `(B, F, factor_returns,
+      loadings)` and the full `D` is kept by its caller, `FactorCovarianceEstimator.estimate`
+      (`pipeline/estimation/composite.py`), which passes its own `D_diag` to `CovEstimate`; no PSD
+      choice of the extra factors can take their diagonal back out, so using the remaining diagonal
+      means changing `absorb`'s return contract *and* the composite. It is also a model decision,
+      not a mechanical fix: that `D` is GARCH in the `poet macro` row and has already had the
+      specific-risk shrinkage and sector stress applied, and `absorb_into_factors`' remaining
+      diagonal is a *sample* residual variance, so substituting it would discard all three. The
+      audit's own framing stands: decide whether POET owns the residual covariance (use
+      `d_resid`) or supplies a correlation shape scaled to the GARCH marginals (subtract
+      `diag(L Lambda L')` from GARCH `D`, floored), then change `absorb` and the composite together.
+- [ ] **FWL (A11 multi-week realization)** — kept as an optional component (`FWLFactorModel`),
+      not retired, in no champion row. **Not fixed: the fix is not contained in
+      `pipeline/estimation/factor_models.py`.** The realization date never reaches
+      `realized_factor_fn`: `backtest.forward_week_returns` hands `factor_forecast_row` bare
+      arrays (`.values`, no date), which pass through `AlphaBasis.realize_factor_returns`
+      (`pipeline/returns/basis.py`), `CovEstimate.realize_factor_returns`
+      (`pipeline/estimation/base.py`) and `FactorFit.realize_factor_returns`, so passing it means
+      changing that interface in four modules (or making the forward returns dated Series, which
+      changes what every realization callback receives). Scope of the defect: only
+      `factor_forecast.parquet`'s weeks 2-8 for an FWL basis; the risk diagnostics use week 1,
+      which is correct, and no gated frame (weights, returns, mu/risk diagnostics) is affected.
 - [ ] **Execution layer (A13 fractional liquidation, order reconciliation, `trading/`)** — pending
       the deployment decision.
 - [x] **Run manifest (A17 stale output reuse)** — done 2026-09-25. Each strategy writes
