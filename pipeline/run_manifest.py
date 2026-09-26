@@ -7,7 +7,8 @@ for. The file's age says none of that, so the runner no longer looks at it
 
 * ``identity`` — the resolved strategy spec (canonical JSON and its sha1), a
   digest of every loaded panel the backtest reads, a sha1 over the pipeline's
-  source, and, for the record only, the git revision and dependency versions;
+  source, the versions of the numerical packages it ran on, and, for the
+  record only, the git revision;
 * how the run went — command line, start/end, runtime, panel end date, solver
   fallbacks — and the sha1 of every output file it wrote.
 
@@ -63,7 +64,12 @@ INPUT_KEYS = ("weekly_ret", "daily_ret", "macro", "prices", "universe",
               "constituents", "hist_constituents", "fundamentals",
               "etf_weekly_ret", "etf_daily_ret", "benchmark_weekly_ret")
 
-DEPENDENCIES = ("numpy", "pandas", "cvxpy", "arch", "scipy", "scikit-learn")
+# The numerical environment: every package whose version can move a number,
+# the solvers ``pipeline/portfolio.py`` hands problems to included. A result
+# computed under other versions is not reused unless asked
+# (``reuse_decision``'s ``across_environments``).
+DEPENDENCIES = ("numpy", "pandas", "scipy", "scikit-learn", "cvxpy", "clarabel",
+                "scs", "arch")
 
 # Every kind of fit the shared cache persists, each with the code and packages
 # it is computed by. ``DiskCache`` refuses a kind that is not here.
@@ -372,15 +378,26 @@ def _first(items: list, n: int = 3) -> str:
     return ", ".join(items[:n]) + more
 
 
-def reuse_decision(bt_dir: Path, identity: dict) -> tuple[bool, str]:
+def environment_changes(recorded: dict, current: dict) -> list[str]:
+    """``["cvxpy 1.7.0 -> 1.8.0", ...]``: the packages whose versions differ."""
+    return [f"{package} {recorded.get(package)} -> {current.get(package)}"
+            for package in sorted(set(recorded) | set(current))
+            if recorded.get(package) != current.get(package)]
+
+
+def reuse_decision(bt_dir: Path, identity: dict, *,
+                   across_environments: bool = False) -> tuple[bool, str]:
     """``(reuse, why)`` for one strategy's saved output against ``identity``.
 
-    Reused only when a manifest exists, its version, spec sha1, code sha1 and
-    every input digest equal the current ones, every output file it lists is
-    still there unchanged, and no file it does not list is there. Anything
-    else is a rerun, and ``why`` names the first component that differed. Dependency versions are recorded but not
-    compared: a library upgrade is visible in the manifest, not a reason on
-    its own to recompute everything.
+    Reused only when a manifest exists, its version, spec sha1, code sha1,
+    every input digest and every numerical package version equal the current
+    ones, every output file it lists is still there unchanged, and no file it
+    does not list is there. Anything else is a rerun, and ``why`` names the
+    first component that differed.
+
+    ``across_environments`` (``--reuse-across-environments``) is the explicit
+    override for the package versions alone: the output is reused, and
+    ``why`` names the versions that differ.
     """
     manifest = read_manifest(bt_dir)
     if manifest is None:
@@ -402,6 +419,10 @@ def reuse_decision(bt_dir: Path, identity: dict) -> tuple[bool, str]:
              if old_inputs.get(key) != identity["inputs"][key]]
     if moved:
         return False, f"inputs changed: {_first(moved, 6)}"
+    environment = environment_changes(manifest.get("dependencies", {}),
+                                      identity.get("dependencies", {}))
+    if environment and not across_environments:
+        return False, f"environment changed: {_first(environment)}"
     listed = manifest.get("outputs", {})
     for name, sha1 in listed.items():
         path = Path(bt_dir) / name
@@ -415,4 +436,6 @@ def reuse_decision(bt_dir: Path, identity: dict) -> tuple[bool, str]:
         return False, f"files the manifest does not list: {_first(unlisted)}"
     if "oos_returns.parquet" not in manifest.get("outputs", {}):
         return False, "manifest lists no oos_returns.parquet"
-    return True, "spec, code and inputs match the manifest"
+    if environment:
+        return True, f"environment differs, reused on request: {_first(environment)}"
+    return True, "spec, code, inputs and environment match the manifest"

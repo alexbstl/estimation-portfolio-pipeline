@@ -218,7 +218,7 @@ def test_unchanged_spec_reuses_and_changed_risk_aversion_reruns(experiment, caps
     capsys.readouterr()
     assert _ran(spec_path, output_dir) == []                 # unchanged: both reused
     printed = capsys.readouterr().out
-    assert printed.count("reused  spec, code and inputs match") == 2
+    assert printed.count("reused  spec, code, inputs and environment match") == 2
     returns_after = pd.read_parquet(output_dir / "backtest_compare" / "manifest_test"
                                     / "all_oos_returns.parquet")
     pd.testing.assert_frame_equal(returns_before, returns_after, check_freq=False)
@@ -371,7 +371,7 @@ def test_optimized_to_equal_drops_the_old_risk_diagnostics(experiment, capsys):
 
     capsys.readouterr()
     assert _ran(spec_path, output_dir) == []
-    assert capsys.readouterr().out.count("reused  spec, code and inputs match") == 2
+    assert capsys.readouterr().out.count("reused  spec, code, inputs and environment match") == 2
 
 
 def test_factor_forecast_to_no_factor_forecast(experiment):
@@ -427,3 +427,43 @@ def test_readers_ignore_files_the_manifest_does_not_list(experiment):
     del manifest["outputs"]["risk_diagnostics.parquet"]
     run_manifest.manifest_path(bt).write_text(__import__("json").dumps(manifest))
     assert "A" not in runner._backtest_frames(bt.parent.parent, ["A"])[4]
+
+
+# ---------------------------------------------------------------------------
+# The numerical environment is part of the identity (audit A17-R3)
+# ---------------------------------------------------------------------------
+
+def _record_versions(bt, **versions):
+    """Rewrite the manifest as if the run had used other package versions."""
+    import json
+    manifest = run_manifest.read_manifest(bt)
+    manifest["dependencies"].update(versions)
+    run_manifest.manifest_path(bt).write_text(json.dumps(manifest))
+
+
+def test_recorded_versions_include_the_solvers():
+    versions = run_manifest.dependency_versions()
+    for package in ("python", "numpy", "pandas", "scipy", "scikit-learn", "cvxpy",
+                    "clarabel", "scs", "arch"):
+        assert package in versions
+
+
+def test_changed_package_version_reruns(experiment, capsys):
+    spec_path, output_dir = experiment
+    _ran(spec_path, output_dir)
+    _record_versions(_bt_dir(output_dir, "A"), cvxpy="1.7.0")
+    capsys.readouterr()
+    assert _ran(spec_path, output_dir) == ["A"]
+    current = run_manifest.package_version("cvxpy")
+    assert f"rerun   environment changed: cvxpy 1.7.0 -> {current}" in capsys.readouterr().out
+
+
+def test_reuse_across_environments_reuses_and_says_so(experiment, capsys):
+    spec_path, output_dir = experiment
+    _ran(spec_path, output_dir)
+    _record_versions(_bt_dir(output_dir, "A"), cvxpy="1.7.0")
+    capsys.readouterr()
+    assert _ran(spec_path, output_dir, reuse_across_environments=True) == []
+    current = run_manifest.package_version("cvxpy")
+    assert (f"reused  environment differs, reused on request: cvxpy 1.7.0 -> {current}"
+            in capsys.readouterr().out)

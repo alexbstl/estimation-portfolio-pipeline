@@ -14,8 +14,10 @@ Usage:
     python run_experiment.py specs/my_experiment.yaml --no-cache
 
 A strategy whose saved ``backtest/manifest.json`` matches the current spec,
-code and input data is reused rather than rerun (``pipeline/run_manifest.py``);
-``--force-backtest`` reruns everything.
+code, input data and numerical package versions is reused rather than rerun
+(``pipeline/run_manifest.py``); ``--force-backtest`` reruns everything, and
+``--reuse-across-environments`` reuses a row whose only difference is the
+package versions, saying which.
 """
 import argparse
 import os
@@ -572,12 +574,15 @@ def _reused_result(strategy_name: str, bt_dir: Path) -> dict:
 
 
 def plan_strategies(spec, strategy_names, data, compare_dir: Path,
-                    force_backtest: bool) -> tuple[list, list]:
+                    force_backtest: bool,
+                    across_environments: bool = False) -> tuple[list, list]:
     """Split the strategies into ``(to_run, to_reuse)`` and say why for each.
 
     Without ``--force-backtest`` a strategy's saved output is reused only when
-    its manifest matches the current spec, code and inputs
-    (``run_manifest.reuse_decision``). Prints one line per strategy.
+    its manifest matches the current spec, code, inputs and numerical package
+    versions (``run_manifest.reuse_decision``); ``across_environments`` lets
+    the package versions differ, and the line says which do. Prints one line
+    per strategy.
     """
     to_run, to_reuse = [], []
     if force_backtest:
@@ -585,13 +590,14 @@ def plan_strategies(spec, strategy_names, data, compare_dir: Path,
         return list(strategy_names), []
     inputs = run_manifest.input_digests(data)
     code = run_manifest.code_identity()
-    print("\nReuse check (spec, code and inputs against each saved manifest):")
+    print("\nReuse check (spec, code, inputs and environment against each saved manifest):")
     width = max(len(name) for name in strategy_names)
     for name in strategy_names:
         cov, ret, bt = resolve_strategy(spec, name)
         identity = run_manifest.run_identity(cov, ret, bt, spec.data, data,
                                              inputs=inputs, code=code)
-        reuse, why = run_manifest.reuse_decision(_backtest_dir(compare_dir, name), identity)
+        reuse, why = run_manifest.reuse_decision(_backtest_dir(compare_dir, name), identity,
+                                                 across_environments=across_environments)
         print(f"  {name:<{width}}  {'reused' if reuse else 'rerun '}  {why}")
         (to_reuse if reuse else to_run).append(name)
     return to_run, to_reuse
@@ -631,7 +637,7 @@ def run_strategies(spec_path, strategy_names, output_dir: Path, flags: dict,
 
 def run_experiment(spec_path: Path, force_redownload=False, force_backtest=False,
                    update=False, jobs: int = 1, use_cache: bool = True,
-                   output_dir: Path = OUTPUT_DIR):
+                   output_dir: Path = OUTPUT_DIR, reuse_across_environments=False):
     """Load experiment spec, run all strategies, return the comparison directory."""
     output_dir = Path(output_dir)
     spec = load_spec(spec_path)
@@ -654,7 +660,7 @@ def run_experiment(spec_path: Path, force_redownload=False, force_backtest=False
 
     compare_dir = _compare_dir(spec, output_dir)
     to_run, to_reuse = plan_strategies(spec, strategy_names, data, compare_dir,
-                                       force_backtest)
+                                       force_backtest, reuse_across_environments)
 
     # Run backtests
     cache_dir = output_dir / CACHE_SUBDIR if use_cache else None
@@ -760,6 +766,10 @@ def main():
     parser.add_argument("--jobs", type=int, default=1,
                         help="Run this many strategies in parallel processes "
                              "(default 1 = sequential)")
+    parser.add_argument("--reuse-across-environments", action="store_true",
+                        help="Reuse a saved backtest whose only difference is the "
+                             "numerical package versions (numpy, cvxpy, the solvers, "
+                             "...); each such row prints the versions that differ")
     parser.add_argument("--no-cache", action="store_true",
                         help="Do not read or write the on-disk fit cache "
                              f"({OUTPUT_DIR / CACHE_SUBDIR}): the GARCH fits and "
@@ -769,7 +779,8 @@ def main():
     run_experiment(args.spec, args.force_redownload,
                    args.force_backtest or args.force_redownload,
                    update=args.update_data, jobs=args.jobs,
-                   use_cache=not args.no_cache)
+                   use_cache=not args.no_cache,
+                   reuse_across_environments=args.reuse_across_environments)
 
 
 if __name__ == "__main__":

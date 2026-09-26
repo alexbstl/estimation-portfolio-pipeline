@@ -57,3 +57,19 @@ def test_identity_mismatch_is_reported_but_does_not_fail(tmp_path, capsys):
     capsys.readouterr()
     assert compare(tmp_path / "run", tmp_path / "baseline", 1e-6) == 0
     assert "strategy: differs: spec" in capsys.readouterr().out
+
+
+def test_environment_change_is_reported_apart_from_spec_and_code(tmp_path, capsys):
+    import json
+    from scripts.regression import save
+    frame = pd.DataFrame({"A": [.5, .5, .5], "B": [.5, .5, .5]}, index=DATES)
+    for side, cvxpy in (("saved", "1.7.0"), ("run", "1.8.0")):
+        _write_run(tmp_path / side, frame)
+        (tmp_path / side / "strategy" / "backtest" / "manifest.json").write_text(json.dumps(
+            {"spec_sha1": "s", "code": {"sha1": "c"}, "inputs": {"weekly_ret": "w"},
+             "dependencies": {"cvxpy": cvxpy}}))
+        if side == "saved":
+            assert save(tmp_path / side, tmp_path / "baseline", "spec.yaml", commit="x") == 0
+    capsys.readouterr()
+    assert compare(tmp_path / "run", tmp_path / "baseline", 1e-6) == 0
+    assert "strategy: matches; environment: cvxpy 1.7.0 -> 1.8.0" in capsys.readouterr().out

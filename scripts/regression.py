@@ -31,10 +31,12 @@ it required. The reporting tables (``metrics.parquet``,
 so there a new column or a re-ordered set of rows is reported as information and
 only a moved value on a shared row/column fails.
 
-``compare`` also says whether each row's run identity matches the baseline's.
-A mismatch is not a failure by itself — the numbers decide; the identity
-explains them (a changed spec or code with zero diff is a neutral refactor,
-changed inputs with a diff is a data refresh, not a code regression).
+``compare`` also says whether each row's run identity matches the baseline's,
+with the numerical environment (package versions) reported apart from the
+spec, code and inputs. A mismatch is not a failure by itself — the numbers
+decide; the identity explains them (a changed spec or code with zero diff is a
+neutral refactor, changed inputs with a diff is a data refresh, a changed
+environment with a diff is a library upgrade, not a code regression).
 
 The baseline lives under ``output/``, which is gitignored — it is a local
 artefact, not a committed fixture, and is re-created by running the suite on a
@@ -169,7 +171,7 @@ def compare_metrics(baseline_path: Path, run_path: Path, tol: float,
 
 
 def row_identities(root: Path) -> dict:
-    """``{row: {spec_sha1, code_sha1, inputs}}`` from each row's run manifest.
+    """``{row: {spec_sha1, code_sha1, inputs, environment}}`` from each row's manifest.
 
     A row without a manifest (a run from before manifests) maps to None.
     """
@@ -182,7 +184,8 @@ def row_identities(root: Path) -> dict:
         manifest = json.loads(path.read_text())
         identities[name] = {"spec_sha1": manifest.get("spec_sha1"),
                             "code_sha1": manifest.get("code", {}).get("sha1"),
-                            "inputs": manifest.get("inputs")}
+                            "inputs": manifest.get("inputs"),
+                            "environment": manifest.get("dependencies")}
     return identities
 
 
@@ -201,6 +204,18 @@ def identity_differences(old: dict | None, new: dict | None) -> str:
     return ", ".join(parts)
 
 
+def environment_differences(old: dict | None, new: dict | None) -> str:
+    """'' when both rows ran on the same package versions, else which differ."""
+    if old is None or new is None:
+        return ""
+    if old.get("environment") is None:
+        return "not recorded in the baseline"
+    before, after = old["environment"], new.get("environment") or {}
+    return ", ".join(f"{package} {before.get(package)} -> {after.get(package)}"
+                     for package in sorted(set(before) | set(after))
+                     if before.get(package) != after.get(package))
+
+
 def print_identity_check(baseline_ids: dict | None, run_ids: dict) -> None:
     """One line per row: does its run identity match the baseline's? Information only."""
     print("Run identity vs baseline (information only; the numbers decide):")
@@ -211,7 +226,9 @@ def print_identity_check(baseline_ids: dict | None, run_ids: dict) -> None:
         if name not in baseline_ids or name not in run_ids:
             continue
         differs = identity_differences(baseline_ids[name], run_ids[name])
-        print(f"  {name}: {'matches' if not differs else 'differs: ' + differs}")
+        environment = environment_differences(baseline_ids[name], run_ids[name])
+        print(f"  {name}: {'matches' if not differs else 'differs: ' + differs}"
+              f"{'; environment: ' + environment if environment else ''}")
     print()
 
 
