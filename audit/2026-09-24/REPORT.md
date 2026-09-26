@@ -1,10 +1,12 @@
 # Estimation and portfolio pipeline audit — consolidated report
 
-## Latest independent review — catalog closure verified at b91465f
+## Latest independent review — A17 implementation at 7fa305b
+
+**A17 is partially fixed, not closed.** The age-based reuse rule has been replaced by meaningful spec/source/input/output checks. The full project suite passes **922 tests with warnings treated as errors**, but three independent expectations fail: old optional diagnostics survive a strategy change and are scored without manifest protection; a source-triggered rerun can still consume fits cached by the prior implementation; numerical dependency changes are deliberately excluded from reuse decisions. These are code/design issues beyond the acknowledged historical-data-retention limitation. The detailed verification and reproductions are at the end of this report.
 
 **The catalog review is closed within its stated scope.** The substantive catalog findings and the two remaining manifest wording qualifications have been addressed. At `58b1faa`, all seven rankings, the rule-2 selection text and CSV, and the final candidate's bucket CSV reproduced from the archive; the CSV checks use a numerical tolerance of `1e-12`. All 30 hashes in TODO's audit section were on the branch. The follow-up at `b91465f` changes only audit documentation and tracks the prior verification evidence; its seven panel fingerprints match the current cache. Exact historical backtest reruns remain unsupported, and A17 stays open.
 
-The repo has advanced beyond the independent implementation review of `dbb5909`: the champion spec is now risk-only, schema defaults are `corr_shrink: 0.10` / `gamma_calm_named: 3.0`, and saved final candidate Sharpe / Vol Bias / QLIKE are **0.801 / 0.970 / 1.501**. This latest review checks documentation, provenance and saved-result reproduction; it is **not** a fresh full validation of the pipeline or its financial conclusions. The closing entry's 905-test claim was not rerun in this review. Open work remains catalogued in TODO and the closing response below.
+The champion spec is risk-only, schema defaults are `corr_shrink: 0.10` / `gamma_calm_named: 3.0`, and the previously checked saved final candidate Sharpe / Vol Bias / QLIKE are **0.801 / 0.970 / 1.501**. This latest review checks A17's implementation and runs the test suite; it does **not** rerun the historical champion backtests or establish full pipeline/deployment validity. TODO's checked A17 item overstates closure; the findings below qualify it. Other open work remains catalogued in TODO and the project responses.
 
 This report consolidates the original audit, independent verification and project responses. Read dated sections as historical assessments of their stated revisions. Source-line links in those sections refer to the versions reviewed then.
 
@@ -1165,3 +1167,47 @@ each fix crosses module boundaries (POET's diagonal is a modelling choice
 between owning the residual covariance and scaling a correlation shape to
 the GARCH marginals; FWL's realization date needs the date threaded through
 four modules), and the reasons are recorded in TODO.md.
+
+---
+
+# Independent verification of the A17 response — 7fa305b, 2026-09-25
+
+**Verdict: substantial progress, but the assertion that data retention is the only remaining part of A17 is incorrect.** Reviewed `b31e6cf` and its integration with backtest output, evaluation, fit caching and the regression gate. Later commits through `7fa305b` do not alter that implementation. Three independent reproductions identify remaining code/design gaps. Production code, cached fits, market data, existing backtest outputs and baselines were not modified; synthetic tests write only to temporary directories.
+
+## What is verified
+
+The age gate is removed. Resolved strategy settings, loaded input panels and working-tree source contents are hashed; manifests record the stated run metadata and are published with atomic replacement after backtest output. A rerun removes the old manifest. Missing manifests, changed specs/inputs and altered listed outputs correctly cause reruns. Evaluation-only settings stay outside backtest identity, and one changed strategy can rerun without recomputing its siblings. The regression script records and reports row identity without treating a metadata mismatch as a numerical failure, as claimed.
+
+- Targeted project checks: **21 passed in 8.37 seconds**, `tests/test_run_manifest.py` and `tests/test_regression_gate.py`.
+- Full project suite: **922 passed in 103.33 seconds**, `.venv/bin/python -m pytest tests -q -W error`.
+- Independent edge checks: **three expected correctness assertions fail** under `--runxfail`; these are assertion failures, not setup/import errors. They are marked strict expected failures for ordinary audit-test execution.
+
+These verify the ordinary reuse path on synthetic runs. The response's particular champion reruns were not repeated; the existing test suite exercises the claimed reuse/edit behavior without refreshing data or overwriting saved research.
+
+## A17-R1 — P1: old optional diagnostics survive a rerun and bypass the manifest
+
+`run_experiment.py:499` removes only `manifest.json`. `pipeline/backtest.py:973` writes diagnostics and signal files conditionally, without removing a previous run's files when the new strategy does not produce them. `pipeline/run_manifest.py:237` then hashes only files whose modification time is after the new start. Meanwhile `run_experiment.py:298` reads any existing risk-diagnostics file, regardless of whether the new manifest lists it; the alpha-diagnostics path similarly discovers files on disk.
+
+**Reproduction:** run an optimized synthetic row, keep its name and switch `backtest.strategy` to `equal`, then run again. The old risk diagnostics survive byte-for-byte, are omitted from the new manifest, and are loaded for scoring the new equal-weight portfolio. Reuse returns true. Even replacing that unlisted diagnostic's predicted variances with `123.0` leaves reuse true. Thus the new portfolio can be scored against the previous portfolio's risk forecasts while its manifest appears valid. This is a concrete mixed-output run, not merely a missing historical snapshot.
+
+**Required fix:** produce each run in a clean staging directory and publish a complete output set, or explicitly retire all previous run-owned outputs before writing. Evaluation/diagnostic readers must consume only outputs belonging to the completed run. Include optional outputs and their absence in the contract; modification times alone do not establish ownership. Test optimized-to-equal and factor-forecast-to-no-factor-forecast transitions, including the resulting risk/alpha tables and subsequent reuse.
+
+## A17-R2 — P1: source invalidation stops at the backtest and does not reach cached fits
+
+`run_experiment.py:485` opens the same shared `DiskCache` after a source change. The new source fingerprint is not passed into its namespace or keys. For example, `pipeline/estimation/idio.py:207` keys a GARCH fit on order, residuals, dates and names; `_refit` at line 214 returns old parameters without calling the current fitter. A change to the fitting implementation with unchanged residuals therefore triggers the outer rerun but can still use the old fit. The resulting new manifest credits current source without recording the cached fit's earlier implementation.
+
+**Controlled reproduction:** change a source file in a temporary source tree so `reuse_decision` correctly returns `code changed`. Replace the fitter's behavior in the test, then fit identical residuals with the real persistent cache API. A warm cache returns the old parameters; an empty cache invokes the replacement fitter and returns the new parameters. This substitutes deterministic fitter outputs to isolate invalidation; it is not a measured claim that the saved champion's parameters or Sharpe have changed.
+
+**Required fix:** version fit-cache entries/namespaces by the relevant implementation and numerical environment, or invalidate affected fits when that identity changes. Apply the rule to every persisted fit kind. Verify that a source-triggered rerun agrees with a cold-cache run after a fitting-code change. `--force-backtest` alone still permits the old fit cache and does not resolve this issue.
+
+## A17-R3 — P2: numerical environment changes still reuse old results
+
+`pipeline/run_manifest.py:290` explicitly records but does not compare dependency versions. Changing only recorded CVXPY `1.7.0` to `1.8.0` leaves `reuse_decision` true. This is a documented policy, not a hidden implementation mismatch, but it means an upgrade to a numerical implementation can silently preserve results from the prior environment. A result cannot then be assumed to reflect the installed solver/estimator versions. The dependency list also omits the actual solver packages: `pipeline/portfolio.py` uses CLARABEL and SCS.
+
+**Required fix for environment-consistent reuse:** compare a numerical dependency identity, including solver packages, and propagate it into fit-cache validity. If reuse across environments is intentionally supported, make it an explicit override that reports the mismatch rather than the default. The baseline identity report should also distinguish environment changes. Recording versions remains useful provenance, but does not by itself enforce valid reuse.
+
+## Closure and evidence
+
+A17 should remain **partial** until these code issues are resolved; historical input retention is a separate open limitation. This does not reopen the completed C01–C04 catalog review. POET/FWL's optional status does not repair A08/A11, and the project correctly leaves those findings open; their implementation was not re-audited in this focused review.
+
+Evidence is under `verification/a17/`: `project_tests.txt`, `full_suite.txt`, `test_identity_edges.py`, `edge_checks.txt` (assertions exposed) and `expected_failures.txt` (normal strict-xfail execution). Reproduce the independent cases with `MPLCONFIGDIR=/private/tmp/portfolio-audit-mpl .venv/bin/python -m pytest audit/2026-09-24/verification/a17/test_identity_edges.py -q -s --runxfail` from the repo root.

@@ -1,0 +1,306 @@
+Experiment: manifest_test
+  Strategies: 2
+  A                               ret=risk_only            window=52w  RA=3.0
+  B                               ret=risk_only            window=52w  RA=5.0
+Data cached (0.0d old) — skipping download.
+
+Universe: 20 tickers, 2018-01-12 -> 2021-06-11
+
+Reuse check (spec, code and inputs against each saved manifest):
+  A  rerun   no manifest (never run, interrupted, or saved before manifests)
+  B  rerun   no manifest (never run, interrupted, or saved before manifests)
+
+Running 2 strategy backtests...
+Strategies:   0%|          | 0/2 [00:00<?, ?strat/s]                                                    Strategies:   0%|          | 0/2 [00:00<?, ?strat/s]                                                    Strategies:   0%|          | 0/2 [00:00<?, ?strat/s]                                                    Strategies:   0%|          | 0/2 [00:00<?, ?strat/s]                                                    Strategies:   0%|          | 0/2 [00:00<?, ?strat/s]
+============================================================
+Running: A  (ret=risk_only, window=52w)
+  cov: pca_kalman [factor_model=PCAFactorModel, exposures=KalmanExposures, factor_cov=VixScaledFactorCov, idio=SampleIdioVar]
+============================================================
+Walk-forward backtest:
+  Strategy:       meanvar
+  Window:         rolling, 52w
+  Rebalance freq: every 8 week(s)
+  Universe:        20 tickers (superset, dynamic per step)
+  Rebalance dates: 16 (2019-01-11 -> 2021-04-30)
+
+Walk-forward:   0%|          | 0/16 [00:00<?, ?it/s][A
+Walk-forward:   6%|▋         | 1/16 [00:00<00:02,  7.39it/s][AWalk-forward: 100%|██████████| 16/16 [00:00<00:00, 68.15it/s]
+Strategies:  50%|█████     | 1/2 [00:00<00:00,  2.82strat/s]                                                            Strategies:  50%|█████     | 1/2 [00:00<00:00,  2.82strat/s]                                                            Strategies:  50%|█████     | 1/2 [00:00<00:00,  2.82strat/s]                                                            Strategies:  50%|█████     | 1/2 [00:00<00:00,  2.82strat/s]                                                            Strategies:  50%|█████     | 1/2 [00:00<00:00,  2.82strat/s]  Active universe: 20-20 tickers (mean 20)
+
+============================================================
+OOS PERFORMANCE METRICS (Walk-Forward)
+============================================================
+          Ann. Return  Ann. Vol  Sharpe  Max Drawdown  Hist VaR (5%)  Hist ES (5%)  CF VaR (5%)  CF ES (5%)  t VaR (5%)  t ES (5%)  FHS VaR (5%)  FHS ES (5%)  Avg Turnover  Med Turnover  Forced Turnover  ST Turnover %  ST Weight %  Avg HHI  Avg Gini  Eff N
+A_OOS            1.21      1.88   0.644         -3.46          -0.37         -0.50        -0.40       -0.50       -0.52      -1.05         -0.37        -0.50           NaN           NaN              NaN            NaN          NaN      NaN       NaN    NaN
+EW_Bench        -2.66      4.60  -0.578        -14.19          -0.94         -1.21        -1.04       -1.24       -1.10      -1.40         -1.08        -1.32           NaN           NaN              NaN            NaN          NaN      NaN       NaN    NaN
+RP_Bench        -0.87      4.81  -0.182        -12.46          -0.89         -1.24        -1.03       -1.26       -1.12      -1.47         -1.07        -1.44           NaN           NaN              NaN            NaN          NaN      NaN       NaN    NaN
+  A: 0.3s
+
+============================================================
+Running: B  (ret=risk_only, window=52w)
+  cov: pca_kalman [factor_model=PCAFactorModel, exposures=KalmanExposures, factor_cov=VixScaledFactorCov, idio=SampleIdioVar]
+============================================================
+Walk-forward backtest:
+  Strategy:       meanvar
+  Window:         rolling, 52w
+  Rebalance freq: every 8 week(s)
+  Universe:        20 tickers (superset, dynamic per step)
+  Rebalance dates: 16 (2019-01-11 -> 2021-04-30)
+
+Walk-forward:   0%|          | 0/16 [00:00<?, ?it/s][A
+Walk-forward:  94%|█████████▍| 15/16 [00:00<00:00, 149.70it/s][AWalk-forward: 100%|██████████| 16/16 [00:00<00:00, 149.79it/s]
+Strategies: 100%|██████████| 2/2 [00:00<00:00,  3.55strat/s]Strategies: 100%|██████████| 2/2 [00:00<00:00,  3.42strat/s]
+  Active universe: 20-20 tickers (mean 20)
+
+============================================================
+OOS PERFORMANCE METRICS (Walk-Forward)
+============================================================
+          Ann. Return  Ann. Vol  Sharpe  Max Drawdown  Hist VaR (5%)  Hist ES (5%)  CF VaR (5%)  CF ES (5%)  t VaR (5%)  t ES (5%)  FHS VaR (5%)  FHS ES (5%)  Avg Turnover  Med Turnover  Forced Turnover  ST Turnover %  ST Weight %  Avg HHI  Avg Gini  Eff N
+B_OOS            1.21      1.88   0.645         -3.46          -0.37         -0.50        -0.40       -0.50       -0.52      -1.05         -0.37        -0.50           NaN           NaN              NaN            NaN          NaN      NaN       NaN    NaN
+EW_Bench        -2.66      4.60  -0.578        -14.19          -0.94         -1.21        -1.04       -1.24       -1.10      -1.40         -1.08        -1.32           NaN           NaN              NaN            NaN          NaN      NaN       NaN    NaN
+RP_Bench        -0.87      4.81  -0.182        -12.46          -0.89         -1.24        -1.03       -1.26       -1.12      -1.47         -1.07        -1.44           NaN           NaN              NaN            NaN          NaN      NaN       NaN    NaN
+  B: 0.2s
+
+============================================================
+2 backtests run in 0.6s (0.0min), 0 reused
+Fit cache: disabled (--no-cache)
+============================================================
+
+Per-strategy timings (a reused row shows its recorded runtime):
+  A                                 0.3s
+  B                                 0.2s
+  TOTAL this run                    0.6s
+
+Solver fallbacks: none.
+
+============================================================
+OOS PERFORMANCE METRICS
+============================================================
+              Ann. Return  Ann. Vol  Sharpe  Excess Sharpe  Max Drawdown  Hist VaR (5%)  Hist ES (5%)  CF VaR (5%)  CF ES (5%)  t VaR (5%)  t ES (5%)  FHS VaR (5%)  FHS ES (5%)  Avg Turnover  Med Turnover  Forced Turnover  ST Turnover %  ST Weight %  Avg HHI  Avg Gini  Eff N
+Strategy                                                                                                                                                                                                                                                                           
+RP Benchmark        -0.87      4.81  -0.182         -0.182        -12.46          -0.89         -1.24        -1.03       -1.26       -1.12      -1.47         -1.07        -1.44           NaN           NaN              NaN            NaN          NaN      NaN       NaN    NaN
+A                    1.21      1.88   0.644          0.644         -3.46          -0.37         -0.50        -0.40       -0.50       -0.52      -1.05         -0.37        -0.50         16.56         11.88              0.0           40.0         40.0   0.0577     0.218   17.3
+B                    1.21      1.88   0.645          0.645         -3.46          -0.37         -0.50        -0.40       -0.50       -0.52      -1.05         -0.37        -0.50         16.57         11.89              0.0           40.0         40.0   0.0577     0.218   17.3
+EW Benchmark        -2.66      4.60  -0.578         -0.578        -14.19          -0.94         -1.21        -1.04       -1.24       -1.10      -1.40         -1.08        -1.32           NaN           NaN              NaN            NaN          NaN      NaN       NaN    NaN
+
+============================================================
+RELATIVE TO EW Benchmark
+============================================================
+              Active Ret  Tracking Err  Info Ratio   Beta  Alpha   Corr  Up Capture  Down Capture  Active Hit %  Max Rel DD
+Strategy                                                                                                                   
+RP Benchmark        1.79          0.98       1.834  1.024   1.85  0.980       106.9          93.2          58.7       -0.72
+A                   3.87          4.43       0.875  0.121   1.53  0.296        19.5           7.5          53.2       -6.45
+B                   3.88          4.43       0.875  0.121   1.53  0.296        19.5           7.5          53.2       -6.44
+
+============================================================
+RISK FORECAST (Sigma_t vs the first held week; bias 1.0 = unbiased)
+============================================================
+          Vol Bias  QLIKE  Log Var Ratio  MZ Slope  MZ Intercept  Pred Vol  Realized Vol     n  Factor Bias Min  Factor Bias Max  Factor Bias Median  Roll Bias Last  Roll Bias Min  Roll Bias Max  % Out [0.8,1.25]
+Strategy                                                                                                                                                                                                            
+A            1.591  1.906         -0.449    -1.515      0.000015      1.42          2.25  16.0            0.983            1.241               1.112             NaN            NaN            NaN               NaN
+B            1.591  1.906         -0.449    -1.515      0.000015      1.42          2.25  16.0            0.983            1.241               1.112             NaN            NaN            NaN               NaN
+
+============================================================
+CALIBRATION (latest rolling 52 rebalance steps; 1.0 = unbiased)
+============================================================
+  A  last   nan   range [ nan,  nan]     nan% of steps outside [0.8, 1.25]
+  B  last   nan   range [ nan,  nan]     nan% of steps outside [0.8, 1.25]
+
+Results saved to /private/var/folders/09/m6948pyn6x3c5vx74h33q_r80000gn/T/pytest-of-alex/pytest-528/test_changed_strategy_does_not0/output/backtest_compare/manifest_test/
+Experiment: manifest_test
+  Strategies: 2
+  A                               ret=risk_only            window=52w  RA=3.0
+  B                               ret=risk_only            window=52w  RA=5.0
+Data cached (0.0d old) — skipping download.
+
+Universe: 20 tickers, 2018-01-12 -> 2021-06-11
+
+Reuse check (spec, code and inputs against each saved manifest):
+  A  rerun   spec changed: backtest.strategy 'meanvar' -> 'equal'
+  B  rerun   spec changed: backtest.strategy 'meanvar' -> 'equal'
+
+Running 2 strategy backtests...
+Strategies:   0%|          | 0/2 [00:00<?, ?strat/s]                                                    Strategies:   0%|          | 0/2 [00:00<?, ?strat/s]                                                    Strategies:   0%|          | 0/2 [00:00<?, ?strat/s]                                                    Strategies:   0%|          | 0/2 [00:00<?, ?strat/s]                                                    Strategies:   0%|          | 0/2 [00:00<?, ?strat/s]
+============================================================
+Running: A  (ret=risk_only, window=52w)
+  cov: pca_kalman [factor_model=PCAFactorModel, exposures=KalmanExposures, factor_cov=VixScaledFactorCov, idio=SampleIdioVar]
+============================================================
+Walk-forward backtest:
+  Strategy:       equal
+  Window:         rolling, 52w
+  Rebalance freq: every 8 week(s)
+  Universe:        20 tickers (superset, dynamic per step)
+  Rebalance dates: 16 (2019-01-11 -> 2021-04-30)
+
+Walk-forward:   0%|          | 0/16 [00:00<?, ?it/s][AWalk-forward: 100%|██████████| 16/16 [00:00<00:00, 809.07it/s]
+Strategies:  50%|█████     | 1/2 [00:00<00:00,  8.23strat/s]                                                            Strategies:  50%|█████     | 1/2 [00:00<00:00,  8.23strat/s]                                                            Strategies:  50%|█████     | 1/2 [00:00<00:00,  8.23strat/s]                                                            Strategies:  50%|█████     | 1/2 [00:00<00:00,  8.23strat/s]                                                            Strategies:  50%|█████     | 1/2 [00:00<00:00,  8.23strat/s]  Active universe: 20-20 tickers (mean 20)
+
+============================================================
+OOS PERFORMANCE METRICS (Walk-Forward)
+============================================================
+          Ann. Return  Ann. Vol  Sharpe  Max Drawdown  Hist VaR (5%)  Hist ES (5%)  CF VaR (5%)  CF ES (5%)  t VaR (5%)  t ES (5%)  FHS VaR (5%)  FHS ES (5%)  Avg Turnover  Med Turnover  Forced Turnover  ST Turnover %  ST Weight %  Avg HHI  Avg Gini  Eff N
+A_OOS           -1.82      4.61  -0.395        -13.29          -0.88         -1.17        -0.97       -1.15        -1.1      -1.46         -1.05        -1.38           NaN           NaN              NaN            NaN          NaN      NaN       NaN    NaN
+EW_Bench        -2.66      4.60  -0.578        -14.19          -0.94         -1.21        -1.04       -1.24        -1.1      -1.40         -1.08        -1.32           NaN           NaN              NaN            NaN          NaN      NaN       NaN    NaN
+  A: 0.1s
+
+============================================================
+Running: B  (ret=risk_only, window=52w)
+  cov: pca_kalman [factor_model=PCAFactorModel, exposures=KalmanExposures, factor_cov=VixScaledFactorCov, idio=SampleIdioVar]
+============================================================
+Walk-forward backtest:
+  Strategy:       equal
+  Window:         rolling, 52w
+  Rebalance freq: every 8 week(s)
+  Universe:        20 tickers (superset, dynamic per step)
+  Rebalance dates: 16 (2019-01-11 -> 2021-04-30)
+
+Walk-forward:   0%|          | 0/16 [00:00<?, ?it/s][AWalk-forward: 100%|██████████| 16/16 [00:00<00:00, 821.90it/s]
+Strategies: 100%|██████████| 2/2 [00:00<00:00,  8.25strat/s]Strategies: 100%|██████████| 2/2 [00:00<00:00,  8.24strat/s]
+  Active universe: 20-20 tickers (mean 20)
+
+============================================================
+OOS PERFORMANCE METRICS (Walk-Forward)
+============================================================
+          Ann. Return  Ann. Vol  Sharpe  Max Drawdown  Hist VaR (5%)  Hist ES (5%)  CF VaR (5%)  CF ES (5%)  t VaR (5%)  t ES (5%)  FHS VaR (5%)  FHS ES (5%)  Avg Turnover  Med Turnover  Forced Turnover  ST Turnover %  ST Weight %  Avg HHI  Avg Gini  Eff N
+B_OOS           -1.82      4.61  -0.395        -13.29          -0.88         -1.17        -0.97       -1.15        -1.1      -1.46         -1.05        -1.38           NaN           NaN              NaN            NaN          NaN      NaN       NaN    NaN
+EW_Bench        -2.66      4.60  -0.578        -14.19          -0.94         -1.21        -1.04       -1.24        -1.1      -1.40         -1.08        -1.32           NaN           NaN              NaN            NaN          NaN      NaN       NaN    NaN
+  B: 0.1s
+
+============================================================
+2 backtests run in 0.2s (0.0min), 0 reused
+Fit cache: disabled (--no-cache)
+============================================================
+
+Per-strategy timings (a reused row shows its recorded runtime):
+  B                                 0.1s
+  A                                 0.1s
+  TOTAL this run                    0.2s
+
+Solver fallbacks: none.
+
+============================================================
+OOS PERFORMANCE METRICS
+============================================================
+              Ann. Return  Ann. Vol  Sharpe  Excess Sharpe  Max Drawdown  Hist VaR (5%)  Hist ES (5%)  CF VaR (5%)  CF ES (5%)  t VaR (5%)  t ES (5%)  FHS VaR (5%)  FHS ES (5%)  Avg Turnover  Med Turnover  Forced Turnover  ST Turnover %  ST Weight %  Avg HHI  Avg Gini  Eff N
+Strategy                                                                                                                                                                                                                                                                           
+A                   -1.82      4.61  -0.395         -0.395        -13.29          -0.88         -1.17        -0.97       -1.15        -1.1      -1.46         -1.05        -1.38          11.6          6.46              0.0           40.0         40.0     0.05      -0.0   20.0
+B                   -1.82      4.61  -0.395         -0.395        -13.29          -0.88         -1.17        -0.97       -1.15        -1.1      -1.46         -1.05        -1.38          11.6          6.46              0.0           40.0         40.0     0.05      -0.0   20.0
+EW Benchmark        -2.66      4.60  -0.578         -0.578        -14.19          -0.94         -1.21        -1.04       -1.24        -1.1      -1.40         -1.08        -1.32           NaN           NaN              NaN            NaN          NaN      NaN       NaN    NaN
+
+============================================================
+RELATIVE TO EW Benchmark
+============================================================
+          Active Ret  Tracking Err  Info Ratio   Beta  Alpha   Corr  Up Capture  Down Capture  Active Hit %  Max Rel DD
+Strategy                                                                                                               
+A               0.84          0.75       1.128  0.988   0.81  0.987       100.8          94.8          52.4       -0.74
+B               0.84          0.75       1.128  0.988   0.81  0.987       100.8          94.8          52.4       -0.74
+
+============================================================
+RISK FORECAST (Sigma_t vs the first held week; bias 1.0 = unbiased)
+============================================================
+          Vol Bias  QLIKE  Log Var Ratio  MZ Slope  MZ Intercept  Pred Vol  Realized Vol     n  Factor Bias Min  Factor Bias Max  Factor Bias Median  Roll Bias Last  Roll Bias Min  Roll Bias Max  % Out [0.8,1.25]
+Strategy                                                                                                                                                                                                            
+A            3.198  7.619          1.221    24.201     -0.000055      1.42          4.55  16.0            0.983            1.241               1.112             NaN            NaN            NaN               NaN
+B            3.198  7.619          1.221    24.201     -0.000055      1.42          4.55  16.0            0.983            1.241               1.112             NaN            NaN            NaN               NaN
+
+============================================================
+CALIBRATION (latest rolling 52 rebalance steps; 1.0 = unbiased)
+============================================================
+  A  last   nan   range [ nan,  nan]     nan% of steps outside [0.8, 1.25]
+  B  last   nan   range [ nan,  nan]     nan% of steps outside [0.8, 1.25]
+
+Results saved to /private/var/folders/09/m6948pyn6x3c5vx74h33q_r80000gn/T/pytest-of-alex/pytest-528/test_changed_strategy_does_not0/output/backtest_compare/manifest_test/
+{'old_diagnostic_survives': True, 'diagnostic_in_new_manifest': False, 'evaluation_loads_old_diagnostic': True, 'reuse_before_tamper': (True, 'spec, code and inputs match the manifest')}
+{'reuse_after_unlisted_diagnostic_tamper': (True, 'spec, code and inputs match the manifest')}
+F{'outer_reuse': (False, 'code changed: pipeline/fit.py'), 'fitter_calls': 1, 'warm': {'A': 'old parameters'}, 'cold': {'A': 'new parameters'}}
+F{'dependency_before': {'cvxpy': '1.7.0', 'arch': '7.0.0'}, 'dependency_after': {'cvxpy': '1.8.0', 'arch': '7.0.0'}, 'reuse': (True, 'spec, code and inputs match the manifest')}
+F
+=================================== FAILURES ===================================
+__________ test_changed_strategy_does_not_score_previous_diagnostics ___________
+
+experiment = (PosixPath('/private/var/folders/09/m6948pyn6x3c5vx74h33q_r80000gn/T/pytest-of-alex/pytest-528/test_changed_strategy_d...ate/var/folders/09/m6948pyn6x3c5vx74h33q_r80000gn/T/pytest-of-alex/pytest-528/test_changed_strategy_does_not0/output'))
+
+    @pytest.mark.xfail(strict=True, reason="A17-R1: previous strategy diagnostics survive a fresh run")
+    def test_changed_strategy_does_not_score_previous_diagnostics(experiment):
+        spec, output = experiment
+        _run(spec, output)
+        bt = _bt_dir(output, "A")
+        old_diag = (bt / "risk_diagnostics.parquet").read_bytes()
+        spec.write_text(spec.read_text().replace("strategy: meanvar", "strategy: equal"))
+        _run(spec, output)
+        manifest = rm.read_manifest(bt)
+        _, _, _, _, loaded_risk = runner._backtest_frames(bt.parent.parent, ["A"])
+        print({"old_diagnostic_survives": (bt / "risk_diagnostics.parquet").read_bytes() == old_diag,
+               "diagnostic_in_new_manifest": "risk_diagnostics.parquet" in manifest["outputs"],
+               "evaluation_loads_old_diagnostic": "A" in loaded_risk,
+               "reuse_before_tamper": rm.reuse_decision(bt, manifest)})
+        pd.read_parquet(bt / "risk_diagnostics.parquet").assign(pred_var_port=123.0).to_parquet(bt / "risk_diagnostics.parquet")
+        print({"reuse_after_unlisted_diagnostic_tamper": rm.reuse_decision(bt, manifest)})
+>       assert "A" not in loaded_risk, "Equal-weight row is evaluated with the former optimized row's risk diagnostics"
+E       AssertionError: Equal-weight row is evaluated with the former optimized row's risk diagnostics
+E       assert 'A' not in {'A':             step  n_active  pred_var_port  ...  eig_ratio_2  vix_ratio  vix_scale\ndate                          ...3  -0.014715\n2021-04-30    15        20       0.000004  ...          1.0   0.988128  -0.011943\n\n[16 rows x 15 columns]}
+
+audit/2026-09-24/verification/a17/test_identity_edges.py:41: AssertionError
+___________ test_changed_fitter_is_used_after_code_identity_changes ____________
+
+tmp_path = PosixPath('/private/var/folders/09/m6948pyn6x3c5vx74h33q_r80000gn/T/pytest-of-alex/pytest-528/test_changed_fitter_is_used_af0')
+
+    @pytest.mark.xfail(strict=True, reason="A17-R2: code change does not invalidate fit cache")
+    def test_changed_fitter_is_used_after_code_identity_changes(tmp_path):
+        source = tmp_path / "source"
+        (source / "pipeline").mkdir(parents=True)
+        impl = source / "pipeline" / "fit.py"
+        impl.write_text("VERSION = 1\n")
+        old_code = rm.code_identity(source)
+        bt, identity = minimal_manifest(tmp_path, code=old_code)
+        residuals = pd.DataFrame({"A": [.01, -.02, .03, -.01]},
+                                 index=pd.date_range("2020-01-01", periods=4))
+        cache = DiskCache(tmp_path / "cache")
+        old = GarchIdioVar()
+        old.prepare({}, cache=cache)
+        with patch("pipeline.estimation.idio.fit_garch_parallel", return_value=(None, {"A": "old parameters"})):
+            old._refit(residuals, ["A"])
+        impl.write_text("VERSION = 2\n")
+        current = deepcopy(identity)
+        current["code"] = rm.code_identity(source)
+        assert not rm.reuse_decision(bt, current)[0], "Control: outer result must be rerun"
+        warm = GarchIdioVar()
+        warm.prepare({}, cache=cache)
+        cold = GarchIdioVar()
+        cold.prepare({}, cache=DiskCache(tmp_path / "cold-cache"))
+        with patch("pipeline.estimation.idio.fit_garch_parallel", return_value=(None, {"A": "new parameters"})) as fitter:
+            warm._refit(residuals, ["A"])
+            cold._refit(residuals, ["A"])
+            print({"outer_reuse": rm.reuse_decision(bt, current), "fitter_calls": fitter.call_count,
+                   "warm": warm._params, "cold": cold._params})
+>       assert warm._params == cold._params, "Rerunning under new source still uses the old cached fit"
+E       AssertionError: Rerunning under new source still uses the old cached fit
+E       assert {'A': 'old parameters'} == {'A': 'new parameters'}
+E         
+E         Differing items:
+E         {'A': 'old parameters'} != {'A': 'new parameters'}
+E         Use -v to get more diff
+
+audit/2026-09-24/verification/a17/test_identity_edges.py:85: AssertionError
+_____________ test_changed_numerical_dependency_invalidates_output _____________
+
+tmp_path = PosixPath('/private/var/folders/09/m6948pyn6x3c5vx74h33q_r80000gn/T/pytest-of-alex/pytest-528/test_changed_numerical_depende0')
+
+    @pytest.mark.xfail(strict=True, reason="A17-R3: dependency changes are not compared")
+    def test_changed_numerical_dependency_invalidates_output(tmp_path):
+        bt, identity = minimal_manifest(tmp_path)
+        changed = deepcopy(identity)
+        changed["dependencies"]["cvxpy"] = "1.8.0"
+        decision = rm.reuse_decision(bt, changed)
+        print({"dependency_before": identity["dependencies"],
+               "dependency_after": changed["dependencies"], "reuse": decision})
+>       assert not decision[0], "Dependency upgrade reuses output from the older numerical implementation"
+E       AssertionError: Dependency upgrade reuses output from the older numerical implementation
+E       assert not True
+
+audit/2026-09-24/verification/a17/test_identity_edges.py:96: AssertionError
+=========================== short test summary info ============================
+FAILED audit/2026-09-24/verification/a17/test_identity_edges.py::test_changed_strategy_does_not_score_previous_diagnostics
+FAILED audit/2026-09-24/verification/a17/test_identity_edges.py::test_changed_fitter_is_used_after_code_identity_changes
+FAILED audit/2026-09-24/verification/a17/test_identity_edges.py::test_changed_numerical_dependency_invalidates_output
+3 failed in 2.87s
