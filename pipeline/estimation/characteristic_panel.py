@@ -82,7 +82,7 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
-from ..cache import array_digest
+from ..cache import FitIdentity, array_digest
 from ..data import get_constituent_mask
 from .characteristics import (
     BETA_WEEKS, DEFAULT_INDUSTRY_MIN_MEMBERS, DEFAULT_STYLES,
@@ -274,6 +274,22 @@ def panel_data_digest(date, weekly_ret: pd.DataFrame, daily_ret: pd.DataFrame,
     return array_digest(history,
                         daily_ret.reindex(index=days, columns=tickers),
                         benchmark_weekly.reindex(history.index))
+
+
+PANEL_FIT = FitIdentity(
+    kind="characteristic",
+    sources=("pipeline/estimation/characteristic_panel.py",
+             "pipeline/estimation/characteristics.py",
+             "pipeline/data/constituents.py"),
+    packages=("python", "numpy", "pandas"))
+"""A fit is only reusable by the code that produced it: the panels are
+namespaced by the modules ``compute_panel`` and ``lagged_panel`` run through —
+this one, the styles (``characteristics.py``) and the membership mask
+(``get_constituent_mask``) — and the packages they compute with
+(``pipeline/cache.py``). ``factor_models.py`` is left out on purpose: what it
+hands in (returns, rates, the clip, the classification) is digested in the
+key, and it is edited often enough that including it would rebuild the whole
+panel history for changes that cannot touch a panel."""
 
 
 def panel_cache_key(date, tickers, styles, beta_shrink, max_return,

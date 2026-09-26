@@ -172,3 +172,98 @@ class TestArrayDigest:
                for _ in range(2)]
         assert out[0] == out[1]
         assert out[0] == array_digest(np.arange(12, dtype=float).reshape(4, 3))
+
+
+class TestNamespaces:
+    """A fit is only reusable by the code that produced it (audit A17-R2).
+
+    Each kind's entries are filed under a namespace hashed from the sources
+    and packages that kind is fitted by, so a change to either is a cold
+    cache for that kind and for no other.
+    """
+
+    def test_entries_are_filed_under_their_kinds_namespace(self, tmp_path):
+        cache = DiskCache(tmp_path, namespaces={"garch": "ns1"})
+        cache[KEY] = 1
+        assert cache.path_for(KEY).parent == tmp_path / "garch" / "ns1"
+        assert len(cache) == 1
+        assert KEY not in DiskCache(tmp_path, namespaces={"garch": "ns2"})
+
+    def test_a_kind_without_a_fit_identity_is_refused(self, tmp_path):
+        cache = DiskCache(tmp_path, namespaces={"garch": "ns1"})
+        with pytest.raises(KeyError, match="no fit identity declared"):
+            cache[("undeclared", 1)] = 1
+
+    def test_every_persisted_kind_is_declared_and_its_sources_exist(self):
+        from pipeline import run_manifest
+        kinds = [fit.kind for fit in run_manifest.FIT_IDENTITIES]
+        assert sorted(kinds) == ["characteristic", "garch"]
+        for fit in run_manifest.FIT_IDENTITIES:
+            for source in fit.sources:
+                assert (run_manifest.REPO_ROOT / source).is_file(), source
+
+    def test_a_changed_source_moves_only_its_own_kind(self, tmp_path):
+        from pipeline import run_manifest
+        from pipeline.cache import FitIdentity
+        (tmp_path / "pipeline").mkdir()
+        (tmp_path / "pipeline" / "a.py").write_text("A = 1\n")
+        (tmp_path / "pipeline" / "b.py").write_text("B = 1\n")
+        fits = (FitIdentity("one", ("pipeline/a.py",), ("numpy",)),
+                FitIdentity("two", ("pipeline/b.py",), ("numpy",)))
+        before = run_manifest.fit_cache_namespaces(tmp_path, fits)
+        (tmp_path / "pipeline" / "a.py").write_text("A = 2\n")
+        after = run_manifest.fit_cache_namespaces(tmp_path, fits)
+        assert before["one"] != after["one"]
+        assert before["two"] == after["two"]
+
+    def test_a_changed_package_version_moves_the_namespace(self, tmp_path):
+        """A fit made by another arch or numpy is not the same fit (A17-R3)."""
+        from unittest.mock import patch
+        from pipeline import run_manifest
+        fit = run_manifest.GarchIdioVar.FIT
+        before = run_manifest.fit_namespace(fit)
+        real = run_manifest.package_version
+        with patch.object(run_manifest, "package_version",
+                          side_effect=lambda p: "99.0" if p == "arch" else real(p)):
+            assert run_manifest.fit_namespace(fit) != before
+        assert run_manifest.fit_namespace(fit) == before
+
+    def test_changed_fitter_is_not_served_old_parameters(self, tmp_path):
+        """The validator's controlled reproduction, through the real cache API.
+
+        The GARCH fitter's source changes; a warm cache must then return what
+        the *new* fitter returns, exactly as an empty cache does. The fitter
+        itself is replaced by a stub so the test isolates invalidation.
+        """
+        from unittest.mock import patch
+        from pipeline import run_manifest
+        from pipeline.cache import FitIdentity
+        from pipeline.estimation.idio import GarchIdioVar
+
+        source = tmp_path / "source"
+        (source / "pipeline").mkdir(parents=True)
+        fitter_source = source / "pipeline" / "garch.py"
+        fitter_source.write_text("VERSION = 1\n")
+        fits = (FitIdentity("garch", ("pipeline/garch.py",), ("numpy", "arch")),)
+        residuals = pd.DataFrame({"A": [.01, -.02, .03, -.01]},
+                                 index=pd.date_range("2020-01-01", periods=4))
+
+        def refit(cache, answer):
+            model = GarchIdioVar()
+            model.prepare({}, cache=cache)
+            with patch("pipeline.estimation.idio.fit_garch_parallel",
+                       return_value=(None, {"A": answer})):
+                model._refit(residuals, ["A"])
+            return model._params
+
+        old_cache = DiskCache(tmp_path / "cache",
+                              run_manifest.fit_cache_namespaces(source, fits))
+        assert refit(old_cache, "old parameters") == {"A": "old parameters"}
+        assert refit(old_cache, "never asked") == {"A": "old parameters"}   # warm hit
+
+        fitter_source.write_text("VERSION = 2\n")
+        warm = DiskCache(tmp_path / "cache", run_manifest.fit_cache_namespaces(source, fits))
+        cold = DiskCache(tmp_path / "cold-cache",
+                         run_manifest.fit_cache_namespaces(source, fits))
+        assert refit(warm, "new parameters") == refit(cold, "new parameters") \
+            == {"A": "new parameters"}

@@ -35,7 +35,6 @@ from pipeline.returns import build_return_estimator
 from pipeline.estimation import build_covariance_estimator
 from pipeline.estimation.factor_models import build_factor_model
 from pipeline.backtest import run_walk_forward
-from pipeline.cache import DiskCache
 from pipeline.data import DataConfig, load_data, collect_data, update_data
 from pipeline.evaluation import (FULL, HOLDOUT, RELATIVE_VS, SELECTION,
                                  evaluate_windows, relative_groups, window_filename)
@@ -491,8 +490,10 @@ def run_strategy(spec_path, strategy_name: str, output_dir: Path, flags: dict,
 
     # Each process opens its own handle on the shared on-disk cache. It holds
     # every expensive fit — GARCH parameters per window, characteristic panels
-    # per date — each kind in its own subdirectory (see ``pipeline/cache.py``).
-    cache = DiskCache(flags["cache_dir"]) if flags["cache_dir"] else None
+    # per date — each kind in its own subdirectory, under a namespace hashed
+    # from the code and packages that kind is fitted by, so a fit made by
+    # other code is never read back (see ``pipeline/cache.py``).
+    cache = run_manifest.fit_cache(flags["cache_dir"]) if flags["cache_dir"] else None
 
     verbose = flags["verbose"]
     if verbose:
@@ -711,7 +712,8 @@ def run_experiment(spec_path: Path, force_redownload=False, force_backtest=False
     print(f"{len(to_run)} backtests run in {t_total:.1f}s ({t_total/60:.1f}min), "
           f"{len(to_reuse)} reused")
     if cache_dir is not None:
-        print(f"Fit cache: {len(DiskCache(cache_dir))} entries in {cache_dir}")
+        print(f"Fit cache: {len(run_manifest.fit_cache(cache_dir))} entries in "
+              f"{cache_dir} (current namespaces)")
     else:
         print("Fit cache: disabled (--no-cache)")
     print("=" * 60)

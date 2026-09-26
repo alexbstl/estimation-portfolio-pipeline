@@ -1,30 +1,43 @@
 #!/usr/bin/env python
 """What is in ``output/cache``, and how much of it a run can still reach.
 
-Every fit key carries a digest of the return slice the fit was computed from
-(``pipeline.cache.array_digest``), so a data refresh silently *orphans* the
-entries whose data moved: they are never read again, they are never deleted
-either, and the directory grows by a full rebuild each time. That is the right
-trade — correctness first, disk second — but it wants a way to see the cost and
-reclaim it, which is this script.
+Three things make a cached fit unreachable, and none of them deletes it:
+
+* **The code or the numerical environment changed.** Every fit kind is filed
+  under a *namespace*: a short hash of the source files that kind's fit is
+  computed by and the versions of the packages it runs on (``FitIdentity``
+  beside each ``_cache_key``; ``pipeline.run_manifest.fit_cache_namespaces``).
+  An edit to those files or an upgrade of those packages moves every new
+  entry to a fresh namespace, and the old one is never read again. The first
+  table says, per kind and namespace, whether it is current.
+* **The data moved.** Every fit key carries a digest of the return slice the
+  fit was computed from (``pipeline.cache.array_digest``), so a data refresh
+  orphans the entries whose data moved, inside the current namespace.
+* **The configuration moved** (a style dropped, a different shrinkage): the
+  same, for the keys that configuration no longer asks for.
+
+That is the right trade — correctness first, disk second — but it wants a way
+to see the cost and reclaim it, which is this script.
 
 Two questions, answered to different depths:
 
-* **What is here.** Entry count and size per kind, plus the version constants
-  that also gate the keys. Always reported, and cheap: a directory walk.
+* **What is here.** Entry count and size per kind and namespace, whether that
+  namespace is current, plus the version constants that also gate the keys.
+  Always reported, and cheap: a directory walk. A stale namespace can be
+  deleted outright (``rm -rf`` the directory the table names).
 * **What is reachable.** Rebuilding today's keys for a *configuration* and
-  asking which files they name. Only the characteristic panels are checked
-  this way — they are 95% of the bytes, and their key is a function of the
-  date, the spec and the data, all of which this script can reconstruct
-  (``CharacteristicFactorModel.panel_key``). The GARCH kinds are not: their
-  keys need the window's active sub-universe and, for the factor fits, the
-  fitted factor returns, which means running the walk-forward. Those two are
-  reported as counts and sizes only, and ``--prune`` leaves them alone.
+  asking which files of the current namespace they name. Only the
+  characteristic panels are checked this way — they are 95% of the bytes, and
+  their key is a function of the date, the spec and the data, all of which
+  this script can reconstruct (``CharacteristicFactorModel.panel_key``). The
+  GARCH kind is not: its keys need the window's residuals, which means running
+  the walk-forward. It is reported as counts and sizes only, and ``--prune``
+  leaves it alone.
 
-``--prune`` deletes the unreachable panel entries. It is safe in the weak
-sense — anything deleted by mistake is simply recomputed — but a full
-characteristic history is ~20 minutes of compute, so it prints what it would
-remove and asks, unless ``--yes``.
+``--prune`` deletes the unreachable panel entries of the current namespace. It
+is safe in the weak sense — anything deleted by mistake is simply recomputed —
+but a full characteristic history is ~20 minutes of compute, so it prints what
+it would remove and asks, unless ``--yes``.
 
 Usage:
     python scripts/cache_health.py
@@ -38,11 +51,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from pipeline.cache import DiskCache                                # noqa: E402
 from pipeline.data import load_data                                 # noqa: E402
 from pipeline.estimation import build_covariance_estimator          # noqa: E402
 from pipeline.estimation.characteristic_panel import PANEL_VERSION  # noqa: E402
 from pipeline.estimation.factor_models import CharacteristicFactorModel  # noqa: E402
+from pipeline.run_manifest import fit_cache, fit_cache_namespaces   # noqa: E402
 from pipeline.specs import load_spec, resolve_strategy              # noqa: E402
 from run_experiment import CACHE_SUBDIR, OUTPUT_DIR, _data_config   # noqa: E402
 
@@ -56,21 +69,42 @@ VERSIONS = {"characteristic": ("PANEL_VERSION", PANEL_VERSION)}
 # pruned — see the module docstring.
 REACHABLE_KINDS = ("characteristic",)
 
+# Cache-root subdirectories that are not fit caches, and what they are instead.
+NOT_FITS = {"edgar": "raw EDGAR downloads (their own 7-day expiry)"}
+
+# What a namespace is, per ``status``.
+CURRENT, STALE, UNVERSIONED = "current", "stale", "stale (written before namespaces)"
+
 
 def _mb(n_bytes: int) -> float:
     return n_bytes / 1024 ** 2
 
 
-def inventory(cache_dir: Path) -> dict:
-    """``{kind: [paths]}`` for every subdirectory of the cache root.
+def inventory(cache_dir: Path, namespaces: dict) -> list:
+    """One row per kind and namespace: ``(kind, namespace, files, status)``.
 
-    Every file, not only the ``.pkl`` a fit cache writes: ``edgar/`` under the
-    same root is the raw-download cache the fundamentals puller keeps (gzipped
-    JSON, its own 7-day expiry), and a size report that pretended it were empty
-    would be describing a different disk from the one the user is looking at.
+    A fit kind's entries live in ``<kind>/<namespace>/``; files directly
+    under ``<kind>/`` are from before namespaces existed (``namespace`` is
+    ``""``), and a kind with no fit identity is some other cache that shares
+    the root (``NOT_FITS``) — reported with every file it holds, since a size
+    report that left it out would describe a different disk from the one the
+    user is looking at.
     """
-    return {entry.name: sorted(p for p in entry.rglob("*") if p.is_file())
-            for entry in sorted(cache_dir.iterdir()) if entry.is_dir()}
+    rows = []
+    for kind_dir in sorted(p for p in cache_dir.iterdir() if p.is_dir()):
+        kind = kind_dir.name
+        if kind not in namespaces:
+            files = sorted(p for p in kind_dir.rglob("*") if p.is_file())
+            rows.append((kind, "", files, NOT_FITS.get(kind, "not a fit cache")))
+            continue
+        loose = sorted(p for p in kind_dir.iterdir() if p.is_file())
+        if loose:
+            rows.append((kind, "", loose, UNVERSIONED))
+        for ns_dir in sorted(p for p in kind_dir.iterdir() if p.is_dir()):
+            files = sorted(p for p in ns_dir.rglob("*") if p.is_file())
+            status = CURRENT if ns_dir.name == namespaces[kind] else STALE
+            rows.append((kind, ns_dir.name, files, status))
+    return rows
 
 
 def reachable_panel_paths(spec_path: Path, output_dir: Path) -> set:
@@ -92,7 +126,7 @@ def reachable_panel_paths(spec_path: Path, output_dir: Path) -> set:
     dates = data["weekly_ret"].index
 
     paths, seen = set(), set()
-    cache = DiskCache(output_dir / CACHE_SUBDIR)
+    cache = fit_cache(output_dir / CACHE_SUBDIR)
     for name in (spec.strategies or {"Baseline": {}}):
         cov_spec, _, _ = resolve_strategy(spec, name)
         model = build_covariance_estimator(cov_spec).factor_model
@@ -127,17 +161,25 @@ def main() -> None:
         print(f"No cache directory at {cache_dir}.")
         return
 
-    kinds = inventory(cache_dir)
-    sizes = {kind: sum(p.stat().st_size for p in paths) for kind, paths in kinds.items()}
+    namespaces = fit_cache_namespaces()
+    rows = inventory(cache_dir, namespaces)
 
     print(f"\n{cache_dir}")
-    print(f"{'kind':<20}{'entries':>10}{'size':>12}   version")
-    for kind, paths in kinds.items():
-        name, value = VERSIONS.get(kind, ("", ""))
-        version = f"{name} = {value}" if name else ""
-        print(f"{kind:<20}{len(paths):>10}{_mb(sizes[kind]):>10.1f} MB   {version}")
-    print(f"{'TOTAL':<20}{sum(len(p) for p in kinds.values()):>10}"
-          f"{_mb(sum(sizes.values())):>10.1f} MB")
+    print(f"{'kind':<16}{'namespace':<14}{'entries':>9}{'size':>12}   status")
+    stale_mb = 0.0
+    for kind, namespace, files, status in rows:
+        size = _mb(sum(p.stat().st_size for p in files))
+        stale_mb += size if status in (STALE, UNVERSIONED) else 0.0
+        name, value = VERSIONS.get(kind, ("", "")) if status == CURRENT else ("", "")
+        version = f", {name} = {value}" if name else ""
+        print(f"{kind:<16}{namespace or '-':<14}{len(files):>9}{size:>10.1f} MB"
+              f"   {status}{version}")
+    print(f"{'TOTAL':<30}{sum(len(r[2]) for r in rows):>9}"
+          f"{_mb(sum(p.stat().st_size for r in rows for p in r[2])):>10.1f} MB")
+    if stale_mb:
+        print(f"\n{stale_mb:.1f} MB is stale and never read again. Delete a stale namespace "
+              f"with rm -rf {cache_dir}/<kind>/<namespace>, pre-namespace entries with "
+              f"find {cache_dir}/<kind> -maxdepth 1 -name '*.pkl' -delete.")
 
     if args.no_reachability:
         print("\nReachability not checked (--no-reachability).")
@@ -146,15 +188,16 @@ def main() -> None:
     print(f"\nRebuilding today's keys from {args.spec} ...")
     reachable = reachable_panel_paths(args.spec, args.output_dir)
 
+    current = {kind: files for kind, _, files, status in rows if status == CURRENT}
     orphans = []
     for kind in REACHABLE_KINDS:
-        live = [p for p in kinds.get(kind, []) if p in reachable]
-        dead = [p for p in kinds.get(kind, []) if p not in reachable]
+        live = [p for p in current.get(kind, []) if p in reachable]
+        dead = [p for p in current.get(kind, []) if p not in reachable]
         dead_mb = _mb(sum(p.stat().st_size for p in dead))
-        print(f"\n{kind}: {len(live)} reachable, {len(dead)} orphaned "
+        print(f"\n{kind} (current namespace): {len(live)} reachable, {len(dead)} orphaned "
               f"({dead_mb:.1f} MB), {len(reachable)} keys asked for")
         orphans.extend(dead)
-    unchecked = [k for k in kinds if k not in REACHABLE_KINDS]
+    unchecked = [k for k in current if k not in REACHABLE_KINDS]
     if unchecked:
         print(f"Not checked (keys need a walk-forward to rebuild): {', '.join(unchecked)}")
 

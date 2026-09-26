@@ -249,7 +249,7 @@ def named_factor_returns(output_dir: Path, log=print) -> pd.DataFrame:
     The residual-PCA columns are dropped; they are window-dependent.
     """
     from pipeline.backtest import select_window
-    from pipeline.cache import DiskCache
+    from pipeline.run_manifest import fit_cache
     from pipeline.data import load_data
     from pipeline.estimation import build_covariance_estimator
     from pipeline.specs import load_spec, resolve_strategy
@@ -268,7 +268,7 @@ def named_factor_returns(output_dir: Path, log=print) -> pd.DataFrame:
     data = {**data, "max_weekly_return": clip}
 
     estimator = build_covariance_estimator(cov_spec)
-    estimator.prepare_walk_forward(data, cache=DiskCache(output_dir / CACHE_SUBDIR))
+    estimator.prepare_walk_forward(data, cache=fit_cache(output_dir / CACHE_SUBDIR))
     dates = weekly.index
     first = bt.window_weeks + bt.warmup_weeks - 1          # the first rebalance's window
     ends = list(range(first, len(dates), 52))

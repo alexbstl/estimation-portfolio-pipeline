@@ -133,7 +133,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
 from pipeline.backtest import select_window                      # noqa: E402
-from pipeline.cache import DiskCache                             # noqa: E402
+from pipeline.run_manifest import fit_cache                      # noqa: E402
 from pipeline.data import load_data                              # noqa: E402
 from pipeline.estimation import build_covariance_estimator       # noqa: E402
 from pipeline.estimation.characteristics import resolve_styles   # noqa: E402
@@ -577,7 +577,7 @@ def collect(spec_path: Path, every: int, output_dir: Path, log=print,
                for label, name in PORTFOLIOS.items()}
 
     estimator = build_covariance_estimator(cov_spec)
-    estimator.prepare_walk_forward(data, cache=DiskCache(output_dir / CACHE_SUBDIR))
+    estimator.prepare_walk_forward(data, cache=fit_cache(output_dir / CACHE_SUBDIR))
 
     dates = weekly.index
     rebalances = dates[bt.window_weeks + bt.warmup_weeks::bt.rebalance_freq]

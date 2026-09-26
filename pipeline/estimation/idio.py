@@ -20,7 +20,7 @@ from typing import Optional
 import numpy as np
 import pandas as pd
 
-from ..cache import array_digest
+from ..cache import FitIdentity, array_digest
 from .base import empirical_weekly_scale, make_registry
 from .characteristics import UNKNOWN_SECTOR
 from .factor_models import FactorFit
@@ -182,6 +182,14 @@ class GarchIdioVar(IdioVarEstimator):
         self._cache = cache
         self._params = None
         self._last_refit = -self.refit_freq
+
+    FIT = FitIdentity(
+        kind="garch",
+        sources=("pipeline/estimation/idio.py", "pipeline/estimation/garch.py"),
+        packages=("python", "numpy", "scipy", "pandas", "arch"))
+    """A fit is only reusable by the code that produced it: the GARCH fits are
+    namespaced by this module and ``garch.py`` (the fitter) and the packages
+    ``arch`` optimises with (``pipeline/cache.py``)."""
 
     def _cache_key(self, resid_daily: pd.DataFrame):
         """Key for one window's fits: the GARCH order and the residuals fitted.

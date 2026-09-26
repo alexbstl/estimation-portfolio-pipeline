@@ -70,7 +70,7 @@ sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
 from pipeline.backtest import select_window                      # noqa: E402
-from pipeline.cache import DiskCache                             # noqa: E402
+from pipeline.run_manifest import fit_cache                      # noqa: E402
 from pipeline.data import load_data                              # noqa: E402
 from pipeline.estimation import build_covariance_estimator       # noqa: E402
 from pipeline.specs import load_spec, resolve_strategy           # noqa: E402
@@ -103,7 +103,7 @@ def collect(spec_path: Path, strategy: str, log=print) -> dict:
     data = {**data, "max_weekly_return": clip}
 
     estimator = build_covariance_estimator(cov_spec)
-    estimator.prepare_walk_forward(data, cache=DiskCache(OUTPUT_DIR / CACHE_SUBDIR))
+    estimator.prepare_walk_forward(data, cache=fit_cache(OUTPUT_DIR / CACHE_SUBDIR))
 
     dates = weekly.index
     rebalances = dates[bt.window_weeks + bt.warmup_weeks::bt.rebalance_freq]

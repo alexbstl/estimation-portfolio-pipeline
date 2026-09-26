@@ -12,12 +12,24 @@ Three details make that safe:
 * the file name is the sha1 of a canonical string built from the key. Keys must
   therefore be *stable across processes*: strings, numbers, timestamps — never
   ``hash()`` of a str or tuple, which Python randomises per interpreter;
-* a tuple key's first part names a *subdirectory*, so one cache root holds each
-  kind of entry in a folder of its own — ``cache/garch`` for the idiosyncratic
-  GARCH fits, ``cache/factor_garch`` for the factor ones, ``cache/characteristic``
-  for the characteristic panels. One kind can then be dropped (``rm -rf``) without
-  touching the others, and a directory listing says how much of what is cached.
-  That first part must therefore be a plain name, not a path.
+* a tuple key's first part names a *kind*, and each kind lives in a folder of
+  its own — ``cache/garch`` for the idiosyncratic GARCH fits,
+  ``cache/characteristic`` for the characteristic panels. One kind can then be
+  dropped (``rm -rf``) without touching the others, and a directory listing
+  says how much of what is cached. That first part must therefore be a plain
+  name, not a path.
+
+Inside its folder, a kind's entries sit under a *namespace*:
+``<root>/<kind>/<namespace>/<sha1>.pkl``. **A fit is only reusable by the code
+that produced it.** A key says what a fit was computed *from*; the namespace
+says what it was computed *by* — a short hash of the source files that kind's
+fit runs through and the versions of the packages it runs on
+(``FitIdentity``, declared beside each ``_cache_key``, hashed by
+``run_manifest.fit_cache_namespaces``). Edit the GARCH fitter or upgrade
+``arch`` and the GARCH fits move to a new namespace, so the old ones are never
+served to the new code; the characteristic panels, which depend on neither,
+keep theirs. Old namespaces stay on disk until deleted
+(``scripts/cache_health.py`` reports them).
 
 A fourth detail is ``array_digest``, below: every fit's key carries a digest of
 the *numbers* it was computed from, not only of the window dates and the names.
@@ -28,6 +40,7 @@ from __future__ import annotations
 import hashlib
 import os
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 
 import joblib
@@ -83,23 +96,57 @@ def array_digest(*arrays) -> str:
     return digest.hexdigest()[:16]
 
 
-class DiskCache:
-    """A dict-like cache of joblib-pickled values, one file per entry."""
+@dataclass(frozen=True)
+class FitIdentity:
+    """What one kind of cached fit is computed *by*, for its namespace.
 
-    def __init__(self, directory):
+    ``sources`` are the repo-relative ``.py`` files the fit runs through;
+    ``packages`` the distributions whose versions it depends on (``"python"``
+    for the interpreter). Everything the fit is computed *from* belongs in
+    the key instead.
+    """
+    kind: str
+    sources: tuple
+    packages: tuple
+
+
+class DiskCache:
+    """A dict-like cache of joblib-pickled values, one file per entry.
+
+    ``namespaces`` maps each kind to its namespace (``{"garch": "3f2a…"}``);
+    a run always passes it, through ``run_manifest.fit_cache``, and a key of a
+    kind it does not name is refused rather than filed unversioned. Without
+    it (``None``) entries go straight under ``<kind>/`` — for the cache's own
+    tests, never for fits a run will read back.
+    """
+
+    def __init__(self, directory, namespaces: dict = None):
         self.directory = Path(directory)
         self.directory.mkdir(parents=True, exist_ok=True)
+        self.namespaces = namespaces
+
+    def folder_for(self, kind: str) -> Path:
+        """``<directory>/<kind>/<namespace>``, or ``<directory>/<kind>`` unversioned."""
+        if self.namespaces is None:
+            return self.directory / kind
+        if kind not in self.namespaces:
+            raise KeyError(f"no fit identity declared for cache kind {kind!r}: "
+                           f"a fit is only reusable by the code that produced it, "
+                           f"so every kind needs a FitIdentity "
+                           f"(run_manifest.FIT_IDENTITIES)")
+        return self.directory / kind / self.namespaces[kind]
 
     def path_for(self, key) -> Path:
-        """``<directory>/<kind>/<sha1 of the whole key>.pkl``.
+        """``<directory>/<kind>/<namespace>/<sha1 of the whole key>.pkl``.
 
         ``kind`` is the first part of a tuple key (a plain key has no
-        subdirectory). The digest covers the entire key, that first part
-        included, so two kinds can never collide even if the names clash.
+        subdirectory, and so no namespace either). The digest covers the
+        entire key, that first part included, so two kinds can never collide
+        even if the names clash.
         """
         digest = hashlib.sha1(key_string(key).encode("utf-8")).hexdigest()
         kind = str(key[0]) if isinstance(key, (tuple, list)) and len(key) else ""
-        return self.directory / kind / f"{digest}.pkl"
+        return self.folder_for(kind) / f"{digest}.pkl"
 
     def __contains__(self, key) -> bool:
         return self.path_for(key).exists()
@@ -129,7 +176,11 @@ class DiskCache:
             return default
 
     def __len__(self) -> int:
-        return len(list(self.directory.rglob("*.pkl")))
+        """Entries this handle can read: its kinds' current namespaces only."""
+        if self.namespaces is None:
+            return len(list(self.directory.rglob("*.pkl")))
+        return sum(len(list(self.folder_for(kind).glob("*.pkl")))
+                   for kind in self.namespaces)
 
     def __repr__(self) -> str:
         return f"DiskCache({self.directory}, {len(self)} entries)"

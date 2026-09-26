@@ -41,7 +41,9 @@ from pathlib import Path
 
 import pandas as pd
 
-from .cache import array_digest
+from .cache import DiskCache, FitIdentity, array_digest
+from .estimation.characteristic_panel import PANEL_FIT
+from .estimation.idio import GarchIdioVar
 
 MANIFEST_VERSION = 1
 MANIFEST_FILE = "manifest.json"
@@ -62,6 +64,10 @@ INPUT_KEYS = ("weekly_ret", "daily_ret", "macro", "prices", "universe",
               "etf_weekly_ret", "etf_daily_ret", "benchmark_weekly_ret")
 
 DEPENDENCIES = ("numpy", "pandas", "cvxpy", "arch", "scipy", "scikit-learn")
+
+# Every kind of fit the shared cache persists, each with the code and packages
+# it is computed by. ``DiskCache`` refuses a kind that is not here.
+FIT_IDENTITIES = (GarchIdioVar.FIT, PANEL_FIT)
 
 
 # ---------------------------------------------------------------------------
@@ -168,14 +174,49 @@ def code_identity(root: Path = REPO_ROOT) -> dict:
             "dirty": bool(status.strip()) if status is not None else None}
 
 
+def package_version(package: str) -> str | None:
+    """Installed version of a distribution; ``"python"`` is the interpreter."""
+    if package == "python":
+        return platform.python_version()
+    try:
+        return metadata.version(package)
+    except metadata.PackageNotFoundError:
+        return None
+
+
 def dependency_versions() -> dict:
-    versions = {"python": platform.python_version()}
-    for package in DEPENDENCIES:
-        try:
-            versions[package] = metadata.version(package)
-        except metadata.PackageNotFoundError:
-            versions[package] = None
-    return versions
+    return {package: package_version(package) for package in ("python", *DEPENDENCIES)}
+
+
+# ---------------------------------------------------------------------------
+# Fit-cache namespaces
+# ---------------------------------------------------------------------------
+
+def fit_namespace(fit: FitIdentity, root: Path = REPO_ROOT) -> str:
+    """Short sha1 over the contents of ``fit.sources`` and ``fit.packages``' versions.
+
+    A fit is only reusable by the code that produced it, so this is the
+    folder its entries are filed under (``pipeline/cache.py``): an edit to one
+    of those files, or another version of one of those packages, is a new,
+    empty namespace.
+    """
+    parts = {"sources": {name: _sha1((Path(root) / name).read_bytes())
+                         for name in fit.sources},
+             "packages": {package: package_version(package) for package in fit.packages}}
+    return _sha1(spec_json(parts).encode())[:12]
+
+
+def fit_cache_namespaces(root: Path = REPO_ROOT, fits=FIT_IDENTITIES) -> dict:
+    """``{kind: namespace}`` for every persisted fit kind, as the code stands now."""
+    return {fit.kind: fit_namespace(fit, root) for fit in fits}
+
+
+def fit_cache(directory: Path) -> DiskCache:
+    """The shared fit cache at ``directory``, opened on today's namespaces.
+
+    The one way a run (or a script sharing the run's cache) should open it.
+    """
+    return DiskCache(directory, namespaces=fit_cache_namespaces())
 
 
 def run_identity(cov_spec, ret_spec, bt_spec, data_spec, data: dict, *,

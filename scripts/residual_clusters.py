@@ -217,7 +217,7 @@ def setup(spec_path: Path, output_dir: Path, options=None) -> dict:
     data = {**data, "max_weekly_return": clip}
 
     estimator = rs.build_covariance_estimator(cov_spec)
-    estimator.prepare_walk_forward(data, cache=rs.DiskCache(output_dir / rs.CACHE_SUBDIR))
+    estimator.prepare_walk_forward(data, cache=rs.fit_cache(output_dir / rs.CACHE_SUBDIR))
 
     constituents = data["constituents"]
     dates = weekly.index
