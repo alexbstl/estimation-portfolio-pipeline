@@ -3650,7 +3650,7 @@ in log space, where over- and under-forecasts weigh symmetrically.
 The three scores above judge a whole run at once, which hides a model that was calibrated in 2018
 and is not in 2025. `add_rolling_calibration` recomputes the bias statistic over the trailing 52
 *rebalance rows* (not weeks) and writes the augmented per-step frame to
-`backtest/risk_diagnostics_rolling.parquet` — `rolling_bias_52` for the portfolio and
+`<strategy>/risk_diagnostics_rolling.parquet`, beside `backtest/` — `rolling_bias_52` for the portfolio and
 `rolling_factor_bias_52` for the primary factors pooled, both NaN until 52 scored rows exist. The
 four table columns are where that series stands now, how far it wandered, and the share of steps
 outside `[0.8, 1.25]` (symmetric in the ratio: `1 / 0.8 = 1.25`). It runs in the evaluation step,
@@ -3794,8 +3794,8 @@ python scripts/alpha_signal.py output/backtest_compare/reselection --strategy "M
 python scripts/alpha_signal.py output/backtest_compare/alpha_vix_tilt --n-signals 9   # Bonferroni bar beside every t
 ```
 
-which prints the six tables per strategy and writes them into that strategy's own `backtest/`
-directory (`alpha_signal.parquet`, `factor_accuracy.parquet`, `premium_accuracy.parquet`,
+which prints the six tables per strategy and writes them into that strategy's directory, beside
+`backtest/` (`alpha_signal.parquet`, `factor_accuracy.parquet`, `premium_accuracy.parquet`,
 `alpha_by_horizon.parquet`, `alpha_by_group.parquet`, `grinold_kahn.parquet`). It re-runs nothing:
 it is a pure reader of what the backtest already wrote.
 

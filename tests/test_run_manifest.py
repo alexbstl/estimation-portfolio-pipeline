@@ -307,15 +307,17 @@ def test_manifest_is_written_after_every_output(experiment):
     assert not list(bt.glob("*.tmp"))
 
 
-def test_failed_run_leaves_no_manifest(experiment):
-    """A run that dies after writing some outputs must not look complete —
-    including when an earlier, successful run had left a manifest there."""
+def test_failed_run_leaves_the_previous_run_untouched(experiment):
+    """A run that dies after writing some outputs must not look complete, and
+    must not disturb the finished run it was replacing: it wrote into its own
+    staging directory, which is removed, and ``backtest/`` is never touched."""
     spec_path, output_dir = experiment
     _ran(spec_path, output_dir)
     bt = _bt_dir(output_dir, "A")
-    assert run_manifest.manifest_path(bt).exists()
+    before = {path.name: path.read_bytes() for path in bt.iterdir()}
 
     def dies_mid_run(bt_spec, data, strategy_dir, *args, **kwargs):
+        (strategy_dir / "backtest").mkdir()
         pd.DataFrame({"x": [1.0]}).to_parquet(strategy_dir / "backtest" / "oos_weights.parquet")
         raise RuntimeError("solver crashed")
 
@@ -323,6 +325,105 @@ def test_failed_run_leaves_no_manifest(experiment):
         with pytest.raises(RuntimeError, match="solver crashed"):
             runner.run_strategy(spec_path, "A", output_dir,
                                 {"cache_dir": None, "garch_jobs": 1, "verbose": False})
-    assert not run_manifest.manifest_path(bt).exists()
-    reuse, why = run_manifest.reuse_decision(bt, {"manifest_version": 1})
-    assert not reuse and why.startswith("no manifest")
+    assert {path.name: path.read_bytes() for path in bt.iterdir()} == before
+    assert not list(bt.parent.glob("backtest.*"))            # no staging left behind
+
+
+# ---------------------------------------------------------------------------
+# A run owns a complete output set (audit A17-R1)
+# ---------------------------------------------------------------------------
+
+def _outputs(bt):
+    return sorted(p.name for p in bt.iterdir() if p.name != "manifest.json")
+
+
+def test_published_directory_holds_exactly_the_listed_outputs(experiment):
+    spec_path, output_dir = experiment
+    _ran(spec_path, output_dir)
+    bt = _bt_dir(output_dir, "A")
+    assert _outputs(bt) == sorted(run_manifest.read_manifest(bt)["outputs"])
+    assert sorted(p.name for p in bt.parent.iterdir()) == ["backtest",
+                                                           "risk_diagnostics_rolling.parquet"]
+
+
+def test_optimized_to_equal_drops_the_old_risk_diagnostics(experiment, capsys):
+    """The validator's reproduction: keep the row's name, switch it to equal weight.
+
+    The optimized run's risk diagnostics must be gone, not scored against the
+    equal-weight portfolio, and the second run must be reusable as itself.
+    """
+    spec_path, output_dir = experiment
+    _ran(spec_path, output_dir)
+    bt = _bt_dir(output_dir, "A")
+    compare_dir = bt.parent.parent
+    assert (bt / "risk_diagnostics.parquet").exists()
+    assert "A" in pd.read_parquet(compare_dir / "risk_metrics.parquet").index
+
+    spec_path.write_text(spec_path.read_text().replace("strategy: meanvar", "strategy: equal"))
+    assert _ran(spec_path, output_dir) == ["A", "B"]
+    manifest = run_manifest.read_manifest(bt)
+    assert not (bt / "risk_diagnostics.parquet").exists()
+    assert "risk_diagnostics.parquet" not in manifest["outputs"]
+    assert _outputs(bt) == sorted(manifest["outputs"])
+    assert "A" not in runner._backtest_frames(compare_dir, ["A"])[4]
+    assert "A" not in pd.read_parquet(compare_dir / "risk_metrics.parquet").index
+    assert not (bt.parent / "risk_diagnostics_rolling.parquet").exists()
+
+    capsys.readouterr()
+    assert _ran(spec_path, output_dir) == []
+    assert capsys.readouterr().out.count("reused  spec, code and inputs match") == 2
+
+
+def test_factor_forecast_to_no_factor_forecast(experiment):
+    """A row that stops forecasting in factor space loses its forecast file,
+    and the alpha scoring stops seeing the old signal files."""
+    spec_path, output_dir = experiment
+    spec_path.write_text(spec_path.read_text().replace(
+        "method: risk_only",
+        "method: macro_kalman"))
+    _ran(spec_path, output_dir)
+    bt = _bt_dir(output_dir, "A")
+    assert (bt / "factor_forecast.parquet").exists()
+    assert (bt / "mu.parquet").exists()
+
+    spec_path.write_text(spec_path.read_text().replace("strategy: meanvar", "strategy: equal"))
+    _ran(spec_path, output_dir)
+    for name in ("factor_forecast.parquet", "mu.parquet", "sigma.parquet"):
+        assert not (bt / name).exists()
+    assert _outputs(bt) == sorted(run_manifest.read_manifest(bt)["outputs"])
+    alpha = output_dir / "backtest_compare" / "manifest_test" / runner.ALPHA_METRICS_FILE
+    assert not alpha.exists() or "A" not in pd.read_parquet(alpha).index
+    assert _ran(spec_path, output_dir) == []
+
+
+def test_unlisted_file_in_backtest_reruns(experiment, capsys):
+    spec_path, output_dir = experiment
+    _ran(spec_path, output_dir)
+    bt = _bt_dir(output_dir, "A")
+    pd.DataFrame({"pred_var_port": [123.0]}).to_parquet(bt / "risk_diagnostics_old.parquet")
+    capsys.readouterr()
+    assert _ran(spec_path, output_dir) == ["A"]
+    assert "files the manifest does not list: risk_diagnostics_old.parquet" in \
+        capsys.readouterr().out
+    assert not (bt / "risk_diagnostics_old.parquet").exists()
+
+
+def test_missing_listed_output_reruns(experiment, capsys):
+    spec_path, output_dir = experiment
+    _ran(spec_path, output_dir)
+    (_bt_dir(output_dir, "B") / "trades.parquet").unlink()
+    capsys.readouterr()
+    assert _ran(spec_path, output_dir) == ["B"]
+    assert "output trades.parquet is missing" in capsys.readouterr().out
+
+
+def test_readers_ignore_files_the_manifest_does_not_list(experiment):
+    spec_path, output_dir = experiment
+    _ran(spec_path, output_dir)
+    bt = _bt_dir(output_dir, "A")
+    listed = run_manifest.manifest_outputs(bt)
+    assert set(listed) == set(run_manifest.read_manifest(bt)["outputs"])
+    manifest = run_manifest.read_manifest(bt)
+    del manifest["outputs"]["risk_diagnostics.parquet"]
+    run_manifest.manifest_path(bt).write_text(__import__("json").dumps(manifest))
+    assert "A" not in runner._backtest_frames(bt.parent.parent, ["A"])[4]

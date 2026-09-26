@@ -19,6 +19,7 @@ code and input data is reused rather than rerun (``pipeline/run_manifest.py``);
 """
 import argparse
 import os
+import shutil
 import sys
 import time
 from dataclasses import replace
@@ -268,36 +269,38 @@ def _print_metrics(windows: dict, compare_dir: Path = None):
 def _rolling_paths(compare_dir: Path, labels) -> dict:
     """Where each strategy's augmented risk diagnostics go.
 
-    ``risk_diagnostics_rolling.parquet`` sits next to the frame the backtest
-    wrote, which is left untouched — the regression gate freezes that one.
+    ``risk_diagnostics_rolling.parquet`` is derived by the evaluation, so it
+    sits in the strategy directory beside ``backtest/`` rather than in it:
+    ``backtest/`` holds one run's outputs and nothing else
+    (``pipeline/run_manifest.py``).
     """
-    return {label: compare_dir / _label_to_dirname(label) / "backtest"
-                   / "risk_diagnostics_rolling.parquet"
+    return {label: compare_dir / _label_to_dirname(label) / "risk_diagnostics_rolling.parquet"
             for label in labels
-            if (compare_dir / _label_to_dirname(label) / "backtest").is_dir()}
+            if (compare_dir / _label_to_dirname(label)).is_dir()}
+
+
+# The backtest outputs the evaluation scores, in ``_backtest_frames``'s order.
+BACKTEST_FRAMES = ("oos_weights.parquet", "pre_trade_weights.parquet",
+                   "trades.parquet", "holding_stats.parquet",
+                   "risk_diagnostics.parquet")
 
 
 def _backtest_frames(compare_dir: Path, labels):
     """Per-strategy weights, pre-trade weights, trades, holding stats and risk diagnostics.
 
-    Each is a dict keyed by label. Frames a strategy did not write (benchmark
-    columns write none at all; runs saved before 2026-09-24 have no
-    pre-trade weights and no trade ledger) are simply absent from the dicts.
+    Each is a dict keyed by label, and holds only files the strategy's
+    manifest lists (``run_manifest.manifest_outputs``) — never whatever
+    happens to be on disk. Frames a strategy's run did not write (benchmark
+    columns write none at all; an equal-weight row has no risk diagnostics)
+    are simply absent from the dicts.
     """
-    weights, pre_trade, trades, holding_stats, risk_diag = {}, {}, {}, {}, {}
+    frames = {name: {} for name in BACKTEST_FRAMES}
     for label in labels:
-        bt_dir = compare_dir / _label_to_dirname(label) / "backtest"
-        if (bt_dir / "oos_weights.parquet").exists():
-            weights[label] = pd.read_parquet(bt_dir / "oos_weights.parquet")
-        if (bt_dir / "pre_trade_weights.parquet").exists():
-            pre_trade[label] = pd.read_parquet(bt_dir / "pre_trade_weights.parquet")
-        if (bt_dir / "trades.parquet").exists():
-            trades[label] = pd.read_parquet(bt_dir / "trades.parquet")
-        if (bt_dir / "holding_stats.parquet").exists():
-            holding_stats[label] = pd.read_parquet(bt_dir / "holding_stats.parquet")
-        if (bt_dir / "risk_diagnostics.parquet").exists():
-            risk_diag[label] = pd.read_parquet(bt_dir / "risk_diagnostics.parquet")
-    return weights, pre_trade, trades, holding_stats, risk_diag
+        outputs = run_manifest.manifest_outputs(_backtest_dir(compare_dir, label))
+        for name in BACKTEST_FRAMES:
+            if name in outputs:
+                frames[name][label] = pd.read_parquet(outputs[name])
+    return tuple(frames.values())
 
 
 def _rebalance_freqs(spec, strategy_names) -> dict:
@@ -332,6 +335,12 @@ def _evaluate_and_save(spec, strategy_names, all_series, data, compare_dir: Path
     """
     weights, pre_trade, trades, holding_stats, risk_diag = _backtest_frames(compare_dir,
                                                                     all_series.columns)
+    # The rolling frames are rewritten from this run's diagnostics; one left
+    # by an earlier run of a row that now has none must not outlive it.
+    rolling_paths = _rolling_paths(compare_dir, all_series.columns)
+    for label, path in rolling_paths.items():
+        if label not in risk_diag:
+            path.unlink(missing_ok=True)
     windows = evaluate_windows(
         all_series, spec.evaluation, data,
         weights_by_strategy=weights,
@@ -340,7 +349,7 @@ def _evaluate_and_save(spec, strategy_names, all_series, data, compare_dir: Path
         holding_stats_by_strategy=holding_stats,
         risk_diag_by_strategy=risk_diag,
         rebalance_freq_by_strategy=_rebalance_freqs(spec, strategy_names),
-        rolling_paths=_rolling_paths(compare_dir, all_series.columns))
+        rolling_paths=rolling_paths)
     for window, (metrics, relative, risk) in windows.items():
         metrics.to_parquet(compare_dir / window_filename("metrics", window))
         relative.to_parquet(compare_dir / window_filename("relative_metrics", window))
@@ -365,9 +374,8 @@ def _save_alpha_metrics(spec, strategy_names, labels, data, compare_dir: Path):
     bootstrap standard errors live too.
     """
     path = compare_dir / ALPHA_METRICS_FILE
-    bt_dirs = {label: compare_dir / _label_to_dirname(label) / "backtest"
-               for label in labels
-               if (compare_dir / _label_to_dirname(label) / "backtest").is_dir()}
+    bt_dirs = {label: _backtest_dir(compare_dir, label) for label in labels
+               if run_manifest.manifest_outputs(_backtest_dir(compare_dir, label))}
     if not bt_dirs or "weekly_ret" not in (data or {}):
         return
     table = alpha_metrics_table(bt_dirs, data["weekly_ret"],
@@ -452,9 +460,11 @@ def run_strategy(spec_path, strategy_name: str, output_dir: Path, flags: dict,
     ``verbose`` (bool) and optionally ``command`` (the command line, for the
     manifest — a worker's own ``sys.argv`` is the pool's, not the user's).
 
-    The strategy's ``backtest/manifest.json`` is removed before the run and
-    written after every output (``pipeline/run_manifest.py``), so a run that
-    fails leaves no manifest and is rerun next time.
+    The run writes into a clean staging directory beside ``backtest/``, its
+    manifest last, and only a finished run replaces ``backtest/``
+    (``run_manifest.staging_dir`` / ``publish``). So ``backtest/`` always
+    holds one complete run's files and nothing else, and a run that fails
+    leaves the previous one exactly as it was.
     """
     output_dir = Path(output_dir)
     spec = load_spec(spec_path)
@@ -497,28 +507,32 @@ def run_strategy(spec_path, strategy_name: str, output_dir: Path, flags: dict,
         tqdm.write("=" * 60)
 
     bt_dir = _backtest_dir(_compare_dir(spec, output_dir), strategy_name)
-    if bt_dir.is_dir():
-        run_manifest.discard_manifest(bt_dir)
+    staged = run_manifest.staging_dir(bt_dir)
     started = datetime.now()
     t_start = time.perf_counter()
-    result = run_walk_forward(
-        bt_spec, data, bt_dir.parent,
-        cov_estimator, ret_estimator,
-        alpha_factor_model=alpha_factor_model,
-        alpha_basis_name=alpha_basis_name,
-        warmup_weeks=bt_spec.warmup_weeks,
-        max_weekly_return=spec.data.max_weekly_return,
-        availability_lag=spec.data.availability_lag,
-        cache=cache,
-        suppress_dpp_warning=SUPPRESS_DPP_WARNING,
-        label=strategy_name,
-        verbose=verbose,
-    )
-    elapsed = time.perf_counter() - t_start
-    run_manifest.write_manifest(
-        bt_dir, identity, started=started, finished=datetime.now(),
-        command=flags.get("command", ""), panel_end=data["weekly_ret"].index[-1],
-        n_solver_fallbacks=result["n_solver_fallbacks"])
+    try:
+        result = run_walk_forward(
+            bt_spec, data, staged,
+            cov_estimator, ret_estimator,
+            alpha_factor_model=alpha_factor_model,
+            alpha_basis_name=alpha_basis_name,
+            warmup_weeks=bt_spec.warmup_weeks,
+            max_weekly_return=spec.data.max_weekly_return,
+            availability_lag=spec.data.availability_lag,
+            cache=cache,
+            suppress_dpp_warning=SUPPRESS_DPP_WARNING,
+            label=strategy_name,
+            verbose=verbose,
+        )
+        elapsed = time.perf_counter() - t_start
+        run_manifest.write_manifest(
+            staged / bt_dir.name, identity, started=started, finished=datetime.now(),
+            command=flags.get("command", ""), panel_end=data["weekly_ret"].index[-1],
+            n_solver_fallbacks=result["n_solver_fallbacks"])
+        run_manifest.publish(staged, bt_dir)
+    except BaseException:
+        shutil.rmtree(staged, ignore_errors=True)
+        raise
 
     return _strategy_result(strategy_name, result["oos_returns"], elapsed,
                             result["n_solver_fallbacks"])

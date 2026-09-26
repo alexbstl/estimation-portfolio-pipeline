@@ -29,10 +29,12 @@ ratio into the three. The mathematics, the conventions and the caveats are in
 ``pipeline/alpha_diagnostics.py``; this file is the command-line front end and
 the printing.
 
-Each strategy's tables are written into its own ``backtest/`` directory
-(``alpha_signal.parquet``, ``factor_accuracy.parquet``,
+Each strategy's tables (``alpha_signal.parquet``, ``factor_accuracy.parquet``,
 ``premium_accuracy.parquet``, ``alpha_by_horizon.parquet``,
-``alpha_by_group.parquet``, ``grinold_kahn.parquet``) and the compact per-strategy summary into
+``alpha_by_group.parquet``, ``grinold_kahn.parquet``) are written into its
+strategy directory, beside ``backtest/`` rather than in it: ``backtest/`` holds
+one run's outputs and nothing else (``pipeline/run_manifest.py``). The compact
+per-strategy summary goes into
 ``alpha_metrics.parquet`` at the top of the experiment directory — the same
 file ``run_experiment.py`` writes and prints, so running this refreshes it.
 
@@ -272,15 +274,16 @@ def score_strategy(bt_dir: Path, weekly_returns, macro, holdout_start) -> dict:
 
 
 def save_strategy(bt_dir: Path, tables: dict) -> None:
-    """Write the six tables into the strategy's own ``backtest/`` directory."""
-    tables["headline"].to_frame("value").to_parquet(bt_dir / ad.SIGNAL_FILE)
+    """Write the six tables into the strategy directory, beside ``bt_dir``."""
+    strategy_dir = bt_dir.parent
+    tables["headline"].to_frame("value").to_parquet(strategy_dir / ad.SIGNAL_FILE)
     if not tables["factor_accuracy"].empty:
-        tables["factor_accuracy"].to_parquet(bt_dir / ad.FACTOR_ACCURACY_FILE)
+        tables["factor_accuracy"].to_parquet(strategy_dir / ad.FACTOR_ACCURACY_FILE)
     if not tables["premium_accuracy"].empty:
-        tables["premium_accuracy"].to_parquet(bt_dir / ad.PREMIUM_ACCURACY_FILE)
-    tables["by_horizon"].to_parquet(bt_dir / ad.BY_HORIZON_FILE)
-    tables["by_group"].astype({"Dimension": str}).to_parquet(bt_dir / ad.BY_GROUP_FILE)
-    tables["grinold_kahn"].to_parquet(bt_dir / ad.GRINOLD_KAHN_FILE)
+        tables["premium_accuracy"].to_parquet(strategy_dir / ad.PREMIUM_ACCURACY_FILE)
+    tables["by_horizon"].to_parquet(strategy_dir / ad.BY_HORIZON_FILE)
+    tables["by_group"].astype({"Dimension": str}).to_parquet(strategy_dir / ad.BY_GROUP_FILE)
+    tables["grinold_kahn"].to_parquet(strategy_dir / ad.GRINOLD_KAHN_FILE)
 
 
 # ---------------------------------------------------------------------------
@@ -383,7 +386,7 @@ def main() -> None:
     _rule("ALPHA METRICS (all strategies)")
     print(table.round(4).to_string())
     print(f"\nSaved to {compare_dir}/alpha_metrics.parquet and each strategy's "
-          f"backtest/ directory.")
+          f"strategy directory.")
 
 
 if __name__ == "__main__":

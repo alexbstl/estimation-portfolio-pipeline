@@ -88,6 +88,8 @@ import numpy as np
 import pandas as pd
 from scipy.stats import norm, rankdata
 
+from .run_manifest import manifest_outputs, read_manifest
+
 WEEKLY_FREQ = 52
 
 # Horizons the decay tables run over, in weeks after the rebalance date. The
@@ -120,7 +122,8 @@ CALENDAR_SPLIT = "2020-01-01"
 FORECAST_PREFIX = "f_hat_"
 REALIZED_PREFIX = "f_real_w"
 
-# Files this module writes into a strategy's ``backtest/`` directory.
+# Files ``scripts/alpha_signal.py`` writes into a strategy directory, beside
+# ``backtest/`` (which holds one run's outputs and nothing else).
 SIGNAL_FILE = "alpha_signal.parquet"
 FACTOR_ACCURACY_FILE = "factor_accuracy.parquet"
 BY_HORIZON_FILE = "alpha_by_horizon.parquet"
@@ -141,6 +144,10 @@ def load_signals(bt_dir) -> dict:
     no factor forecast, and a directory from before these files existed writes
     none of them. Every caller here tolerates a None rather than failing, so a
     mixed experiment scores the rows it can.
+
+    When the directory has a run manifest, only the files it lists are read
+    (``run_manifest.manifest_outputs``): a file it does not list belongs to no
+    finished run. A directory from before manifests is read as it stands.
     """
     from pathlib import Path
 
@@ -148,10 +155,13 @@ def load_signals(bt_dir) -> dict:
     names = {"mu": "mu.parquet", "sigma": "sigma.parquet",
              "weights": "oos_weights.parquet",
              "factor_forecast": "factor_forecast.parquet"}
+    has_manifest = read_manifest(bt_dir) is not None
+    listed = manifest_outputs(bt_dir)
     out = {}
     for key, filename in names.items():
         path = bt_dir / filename
-        frame = pd.read_parquet(path) if path.exists() else None
+        readable = filename in listed if has_manifest else path.exists()
+        frame = pd.read_parquet(path) if readable else None
         if frame is not None:
             frame.index = pd.DatetimeIndex(frame.index)
         out[key] = frame

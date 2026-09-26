@@ -33,8 +33,9 @@ The four scores, all on a *variance* prediction ``s2_t`` and a realized return
 Those four score a whole run at once. ``add_rolling_calibration`` is the same
 question asked *over time*: the bias statistic over the trailing 52 rebalance
 rows, so a model that was calibrated in 2018 and is not in 2025 is visible as
-such. It writes ``backtest/risk_diagnostics_rolling.parquet`` next to the
-per-step frame the backtest saved, and its summary is the ``Roll Bias ...``
+such. The runner writes it to ``<strategy>/risk_diagnostics_rolling.parquet``,
+beside the ``backtest/`` directory that holds the per-step frame (derived files
+stay out of a run's own output set), and its summary is the ``Roll Bias ...``
 columns of the risk table.
 
 Horizon convention: ``pred_var_port`` is a *one-week* variance formed at a

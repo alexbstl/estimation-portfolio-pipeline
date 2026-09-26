@@ -11,8 +11,14 @@ for. The file's age says none of that, so the runner no longer looks at it
 * how the run went — command line, start/end, runtime, panel end date, solver
   fallbacks — and the sha1 of every output file it wrote.
 
-The manifest is written last and atomically, so its presence means the run
-completed. ``reuse_decision`` compares it with the identity of the run being
+A run owns a complete output set. The runner writes a strategy's outputs into
+a clean staging directory beside ``backtest/`` (``staging_dir``), writes the
+manifest there last, and only then swaps it into place (``publish``). So a
+published ``backtest/`` holds exactly the files its manifest lists: an optional
+output the new run did not produce (risk diagnostics, the signal files, a
+factor forecast) is gone, not left over from the run before. Readers go
+through ``manifest_outputs`` and never discover files on disk.
+``reuse_decision`` compares the manifest with the identity of the run being
 asked for and names what differs.
 
 A manifest *fingerprints* the inputs; it does not snapshot them. It can say
@@ -25,6 +31,7 @@ import hashlib
 import json
 import os
 import platform
+import shutil
 import subprocess
 import tempfile
 from dataclasses import asdict
@@ -206,13 +213,17 @@ def read_manifest(bt_dir: Path) -> dict | None:
         return None
 
 
-def discard_manifest(bt_dir: Path) -> None:
-    """Remove a previous run's manifest before its outputs are overwritten.
+def manifest_outputs(bt_dir: Path) -> dict:
+    """``{file name: path}`` of the outputs the strategy's manifest lists.
 
-    A rerun that fails half way would otherwise leave the old manifest
-    vouching for a mix of old and new files.
+    The only way anything should find a strategy's outputs: a file the
+    manifest does not list belongs to no finished run. Empty when there is no
+    manifest (never run, or interrupted).
     """
-    manifest_path(bt_dir).unlink(missing_ok=True)
+    manifest = read_manifest(bt_dir)
+    if manifest is None:
+        return {}
+    return {name: Path(bt_dir) / name for name in manifest.get("outputs", {})}
 
 
 def file_sha1(path: Path) -> str:
@@ -228,17 +239,16 @@ def write_manifest(bt_dir: Path, identity: dict, *, started: datetime,
                    n_solver_fallbacks: int) -> dict:
     """Write ``manifest.json`` for a finished run; call it after every output.
 
-    ``outputs`` lists the files this run wrote (modified since ``started``),
-    each with its sha1. Written to a temporary file and moved into place with
-    ``os.replace``, so a reader sees no manifest or a whole one.
+    ``bt_dir`` is the run's clean staging directory, so every file in it is
+    this run's: ``outputs`` lists them all, each with its sha1. Written to a
+    temporary file and moved into place with ``os.replace``, so a reader sees
+    no manifest or a whole one.
     """
     bt_dir = Path(bt_dir)
-    cutoff = started.timestamp()
     outputs = {path.name: file_sha1(path)
                for path in sorted(bt_dir.iterdir())
                if path.is_file() and path.name != MANIFEST_FILE
-               and not path.name.endswith(".tmp")
-               and path.stat().st_mtime >= cutoff}
+               and not path.name.endswith(".tmp")}
     manifest = {**identity,
                 "command": command,
                 "started": started.isoformat(timespec="seconds"),
@@ -257,6 +267,46 @@ def write_manifest(bt_dir: Path, identity: dict, *, started: datetime,
         Path(tmp_path).unlink(missing_ok=True)
         raise
     return manifest
+
+
+# ---------------------------------------------------------------------------
+# Staging and publishing a run's output set
+# ---------------------------------------------------------------------------
+
+def staging_dir(bt_dir: Path) -> Path:
+    """A clean ``backtest.tmp-<pid>`` directory beside ``bt_dir`` to run into.
+
+    It stands in for the strategy directory: ``run_walk_forward`` writes its
+    files into ``<staging>/backtest``, exactly as it would under the real one,
+    and that is the output set ``publish`` moves into place. Emptied first, in
+    case an earlier run of this process died there.
+    """
+    staged = Path(bt_dir).with_name(f"{Path(bt_dir).name}.tmp-{os.getpid()}")
+    shutil.rmtree(staged, ignore_errors=True)
+    staged.mkdir(parents=True)
+    return staged
+
+
+def publish(staged: Path, bt_dir: Path) -> None:
+    """Replace ``bt_dir`` with the finished output set under ``staged``.
+
+    Two renames: the old ``backtest/`` out of the way, the staged one into
+    its place; then the old one and the staging directory are deleted.
+    Between the renames there is no ``backtest/`` at all, which a reader takes
+    as "never run", never as a mix of two runs. The staged set must already
+    hold its manifest.
+    """
+    staged, bt_dir = Path(staged), Path(bt_dir)
+    finished = staged / bt_dir.name
+    if read_manifest(finished) is None:
+        raise ValueError(f"{finished} has no manifest; only a finished run is published")
+    retired = bt_dir.with_name(f"{bt_dir.name}.old-{os.getpid()}")
+    shutil.rmtree(retired, ignore_errors=True)
+    if bt_dir.exists():
+        os.replace(bt_dir, retired)
+    os.replace(finished, bt_dir)
+    shutil.rmtree(retired, ignore_errors=True)
+    shutil.rmtree(staged, ignore_errors=True)
 
 
 # ---------------------------------------------------------------------------
@@ -285,9 +335,9 @@ def reuse_decision(bt_dir: Path, identity: dict) -> tuple[bool, str]:
     """``(reuse, why)`` for one strategy's saved output against ``identity``.
 
     Reused only when a manifest exists, its version, spec sha1, code sha1 and
-    every input digest equal the current ones, and every output file it lists
-    is still there unchanged. Anything else is a rerun, and ``why`` names the
-    first component that differed. Dependency versions are recorded but not
+    every input digest equal the current ones, every output file it lists is
+    still there unchanged, and no file it does not list is there. Anything
+    else is a rerun, and ``why`` names the first component that differed. Dependency versions are recorded but not
     compared: a library upgrade is visible in the manifest, not a reason on
     its own to recompute everything.
     """
@@ -311,12 +361,17 @@ def reuse_decision(bt_dir: Path, identity: dict) -> tuple[bool, str]:
              if old_inputs.get(key) != identity["inputs"][key]]
     if moved:
         return False, f"inputs changed: {_first(moved, 6)}"
-    for name, sha1 in manifest.get("outputs", {}).items():
+    listed = manifest.get("outputs", {})
+    for name, sha1 in listed.items():
         path = Path(bt_dir) / name
         if not path.exists():
             return False, f"output {name} is missing"
         if file_sha1(path) != sha1:
             return False, f"output {name} was modified after the run"
+    unlisted = sorted(path.name for path in Path(bt_dir).iterdir()
+                      if path.name != MANIFEST_FILE and path.name not in listed)
+    if unlisted:
+        return False, f"files the manifest does not list: {_first(unlisted)}"
     if "oos_returns.parquet" not in manifest.get("outputs", {}):
         return False, "manifest lists no oos_returns.parquet"
     return True, "spec, code and inputs match the manifest"

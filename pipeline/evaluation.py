@@ -331,7 +331,7 @@ def risk_table(all_returns, risk_diag_by_strategy, rebalance_freq_by_strategy,
     The rolling columns need the realized returns, which the backtest does not
     have when it writes ``risk_diagnostics.parquet`` — so they are computed here
     and, when ``rolling_paths`` maps a label to a path, the augmented per-step
-    frame is written there (``backtest/risk_diagnostics_rolling.parquet``). The
+    frame is written there (``<strategy>/risk_diagnostics_rolling.parquet``). The
     frame the backtest saved is never rewritten.
     """
     rolling_paths = rolling_paths or {}
