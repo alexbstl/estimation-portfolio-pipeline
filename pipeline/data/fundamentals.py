@@ -593,6 +593,59 @@ TICKER_CIK_OVERRIDES = {
     # window. It was "DEVRY INC" until 2013-11-05 and "DeVry Education Group"
     # only after the ticker had left the index (the filer is Covista now).
     ("DV",   "2009-06-30", "2012-09-28"): (730464,  "DeVry Inc", "former", True),
+
+    # The recycled symbols with no former holder in SEC's ticker files,
+    # confirmed 2026-09-26: the CIK found by name in cik-lookup-data.txt, then
+    # one submissions fetch showed the filer carrying the name inside the
+    # window and a filing life overlapping it. The comment is what happened to
+    # the company and when. An acquisition *ends* a window: the acquirer is
+    # never used. A spin-off or split keeps the filer that held the ticker (the
+    # continuing parent); a symbol whose window straddled a merger creating a
+    # new registrant would get the old filer up to the event only (none of
+    # these windows does: S, DYN and STR all close before theirs). CBH, DYN and
+    # PD filed no XBRL, so they are identified but contribute no rows.
+    ("ALTR", "2006-10-31", "2015-11-30"): (768251,  "Altera", "former", True),
+    #   acquired by Intel 2015-12-28
+    ("APC",  "2014-03-31", "2019-07-31"): (773910,  "Anadarko Petroleum", "former", True),
+    #   acquired by Occidental 2019-08-08
+    ("CBH",  "2006-10-31", "2008-02-29"): (715096,  "Commerce Bancorp", "former", True),
+    #   acquired by TD Bank 2008-03-31; no XBRL facts
+    ("DYN",  "2006-10-31", "2007-03-30"): (879215,  "Dynegy", "former", True),
+    #   merged with LS Power 2007-04-02 into a new registrant (CIK 1379895),
+    #   after the window; this CIK is now Dynegy Illinois. No XBRL facts
+    ("HMA",  "2006-10-31", "2007-02-28"): (792985,  "Health Management Associates",
+                                           "former", True),
+    #   continuous filer; left the index 2007, acquired by CHS 2014-01-27
+    ("LB",   "2013-03-28", "2021-07-30"): (701985,  "L Brands", "former", True),
+    #   renamed Bath & Body Works (BBWI) 2021-08-02, same CIK
+    ("LIFE", "2008-11-28", "2014-01-31"): (1073431, "Life Technologies", "former", True),
+    #   acquired by Thermo Fisher 2014-02-03
+    ("MMI",  "2011-01-31", "2012-04-30"): (1495569, "Motorola Mobility", "former", True),
+    #   spun off from Motorola 2011-01-04 (its own filer); acquired by Google 2012-05-22
+    ("MON",  "2006-10-31", "2018-05-31"): (1110783, "Monsanto", "former", True),
+    #   acquired by Bayer 2018-06-07
+    ("MOT",  "2006-10-31", "2010-12-31"): (68505,   "Motorola", "former", True),
+    #   split 2011-01-04: kept its CIK and became Motorola Solutions (MSI)
+    ("NU",   "2014-11-28", "2015-01-30"): (72741,   "Northeast Utilities", "former", True),
+    #   renamed Eversource Energy (ES) 2015, same CIK
+    ("NYX",  "2007-10-31", "2013-10-31"): (1368007, "NYSE Euronext", "former", True),
+    #   acquired by IntercontinentalExchange 2013-11-13
+    ("PD",   "2006-10-31", "2007-02-28"): (78066,   "Phelps Dodge", "former", True),
+    #   acquired by Freeport-McMoRan 2007-03-19; no XBRL facts
+    ("PLL",  "2006-10-31", "2015-07-31"): (75829,   "Pall", "former", True),
+    #   acquired by Danaher 2015-08-31
+    ("POM",  "2007-11-30", "2016-02-29"): (1135971, "Pepco Holdings", "former", True),
+    #   acquired by Exelon 2016-03-23
+    ("S",    "2006-10-31", "2013-06-28"): (101830,  "Sprint Nextel", "former", True),
+    #   acquired by SoftBank 2013-07-10 (new registrant Sprint Corp), after the window
+    ("SII",  "2006-10-31", "2010-07-30"): (721083,  "Smith International", "former", True),
+    #   acquired by Schlumberger 2010-08-27
+    ("STR",  "2006-12-29", "2010-06-30"): (751652,  "Questar", "former", True),
+    #   spun off QEP Resources 2010-06-30, kept its CIK, and left the index
+    ("XL",   "2006-10-31", "2018-08-31"): (875159,  "XL Capital", "former", True),
+    #   redomiciled 2010 and 2016 under the same CIK (XL Group); acquired by AXA 2018-09-12
+    ("PARA", "2022-02-28", "2025-07-31"): (813828,  "Paramount Global", "former", True),
+    #   merged with Skydance 2025-08-07 (PSKY, whose chain starts with this CIK)
 }
 
 
