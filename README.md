@@ -3401,10 +3401,16 @@ daily form.
   share of the old filer became one share of the new (holding-company reorganisations, and
   mergers done through a new parent where the ticker's holders were exchanged one-for-one): one
   split basis, so a later split restates the earlier counts, but the link itself is never read
-  as a split and the count jump of a merger is kept. Anything else is a **`handover`** (a
-  recycled symbol, a re-listing after a buyout, DD's 1.282-for-1 merger of equals): each side
-  keeps its own basis. 23 chains: XOM, PSKY, APA, AVGO, BLK, CEG, CI, DD, DELL, DIS, DOW, ETN,
-  FOX, FOXA, GOOG, GOOGL, HLT, ICE, IR, MDT, Q, SNDK, TT. At every refresh
+  as a split and the count jump of a merger is kept. A **`ratio`** link is an exchange at
+  another ratio, carried in `Link.ratio`: DD, where each DuPont share became 1.282 DowDuPont
+  shares and the price column runs through the merger as one series, so DuPont's share counts
+  are multiplied by 1.282 into new-company shares (book equity and the other totals are not
+  scaled). Anything else is a **`handover`** (a recycled symbol, a re-listing after a buyout, a
+  spin-off taking an old symbol): each side keeps its own basis. 22 chains: XOM, PSKY, APA,
+  AVGO, BLK, CEG, CI, DD, DELL, DIS, ETN, FOX, FOXA, GOOG, GOOGL, HLT, ICE, IR, MDT, Q, SNDK,
+  TT; DOW is a single dated link to Dow Inc from 2019-04-01 — Dow Chemical has no price in the
+  panel (the column starts 2019-03-20), so its filings could never produce an exposure.
+  At every refresh
   `find_reorganisations` looks at the current members whose filer first filed more than a year
   after the ticker entered the index, finds predecessors by name in SEC's
   `cik-lookup-data.txt`, and accepts one only if it is the *single* candidate whose last

@@ -1065,6 +1065,39 @@ Deliberately left:
       and event date beside each); none needed a chain. Refresh (1015 tickers): 723 with facts
       (707), 43,920 filings (42,708), current members with shares 503/503 (472), member-date
       share coverage averaged over the snapshots 0.676 -> 0.724.
+- [x] **DD and DOW, the Dow-DuPont merger — settled 2026-09-26** (`pipeline/data/fundamentals.py`,
+      README "Fundamentals"). Owner's decisions, both read off the price panel. (1) **DD is a
+      `"ratio"` link**: the `DD` column is one adjusted series from 2010 with no step at the
+      2017-09-01 merger, so its prices are in new-company shares; each DuPont share became 1.282
+      DowDuPont shares (merger agreement; the cached counts agree: DowDuPont's 2,339.4M issued at
+      2017-09-30 less Dow's last 1,223.4M is 1.286 per DuPont share on DuPont's last 867.8M). A new
+      `via` value `"ratio"` with `Link.ratio` multiplies the old filer's share counts by the ratio
+      and otherwise works as `"exchange"` (a later split restates both links); book equity,
+      earnings and every other company total are untouched. DuPont's 2017-07-25 count goes from
+      867.8M (its own basis) to 123.6M = 867.8M x 1.282 / 9, the /9 being DowDuPont's 1-for-3 in
+      2019 and DuPont's 1-for-3 in 2026; the DowDuPont rows are unchanged (260.0M at 2017-11-06).
+      (2) **DOW is Dow Inc alone** (CIK 1751788, from 2019-04-01): the price column starts
+      2019-03-20 and Dow Chemical has no price in the panel, so its filings could never produce an
+      exposure; the Dow Chemical link is gone (DOW 62 -> 29 filings). Refreshed offline from the
+      EDGAR cache (1015 tickers): every other ticker's rows identical; regression gate 0 diff.
+- [ ] **DD's 2019-06-03 close looks mis-adjusted by the vendor (data item, not patched).** The `DD`
+      column jumps +17.8% on 2019-06-03 (70.51 -> 83.07), the first day after DowDuPont's 1-for-3
+      reverse split and Corteva distribution (one CTVA per post-split share, completed 2019-06-01).
+      The chemical peers in the panel rose +2.6% that day (median of 21; range +0.8% to +4.6%),
+      XLB +3.2%, SPY -0.3%, so ~+14% of the move (1.178 / 1.026 = 1.148) has no market behind it:
+      the vendor's factor on the closes before 2019-06-03 looks about 13-15% too small. The right
+      factor is 3 x DD / (DD + CTVA) at the ex-date, about 2.2 if the June-2019 closes are
+      DD ~$70 and CTVA ~$26 (recalled, not in the cache); the panel implies about 1.9. It is not
+      clean: DD then lagged XLB by ~9% over 06-04..06-07, so a week-level estimate is only ~1.05.
+      The Dow Inc spin (2019-04-01, DD +2.1% vs XLB +1.5%) is adjusted correctly. Nothing flags
+      it: `price_health.py` reads a shift r as (r + 1) / 2 = 1.09, far under its 5x default (at
+      `--ratio 1.15 --window 41` DD shows 12 scattered flags 2011-2025, `mixed`, one of them
+      2019-05-15), and
+      `price_adjustment_report` compares the cache with a fresh pull of the *same* vendor series,
+      so a vendor-side error is in both. **Fix it would need**: the unadjusted closes (DWDP
+      2019-05-31, DD and CTVA 2019-06-03) to pin the factor, then every `DD` close before
+      2019-06-03 multiplied by the missing ~1.15 at the data layer (a dated per-ticker correction
+      applied on load, not an edit of `prices.parquet`), or a vendor that adjusts it right.
 - [ ] **EDGAR identity, what remains after 2026-09-26.**
       * **Mergers through a new holding company are `"exchange"`** where each share of the
         ticker's company became one new share (AVGO 2016, BLK, CI, DIS, ETN, ICE, MDT, PSKY):
@@ -1072,9 +1105,6 @@ Deliberately left:
         counts. That matters for AVGO (10:1 in 2024) and ICE (5:1 in 2016), whose price
         columns are split-adjusted across the whole history. Owner to confirm this reading of
         "basis adjustment only for one-for-one reorganisations".
-      * **Mergers of equals, owner's judgement**: DD (DuPont to DowDuPont 2017-09-01, 1.282 new
-        per old share) and DOW (Dow Chemical to 2017-08-31, Dow Inc from its 2019-04-01
-        spin-off) are chained as handovers, not exchanges; the DowDuPont years are DD's.
       * **TT and IR**: Ingersoll-Rand plc's 2009-2020 filings now sit under IR (the ticker it
         held) and no longer under TT (TT is Trane Inc to 2008-06, Trane Technologies from
         2020-03-02). The price vendor follows the *security*, so IR's price column is Gardner
