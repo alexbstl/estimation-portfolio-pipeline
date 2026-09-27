@@ -991,6 +991,12 @@ Deliberately left:
       are namespaced by the sources and package versions each kind is fitted by (`FitIdentity`,
       `cache_health.py` reports stale namespaces); **R3** the numerical environment (solvers
       included) is part of reuse, with `--reuse-across-environments` as the explicit override.
+      A second verification found **R4**, closed 2026-09-27: the characteristic panel key did not
+      cover price levels, which the fundamental styles read (market cap, so `size`, `value`,
+      `earnings_yield`, `payout`), so a price-only change (identical returns and filings) served
+      stale exposures from a warm cache. Both the exposure and the lagged-panel keys now carry a
+      digest of the per-date fundamental style values (`fundamental_values_digest`; t and t-1 for
+      a lagged panel); a model without fundamental styles keeps its keys.
       **Remaining limitation:** historical input retention — a manifest fingerprints the inputs, it
       does not snapshot them — it detects that a panel changed but cannot restore the old one, so an
       exact rerun after a vendor refresh is still impossible without an immutable data store.

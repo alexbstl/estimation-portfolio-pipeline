@@ -23,7 +23,8 @@ from .base import make_registry, project_daily
 from .characteristic_panel import (
     CONTEMPORANEOUS, EXPOSURE_TIMINGS, LAGGED, MAX_RETURN,
     classification_digest, clip_returns, compute_panel, cross_section_factor_returns,
-    fundamentals_digest, lagged_panel, pair_digest, panel_cache_key,
+    fundamental_values_digest, fundamentals_digest, lagged_panel, pair_digest,
+    panel_cache_key,
     panel_data_digest, valid_cross_section,
 )
 from .characteristics import (
@@ -993,6 +994,7 @@ class CharacteristicFactorModel(FactorModel):
         self._panels = {}
         self._regression_panels = {}
         self._data_digests = {}
+        self._value_digests = {}
 
     @property
     def n_factors(self) -> int:
@@ -1082,7 +1084,10 @@ class CharacteristicFactorModel(FactorModel):
         # whole weekly index -- and a missing parquet is a sentence about the
         # spec here rather than a KeyError forty windows in. The digest goes
         # into the panel cache key, so a re-pull that actually changed a filing
-        # re-computes and one that did not costs nothing.
+        # re-computes and one that did not costs nothing. The filings are only
+        # half of the input, though -- market cap is price times shares -- so
+        # the key also carries a per-date digest of the values themselves
+        # (``fundamental_values_digest``), which is what a price-level change moves.
         self._fundamental_values, self._fundamentals_digest = None, ""
         if any(style in self.styles for style in FUNDAMENTAL_STYLES):
             fundamentals = data.get("fundamentals")
@@ -1095,6 +1100,7 @@ class CharacteristicFactorModel(FactorModel):
         self._panels = {}
         self._regression_panels = {}
         self._data_digests = {}
+        self._value_digests = {}
 
     # -- per-date panels ----------------------------------------------------
 
@@ -1113,12 +1119,21 @@ class CharacteristicFactorModel(FactorModel):
         lagged timing it returns the key of the derived panel instead, whose
         return digest covers both dates because that is what the panel is a
         function of: the exposures at t-1 and the returns at t.
+
+        With a fundamental style in use the key also digests the style values
+        the exposures read (``fundamental_values_digest``) -- at ``date``, and
+        for a lagged timing at the date before it too, since those are the
+        exposures a lagged panel carries. They are made from price *levels*,
+        which the return digest cannot stand in for: rescaling a name's prices
+        by a constant leaves its returns unchanged but moves its market cap and
+        every price ratio (audit A17-R4).
         """
         if tickers is None:
             tickers = valid_cross_section(self._weekly_ret, date,
                                           self._hist_constituents)
         returns = panel_data_digest(date, self._weekly_ret, self._daily_ret,
                                     self._benchmark_weekly, tickers)
+        values = fundamental_values_digest(date, self._fundamental_values, tickers)
         if timing != CONTEMPORANEOUS:
             previous = self._previous_date(date)
             if previous is None:
@@ -1128,11 +1143,14 @@ class CharacteristicFactorModel(FactorModel):
                     f"there falls back to the contemporaneous one (see "
                     f"``_panel``).")
             returns = pair_digest(returns, self._data_digest(previous))
+            if values:
+                values = pair_digest(values, self._value_digest(previous))
         return panel_cache_key(
             date, tickers, self.styles, self.beta_shrink, self._max_return,
             self._classification_digest, self.industries,
             self.industry_min_members, self._rate_digest,
             self._fundamentals_digest, returns, timing,
+            fundamental_values=values,
         )
 
     def _data_digest(self, date) -> str:
@@ -1151,6 +1169,19 @@ class CharacteristicFactorModel(FactorModel):
                 date, self._weekly_ret, self._daily_ret,
                 self._benchmark_weekly, tickers)
         return self._data_digests[date]
+
+    def _value_digest(self, date) -> str:
+        """``fundamental_values_digest`` at ``date``, on that date's own cross-section.
+
+        The lagged key's other half, memoised for the same reason as
+        ``_data_digest``; ``""`` when no fundamental style is in use.
+        """
+        if date not in self._value_digests:
+            tickers = valid_cross_section(self._weekly_ret, date,
+                                          self._hist_constituents)
+            self._value_digests[date] = fundamental_values_digest(
+                date, self._fundamental_values, tickers)
+        return self._value_digests[date]
 
     def _previous_date(self, date):
         """The weekly date before ``date``, or None at the start of the panel."""

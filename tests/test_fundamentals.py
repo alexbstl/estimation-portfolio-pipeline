@@ -17,6 +17,9 @@ Three layers are covered, in the order the data flows through them:
 ``TestFundamentalStyles``  ``size`` / ``value`` as exposure columns: computed at
                          each date from the latest filing on or before it,
                          standardized, and 0 for a name with no filing.
+``TestPriceLevelsInThePanelKey``  a price-only change (returns and filings as
+                         they were) re-keys the panels of the styles that read
+                         prices, and only those (audit A17-R4).
 ``TestNameNormalisation`` / ``TestFilingSpan`` / ``TestIdentityResolution`` /
 ``TestIdentityInTheDownloadedFrame`` / ``TestPointInTimeJoin``
                          point-in-time identity: a recycled symbol must resolve
@@ -403,6 +406,98 @@ class TestFundamentalStyles:
         changed = frame.copy()
         changed.loc[0, "shares"] = 123.0
         assert fundamentals_digest(changed) != fundamentals_digest(frame)
+
+
+def _model_data(fundamentals):
+    weekly = _returns_panel()
+    return {"weekly_ret": weekly, "daily_ret": weekly,
+            "prices": _prices_panel(weekly.index),
+            "benchmark_weekly_ret": weekly[["T00"]].rename(columns={"T00": "SPY"}),
+            "constituents": _constituents(TICKERS), "fundamentals": fundamentals,
+            "universe": TICKERS}
+
+
+def _prepared(data, cache, styles, timing):
+    from pipeline.estimation.factor_models import CharacteristicFactorModel
+    model = CharacteristicFactorModel(n_factors=0, styles=styles, industries=False,
+                                      exposure_timing=timing)
+    model.prepare(data, cache=cache)
+    return model
+
+
+class TestPriceLevelsInThePanelKey:
+    """Audit A17-R4: the fundamental styles read price *levels*, not returns.
+
+    Doubling one name's prices leaves its returns and its filings exactly as
+    they were, so neither the return digest nor the filings digest moves --
+    yet its market cap doubles, and with it ``size`` and every price ratio.
+    The key has to carry the values themselves, or a warm cache serves the
+    exposures of the old prices.
+    """
+
+    @pytest.mark.parametrize("styles", [["size", "value"],
+                                        ["earnings_yield", "payout"]])
+    @pytest.mark.parametrize("timing", ["contemporaneous", "lagged"])
+    def test_a_price_only_change_is_seen_through_a_warm_cache(
+            self, tmp_path, styles, timing):
+        from pipeline import run_manifest as rm
+        data = _model_data(_annual_fundamentals(TICKERS))
+        date = data["weekly_ret"].index[-1]
+        shared = rm.fit_cache(tmp_path / "warm")
+        old = _prepared(data, shared, styles, timing)
+        old_X = old._panel(date).X.copy()
+
+        changed = {**data, "prices": data["prices"].copy()}
+        changed["prices"]["T00"] *= 2.0
+        assert changed["prices"].pct_change().iloc[1:].equals(
+            data["prices"].pct_change().iloc[1:])          # returns unchanged
+        warm = _prepared(changed, shared, styles, timing)
+        cold = _prepared(changed, rm.fit_cache(tmp_path / "cold"), styles, timing)
+
+        assert warm.panel_key(date, timing=timing) != old.panel_key(date, timing=timing)
+        warm_X, cold_X = warm._panel(date).X, cold._panel(date).X
+        np.testing.assert_allclose(warm_X, cold_X, rtol=1e-12, atol=1e-12)
+        assert not np.allclose(warm_X, old_X)
+
+    @pytest.mark.parametrize("timing", ["contemporaneous", "lagged"])
+    def test_a_model_without_fundamental_styles_keeps_its_keys(self, timing):
+        """No needless eviction: prices are not an input of the return styles."""
+        data = _model_data(_fundamentals(TICKERS))
+        changed = {**data, "prices": data["prices"] * 2.0}
+        styles = ["beta", "momentum", "reversal", "volatility"]
+        date = data["weekly_ret"].index[-1]
+        before = _prepared(data, None, styles, timing)
+        after = _prepared(changed, None, styles, timing)
+        assert before.panel_key(date, timing=timing) == \
+            after.panel_key(date, timing=timing)
+
+    def test_a_price_change_after_the_date_does_not_rekey_it(self):
+        """Only the values the date reads are hashed, not the whole price file."""
+        data = _model_data(_fundamentals(TICKERS))
+        date = data["weekly_ret"].index[-2]
+        changed = {**data, "prices": data["prices"].copy()}
+        changed["prices"].loc[changed["prices"].index > date, "T00"] *= 2.0
+        before = _prepared(data, None, ["size", "value"], "lagged")
+        after = _prepared(changed, None, ["size", "value"], "lagged")
+        assert before.panel_key(date, timing="lagged") == \
+            after.panel_key(date, timing="lagged")
+        last = data["weekly_ret"].index[-1]
+        assert before.panel_key(last) != after.panel_key(last)
+
+    def test_the_lagged_key_covers_the_previous_dates_values(self):
+        """A lagged panel carries t-1's exposures, so t-1's prices re-key it."""
+        data = _model_data(_fundamentals(TICKERS))
+        index = data["weekly_ret"].index
+        date, previous = index[-1], index[-2]
+        changed = {**data, "prices": data["prices"].copy()}
+        week = (changed["prices"].index > index[-3]) & \
+            (changed["prices"].index <= previous)
+        changed["prices"].loc[week, "T00"] *= 2.0
+        before = _prepared(data, None, ["size", "value"], "lagged")
+        after = _prepared(changed, None, ["size", "value"], "lagged")
+        assert before.panel_key(date) == after.panel_key(date)       # t's own values
+        assert before.panel_key(date, timing="lagged") != \
+            after.panel_key(date, timing="lagged")
 
 
 

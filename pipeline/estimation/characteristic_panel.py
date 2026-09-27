@@ -251,6 +251,36 @@ def fundamentals_digest(fundamentals: pd.DataFrame) -> str:
                    len(fundamentals), *fundamentals.columns)
 
 
+def fundamental_values_digest(date, fundamental_values: dict, tickers: list) -> str:
+    """Digest of the fundamental style values one date's exposures read.
+
+    ``fundamental_values`` is ``weekly_fundamental_values``' ``{style: (T, N)
+    frame}`` for the fundamental styles a model uses, and the slice hashed is
+    exactly what ``compute_panel`` takes from it: the row at ``date`` for the
+    date's cross-section, style by style. Those numbers are made from two
+    files, the EDGAR filings and the price *levels* -- market cap is price
+    times shares, and ``size``, ``value``, ``earnings_yield`` and ``payout``
+    are all functions of it -- and ``fundamentals_digest`` covers only the
+    first.
+
+    **Why the return digest cannot stand in for the prices.** Returns are
+    ratios of consecutive prices, so a constant rescaling of one name's price
+    series (a vendor re-basing its adjustment, say) leaves every return
+    unchanged while moving that name's market cap, its size and every price
+    ratio. ``panel_data_digest`` would not move and a warm cache would serve
+    the old exposures (audit A17-R4). Hashing the derived values rather than
+    the price slice keeps the key to what the panel consumes: a price change
+    after ``date``, or to a name outside the cross-section, re-keys nothing.
+
+    No fundamental style in use -> ``""``, which ``panel_cache_key`` leaves out
+    of the key entirely, so such a model's keys do not move with prices.
+    """
+    if not fundamental_values:
+        return ""
+    return array_digest(*(frame.reindex(index=[date], columns=tickers)
+                          for frame in fundamental_values.values()))
+
+
 def panel_data_digest(date, weekly_ret: pd.DataFrame, daily_ret: pd.DataFrame,
                       benchmark_weekly: pd.Series, tickers: list) -> str:
     """Digest of the exact return numbers one date's panel is computed from.
@@ -297,7 +327,8 @@ def panel_cache_key(date, tickers, styles, beta_shrink, max_return,
                     industry_min_members: int = DEFAULT_INDUSTRY_MIN_MEMBERS,
                     rates: str = "", fundamentals: str = "",
                     returns: str = "",
-                    timing: str = CONTEMPORANEOUS) -> tuple:
+                    timing: str = CONTEMPORANEOUS,
+                    fundamental_values: str = "") -> tuple:
     """Cache key for one date's panel — every part stable across processes.
 
     ``"characteristic"`` also names the subdirectory the entry is filed under
@@ -341,12 +372,24 @@ def panel_cache_key(date, tickers, styles, beta_shrink, max_return,
     and stays readable, its key unchanged to the character. The model builds
     the lagged key out of *both* dates' return digests, since a lagged panel
     is a function of two of them (``CharacteristicFactorModel.panel_key``).
+
+    ``fundamental_values`` (2026-09-27, audit A17-R4) is the digest of the
+    fundamental style values the exposures read (``fundamental_values_digest``)
+    -- for a lagged panel, of both dates' values, paired like the returns. It
+    is what carries the price *levels* into the key: ``fundamentals`` hashes
+    the filings and ``returns`` the returns, and a rescaled price series moves
+    neither while moving market cap and every price ratio. It sits beside
+    ``fundamentals`` and, like it, is a part only when non-empty, so a model
+    with no fundamental style keeps its keys to the character. Same argument
+    as the return digest for not bumping ``PANEL_VERSION``.
     """
     key = ("characteristic", f"panel{PANEL_VERSION}", str(date), _digest(*tickers),
            _digest(*styles, beta_shrink, max_return), classification,
            _digest(industries, industry_min_members, rates))
     if fundamentals:
         key += (fundamentals,)
+    if fundamental_values:
+        key += (fundamental_values,)
     key += (returns,)
     if timing != CONTEMPORANEOUS:
         key += (timing,)
