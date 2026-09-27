@@ -1,12 +1,12 @@
 # Estimation and portfolio pipeline audit — consolidated report
 
-## Latest independent review — A17 implementation at 7fa305b
+## Latest independent review — A17 repairs at 1779b5b
 
-**A17 is partially fixed, not closed.** The age-based reuse rule has been replaced by meaningful spec/source/input/output checks. The full project suite passes **922 tests with warnings treated as errors**, but three independent expectations fail: old optional diagnostics survive a strategy change and are scored without manifest protection; a source-triggered rerun can still consume fits cached by the prior implementation; numerical dependency changes are deliberately excluded from reuse decisions. These are code/design issues beyond the acknowledged historical-data-retention limitation. The detailed verification and reproductions are at the end of this report.
+**The three A17 review findings R1–R3 are now verified fixed in their tested scopes.** The full project suite passes **938 tests with warnings treated as errors**, the saved regression comparison has **zero differences**, and three adapted independent repair checks pass. A17 as a whole still has the acknowledged price-input gap: optional size/value panels can be stale after a price-only refresh. An independent warm-versus-cold reproduction confirms it. The response says this is in TODO, but the current checklist omits it and still calls historical data retention the only remaining limitation. Detailed results and evidence are at the end of this report.
 
 **The catalog review is closed within its stated scope.** The substantive catalog findings and the two remaining manifest wording qualifications have been addressed. At `58b1faa`, all seven rankings, the rule-2 selection text and CSV, and the final candidate's bucket CSV reproduced from the archive; the CSV checks use a numerical tolerance of `1e-12`. All 30 hashes in TODO's audit section were on the branch. The follow-up at `b91465f` changes only audit documentation and tracks the prior verification evidence; its seven panel fingerprints match the current cache. Exact historical backtest reruns remain unsupported, and A17 stays open.
 
-The champion spec is risk-only, schema defaults are `corr_shrink: 0.10` / `gamma_calm_named: 3.0`, and the previously checked saved final candidate Sharpe / Vol Bias / QLIKE are **0.801 / 0.970 / 1.501**. This latest review checks A17's implementation and runs the test suite; it does **not** rerun the historical champion backtests or establish full pipeline/deployment validity. TODO's checked A17 item overstates closure; the findings below qualify it. Other open work remains catalogued in TODO and the project responses.
+The champion spec is risk-only, schema defaults are `corr_shrink: 0.10` / `gamma_calm_named: 3.0`, and the previously checked saved final candidate Sharpe / Vol Bias / QLIKE are **0.801 / 0.970 / 1.501**. The five current champion manifests match the current resolved specs, source and package versions, and their saved output sets pass integrity checks. The affected optional fundamental styles are not in the champion configuration. This review does **not** rerun the historical champions or establish full pipeline/deployment validity. Other open work remains catalogued in TODO and the project responses.
 
 This report consolidates the original audit, independent verification and project responses. Read dated sections as historical assessments of their stated revisions. Source-line links in those sections refer to the versions reviewed then.
 
@@ -1267,3 +1267,38 @@ panel key digests the raw fundamentals but not the prices that the
 fundamental value panels also read, so a price-only refresh would not
 re-key the size and value panels. What A17 still does not do is unchanged:
 fingerprints, not snapshots, of historical inputs.
+
+---
+
+# Independent A17 repair verification — 1779b5b, 2026-09-25
+
+**Verdict: R1–R3's fixes are verified. The acknowledged price-dependent panel-cache defect remains real, and is not actually listed as open in TODO.** Reviewed the changes in `8c2789d`, `d64ce18`, `74931cf` and the documentation through `1779b5b`. This verification adds audit evidence only; no production cache, data, baseline or saved backtest was changed.
+
+## Verified repairs
+
+- **R1, output ownership:** the runner now uses a clean staging directory, writes its manifest after outputs, and publishes the completed set. The independent optimized-to-equal transition removes old risk/signal files; the new risk table omits the equal-weight row; reuse succeeds. Injecting an unlisted risk file rejects reuse and the evaluation reader ignores it. The project suite also covers factor-forecast removal, missing outputs and a mid-backtest exception preserving the prior published directory. Publication uses two renames, with a documented brief absence of the destination, rather than claiming an indivisible directory swap.
+- **R2, implementation-aware fit caches:** the runner and cache-sharing scripts now use `run_manifest.fit_cache`; the persisted GARCH and characteristic kinds have source/package namespaces. The adapted independent check copies the actual GARCH source dependencies into a temporary tree, changes the fitter source, and uses the real namespaced cache. The warm cache then agrees with a cold cache and invokes the replacement fitter. Old unversioned entries are not read through this factory. This closes the demonstrated source-invalidation defect; it does not establish completeness of all input keys, as the next finding shows.
+- **R3, numerical environment:** an independent solver-version change rejects ordinary reuse. The explicit cross-environment override allows it and names the changed solver in its message. The dependency list includes CLARABEL and SCS, and the regression identity comparison now distinguishes environment changes.
+
+The old R1 reproduction assumes the obsolete diagnostic still exists, so it needs an updated assertion rather than interpreting its new missing-file error as a defect. The old R2 reproduction directly constructs an unversioned `DiskCache`, bypassing the new production factory. It likewise needs adaptation. The new independent checks preserve the original correctness expectations while exercising the repaired APIs.
+
+## Validation and limits
+
+- Full suite: **938 passed in 106.77 seconds**, `pytest tests -q -W error`.
+- Independent repair checks: **3 passed**. The acknowledged price-key expectation below **fails** with `--runxfail`; normal execution reports **3 passed, 1 strict xfail**. No failed setup or API mismatch is counted as evidence.
+- Read-only regression comparison: **PASS, worst absolute difference 0**. This compares existing output against the existing, re-saved baseline; it does not independently repeat the reported cold-namespace run or substantiate the reported 1,542-refit count.
+- All **five saved champion manifests** match the current resolved strategy specs, source hash and numerical environment. Their listed output hashes and complete file sets pass integrity checks. Input identity in that check is the recorded identity, not a fresh reconstruction of today's loaded panels; the champion backtests were not rerun.
+
+## A17-R4 — P2 for affected optional styles: prices are missing from the fundamental-panel cache key
+
+The response correctly identifies the remaining defect. `CharacteristicFactorModel.prepare` computes fundamental style values from both fundamentals and prices (`pipeline/estimation/factor_models.py:1089`), but its panel key includes the raw fundamentals digest and return slices, not the price levels or the resulting fundamental-value panels. The new source/package namespace stays the same across a data-only change.
+
+**Independent reproduction:** populate the namespaced cache for a synthetic model using `size` and `value`; double one ticker's price levels while preserving return panels and filings; build a new model on those inputs. The outer price digest changes, but the panel cache key does not. A warm cache returns the old exposures, while an empty cache produces changed exposures: the largest absolute difference is **0.4620838125** in standardized exposure units. This is not a measured return or Sharpe change. A constant rescaling illustrates why hashing returns cannot substitute for hashing price levels.
+
+**Scope:** size/value are optional, and absent from the current champion's default styles. This reproduction does not invalidate the current champion numbers. It does show that general stale-output protection is not complete for supported optional models, even after the three original repair findings are closed.
+
+**Required fix:** include the actual price-dependent fundamental-value inputs (or sufficient dated price slices) in both exposure and derived lagged-panel keys. Verify that a price-only refresh yields the same panels with warm and cold caches, including every affected optional style.
+
+**Tracking correction:** the response says this gap was left open in TODO. In this checkout there is no corresponding open item; TODO's A17 entry at line 981 remains checked and its “Remaining limitation” paragraph mentions only historical input retention. Add an explicit unchecked item for the price-key defect and qualify A17's completion scope. Historical data retention remains a separate, accurately acknowledged limitation.
+
+Evidence: `verification/a17_round2/test_current.py`, `current_checks.txt`, `expected_results.txt`, `full_suite.txt`, `regression_comparison.txt`, and `champion_manifest_checks.json`. Reproduce the independent checks with `MPLCONFIGDIR=/private/tmp/portfolio-audit-mpl .venv/bin/python -m pytest audit/2026-09-24/verification/a17_round2/test_current.py -q -s --runxfail`.

@@ -1,0 +1,60 @@
+{
+  "scope": "Saved champion spec/source/environment identity and output integrity, not a fresh run or current-input recomputation",
+  "rows": {
+    "LO minvar tradable": {
+      "has_manifest": true,
+      "code_matches": true,
+      "environment_matches": true,
+      "spec_matches": true,
+      "saved_output_integrity": [
+        true,
+        "spec, code, inputs and environment match the manifest"
+      ],
+      "recorded_revision": "6a6eaaeaf71710d0fa37c9b2fab419e0380edfc7"
+    },
+    "LS minvar GE 1.25": {
+      "has_manifest": true,
+      "code_matches": true,
+      "environment_matches": true,
+      "spec_matches": true,
+      "saved_output_integrity": [
+        true,
+        "spec, code, inputs and environment match the manifest"
+      ],
+      "recorded_revision": "6a6eaaeaf71710d0fa37c9b2fab419e0380edfc7"
+    },
+    "LO minvar unconstrained": {
+      "has_manifest": true,
+      "code_matches": true,
+      "environment_matches": true,
+      "spec_matches": true,
+      "saved_output_integrity": [
+        true,
+        "spec, code, inputs and environment match the manifest"
+      ],
+      "recorded_revision": "6a6eaaeaf71710d0fa37c9b2fab419e0380edfc7"
+    },
+    "LS minvar unconstrained": {
+      "has_manifest": true,
+      "code_matches": true,
+      "environment_matches": true,
+      "spec_matches": true,
+      "saved_output_integrity": [
+        true,
+        "spec, code, inputs and environment match the manifest"
+      ],
+      "recorded_revision": "6a6eaaeaf71710d0fa37c9b2fab419e0380edfc7"
+    },
+    "EW": {
+      "has_manifest": true,
+      "code_matches": true,
+      "environment_matches": true,
+      "spec_matches": true,
+      "saved_output_integrity": [
+        true,
+        "spec, code, inputs and environment match the manifest"
+      ],
+      "recorded_revision": "6a6eaaeaf71710d0fa37c9b2fab419e0380edfc7"
+    }
+  }
+}
