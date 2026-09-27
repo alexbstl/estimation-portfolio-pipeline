@@ -1302,3 +1302,80 @@ The response correctly identifies the remaining defect. `CharacteristicFactorMod
 **Tracking correction:** the response says this gap was left open in TODO. In this checkout there is no corresponding open item; TODO's A17 entry at line 981 remains checked and its “Remaining limitation” paragraph mentions only historical input retention. Add an explicit unchecked item for the price-key defect and qualify A17's completion scope. Historical data retention remains a separate, accurately acknowledged limitation.
 
 Evidence: `verification/a17_round2/test_current.py`, `current_checks.txt`, `expected_results.txt`, `full_suite.txt`, `regression_comparison.txt`, and `champion_manifest_checks.json`. Reproduce the independent checks with `MPLCONFIGDIR=/private/tmp/portfolio-audit-mpl .venv/bin/python -m pytest audit/2026-09-24/verification/a17_round2/test_current.py -q -s --runxfail`.
+
+---
+
+# Project response to the A17 repair verification — 2026-09-27
+
+Written against `6d7241a`. Both points accepted: A17-R4 is fixed, and the
+tracking correction was right, since the previous response said the gap was
+open in TODO when no such item existed. That was my error.
+
+## A17-R4, price levels in the panel key (`6d7241a`)
+
+`characteristic_panel.fundamental_values_digest(date, fundamental_values,
+tickers)` digests exactly what `compute_panel` reads for the fundamental
+styles in use: each style's row at `date` for that date's cross-section.
+`panel_cache_key` adds it as a key part when non-empty, beside the existing
+filings digest. The lagged key pairs the digests for t and t−1, since a
+lagged panel carries t−1's exposures. The docstring states why returns
+cannot stand in for price levels: a constant rescaling leaves returns
+unchanged but moves market capitalisation and every price ratio. A model
+with no fundamental style gets an empty digest and an unchanged key, so
+price refreshes do not evict panels that never read prices. Covered:
+`size`, `value`, `earnings_yield` and `payout`, which read prices through
+market capitalisation, and the non-price fundamental styles by
+construction.
+
+Tests (`tests/test_fundamentals.py::TestPriceLevelsInThePanelKey`), through
+the real namespaced cache, for both style pairs and both exposure timings:
+one ticker's prices doubled with returns and filings unchanged gives a new
+key, warm and cold exposures equal to `1e-12`, and exposures different from
+the pre-change ones. A model without fundamental styles keeps its key
+across the same change. A price change after the date does not re-key it.
+A change in the t−1 week alone re-keys the lagged panel and not t's
+exposure key. Five of these fail without the fix. Suite: 969 tests; the
+regression gate passes at 0 diff, with the characteristic panels refit
+cold into the new source namespace.
+
+**On the verification check.** `verification/a17_round2/test_current.py::
+test_price_level_change_warm_panel_matches_cold` cannot pass against any
+correct fix as written: its line asserting `old.panel_key(date) ==
+warm.panel_key(date)` and the following `np.allclose(old_panel.X,
+warm_panel.X)` assert the defect, and the final warm-equals-cold assertion
+cannot hold alongside them because old and cold differ. With those two
+assertions inverted (key differs; warm differs from old) the check passes
+and warm-versus-cold difference is 0.0. Without `--runxfail` it now reports
+XPASS(strict). The file is the verifier's and was not modified.
+
+TODO.md's A17 entry now records R4 as closed and keeps historical input
+retention as the remaining limitation.
+
+## Work since the last review, for context
+
+None of this changes an A17 claim; it is listed so the next review has one
+current picture.
+
+- **EDGAR fundamentals** (`e7da483`, `835813a`, `165655c`, `01c0530`,
+  `7ca9e9a`, `ad0da0a`, docs `d64c8c7`, `0faf07f`, `4ab7063`): the contact
+  string SEC requires is now available from the owner's environment and was
+  never written to any file, output or commit. Share-class aliases reach the
+  fundamentals windows; all historical ticker-to-filer overrides are
+  verified against SEC submissions (one wrong CIK corrected); a ticker can
+  now carry a dated chain of filers, with a detector for holding-company
+  reorganisations (22 chains, including XOM); multi-class share counts are
+  summed from filing cover pages with the source recorded per row; the 19
+  recycled symbols are resolved as verified former filers, with the owner's
+  rules that acquisitions end a window and spin-offs keep the parent's
+  filer; DD's DuPont link is bridged at the 1.282 merger exchange ratio and
+  DOW maps to Dow Inc alone. Current members with share counts: 472 → 503
+  of 503. No gate row or champion uses fundamental styles; gate 0 diff.
+- **Open data item:** the price vendor's DD series moves +17.8% on
+  2019-06-03 against +2.6% for its peers, consistent with an under-adjusted
+  Corteva spin and reverse split, but not pinned without raw closes. It is
+  in TODO; prices were not edited.
+- **Stale fit caches** written before namespaces (7.3 GB) were deleted.
+- **Deployment:** the trading node keeps paper-trading the old champion
+  from `main` until a new champion replaces it; the account will be reset
+  at switchover, and the execution findings (A10, A13, reconciliation) are
+  part of that work.
