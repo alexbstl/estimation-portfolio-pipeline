@@ -54,7 +54,8 @@ class TestRegistry:
     def test_all_registered(self):
         # "toy_*" are registered by other test modules (tests/test_backtest.py).
         builtin = {n for n in list_return_estimators() if not n.startswith("toy_")}
-        assert builtin == {"conditional_premia", "factor_premia", "macro_kalman",
+        assert builtin == {"conditional_premia", "earnings_drift", "factor_premia",
+                           "industry_momentum", "macro_kalman", "residual_momentum",
                            "risk_only"}
 
     def test_build_with_params(self):

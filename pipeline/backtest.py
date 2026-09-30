@@ -860,6 +860,10 @@ def run_walk_forward(bt: BacktestSpec, data: dict, output_dir: Path,
                   f"({alpha_factor_model.n_factors} factors), separate from the risk model")
 
     cov_estimator.prepare_walk_forward(data, cache=cache)
+    # The return estimator's once-per-run hook (``ReturnEstimator.prepare``);
+    # a duck-typed estimator that does not subclass the base has none.
+    if hasattr(ret_estimator, "prepare"):
+        ret_estimator.prepare(data)
     if alpha_factor_model is not None:
         alpha_factor_model.prepare(data, cache)
 

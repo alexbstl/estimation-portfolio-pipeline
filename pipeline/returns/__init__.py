@@ -8,7 +8,9 @@ Provides:
     from the risk model's CovEstimate (see ``basis.py``)
   - Registry: @register_return_estimator / build_return_estimator
   - The estimators: ``macro_kalman`` (the deployed alpha), ``risk_only``
-    (zero mu), ``factor_premia`` and ``conditional_premia``. The earlier
+    (zero mu), ``factor_premia`` and ``conditional_premia``, and Stage D's
+    three stock signals ``residual_momentum``, ``industry_momentum`` and
+    ``earnings_drift``. The earlier
     Kalman / Black-Litterman / adaptive-controller family was scored and
     removed; see ``docs/decisions.md``.
 """
@@ -146,6 +148,20 @@ class ReturnEstimator(ABC):
         """
         return True
 
+    def prepare(self, data: dict) -> None:
+        """Read whatever this estimator needs from the whole data dict, once per run.
+
+        Called by the walk-forward loop before the first window, with the same
+        ``data`` the covariance estimator's ``prepare_walk_forward`` gets. The
+        default does nothing: every estimator that forecasts from the window it
+        is handed needs nothing else. The Stage D stock signals use it for the
+        inputs a training window does not carry — the sub-industry labels and
+        market caps (``industry_momentum``) and the quarterly earnings panel
+        (``earnings_drift``) — so that a missing input is a sentence at setup
+        rather than an error forty windows in.
+        """
+        return None
+
     @abstractmethod
     def estimate(
         self,
@@ -253,6 +269,8 @@ from .risk_only import RiskOnlyEstimator
 from .macro_kalman import MacroKalmanEstimator
 from .factor_premia import FactorPremiaEstimator
 from .conditional_premia import ConditionalPremiaEstimator
+from .stock_signals import IndustryMomentumEstimator, ResidualMomentumEstimator
+from .earnings_drift import EarningsDriftEstimator
 
 __all__ = [
     "AlphaBasis",
@@ -268,4 +286,7 @@ __all__ = [
     "MacroKalmanEstimator",
     "FactorPremiaEstimator",
     "ConditionalPremiaEstimator",
+    "ResidualMomentumEstimator",
+    "IndustryMomentumEstimator",
+    "EarningsDriftEstimator",
 ]
