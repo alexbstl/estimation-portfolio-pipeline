@@ -36,7 +36,7 @@ from pipeline.specs import load_spec, resolve_strategy
 from pipeline.returns import build_return_estimator
 from pipeline.estimation import build_covariance_estimator
 from pipeline.estimation.factor_models import build_factor_model
-from pipeline.backtest import run_walk_forward
+from pipeline.backtest import NET_SUFFIX, run_walk_forward
 from pipeline.data import DataConfig, load_data, collect_data, update_data
 from pipeline.evaluation import (FULL, HOLDOUT, RELATIVE_VS, SELECTION,
                                  evaluate_windows, relative_groups, window_filename)
@@ -133,6 +133,8 @@ def _print_calibration(risk):
 # cost to hold (Max DD, turnover, and the part of it no solve chose).
 SIDE_BY_SIDE = (
     ("Sharpe",   "absolute", "Sharpe"),
+    ("Gross",    "absolute", "Gross Sharpe"),
+    ("BE bps",   "absolute", "Break-even bps"),
     ("IR",       "relative", "Info Ratio"),
     ("IR/floor", "relative", None),        # filled in from the extra benchmark
     ("VolBias",  "risk",     "Vol Bias"),
@@ -283,7 +285,7 @@ def _rolling_paths(compare_dir: Path, labels) -> dict:
 # The backtest outputs the evaluation scores, in ``_backtest_frames``'s order.
 BACKTEST_FRAMES = ("oos_weights.parquet", "pre_trade_weights.parquet",
                    "trades.parquet", "holding_stats.parquet",
-                   "risk_diagnostics.parquet")
+                   "risk_diagnostics.parquet", "costs.parquet")
 
 
 def _backtest_frames(compare_dir: Path, labels):
@@ -334,8 +336,8 @@ def _evaluate_and_save(spec, strategy_names, all_series, data, compare_dir: Path
     same three files it always did; with one, the selection and holdout tables
     are written beside them under their own suffixes.
     """
-    weights, pre_trade, trades, holding_stats, risk_diag = _backtest_frames(compare_dir,
-                                                                    all_series.columns)
+    weights, pre_trade, trades, holding_stats, risk_diag, costs = _backtest_frames(
+        compare_dir, all_series.columns)
     # The rolling frames are rewritten from this run's diagnostics; one left
     # by an earlier run of a row that now has none must not outlive it.
     rolling_paths = _rolling_paths(compare_dir, all_series.columns)
@@ -350,7 +352,8 @@ def _evaluate_and_save(spec, strategy_names, all_series, data, compare_dir: Path
         holding_stats_by_strategy=holding_stats,
         risk_diag_by_strategy=risk_diag,
         rebalance_freq_by_strategy=_rebalance_freqs(spec, strategy_names),
-        rolling_paths=rolling_paths)
+        rolling_paths=rolling_paths,
+        costs_by_strategy=costs)
     for window, (metrics, relative, risk) in windows.items():
         metrics.to_parquet(compare_dir / window_filename("metrics", window))
         relative.to_parquet(compare_dir / window_filename("relative_metrics", window))
@@ -546,10 +549,14 @@ def _strategy_result(strategy_name: str, oos: pd.DataFrame, elapsed: float,
     """What the parent needs from one strategy, from its ``oos_returns`` frame.
 
     Shared by a fresh run and a reused one, so the summary files cannot tell
-    them apart.
+    them apart. ``returns`` is the strategy's net-of-costs column
+    (``<label>_NET``), which is what the evaluation scores; a run saved before
+    costs existed has only the gross one (``<label>_OOS``) and is scored on it.
     """
-    strategy_col = [c for c in oos.columns
-                    if c not in ("EW_Bench", "RP_Bench", "Smoothed_OOS")][0]
+    strategy_cols = [c for c in oos.columns
+                     if c not in ("EW_Bench", "RP_Bench", "Smoothed_OOS")]
+    net_cols = [c for c in strategy_cols if str(c).endswith(NET_SUFFIX)]
+    strategy_col = net_cols[0] if net_cols else strategy_cols[0]
     return {
         "name": strategy_name,
         "returns": oos[strategy_col].rename(strategy_name),

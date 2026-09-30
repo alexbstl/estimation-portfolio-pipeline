@@ -13,7 +13,7 @@ workflow is:
     python scripts/regression.py compare        # -> RESULT: PASS / FAIL
 
 ``save`` copies the per-strategy ``backtest/{oos_weights,oos_returns,
-mu_diagnostics,risk_diagnostics}.parquet`` plus the top-level
+mu_diagnostics,risk_diagnostics,costs}.parquet`` plus the top-level
 ``metrics.parquet`` and ``risk_metrics.parquet`` into the baseline directory
 (overwriting) and records the git commit, the date and the spec path in
 ``baseline.json``, with each row's run identity from its
@@ -67,7 +67,8 @@ DEFAULT_SPEC = "specs/regression_small.yaml"
 # risk_diagnostics_rolling is derived from risk_diagnostics plus oos_returns —
 # both of which are frozen here — so it is not frozen either.
 STRATEGY_FILES = ("oos_weights.parquet", "oos_returns.parquet",
-                  "mu_diagnostics.parquet", "risk_diagnostics.parquet")
+                  "mu_diagnostics.parquet", "risk_diagnostics.parquet",
+                  "costs.parquet")
 
 # The top-level reporting tables, compared by shared rows and columns only.
 METRICS_FILE = "metrics.parquet"
@@ -125,10 +126,13 @@ def compare_frames(a: pd.DataFrame, b: pd.DataFrame, tol: float):
 def _normalize(df: pd.DataFrame, fname: str) -> pd.DataFrame:
     """Make one frame comparable across runs."""
     if fname == "oos_returns.parquet":
-        # The strategy column is named after the label; compare it positionally
-        # so a renamed strategy still diffs against its baseline directory.
+        # The strategy columns are named after the label (gross ``_OOS`` and
+        # net ``_NET``); compare them by suffix so a renamed strategy still
+        # diffs against its baseline directory.
         df = df.copy()
-        df.columns = [c if c in ("EW_Bench", "RP_Bench") else "STRAT" for c in df.columns]
+        df.columns = [c if c in ("EW_Bench", "RP_Bench")
+                      else "STRAT_NET" if str(c).endswith("_NET") else "STRAT"
+                      for c in df.columns]
     elif fname in ("mu_diagnostics.parquet", "risk_diagnostics.parquet"):
         df = df.select_dtypes(include=[np.number])
     return df

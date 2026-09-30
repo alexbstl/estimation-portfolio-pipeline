@@ -487,6 +487,7 @@ only what differs.
 | `backtest` | `strategy: "meanvar"`, `window_type: "rolling"`, `window_weeks: 260`, `rebalance_freq: 1`, `warmup_weeks: 104`, `risk_aversion: 3.0`, `tc_penalty: 0.0`, `l2_reg: 0.0`, `tax_multiplier: 1.0`, `holding_threshold_weeks: 52`, `max_stale_days: 1` — a name is bought only if it has a daily price on the rebalance date or at most `max_stale_days` trading days before it (see step 1 of [*How one rebalance step works*](#how-one-rebalance-step-works)) |
 | `backtest.constraints` | `long_only: true`, `dollar_neutral: false`, `max_position: 0.05`, `min_position: null`, `gross_exposure: null`, `factor_exp_limit: null`, `turnover_limit: 0.3` — `factor_exp_limit` is off by default (meaningless for a factor model with a market intercept column, see below); set it explicitly for a PCA-family model that wants it |
 | `backtest.dynamic_ra` | `enabled: false`, `gamma: 2.0`, `cap: 20.0`, `floor: 0.0` |
+| `backtest.costs` | `bps_per_side: 5.0`, `borrow_bps_per_year: 30.0` — debited from the realised returns (see [*Costs in the P&L*](#costs-in-the-pl)); **5 bp per side is a large-cap assumption** (half-spread plus commission for S&P 500 names at modest size) and is optimistic for anything smaller, larger or stressed; 30 bp a year is general-collateral borrow on the short gross exposure. Both 0 reproduce the gross series. Not the optimizer's `tc_penalty`, which never reaches the P&L |
 | `evaluation` | `benchmark: "spy"`, `extra_benchmarks: []`, `rank_by: "Info Ratio"`, `risk_free: "treasury_3m"`, `holdout_start: null` — `holdout_start` is a date that splits the OOS sample into a selection and a holdout window; `null` is a single full-sample evaluation, unchanged from before the field existed. See [*Selection and holdout windows*](#selection-and-holdout-windows) |
 
 `min_position: null` means `-max_position` when `long_only: false`. Four `DataSpec` fields exist in
@@ -3637,7 +3638,8 @@ output/                                  (gitignored in full)
             ├── oos_weights.parquet      # rebalance dates x full universe: the targets
             ├── pre_trade_weights.parquet # the same shape: the drifted book just before each trade
             ├── trades.parquet           # the ledger: date, ticker, weight, kind of every trade
-            ├── oos_returns.parquet      # strategy + EW_Bench + RP_Bench
+            ├── oos_returns.parquet      # <label>_OOS (gross), <label>_NET (net of costs), EW_Bench, RP_Bench
+            ├── costs.parquet            # per week: gross, traded, short_exposure, trading_cost, borrow_cost, net
             ├── mu_diagnostics.parquet   # one row per step
             ├── risk_diagnostics.parquet # one row per step: predicted vs realized risk
             ├── holding_stats.parquet    # ST turnover / weight fractions
@@ -3648,6 +3650,36 @@ output/                                  (gitignored in full)
 ```
 
 Strategy directory names are the strategy label with spaces and punctuation replaced.
+
+### Costs in the P&L
+
+**The evaluation's primary numbers are net of costs.** `all_oos_returns.parquet` holds each
+strategy's net series, so Sharpe, return, vol, drawdown, the tail measures and the whole relative
+table are net; `Gross Sharpe` sits beside them. The benchmark columns (SPY, `EW_Bench`, `RP_Bench`)
+are gross; the `EW` *strategy* row of a spec is a book like any other and is net. The risk-forecast
+table scores the gross series, because the covariance forecasts what prices do to the book, not what
+it pays to trade.
+
+[`pipeline/costs.py`](pipeline/costs.py) is the one statement of the cost model, applied to the
+realised returns from the trade ledger:
+
+    net_t = gross_t - bps_per_side * 1e-4 * sum |trade weight| debited in week t
+                    - borrow_bps_per_year * 1e-4 / 52 * short gross exposure held in week t
+
+Every ledger trade pays, the forced ones included (exits, cuts to bounds, unpriced liquidations). A
+trade dated `d` is made at the close of `d`, so it is debited from the first week after `d` — which
+is how the first rebalance's purchase of the whole book from cash, which has no return week of its
+own, is paid for. Borrow is charged on the short side of the *drifted* book held that week. Defaults
+`backtest.costs: {bps_per_side: 5.0, borrow_bps_per_year: 30.0}`; 5 bp per side is a large-cap
+assumption. `tc_penalty` is separate and only shapes the solve.
+
+Three columns in `metrics.parquet` report what the costs did:
+
+| Metric | Method |
+| --- | --- |
+| Gross Sharpe | Sharpe of the gross series (`costs.parquet`'s `gross`) |
+| Cost %/yr | Mean weekly trading plus borrow cost, annualised |
+| Break-even bps | The per-side trading cost at which the excess return over the risk-free rate is zero, borrow held at its configured rate: `mean(gross - borrow - rf) / (1e-4 * mean(traded))`. Negative when the book loses to the risk-free rate before any trading cost |
 
 `performance_metrics` ([`pipeline/metrics.py`](pipeline/metrics.py)) reports, per return series:
 
@@ -3938,9 +3970,10 @@ it is a pure reader of what the backtest already wrote.
 - **Survivorship bias is mitigated, not eliminated.** Point-in-time membership masks non-members to
   zero weight, but delisted tickers whose price history yfinance no longer serves simply never enter
   the universe.
-- **Transaction costs live in the objective only.** `tc_penalty` discourages turnover; nothing is
-  deducted from the reported OOS returns.
-- **Gross of fees, slippage and market impact.** No capacity model.
+- **Costs are a flat per-side rate and a flat borrow fee.** The primary numbers are net of 5 bp per
+  side on every ledger trade and 30 bp a year on the short side (see
+  [*Costs in the P&L*](#costs-in-the-pl)); there is no spread model by name, no market impact, no
+  hard-to-borrow fee and no capacity model. `Break-even bps` says how wrong the rate can be.
 - **Returns are simple weekly returns on Friday closes.** A rebalance dated Friday uses that week's
   completed bar; live trading before the close necessarily works off an unfinished one.
 

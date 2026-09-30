@@ -6,6 +6,7 @@ Provides dataclasses and loaders for spec-driven experiment configuration.
 from .schema import (
     BacktestSpec,
     ConstraintsSpec,
+    CostsSpec,
     CovarianceSpec,
     DataSpec,
     DynamicRASpec,
@@ -30,6 +31,7 @@ __all__ = [
     # Schema
     "BacktestSpec",
     "ConstraintsSpec",
+    "CostsSpec",
     "CovarianceSpec",
     "DataSpec",
     "DynamicRASpec",

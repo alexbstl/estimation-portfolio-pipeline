@@ -37,8 +37,9 @@ One step of ``run_walk_forward``, in the order the loop reads:
    (``drift_between``).
 
 After the loop, the book trades to each target and drifts between them
-(``backtest_returns``) to give the OOS series. Everything is written to
-``output_dir/backtest/``.
+(``book_path``) to give the gross OOS series, and pays for every ledger trade
+and for its borrow (``pipeline/costs.py``) to give the net one. Everything is
+written to ``output_dir/backtest/``.
 """
 from dataclasses import dataclass
 from pathlib import Path
@@ -47,6 +48,7 @@ import numpy as np
 import pandas as pd
 from tqdm import tqdm
 
+from .costs import cost_frame
 from .data import get_constituent_mask
 from .metrics import performance_metrics
 from .portfolio import (
@@ -67,6 +69,10 @@ MIN_DATA_COVERAGE = 0.5
 # biweekly rebalances — past the point where a signal that only works at the
 # holding horizon would have shown itself.
 ALPHA_HORIZON_WEEKS = 8
+
+# The strategy's two columns in ``oos_returns.parquet``: what the book earned on
+# prices alone, and what was left after costs (``pipeline/costs.py``).
+GROSS_SUFFIX, NET_SUFFIX = "_OOS", "_NET"
 
 
 # ---------------------------------------------------------------------------
@@ -716,8 +722,20 @@ def drift_between(w_target: np.ndarray, weekly_ret: pd.DataFrame, traded_at, thr
     return w
 
 
-def backtest_returns(weights_df, returns_df) -> pd.Series:
-    """Weekly returns of a book that trades to ``weights_df`` on its dates and holds between.
+@dataclass
+class BookPath:
+    """What a book that trades to a set of targets held, week by week.
+
+    ``returns`` is its weekly gross return; ``short_exposure`` the short side's
+    gross weight it held going into each of those weeks (``sum max(-w, 0)``),
+    which is what borrow is charged on (``pipeline/costs.py``).
+    """
+    returns: pd.Series
+    short_exposure: pd.Series
+
+
+def book_path(weights_df, returns_df) -> BookPath:
+    """The weekly path of a book that trades to ``weights_df`` on its dates and holds between.
 
     Each row of ``weights_df`` is a target the book trades to at the close of
     that date. Until the next row the book holds its shares, so its weights
@@ -732,14 +750,20 @@ def backtest_returns(weights_df, returns_df) -> pd.Series:
     dates = returns_df.loc[weights_df.index[0]:].index
     targets = weights_df.reindex(columns=returns_df.columns).fillna(0.0)
     returns = returns_df.loc[dates].to_numpy(dtype=float)
-    held, out = None, {}
+    held, out, short = None, {}, {}
     for date, r in zip(dates, returns):
         if held is not None:
             out[date] = book_return(held, r)
+            short[date] = float(np.maximum(-held, 0.0).sum())
             held = drift_weights(held, r)
         if date in targets.index:
             held = targets.loc[date].to_numpy(dtype=float)
-    return pd.Series(out, dtype=float)
+    return BookPath(pd.Series(out, dtype=float), pd.Series(short, dtype=float))
+
+
+def backtest_returns(weights_df, returns_df) -> pd.Series:
+    """The weekly gross returns of ``book_path(weights_df, returns_df)``."""
+    return book_path(weights_df, returns_df).returns
 
 
 def equal_weight_benchmark(weekly_ret, weekly_ret_raw, dates) -> pd.Series:
@@ -788,8 +812,12 @@ def run_walk_forward(bt: BacktestSpec, data: dict, output_dir: Path,
         ``pipeline.cache.DiskCache`` to share fits across processes/runs)
     label : str or None — name used for the strategy return column
 
-    Returns dict with keys: oos_weights, pre_trade_weights, trades,
+    Returns dict with keys: oos_weights, pre_trade_weights, trades, costs,
     oos_weights_smoothed, oos_returns, metrics, holding_stats, n_solver_fallbacks.
+
+    ``oos_returns`` holds the strategy's gross column (``<label>_OOS``), its
+    net-of-costs column (``<label>_NET``, ``bt.costs``) and the benchmarks,
+    which are gross.
 
     Between rebalances the book holds its shares and its weights drift
     (``backtest_returns``); the solve at each rebalance is handed those drifted
@@ -1022,10 +1050,18 @@ def run_walk_forward(bt: BacktestSpec, data: dict, output_dir: Path,
         print(f"  Solver fallbacks: {solver_stats.n_fallbacks} of "
               f"{len(rebalance_dates)} steps kept the previous weights")
 
-    strategy_col = f"{label}_OOS" if label else f"{bt.strategy}_OOS"
-    ret_raw = backtest_returns(oos_weights, weekly_ret_held)
+    # The strategy's gross series, and the same series after it has paid for
+    # every trade in the ledger and for borrowing its shorts (``pipeline/
+    # costs.py``). ``costs.parquet`` is the week-by-week account between them;
+    # the evaluation's primary numbers are the net ones.
+    name = label or bt.strategy
+    path = book_path(oos_weights, weekly_ret_held)
+    ret_raw = path.returns
+    cost_account = cost_frame(ret_raw, path.short_exposure, trades, bt.costs)
+    cost_account.to_parquet(bt_dir / "costs.parquet")
     results_dict = {
-        strategy_col: ret_raw,
+        f"{name}{GROSS_SUFFIX}": ret_raw,
+        f"{name}{NET_SUFFIX}": cost_account["net"],
         "EW_Bench": equal_weight_benchmark(weekly_ret_full, weekly_ret_raw, ret_raw.index),
     }
     if rp_weights.notna().any().any():
@@ -1046,6 +1082,7 @@ def run_walk_forward(bt: BacktestSpec, data: dict, output_dir: Path,
         "oos_weights":          oos_weights,
         "pre_trade_weights":    pre_trade_weights,
         "trades":               trades,
+        "costs":                cost_account,
         "oos_weights_smoothed": None,
         "oos_returns":          results,
         "metrics":              metrics,

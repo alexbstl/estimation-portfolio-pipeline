@@ -118,9 +118,14 @@ class TestWalkForward:
         assert result["holding_stats"].shape == (n_steps - 1, 2)
 
         returns = result["oos_returns"]
-        assert list(returns.columns) == ["RO_OOS", "EW_Bench", "RP_Bench"]
+        assert list(returns.columns) == ["RO_OOS", "RO_NET", "EW_Bench", "RP_Bench"]
         assert len(returns) > 0
-        assert result["metrics"].shape[1] == 3
+        assert result["metrics"].shape[1] == 4
+        # Net is gross less the costs the account debited, week by week.
+        costs = pd.read_parquet(tmp_path / "backtest" / "costs.parquet")
+        np.testing.assert_allclose(returns["RO_NET"], returns["RO_OOS"]
+                                   - costs["trading_cost"] - costs["borrow_cost"])
+        assert (returns["RO_NET"] <= returns["RO_OOS"]).all()
         assert result["oos_weights_smoothed"] is None
 
     def test_weights_sum_to_one_and_respect_bounds(self, data, cov_estimator, tmp_path):

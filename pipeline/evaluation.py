@@ -16,7 +16,8 @@ What it computes:
     beta/alpha, correlation, up/down capture, active hit rate and relative
     drawdown, all on the dates the two series share.
   * ``evaluate``          — the three tables ``run_experiment.py`` saves and
-    prints: the absolute table (``performance_metrics`` plus ``Excess Sharpe``),
+    prints: the absolute table (``performance_metrics`` on the *net* series,
+    plus ``Excess Sharpe`` and the cost columns, ``cost_columns``),
     the relative table, and the risk-forecast table
     (``pipeline/risk_diagnostics.py`` applied to each strategy's per-step
     predictions), all ordered by ``EvaluationSpec.rank_by``.
@@ -30,6 +31,7 @@ import warnings
 import numpy as np
 import pandas as pd
 
+from .costs import WEEKS_PER_YEAR, break_even_bps
 from .metrics import performance_metrics
 from .risk_diagnostics import (
     add_rolling_calibration,
@@ -281,6 +283,27 @@ def _excess_sharpe(returns, rf, freq=WEEKLY_FREQ) -> float:
     return round(excess.mean() * freq / vol, 3) if vol > 0 else 0.0
 
 
+def cost_columns(costs, rf, freq=WEEKLY_FREQ) -> dict:
+    """``Gross Sharpe``, ``Cost %/yr`` and ``Break-even bps`` from a ``costs.parquet`` frame.
+
+    The absolute table's primary columns are computed on the net series; these
+    say what the costs took off it. ``Break-even bps`` is the per-side trading
+    cost at which the excess return over the risk-free rate would be zero
+    (``costs.break_even_bps``). All NaN for a series with no cost account — a
+    benchmark column, or a run saved before costs existed.
+    """
+    if costs is None or len(costs) == 0:
+        return {"Gross Sharpe": np.nan, "Cost %/yr": np.nan, "Break-even bps": np.nan}
+    gross = costs["gross"]
+    vol = gross.std() * np.sqrt(freq)
+    paid = (costs["trading_cost"] + costs["borrow_cost"]).mean() * WEEKS_PER_YEAR
+    return {
+        "Gross Sharpe": round(gross.mean() * freq / vol, 3) if vol > 0 else 0.0,
+        "Cost %/yr": round(paid * 100, 2),
+        "Break-even bps": round(break_even_bps(costs, _align_rf(rf, costs.index)), 1),
+    }
+
+
 def _insert_after(row: pd.Series, after: str, key: str, value) -> pd.Series:
     """Return ``row`` with ``key`` inserted immediately after ``after``."""
     out = {}
@@ -319,8 +342,13 @@ def _rank(absolute: pd.DataFrame, relative: pd.DataFrame, rank_by: str):
 
 
 def risk_table(all_returns, risk_diag_by_strategy, rebalance_freq_by_strategy,
-               rolling_paths=None):
+               rolling_paths=None, gross_by_strategy=None):
     """One risk-forecast row per strategy that has per-step risk diagnostics.
+
+    The realized return scored against ``w' Sigma_t w`` is the *gross* one when
+    ``gross_by_strategy`` has it: the covariance forecasts what prices do to the
+    book, and the costs are not part of that. ``all_returns`` (net) is used
+    otherwise.
 
     The columns are ``portfolio_risk_metrics`` (how well ``w' Sigma_t w``
     predicted the first held week's realized return, ``QLIKE`` among them), the
@@ -335,17 +363,19 @@ def risk_table(all_returns, risk_diag_by_strategy, rebalance_freq_by_strategy,
     frame the backtest saved is never rewritten.
     """
     rolling_paths = rolling_paths or {}
+    gross_by_strategy = gross_by_strategy or {}
     rows = {}
     for label in all_returns.columns:
         risk_diag = risk_diag_by_strategy.get(label)
         if risk_diag is None or len(risk_diag) == 0:
             continue
         freq = int(rebalance_freq_by_strategy.get(label, 1))
-        rolling = add_rolling_calibration(risk_diag, all_returns[label], freq)
+        realized = gross_by_strategy.get(label, all_returns[label])
+        rolling = add_rolling_calibration(risk_diag, realized, freq)
         if label in rolling_paths:
             rolling.to_parquet(rolling_paths[label])
         rows[label] = pd.concat([
-            portfolio_risk_metrics(all_returns[label], risk_diag, freq),
+            portfolio_risk_metrics(realized, risk_diag, freq),
             factor_bias_summary(factor_risk_metrics(risk_diag)),
             rolling_calibration_summary(rolling),
         ])
@@ -411,7 +441,7 @@ def _sliced(frames_by_label, start, end) -> dict:
 def _tables(all_returns, eval_spec, data, rf, weights_by_strategy,
             holding_stats_by_strategy, risk_diag_by_strategy,
             rebalance_freq_by_strategy, rolling_paths, pre_trade_by_strategy,
-            trades_by_strategy):
+            trades_by_strategy, costs_by_strategy):
     """The three unranked tables for one window. See ``evaluate`` for what they hold."""
     absolute_rows = {}
     for label in all_returns.columns:
@@ -421,8 +451,12 @@ def _tables(all_returns, eval_spec, data, rf, weights_by_strategy,
                                   holding_stats=holding_stats_by_strategy.get(label),
                                   pre_trade_weights=pre_trade_by_strategy.get(label),
                                   trades=trades_by_strategy.get(label))
-        absolute_rows[label] = _insert_after(row, "Sharpe", "Excess Sharpe",
-                                             _excess_sharpe(series, rf))
+        row = _insert_after(row, "Sharpe", "Excess Sharpe", _excess_sharpe(series, rf))
+        after = "Excess Sharpe"
+        for key, value in cost_columns(costs_by_strategy.get(label), rf).items():
+            row = _insert_after(row, after, key, value)
+            after = key
+        absolute_rows[label] = row
     absolute = pd.DataFrame(absolute_rows).T
     absolute.index.name = "Strategy"
 
@@ -438,14 +472,18 @@ def _tables(all_returns, eval_spec, data, rf, weights_by_strategy,
     relative["Benchmark"] = bench.name
 
     risk = risk_table(all_returns, risk_diag_by_strategy, rebalance_freq_by_strategy,
-                      rolling_paths=rolling_paths)
+                      rolling_paths=rolling_paths,
+                      gross_by_strategy={label: frame["gross"]
+                                         for label, frame in costs_by_strategy.items()
+                                         if frame is not None and len(frame)})
     return absolute, relative, risk
 
 
 def evaluate_windows(all_returns, eval_spec, data, weights_by_strategy=None,
                      holding_stats_by_strategy=None, risk_diag_by_strategy=None,
                      rebalance_freq_by_strategy=None, rolling_paths=None,
-                     pre_trade_by_strategy=None, trades_by_strategy=None) -> dict:
+                     pre_trade_by_strategy=None, trades_by_strategy=None,
+                     costs_by_strategy=None) -> dict:
     """``{window: (absolute, relative, risk)}`` for each window of the spec.
 
     Without ``eval_spec.holdout_start`` there is one window, ``FULL``, and this
@@ -470,6 +508,7 @@ def evaluate_windows(all_returns, eval_spec, data, weights_by_strategy=None,
     rebalance_freq_by_strategy = rebalance_freq_by_strategy or {}
     pre_trade_by_strategy = pre_trade_by_strategy or {}
     trades_by_strategy = trades_by_strategy or {}
+    costs_by_strategy = costs_by_strategy or {}
     rf = risk_free_weekly((data or {}).get("macro"), eval_spec.risk_free)
 
     windows = {}
@@ -489,7 +528,8 @@ def evaluate_windows(all_returns, eval_spec, data, weights_by_strategy=None,
             rebalance_freq_by_strategy,
             rolling_paths if window == FULL else None,
             _sliced(pre_trade_by_strategy, start, end),
-            _sliced(trades_by_strategy, start, end))
+            _sliced(trades_by_strategy, start, end),
+            _sliced(costs_by_strategy, start, end))
 
     ranked_on = SELECTION if SELECTION in windows else FULL
     absolute, relative, risk = windows[ranked_on]
@@ -506,8 +546,17 @@ def evaluate_windows(all_returns, eval_spec, data, weights_by_strategy=None,
 def evaluate(all_returns, eval_spec, data, weights_by_strategy=None,
              holding_stats_by_strategy=None, risk_diag_by_strategy=None,
              rebalance_freq_by_strategy=None, rolling_paths=None,
-             pre_trade_by_strategy=None, trades_by_strategy=None):
+             pre_trade_by_strategy=None, trades_by_strategy=None,
+             costs_by_strategy=None):
     """Score every column of ``all_returns``; return ``(absolute, relative, risk)``.
+
+    **Net of costs.** ``all_returns`` holds each strategy's net series (what
+    the book kept after paying for its trades and its borrow,
+    ``pipeline/costs.py``), so every primary column — Sharpe, return, vol,
+    drawdown, the relative table — is net. ``costs_by_strategy`` (each
+    strategy's ``costs.parquet``) adds ``Gross Sharpe``, ``Cost %/yr`` and
+    ``Break-even bps`` beside them and gives the risk table the gross series.
+    The benchmark columns (SPY, ``EW_Bench``, ``RP_Bench``) are gross.
 
     ``absolute`` is ``performance_metrics`` per column with ``Excess Sharpe``
     (the Sharpe of the return net of the risk-free rate) inserted after
@@ -549,4 +598,5 @@ def evaluate(all_returns, eval_spec, data, weights_by_strategy=None,
         rebalance_freq_by_strategy=rebalance_freq_by_strategy,
         rolling_paths=rolling_paths,
         pre_trade_by_strategy=pre_trade_by_strategy,
-        trades_by_strategy=trades_by_strategy)[FULL]
+        trades_by_strategy=trades_by_strategy,
+        costs_by_strategy=costs_by_strategy)[FULL]

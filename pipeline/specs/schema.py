@@ -598,6 +598,28 @@ class DynamicRASpec:
 
 
 @dataclass
+class CostsSpec:
+    """What the realised P&L pays for trading and for shorting (``pipeline/costs.py``).
+
+    These are debited from the return series; they are not the optimizer's
+    ``tc_penalty``, which only shapes the choice of trades and never reaches the
+    P&L. Every trade in the ledger pays, the forced ones included (exits, limit
+    cuts, unpriced liquidations): a trade the solve did not choose still costs
+    the spread.
+
+    ``bps_per_side`` is charged on each |trade weight| (one side: a buy or a
+    sale of one name, as a fraction of the book). The default 5 bp is a
+    large-cap assumption — half-spread plus commission for S&P 500 names at
+    modest size — and is optimistic for small caps, for size, or for stressed
+    markets. ``borrow_bps_per_year`` is the general-collateral fee on the short
+    side's gross exposure, charged weekly (``/52``); hard-to-borrow names cost
+    far more and are not modelled. Both 0 reproduce the gross series.
+    """
+    bps_per_side: float = 5.0
+    borrow_bps_per_year: float = 30.0
+
+
+@dataclass
 class BacktestSpec:
     """Portfolio construction and backtest parameters."""
     strategy: Literal["equal", "minvar", "meanvar"] = "meanvar"
@@ -623,6 +645,7 @@ class BacktestSpec:
 
     constraints: ConstraintsSpec = field(default_factory=ConstraintsSpec)
     dynamic_ra: DynamicRASpec = field(default_factory=DynamicRASpec)
+    costs: CostsSpec = field(default_factory=CostsSpec)
 
 
 # ---------------------------------------------------------------------------

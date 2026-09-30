@@ -259,7 +259,8 @@ class TestEvaluate:
 
         plain = performance_metrics(experiment_returns["Good"])
         expected = list(plain.index)
-        expected.insert(expected.index("Sharpe") + 1, "Excess Sharpe")
+        at = expected.index("Sharpe") + 1
+        expected[at:at] = ["Excess Sharpe", "Gross Sharpe", "Cost %/yr", "Break-even bps"]
         assert list(absolute.columns) == expected
         pd.testing.assert_series_equal(absolute.loc["Good", plain.index].astype(float),
                                        plain.astype(float), check_names=False)
