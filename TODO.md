@@ -952,7 +952,8 @@ Deliberately left:
       key); closing batch 9f60d74 8c7d71d f6501f1 (final champions artifacts); catalog repairs 58b1faa b91465f; run identity b31e6cf; POET/FWL kept as optional 3c58ba1; A17 R1-R3 8c2789d d64ce18 74931cf 6a6eaae.
 - [ ] **Deployment decision.** The trading node still runs `GE 1.25 RA3` (`macro_kalman`) from
       `main`; the candidate is `LO minvar tradable`. Pending the owner, with the execution layer.
-- [ ] **POET (A08 double-counted diagonal)** — owner's decision 2026-09-25: kept as an optional
+- [x] **POET (A08 double-counted diagonal) — closed 2026-09-30 as measured, not worth fixing.** Owner's decision: leave it out; the windows are too short to estimate a residual correlation matrix. measured 2026-09-30 (`scripts/residual_structure.py`, 83 windows, current defaults): all specific risk is about 3% of the long-only minimum-variance book's variance (4% long-short); its off-diagonal part is about half again in-sample (realised/diagonal 1.52) but the book's residual is over-forecast out of sample (0.82); mean |residual correlation| 0.091 against a noise level of 0.079. With T = 104 weeks and N about 440, a thresholded p^2 matrix is mostly noise, and even a perfect one could move the book's forecast vol by about 1%. The defect stays in the optional code path, documented in the class docstring; POET is in no champion row. Earlier notes follow.
+      Owner's decision 2026-09-25: kept as an optional
       component (`POETResidual`), not retired, in no champion row. **Not fixed: the fix is not
       contained in `pipeline/estimation/residual.py`.** `absorb` returns `(B, F, factor_returns,
       loadings)` and the full `D` is kept by its caller, `FactorCovarianceEstimator.estimate`
@@ -1221,7 +1222,7 @@ Deliberately left:
       in 2014, 3.6% in 2026, 12.0% overall. Excluding them (`exclude_unclassified: true`):
       candidate Sharpe 0.777 -> 0.811, vol 13.13 -> 13.15, Vol Bias 0.968 -> 0.969, QLIKE 1.470
       -> 1.432. Kept as a sensitivity; excluding names that later left is its own survivorship bias.
-- [ ] Still open from the report: macro vintage/revision handling, POET (A08), execution timing (the backtest does not simulate trading off an
+- [ ] Still open from the report: macro vintage/revision handling, execution timing (the backtest does not simulate trading off an
       unfinished bar), an unadjusted price panel for a point-in-time price floor.
 
 ---
