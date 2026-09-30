@@ -12,7 +12,7 @@ import pytest
 
 from tests.conftest import SHORT_PANEL, price_panel
 
-from pipeline.backtest import (ProblemCache, Window, backtest_returns, drift_between,
+from pipeline.backtest import (ProblemCache, Window, backtest_returns, book_path, drift_between,
                                drift_weights, forced_book, rebalance_trades,
                                has_current_price, run_walk_forward, scatter_to_universe,
                                select_window,
@@ -813,3 +813,46 @@ class TestVixDiagnostics:
         _run(_backtest_spec(), data, cov, tmp_path, "risk_only", label="Sample")
         risk = pd.read_parquet(tmp_path / "backtest" / "risk_diagnostics.parquet")
         assert not any(c.startswith("vix_") for c in risk.columns)
+
+
+class TestTerminalReturns:
+    """A stop earns ``terminal_return``; a gap earns nothing (audit, delisting returns)."""
+
+    DATES = pd.date_range("2020-01-03", periods=6, freq="W-FRI")
+
+    def _returns(self):
+        # B stops after week 2 for good; C has a one-week gap in week 3.
+        return pd.DataFrame({"A": [0., 0., 0., 0., 0., 0.],
+                             "B": [0., 0., 0., np.nan, np.nan, np.nan],
+                             "C": [0., 0., 0., np.nan, 0., 0.]}, index=self.DATES)
+
+    def test_only_the_first_week_after_the_last_return_is_a_stop(self):
+        from pipeline.backtest import exit_returns
+        exits = exit_returns(self._returns(), -0.3)
+        assert exits.loc[self.DATES[3], "B"] == -0.3
+        assert exits["B"].sum() == -0.3                # once
+        assert (exits["C"] == 0).all()                 # a gap is not a stop
+        assert (exits["A"] == 0).all()                 # priced to the end: no stop
+
+    def test_zero_is_the_sale_at_the_last_price(self):
+        from pipeline.backtest import exit_returns
+        assert (exit_returns(self._returns(), 0.0) == 0).all().all()
+
+    def test_the_book_loses_the_terminal_return_on_the_stopped_weight(self):
+        from pipeline.backtest import exit_returns
+        returns = self._returns()
+        w = pd.DataFrame([[.5, .5, 0.]], index=self.DATES[:1], columns=returns.columns)
+        exits = exit_returns(returns, -0.3)
+        path = book_path(w, returns, exits)
+        # Week 3: B's 0.5 earns -30% and is sold; nothing else moves.
+        assert path.returns.loc[self.DATES[3]] == pytest.approx(-.15)
+        assert (1 + path.returns).prod() == pytest.approx(.85)
+        assert backtest_returns(w, returns).loc[self.DATES[3]] == 0.0   # default
+
+        ledger = []
+        drift_between(w.iloc[0].to_numpy(), returns, self.DATES[0], self.DATES[-1],
+                      ledger, exits)
+        sale = pd.DataFrame(ledger)
+        assert list(sale["ticker"]) == ["B"]
+        # What is sold is the position after its loss, as a fraction of the new NAV.
+        assert sale["weight"].iloc[0] == pytest.approx(-.35 / .85)

@@ -676,33 +676,71 @@ def wide_by_date(series_by_date: dict, universe) -> pd.DataFrame:
     return frame
 
 
-def book_return(w: np.ndarray, r: np.ndarray) -> float:
+def book_return(w: np.ndarray, r: np.ndarray, exit_r=0.0) -> float:
     """One week's return of a book holding weights ``w``: ``sum_i w_i r_i``.
 
-    A name with no return that week (NaN) contributes nothing; cash, the
-    ``1 - sum(w)`` the weights do not cover, earns nothing either.
+    A name with no return that week (NaN) is sold for want of a price and
+    earns its exit return ``exit_r`` (``exit_returns``: 0 unless the feed
+    stopped for good and ``terminal_return`` says otherwise). Cash, the
+    ``1 - sum(w)`` the weights do not cover, earns nothing.
     """
-    return float(w @ np.nan_to_num(r, nan=0.0))
+    return float(w @ np.where(np.isfinite(r), r, exit_r))
 
 
-def drift_weights(w: np.ndarray, r: np.ndarray) -> np.ndarray:
+def drift_weights(w: np.ndarray, r: np.ndarray, exit_r=0.0) -> np.ndarray:
     """The weights a book holds after one week of returns ``r``, with no trade.
 
     Self-financing drift: each position grows by ``1 + r_i`` and the book by
-    ``1 + R``, ``R = book_return(w, r)``, so
+    ``1 + R``, ``R = book_return(w, r, exit_r)``, so
 
         w_i' = w_i (1 + r_i) / (1 + R)
 
-    A name with no return that week (NaN) is sold to cash, ``w_i' = 0``; the
-    policy and its limits are in ``drift_between``.
+    A name with no return that week (NaN) is sold to cash at its exit return,
+    ``w_i' = 0``; the policy and its limits are in ``drift_between`` and
+    ``exit_returns``.
     """
     has_return = np.isfinite(r)
     grown = np.where(has_return, w * (1.0 + np.nan_to_num(r, nan=0.0)), 0.0)
-    return grown / (1.0 + book_return(w, r))
+    return grown / (1.0 + book_return(w, r, exit_r))
+
+
+def exit_returns(weekly_raw: pd.DataFrame, terminal_return: float) -> pd.DataFrame:
+    """What a held position earns in the week it is sold for want of a price.
+
+    The one statement of the terminal-return policy (``BacktestSpec.
+    terminal_return``). A position in a name with no return in some week is
+    sold to cash that week (``drift_between``). Two cases look the same in the
+    panel and are told apart only by what comes after:
+
+    * a **gap** — prices resume later (a halt, a stale vendor stretch): the
+      sale is a valuation at the last price, and earns 0;
+    * a **stop** — the name never has another price: the vendor stopped
+      serving it, on a delisting, an acquisition or an unspliced ticker
+      change. The data has no delisting returns, so what the holder actually
+      received is unknown; the position earns ``terminal_return`` in the stop
+      week, the first week after its last return.
+
+    ``terminal_return: 0.0`` (the default) is a sale at the last price — right
+    for a cash acquisition or a ticker change, optimistic for a
+    performance-related delisting. Shumway (1997) estimates about -30% for
+    performance-related delistings on NYSE/AMEX. The panel cannot tell an
+    acquisition from a failure, so a non-zero value is applied to every stop,
+    which makes it an upper bound on the damage, not an estimate. A stop in
+    the panel's last week cannot be seen (there is no later week), and a name
+    whose last return is the panel's last week has not stopped.
+    """
+    values = np.zeros(weekly_raw.shape)
+    if terminal_return != 0.0 and not weekly_raw.empty:
+        has = weekly_raw.notna().to_numpy()
+        last = len(has) - 1 - has[::-1].argmax(axis=0)     # row of the last return
+        stop = last + 1
+        stopped = has.any(axis=0) & (stop < len(has))
+        values[stop[stopped], np.flatnonzero(stopped)] = terminal_return
+    return pd.DataFrame(values, index=weekly_raw.index, columns=weekly_raw.columns)
 
 
 def drift_between(w_target: np.ndarray, weekly_ret: pd.DataFrame, traded_at, through,
-                  ledger: list = None) -> np.ndarray:
+                  ledger: list = None, exits: pd.DataFrame = None) -> np.ndarray:
     """``w_target``, traded to at ``traded_at``, drifted up to the close of ``through``.
 
     The week ending ``traded_at`` was earned by the book before the trade, so
@@ -711,28 +749,32 @@ def drift_between(w_target: np.ndarray, weekly_ret: pd.DataFrame, traded_at, thr
 
     **Held but unpriced.** A position in a name with no return in some week
     (NaN: the vendor has no price for it, usually a delisting or a ticker
-    change) is sold to cash in that week at its last available price: it earns
-    nothing that week and its value is held as cash until the next rebalance.
-    This is the one statement of that policy. Its limits: the data has no
-    delisting returns, so a name that ended in bankruptcy exits at its last
-    traded price rather than near zero; and there is no execution price, so the
-    "sale" is a valuation at a price that may be days old, not a fill. A name
-    with a gap in its prices is sold at the gap and not bought back before the
-    next rebalance. ``select_window`` keeps such names out of new purchases.
+    change) is sold to cash in that week: it earns its exit return that week
+    (``exits``, from ``exit_returns``: 0, a sale at the last available price,
+    unless the feed stopped for good and ``terminal_return`` is set) and its
+    value is held as cash until the next rebalance. There is no execution
+    price, so the "sale" is a valuation at a price that may be days old, not a
+    fill. A name with a gap in its prices is sold at the gap and not bought
+    back before the next rebalance. ``select_window`` keeps such names out of
+    new purchases.
 
     With a ``ledger`` list, each such sale is appended to it as an
-    ``unpriced`` trade of ``-w_i / (1 + R)``: the position, which earned
-    nothing that week, as a fraction of the book's new value.
+    ``unpriced`` trade of ``-w_i (1 + exit_i) / (1 + R)``: the position after
+    its exit return, as a fraction of the book's new value.
     """
     w = w_target
     weeks = weekly_ret.loc[traded_at:through].iloc[1:]
-    for date, r in zip(weeks.index, weeks.to_numpy(dtype=float)):
+    exit_rows = (np.zeros(weeks.shape) if exits is None
+                 else exits.reindex(index=weeks.index, columns=weeks.columns)
+                 .to_numpy(dtype=float))
+    for date, r, exit_r in zip(weeks.index, weeks.to_numpy(dtype=float), exit_rows):
         if ledger is not None:
-            sold = np.where(np.isfinite(r), 0.0, w) / (1.0 + book_return(w, r))
+            sold = (np.where(np.isfinite(r), 0.0, w * (1.0 + exit_r))
+                    / (1.0 + book_return(w, r, exit_r)))
             ledger.extend({"date": date, "ticker": ticker, "weight": -float(amount),
                            "kind": "unpriced"}
                           for ticker, amount in zip(weeks.columns, sold) if amount != 0.0)
-        w = drift_weights(w, r)
+        w = drift_weights(w, r, exit_r)
     return w
 
 
@@ -748,7 +790,7 @@ class BookPath:
     short_exposure: pd.Series
 
 
-def book_path(weights_df, returns_df) -> BookPath:
+def book_path(weights_df, returns_df, exits: pd.DataFrame = None) -> BookPath:
     """The weekly path of a book that trades to ``weights_df`` on its dates and holds between.
 
     Each row of ``weights_df`` is a target the book trades to at the close of
@@ -757,27 +799,31 @@ def book_path(weights_df, returns_df) -> BookPath:
     which is what forward-filling the targets used to imply without recording
     the trades. With a target every week the two are the same thing.
 
-    ``returns_df`` may hold NaN for a name with no return that week (see
-    ``drift_weights`` for what happens to a position in it). The first
+    ``returns_df`` may hold NaN for a name with no return that week: a
+    position in it is sold at its exit return (``exits``, from
+    ``exit_returns``; zero when None — see ``drift_between``). The first
     rebalance week has no return: nothing was held going into it.
     """
     dates = returns_df.loc[weights_df.index[0]:].index
     targets = weights_df.reindex(columns=returns_df.columns).fillna(0.0)
     returns = returns_df.loc[dates].to_numpy(dtype=float)
+    exit_rows = (np.zeros(returns.shape) if exits is None
+                 else exits.reindex(index=dates, columns=returns_df.columns)
+                 .to_numpy(dtype=float))
     held, out, short = None, {}, {}
-    for date, r in zip(dates, returns):
+    for date, r, exit_r in zip(dates, returns, exit_rows):
         if held is not None:
-            out[date] = book_return(held, r)
+            out[date] = book_return(held, r, exit_r)
             short[date] = float(np.maximum(-held, 0.0).sum())
-            held = drift_weights(held, r)
+            held = drift_weights(held, r, exit_r)
         if date in targets.index:
             held = targets.loc[date].to_numpy(dtype=float)
     return BookPath(pd.Series(out, dtype=float), pd.Series(short, dtype=float))
 
 
-def backtest_returns(weights_df, returns_df) -> pd.Series:
-    """The weekly gross returns of ``book_path(weights_df, returns_df)``."""
-    return book_path(weights_df, returns_df).returns
+def backtest_returns(weights_df, returns_df, exits: pd.DataFrame = None) -> pd.Series:
+    """The weekly gross returns of ``book_path(weights_df, returns_df, exits)``."""
+    return book_path(weights_df, returns_df, exits).returns
 
 
 def equal_weight_benchmark(weekly_ret, weekly_ret_raw, dates) -> pd.Series:
@@ -859,6 +905,9 @@ def run_walk_forward(bt: BacktestSpec, data: dict, output_dir: Path,
     # What the book earns: the clipped returns, NaN where a name has no price
     # that week, so a held position in it is liquidated (``drift_weights``).
     weekly_ret_held = weekly_ret_full.where(weekly_ret_raw.notna())
+    # ... and what a position earns in the week it is sold for want of a
+    # price: 0, or ``terminal_return`` when the feed stopped for good.
+    exits = exit_returns(weekly_ret_raw, bt.terminal_return)
     # An estimator that reads the *raw* panels out of the data dict rather than
     # the window it is handed — the characteristic factor model, whose per-date
     # panels are deliberately window-independent — has to apply the same clip,
@@ -941,7 +990,8 @@ def run_walk_forward(bt: BacktestSpec, data: dict, output_dir: Path,
                                      disable=not verbose)):
         if last_target is not None:
             w_prev_series = pd.Series(
-                drift_between(last_target, weekly_ret_held, last_date, date, trades),
+                drift_between(last_target, weekly_ret_held, last_date, date, trades,
+                              exits),
                 index=universe)
             pre_trade_weights.loc[date] = w_prev_series
         window = select_window(date, bt, universe, weekly_ret_raw, weekly_ret_full,
@@ -1007,7 +1057,8 @@ def run_walk_forward(bt: BacktestSpec, data: dict, output_dir: Path,
 
     # The last book is held to the end of the sample, and can lose names there too.
     if last_target is not None:
-        drift_between(last_target, weekly_ret_held, last_date, all_dates[-1], trades)
+        drift_between(last_target, weekly_ret_held, last_date, all_dates[-1], trades,
+                      exits)
 
     # --- Save per-step outputs -------------------------------------------------
     oos_weights.to_parquet(bt_dir / "oos_weights.parquet")
@@ -1071,7 +1122,7 @@ def run_walk_forward(bt: BacktestSpec, data: dict, output_dir: Path,
     # costs.py``). ``costs.parquet`` is the week-by-week account between them;
     # the evaluation's primary numbers are the net ones.
     name = label or bt.strategy
-    path = book_path(oos_weights, weekly_ret_held)
+    path = book_path(oos_weights, weekly_ret_held, exits)
     ret_raw = path.returns
     cost_account = cost_frame(ret_raw, path.short_exposure, trades, bt.costs)
     cost_account.to_parquet(bt_dir / "costs.parquet")
@@ -1082,7 +1133,7 @@ def run_walk_forward(bt: BacktestSpec, data: dict, output_dir: Path,
     }
     if rp_weights.notna().any().any():
         results_dict["RP_Bench"] = backtest_returns(rp_weights.dropna(how="all"),
-                                                    weekly_ret_held)
+                                                    weekly_ret_held, exits)
 
     results = pd.DataFrame(results_dict).dropna()
     results.to_parquet(bt_dir / "oos_returns.parquet")

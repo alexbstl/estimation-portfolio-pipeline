@@ -484,7 +484,7 @@ only what differs.
 | `covariance.sector_stress` | `enabled: false`, `lookback: 52`, `scale: 1.0`, `cap: 3.0` |
 | `returns` | `method: "risk_only"`, `frequency: "weekly"`, `basis: null`, `params: {}` — the default was `bl` until it was removed (2026-09-25); no spec relied on it |
 | `returns.basis` | `null` = the risk model's own factors. Otherwise a `FactorModelSpec`, same keys as `covariance.factor_model` |
-| `backtest` | `strategy: "meanvar"`, `window_type: "rolling"`, `window_weeks: 260`, `rebalance_freq: 1`, `warmup_weeks: 104`, `risk_aversion: 3.0`, `tc_penalty: 0.0`, `l2_reg: 0.0`, `tax_multiplier: 1.0`, `holding_threshold_weeks: 52`, `max_stale_days: 1` — a name is bought only if it has a daily price on the rebalance date or at most `max_stale_days` trading days before it (see step 1 of [*How one rebalance step works*](#how-one-rebalance-step-works)) |
+| `backtest` | `strategy: "meanvar"`, `window_type: "rolling"`, `window_weeks: 260`, `rebalance_freq: 1`, `warmup_weeks: 104`, `risk_aversion: 3.0`, `tc_penalty: 0.0`, `l2_reg: 0.0`, `tax_multiplier: 1.0`, `holding_threshold_weeks: 52`, `max_stale_days: 1`, `terminal_return: 0.0` (what a held position earns in the week its feed stops for good; see [*Terminal returns*](#terminal-returns)) — a name is bought only if it has a daily price on the rebalance date or at most `max_stale_days` trading days before it (see step 1 of [*How one rebalance step works*](#how-one-rebalance-step-works)) |
 | `backtest.constraints` | `long_only: true`, `dollar_neutral: false`, `max_position: 0.05`, `min_position: null`, `gross_exposure: null`, `factor_exp_limit: null`, `turnover_limit: 0.3` — `factor_exp_limit` is off by default (meaningless for a factor model with a market intercept column, see below); set it explicitly for a PCA-family model that wants it |
 | `backtest.dynamic_ra` | `enabled: false`, `gamma: 2.0`, `cap: 20.0`, `floor: 0.0` |
 | `backtest.eligibility` | `min_history_weeks: 156`, `max_missing: 0.2`, `min_price: null` — judged at each rebalance date on the data up to it (audit A09; see *Universe and eligibility* under [Data](#data)). `data.min_price` moved here on 2026-09-30 and is off by default because the price panel is split-adjusted back from today |
@@ -3694,6 +3694,19 @@ Three columns in `metrics.parquet` report what the costs did:
 | Gross Sharpe | Sharpe of the gross series (`costs.parquet`'s `gross`) |
 | Cost %/yr | Mean weekly trading plus borrow cost, annualised |
 | Break-even bps | The per-side trading cost at which the excess return over the risk-free rate is zero, borrow held at its configured rate: `mean(gross - borrow - rf) / (1e-4 * mean(traded))`. Negative when the book loses to the risk-free rate before any trading cost |
+
+### Terminal returns
+
+A held name whose price feed stops is sold to cash. `backtest.exit_returns` is the one statement of
+what that sale earns. A *gap* (prices resume later) is a valuation at the last price and earns 0. A
+*stop* (the name never has another price: a delisting, an acquisition, an unspliced ticker change)
+earns `backtest.terminal_return` in the first week after its last return. The data has no delisting
+returns, so the default is **0.0** — a sale at the last price, right for a cash acquisition or a
+ticker change and optimistic for a failure. The literature's alternative is Shumway (1997): about
+**-30%** for performance-related delistings on NYSE/AMEX. The panel cannot tell a failure from an
+acquisition, so `specs/champions_sensitivity.yaml` charges -30% to *every* stop: an upper bound on
+the damage, not an estimate. The measured bound is recorded with the champion numbers under
+[*Experiment specs*](#experiment-specs).
 
 `performance_metrics` ([`pipeline/metrics.py`](pipeline/metrics.py)) reports, per return series:
 

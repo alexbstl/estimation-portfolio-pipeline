@@ -673,6 +673,14 @@ class BacktestSpec:
     # symbol when it delists or changes ticker, and without this test the
     # optimizer kept buying such names at their last price (audit V01, R01).
     max_stale_days: int = 1
+    # What a held position earns in the week its price feed stops for good
+    # (``backtest.exit_returns``). The data has no delisting returns: 0.0 (the
+    # default) sells at the last price, right for a cash acquisition or a
+    # ticker change and optimistic for a failure; Shumway (1997) puts
+    # performance-related delistings on NYSE/AMEX at about -30%. The panel
+    # cannot tell the two apart, so a non-zero value hits every stop and is an
+    # upper bound on the damage (README, "Terminal returns").
+    terminal_return: float = 0.0
 
     constraints: ConstraintsSpec = field(default_factory=ConstraintsSpec)
     dynamic_ra: DynamicRASpec = field(default_factory=DynamicRASpec)

@@ -1,0 +1,59 @@
+# Sensitivities of the candidate (`LO minvar tradable`, specs/champions.yaml) to
+# two data limitations the backtest cannot remove, each measured by switching
+# one typed policy and nothing else. The defaults block is champions.yaml's.
+#
+# 1. Terminal returns (`backtest.terminal_return`). The data has no delisting
+#    returns; a held name whose price feed stops is sold at its last price
+#    (0.0, the default). The "delist -30%" rows charge Shumway's (1997)
+#    estimate for performance-related NYSE/AMEX delistings to *every* stop,
+#    because the panel cannot tell a failure from a cash acquisition or an
+#    unspliced ticker change: an upper bound on the damage, not an estimate.
+#    EW holds every eligible name, so it is the book most exposed to stops.
+#
+# 2. Historical classifications (`backtest.eligibility.exclude_unclassified`).
+#    Today's GICS labels are applied to history, and names that have left the
+#    index have none (they fall into `Unknown`). The "classified only" row
+#    removes them from the investable set, to measure what that
+#    approximation is worth to the candidate.
+experiment:
+  name: champions_sensitivity
+  output_subdir: champions_sensitivity
+
+  data:
+    source: sp500
+    start_date: "2010-01-01"
+    use_historical_constituents: true
+
+  evaluation:
+    extra_benchmarks: ["LO minvar tradable"]
+
+  defaults:
+    covariance:
+      method: characteristic
+      factor_model:
+        n_factors: 5
+      idiosyncratic:
+        refit_freq: 13
+    returns:
+      method: risk_only
+    backtest:
+      strategy: minvar
+      window_weeks: 104
+      rebalance_freq: 2
+      risk_aversion: 2.0
+      constraints:
+        long_only: true
+        max_position: 0.02
+        gross_exposure: null
+
+  strategies:
+    "LO minvar tradable": {}
+
+    "LO minvar tradable, delist -30%":
+      backtest: { terminal_return: -0.30 }
+
+    "EW":
+      backtest: { strategy: equal }
+
+    "EW, delist -30%":
+      backtest: { strategy: equal, terminal_return: -0.30 }
