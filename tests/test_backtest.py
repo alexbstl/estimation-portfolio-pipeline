@@ -856,3 +856,38 @@ class TestTerminalReturns:
         assert list(sale["ticker"]) == ["B"]
         # What is sold is the position after its loss, as a fraction of the new NAV.
         assert sale["weight"].iloc[0] == pytest.approx(-.35 / .85)
+
+
+class TestExcludeUnclassified:
+    """The sensitivity switch: names with no sector in today's table are not held."""
+
+    def _setup(self):
+        days = pd.bdate_range("2020-01-06", periods=60)
+        prices = pd.DataFrame({t: 100. + np.arange(60.) for t in "ABC"}, index=days)
+        daily, weekly = compute_returns(prices)
+        constituents = pd.DataFrame({"ticker": ["A", "B"],
+                                     "sector": ["Energy", None]})
+        return prices, daily, weekly, constituents
+
+    def test_has_classification(self):
+        from pipeline.estimation.characteristics import has_classification
+        _, _, _, constituents = self._setup()
+        assert list(has_classification(constituents, ["A", "B", "C"])) == [True, False, False]
+
+    @pytest.mark.parametrize("exclude, expected", [(False, ["A", "B", "C"]), (True, ["A"])])
+    def test_the_switch(self, exclude, expected):
+        prices, daily, weekly, constituents = self._setup()
+        bt = BacktestSpec(window_weeks=4, eligibility=EligibilitySpec(
+            min_history_weeks=None, exclude_unclassified=exclude))
+        window = select_window(weekly.index[-1], bt, prices.columns, weekly, weekly.fillna(0),
+                               daily.fillna(0), None, daily_raw=daily, prices=prices,
+                               constituents=constituents)
+        assert list(window.active_tickers) == expected
+
+    def test_the_switch_needs_the_table(self):
+        prices, daily, weekly, _ = self._setup()
+        bt = BacktestSpec(window_weeks=4, eligibility=EligibilitySpec(
+            min_history_weeks=None, exclude_unclassified=True))
+        with pytest.raises(ValueError, match="constituents"):
+            select_window(weekly.index[-1], bt, prices.columns, weekly, weekly.fillna(0),
+                          daily.fillna(0), None, daily_raw=daily, prices=prices)

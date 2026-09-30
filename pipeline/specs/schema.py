@@ -622,10 +622,18 @@ class EligibilitySpec:
       only on an unadjusted price panel.
 
     ``null`` (or 0 / 1.0 for ``max_missing``) turns a test off.
+
+    ``exclude_unclassified`` removes names with no sector in *today's* GICS
+    table (``characteristics.has_classification``) — names that left the
+    index, which the risk model files under ``Unknown``. Off by default: it is
+    a sensitivity switch that measures what applying today's classifications
+    to history is worth, not a rule (dropping every name that later left the
+    index is a survivorship bias of its own).
     """
     min_history_weeks: Optional[int] = 156
     max_missing: Optional[float] = 0.20
     min_price: Optional[float] = None
+    exclude_unclassified: bool = False
 
 
 @dataclass

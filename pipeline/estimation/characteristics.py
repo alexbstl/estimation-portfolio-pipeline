@@ -539,6 +539,22 @@ def weekly_fundamental_values(fundamentals: pd.DataFrame, prices: pd.DataFrame,
 # Sector dummies
 # ---------------------------------------------------------------------------
 
+def has_classification(constituents: pd.DataFrame, tickers) -> np.ndarray:
+    """Whether each ticker has a sector in ``constituents`` — today's GICS table.
+
+    The one statement of "classified": a name missing from the table, or with a
+    null sector, is filed under ``Unknown`` by ``sector_dummies`` and gets no
+    sub-industry. The table is *today's* membership and classification, so a
+    name that has left the index is unclassified for its whole history (audit
+    A09's classification half; ``scripts/classification_coverage.py`` counts
+    them per year, ``BacktestSpec.eligibility.exclude_unclassified`` removes
+    them from the investable set to measure what that costs).
+    """
+    lookup = dict(zip(constituents["ticker"], constituents["sector"]))
+    return np.array([not (lookup.get(t) is None or pd.isna(lookup.get(t)))
+                     for t in tickers], dtype=bool)
+
+
 def sector_dummies(constituents: pd.DataFrame, universe: list):
     """Sector dummy block for a universe -> ``(names, D)`` with D (N, 12) of 0/1.
 

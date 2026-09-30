@@ -487,7 +487,7 @@ only what differs.
 | `backtest` | `strategy: "meanvar"`, `window_type: "rolling"`, `window_weeks: 260`, `rebalance_freq: 1`, `warmup_weeks: 104`, `risk_aversion: 3.0`, `tc_penalty: 0.0`, `l2_reg: 0.0`, `tax_multiplier: 1.0`, `holding_threshold_weeks: 52`, `max_stale_days: 1`, `terminal_return: 0.0` (what a held position earns in the week its feed stops for good; see [*Terminal returns*](#terminal-returns)) — a name is bought only if it has a daily price on the rebalance date or at most `max_stale_days` trading days before it (see step 1 of [*How one rebalance step works*](#how-one-rebalance-step-works)) |
 | `backtest.constraints` | `long_only: true`, `dollar_neutral: false`, `max_position: 0.05`, `min_position: null`, `gross_exposure: null`, `factor_exp_limit: null`, `turnover_limit: 0.3` — `factor_exp_limit` is off by default (meaningless for a factor model with a market intercept column, see below); set it explicitly for a PCA-family model that wants it |
 | `backtest.dynamic_ra` | `enabled: false`, `gamma: 2.0`, `cap: 20.0`, `floor: 0.0` |
-| `backtest.eligibility` | `min_history_weeks: 156`, `max_missing: 0.2`, `min_price: null` — judged at each rebalance date on the data up to it (audit A09; see *Universe and eligibility* under [Data](#data)). `data.min_price` moved here on 2026-09-30 and is off by default because the price panel is split-adjusted back from today |
+| `backtest.eligibility` | `min_history_weeks: 156`, `max_missing: 0.2`, `min_price: null`, `exclude_unclassified: false` (a sensitivity switch: drop names with no sector in today's GICS table; see *Historical classifications* under [Data](#data)) — judged at each rebalance date on the data up to it (audit A09; see *Universe and eligibility* under [Data](#data)). `data.min_price` moved here on 2026-09-30 and is off by default because the price panel is split-adjusted back from today |
 | `backtest.costs` | `bps_per_side: 5.0`, `borrow_bps_per_year: 30.0` — debited from the realised returns (see [*Costs in the P&L*](#costs-in-the-pl)); **5 bp per side is a large-cap assumption** (half-spread plus commission for S&P 500 names at modest size) and is optimistic for anything smaller, larger or stressed; 30 bp a year is general-collateral borrow on the short gross exposure. Both 0 reproduce the gross series. Not the optimizer's `tc_penalty`, which never reaches the P&L |
 | `evaluation` | `benchmark: "spy"`, `extra_benchmarks: []`, `rank_by: "Info Ratio"`, `risk_free: "treasury_3m"`, `holdout_start: null` — `holdout_start` is a date that splits the OOS sample into a selection and a holdout window; `null` is a single full-sample evaluation, unchanged from before the field existed. See [*Selection and holdout windows*](#selection-and-holdout-windows) |
 
@@ -3499,6 +3499,15 @@ daily form.
   had removed (NFX: gappy only after 2014), and 1–33 recent listings are no longer eligible until
   they have three years of history (ABBV, ZTS, PSX, KMI in 2014); the window's own coverage test
   already kept most of those out, so the active set moves by at most 8 names (mean -3.7).
+- **Historical classifications (measured, not fixed)** — the sector and sub-industry dummies come
+  from *today's* GICS table, so a name that has left the index has no sector for its whole history
+  (it is filed under `Unknown`) and a reclassified name carries today's label backwards. Historical
+  GICS needs purchased data. `scripts/classification_coverage.py` counts the active names with no
+  sector at the first rebalance of each year: 64 of 324 (19.8%) in 2014, falling to 18 of 497
+  (3.6%) in 2026, 12.0% over all years weighted by active names. `backtest.eligibility.
+  exclude_unclassified: true` removes them from the investable set; `specs/champions_sensitivity.yaml`
+  measures what that does to the candidate (with the champion numbers under
+  [*Experiment specs*](#experiment-specs)).
 - **Price health** (`flag_price_discontinuities`, `scripts/price_health.py`) — the download keys on
   the *listing symbol*, and listing symbols get recycled, so a few columns hold two different
   instruments' price levels **interleaved within the same weeks**: TIE trades around \$3 through

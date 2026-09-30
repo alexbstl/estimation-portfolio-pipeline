@@ -57,3 +57,6 @@ experiment:
 
     "EW, delist -30%":
       backtest: { strategy: equal, terminal_return: -0.30 }
+
+    "LO minvar tradable, classified only":
+      backtest: { eligibility: { exclude_unclassified: true } }

@@ -51,6 +51,7 @@ from tqdm import tqdm
 
 from .costs import cost_frame
 from .data import eligible_at, get_constituent_mask
+from .estimation.characteristics import has_classification
 from .metrics import performance_metrics
 from .portfolio import (
     SolverStats, factor_model_cov, make_parametric_problem, position_bounds,
@@ -113,7 +114,8 @@ def has_current_price(daily_raw: pd.DataFrame, date, max_stale_days: int) -> pd.
 
 
 def select_window(date, bt: BacktestSpec, universe, weekly_raw, weekly_filled,
-                  daily_filled, hist_constituents, *, daily_raw, prices) -> Window:
+                  daily_filled, hist_constituents, *, daily_raw, prices,
+                  constituents=None) -> Window:
     """Cut the training window at ``date`` and pick the active sub-universe.
 
     A ticker is active when, reading only data up to ``date``:
@@ -129,7 +131,8 @@ def select_window(date, bt: BacktestSpec, universe, weekly_raw, weekly_filled,
       zero-filled returns made it look riskless, so minvar bought it (audit V01).
 
     ``prices`` is the daily price panel (``data["prices"]``) the eligibility
-    rule reads.
+    rule reads; ``constituents`` (today's GICS table) is needed only when
+    ``bt.eligibility.exclude_unclassified`` is on.
     """
     all_dates = weekly_filled.index
     date_loc = all_dates.get_loc(date)
@@ -142,6 +145,11 @@ def select_window(date, bt: BacktestSpec, universe, weekly_raw, weekly_filled,
                               min_history_weeks=rule.min_history_weeks,
                               max_missing=rule.max_missing,
                               min_price=rule.min_price).values
+    if rule.exclude_unclassified:
+        if constituents is None:
+            raise ValueError("backtest.eligibility.exclude_unclassified needs the "
+                             "constituents table (data['constituents'])")
+        is_eligible = is_eligible & has_classification(constituents, universe)
     has_data = (weekly_raw.loc[train_dates].notna().mean() >= MIN_DATA_COVERAGE).values
     is_tradable = has_current_price(daily_raw.reindex(columns=universe), date,
                                     bt.max_stale_days).values
@@ -996,7 +1004,7 @@ def run_walk_forward(bt: BacktestSpec, data: dict, output_dir: Path,
             pre_trade_weights.loc[date] = w_prev_series
         window = select_window(date, bt, universe, weekly_ret_raw, weekly_ret_full,
                                daily_ret_full, hist_constituents, daily_raw=daily_ret_raw,
-                               prices=prices)
+                               prices=prices, constituents=data.get("constituents"))
         n_active_history.append(window.n_active)
 
         if window.n_active < K + 1:
