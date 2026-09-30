@@ -22,12 +22,12 @@ untouched test of any other.
 | 6 | VIX tilt (`VIXtilt`) and plain premia (`FPz`) as standing hypotheses | 2026-09-23 | 2 hypotheses | Bonferroni n = 9 (2.77) for `VIXtilt`, 1.96 for `FPz` | not cleared on history; accruing on new weeks | README *The VIX tilt*; `specs/alpha_vix_tilt.yaml` |
 | 7 | Quantile regime detector (lower-tail quantile regression on a macro state) | 2026-09-23 | 4 state sets x 3 horizons x 3 quantiles | none (a diagnostic, not a portfolio signal) | the lower tail is not the forecastable part; no lead on the VIX ratio | `scripts/quantile_regime.py` |
 | 8 | Stage C: six annual fundamental premia (`factor_premia` on eleven styles) | 2026-09-24 | 6 signals (3 estimator rows) | Bonferroni n = 6 (2.64), both halves at h = 2 and Timing t | not cleared; no fundamental premium detectable | README *Stage C*; `specs/alpha_fundamentals.yaml` |
-| 9 | Stage D: residual momentum (`residual_momentum`) | 2026-09-30 | 1 | Bonferroni n = 3 (2.39) at h = 4, + both halves t >= 1 | *pending* | `docs/stage_d_preregistration.md`; `specs/alpha_stageD.yaml` |
-| 10 | Stage D: industry momentum (`industry_momentum`) | 2026-09-30 | 1 | as row 9 | *pending* | as row 9 |
-| 11 | Stage D: earnings drift, SUE (`earnings_drift`) | 2026-09-30 | 1 | as row 9 | *pending* | as row 9 |
+| 9 | Stage D: residual momentum (`residual_momentum`) | 2026-09-30 | 1 | Bonferroni n = 3 (2.39) at h = 4, + both halves t >= 1 | not cleared: h = 4 t -1.11, halves -1.53 / -0.09; holdout t 1.02 | `docs/stage_d_preregistration.md`; `docs/stage_d_results.md`; `specs/alpha_stageD.yaml` |
+| 10 | Stage D: industry momentum (`industry_momentum`) | 2026-09-30 | 1 | as row 9 | not cleared: h = 4 t 1.31, halves -0.09 / 1.85; holdout t -0.25 | as row 9 |
+| 11 | Stage D: earnings drift, SUE (`earnings_drift`) | 2026-09-30 | 1 | as row 9 | not cleared: h = 4 t 0.58, halves -0.14 / 1.07; holdout t 0.50 | as row 9 |
 
 Running total of distinct signals scored with a pre-registered bar (rows 4, 5, 8-11):
 1 + 9 + 6 + 3 = **19** (row 6 re-registers one Stage A and one Stage B signal, so
 it adds none), on one sample (S&P 500, 2012 onward) whose holdout
-(2023-04 on) has been read once by each of Stages A, B, C and the VIX tilt, and
-will be read once more by Stage D.
+(2023-04 on) has now been read once by each of Stages A, B, C, the VIX tilt and
+Stage D.

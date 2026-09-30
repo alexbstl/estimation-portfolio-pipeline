@@ -2727,6 +2727,9 @@ Every estimator subclasses `ReturnEstimator` and registers with
 | `macro_kalman` | Yes | Kalman on factor returns with a macro driving term — the old deployed alpha; disabled in `specs/champions.yaml` since 2026-09-24 (no forecast power, audit defects A04-A06), still registered |
 | `factor_premia` | Yes | `mu = X_T @ pi_hat` from shrunk long-run premia on the risk model's *named* factors |
 | `conditional_premia` | Yes | `factor_premia` plus `beta_k' z_t` from a ridge on a macro/VIX state (or a premium per VIX regime); `lam: .inf` is `factor_premia` exactly |
+| `residual_momentum` | Yes | Stage D: the stock's summed characteristic-model residuals over weeks t-52..t-4 / their SD, as a hedged residual alpha |
+| `industry_momentum` | Yes | Stage D: the sub-industry's cap-weighted return over weeks t-26..t-1, hedged on every block but the sub-industries |
+| `earnings_drift` | Yes | Stage D: standardized unexpected earnings from the cached EDGAR facts, live 60 trading days after the filing, hedged |
 
 The earlier family — `bl`, `factor_kalman`, `robust_kalman`, `dual_kalman`, `robust_dual_kalman`,
 `luenberger` and the two adaptive controllers `adaptive_filter` / `l1_adaptive` — was scored and
@@ -3209,6 +3212,44 @@ on the tradable minvar book, a slightly smaller residual on both deployed books)
 candidates for the risk side rather than the alpha side; that separate comparison has since been
 run and did not adopt them (see [*The six on the risk
 side*](#the-six-on-the-risk-side-specsfund_risk_compareyaml-2026-09-24-not-adopted)). **Stage C is closed as a failure to clear its bar.**
+
+### Stage D: three stock-specific signals, pre-registered (2026-09-30)
+
+Stages A-C priced columns of the risk model. Stage D asks the same question of
+three signals about the *stock*: residual momentum (Blitz, Huij & Martens
+2011), industry momentum (Moskowitz & Grinblatt 1999; a factor-timing signal on
+the sub-industry block by construction) and post-earnings drift on
+standardized unexpected earnings (Bernard & Thomas 1989; Foster, Olsen &
+Shevlin 1984). Each is turned into `mu` by one recipe
+([`stock_signals.py`](pipeline/returns/stock_signals.py)): a median/MAD-clipped
+z-score, Grinold's `0.02 x sqrt(D) x z`, residualised on the risk model's
+exposures so that `B' mu = 0` (industry momentum keeps its sub-industry block).
+The SUE panel is built from the cached EDGAR company facts through
+`fundamentals.parquet`'s identities, split-adjusted and dated by filing
+(`python -m pipeline.data.earnings`, [`earnings.py`](pipeline/data/earnings.py)).
+Protocol, formulas and the one amendment (the robust clip, made before any
+signal was scored):
+[`docs/stage_d_preregistration.md`](docs/stage_d_preregistration.md); spec
+`specs/alpha_stageD.yaml`; full tables
+[`docs/stage_d_results.md`](docs/stage_d_results.md); family counted in
+[`docs/trial_ledger.md`](docs/trial_ledger.md).
+
+**The bar**: Bonferroni over three, t >= 2.39 on the purged selection window
+at h = 4 weeks, and positive with t >= 1 in both selection halves.
+`scripts/source_table.py` scores it (holdout only with `--read-holdout`).
+
+| at h = 4, `LO minvar tradable` constraints, RA 3 | IC | NW t | halves (t) | TC | holdout t (read once) |
+| --- | --- | --- | --- | --- | --- |
+| residual momentum | -0.0056 | -1.11 | -1.53 / -0.09 | 0.44 | 1.02 |
+| industry momentum | +0.0073 | 1.31 | -0.09 / 1.85 | 0.52 | -0.25 |
+| earnings drift | +0.0025 | 0.58 | -0.14 / 1.07 | 0.54 | 0.50 |
+
+**No signal passes, so the portfolio step was not run.** No selection-window t clears even
+1.96 at any horizon from 1 to 8 weeks; residual momentum has the wrong sign
+in-sample and industry momentum flips sign in the holdout. As books, all three
+sit below the floor's own selection Sharpe (0.60-0.71 against 0.78) and below
+EW against it (IR -0.51 / -0.05 / 0.01 against EW's 0.12). **Stage D is closed
+as a failure to clear its bar.**
 
 ### Daily vs weekly
 

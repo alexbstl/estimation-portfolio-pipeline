@@ -49,3 +49,43 @@ portfolio block at the end of every run, and its last lines (Sharpe, IR and
 drawdown in both windows for the three rows) were on screen before this
 verdict was written. No source-level holdout number had been computed or seen,
 and the verdict above is a function of the selection-window IC alone.
+
+## 2. The holdout, read once (after the verdict above was committed)
+
+`scripts/source_table.py ... --read-holdout`; 2023-04-01 on, 87-91 rebalances.
+
+| signal | IC t, h = 1 / 2 / **4** / 8 |
+| --- | --- |
+| residual momentum | 1.30 / 0.97 / **1.02** / 0.67 |
+| industry momentum | 0.13 / 0.04 / **-0.25** / -0.50 |
+| earnings drift | 1.43 / 0.01 / **0.50** / 0.60 |
+
+Nothing in the holdout clears 2.39 either, and none of it is used to choose
+anything. Residual momentum turns positive where it was negative in-sample;
+industry momentum, the strongest in-sample (h = 8 t 1.78, second half 2.15),
+turns negative. Signs that flip between samples are what noise looks like.
+
+## 3. Portfolio context (not a result: the source bar failed first)
+
+The portfolio step was not run (no signal passed). The Section 1 rows at RA 3,
+for the record:
+
+| row | IR vs `LO minvar tradable`, selection / holdout | Sharpe, selection / holdout | avg / forced turnover per rebalance (%), selection |
+| --- | --- | --- | --- |
+| residual momentum | -0.514 / 0.230 | 0.600 / 0.962 | 32.2 / 1.00 |
+| industry momentum | -0.054 / 0.550 | 0.710 / 1.203 | 32.3 / 1.13 |
+| earnings drift | 0.011 / 0.281 | 0.714 / 0.931 | 32.5 / 1.31 |
+| `LO minvar tradable` (floor) | — | 0.783 / 0.921 | 30.5 / 0.62 |
+| `EW` | 0.124 / 0.521 | 0.650 / 1.040 | 4.1 / 0.09 |
+
+On the selection window no signal row beats EW against the floor, and all three
+are below the floor's own Sharpe. `scripts/alpha_signal.py` (holding horizon
+h = 2, full sample) agrees: IC t -0.37 / 1.23 / 0.59, TC 0.44 / 0.52 / 0.54.
+
+## Verdict
+
+**Stage D is closed as a failure to clear its bar.** Residual momentum, industry
+momentum and post-earnings drift — three of the best-documented stock-level
+anomalies — carry no detectable forecast of the next four weeks' return in the
+S&P 500 over 2014-2023 once hedged against this risk model, and the holdout
+does not disagree. Nothing further is run on any of them.
