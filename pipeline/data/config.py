@@ -1,7 +1,7 @@
 """Data collection configuration."""
 import os
 from dataclasses import dataclass, field
-from typing import Literal, Optional
+from typing import Literal, NamedTuple, Optional
 
 # Ticker changes the data store has to know about, ``{old: new}``.
 #
@@ -40,6 +40,42 @@ TICKER_ALIASES = {
     "BRKB": "BRK-B",   # Berkshire Hathaway class B
     "BFB": "BF-B",     # Brown-Forman class B
 }
+
+
+class SymbolMove(NamedTuple):
+    """One row of ``SYMBOL_MOVES``: before ``before``, index member ``symbol`` is ``column``."""
+    symbol: str   # the symbol as the membership history writes it
+    before: str   # membership rows dated strictly before this day are relabelled...
+    column: str   # ...to the price column that holds that security
+    why: str      # the event, its date and the source
+
+
+# Symbols that moved from one security to another, ``SymbolMove`` rows.
+#
+# Not a ticker change: the price vendor follows the *security* (one column per
+# listing, carried across a change of symbol), the membership history follows
+# the *symbol*. When a symbol passes from one company to another while the
+# first company lives on under a new symbol, the history's rows for the old
+# symbol, before the move, name the column that is now the second company's.
+# Each entry relabels those rows, so the index member is priced from the
+# column that holds it. Applied to both membership tables on load with the
+# other maps (``universe.rename_tickers``); tables with no ``date`` column (the
+# current list) are left alone. A snapshot that then names the column twice
+# keeps one row.
+SYMBOL_MOVES = [
+    # Ingersoll-Rand plc (CIK 1466258) spun its industrial segment into
+    # Gardner Denver Holdings (CIK 1699150) on 2020-03-02; Gardner Denver
+    # became Ingersoll Rand Inc and took IR, and Ingersoll-Rand plc became
+    # Trane Technologies and moved to TT (EDGAR: 1466258 renamed 2020-02-24,
+    # 8-K 2020-03-02; 1699150 renamed 2020-02-26, S-8 2020-03-02). The cached
+    # TT column is Ingersoll-Rand from 2010; the IR column starts at Gardner
+    # Denver's IPO, 2017-05-12. So the history's IR before the move is TT's
+    # column. (The history also lists Ingersoll-Rand as TT for 2010-11..2014-10:
+    # its source wrote today's symbols there, as with ANTM for WLP and ZBH for
+    # ZMH, and switched back to the symbols of the day on 2014-11-28.)
+    SymbolMove("IR", "2020-03-02", "TT",
+               "IR spin-off 2020-03-02: Ingersoll-Rand plc -> TT, Gardner Denver -> IR"),
+]
 
 
 @dataclass

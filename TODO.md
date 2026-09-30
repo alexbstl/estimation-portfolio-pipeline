@@ -1108,15 +1108,37 @@ Deliberately left:
         counts. That matters for AVGO (10:1 in 2024) and ICE (5:1 in 2016), whose price
         columns are split-adjusted across the whole history. Owner to confirm this reading of
         "basis adjustment only for one-for-one reorganisations".
-      * **TT and IR**: Ingersoll-Rand plc's 2009-2020 filings now sit under IR (the ticker it
-        held) and no longer under TT (TT is Trane Inc to 2008-06, Trane Technologies from
-        2020-03-02). The price vendor follows the *security*, so IR's price column is Gardner
-        Denver's for 2017-2020 and TT's is Ingersoll-Rand plc's. Still open after the 2026-09-30
-        price-side fix, which masks only `"former"` overrides' columns: IR and TT are chains, and
-        their columns are one continuing security under a moved symbol, so the fix is a
-        per-window identity for the *price* column (splice or relabel), not a mask.
+      * [x] **TT and IR — fixed 2026-09-30** (`config.SYMBOL_MOVES`, applied in
+        `universe.rename_tickers`; README "Symbols that moved"). On 2020-03-02 Ingersoll-Rand
+        plc (CIK 1466258) spun its industrial arm into Gardner Denver (1699150), which became
+        Ingersoll Rand Inc and took IR; Ingersoll-Rand plc became Trane Technologies and moved
+        to TT (EDGAR: 1466258 renamed 2020-02-24, 8-K 2020-03-02; 1699150 renamed 2020-02-26,
+        S-8 2020-03-02). The vendor follows the security (cached `TT` from 2010-01-04 is
+        Ingersoll-Rand; `IR` starts 2017-05-12, Gardner Denver's IPO), the membership history
+        the symbol. **TT 2010-11..2014-10 was Ingersoll-Rand too**, not another company: on
+        2014-11-28 the source switched from today's symbols to the symbols of the day in one
+        snapshot (TT -> IR, ANTM -> WLP, ZBH -> ZMH, TFC -> BBT, ...), and IR is absent from
+        exactly the snapshots that list TT. Fix: the history's `IR` rows dated before 2020-03-02 become `TT`,
+        a snapshot listing TT twice keeps one row (7 rows, 2007-11..2008-05, where Trane Inc
+        was also TT). Membership: IR 164 snapshots (2006-10..2009-06, 2014-11..2020-01,
+        2020-03..) -> **74** (2020-03-31..); TT 130 (2007-11..2008-05, 2010-11..2014-10,
+        2020-02..) -> **213** (2006-10..2009-06, 2010-11..). Gardner Denver's column is no
+        longer a member before 2020-03-31. Chains to match: TT = Ingersoll-Rand Co Ltd
+        (1160497) -> Ingersoll-Rand plc / Trane Technologies (1466258, `exchange`, open); IR =
+        Ingersoll Rand Inc (1699150) alone from 2020-03-02 (a `first` link, so Gardner Denver's
+        last 10-K carries into its window). Trane Inc (836102) is no link: its window lies inside
+        Ingersoll-Rand's, no price, no XBRL facts. Refresh from the EDGAR cache (no request):
+        IR 70 -> **38** filings (27 Ingersoll Rand Inc + 11 Gardner Denver, masked before
+        2020-03-02), TT 26 -> **69** (43 Ingersoll-Rand plc + 26 Trane Technologies); every
+        other ticker's rows identical, 43,887 -> 43,898 filings. Books (`specs/champions.yaml`):
+        the candidate never held IR or TT before; now holds TT on 29 of 332 rebalances,
+        2017-04..2019-12, at most 0.52% (mean 0.16%); EW holds TT on 332 rebalances (195).
+        Candidate net Sharpe 0.781 -> 0.781, gross 0.811 -> 0.812. Regression gate moved at most
+        +0.008 Sharpe (`fwl macro`), baseline re-saved. Still open: the history has no row for
+        Ingersoll-Rand in 2009-07..2010-10 under either symbol (16 snapshots, before the
+        backtest starts).
       * **No usable numbers despite a confirmed identity**: CBH, DYN, PD (pre-XBRL), HMA (XBRL
-        from 2010, window 2006-2007), and the old links of HLT, IR (Bermuda) and TT.
+        from 2010, window 2006-2007), and the old links of HLT and TT (Ingersoll-Rand Bermuda).
       * **The five `"successor"` overrides** (ASH, ADT, NE, IGT, DNB) use a CIK whose facts start
         years after the window; each could become a chain to its predecessor's CIK.
       * **Class sums, soft spots**: an undimensioned total can itself be one class (News Corp's

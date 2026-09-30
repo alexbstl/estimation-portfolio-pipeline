@@ -2,7 +2,7 @@
 import numpy as np
 import pandas as pd
 
-from .config import TICKER_ALIASES, TICKER_RENAMES
+from .config import SYMBOL_MOVES, TICKER_ALIASES, TICKER_RENAMES
 from .trading_calendar import incomplete_week
 from .prices import (
     DISCONTINUITY_RATIO,
@@ -188,23 +188,37 @@ def mask_recycled_columns(prices, daily_ret, weekly_ret, holders):
     return prices, daily_ret, weekly_ret, report
 
 
-def rename_tickers(table, renames=None):
+def rename_tickers(table, renames=None, moves=None):
     """A membership table with its ``ticker`` column mapped to the panel's symbols.
 
-    The default map is ``config.TICKER_ALIASES`` (spelling variants such as
-    ``BRKB`` for ``BRK-B``) together with ``config.TICKER_RENAMES`` (ticker
-    changes, ``BK`` -> ``BNY``). A table listing both symbols (the history
-    before and after the change, or both spellings) would then list the
-    company twice, so one row per ticker is kept — per snapshot date in the
-    historical table, which has a ``date`` column. ``None`` and tables without
-    a ``ticker`` column pass through unchanged.
+    Two maps, in this order:
+
+    1. ``renames``, by default ``config.TICKER_ALIASES`` (spelling variants
+       such as ``BRKB`` for ``BRK-B``) together with ``config.TICKER_RENAMES``
+       (ticker changes, ``BK`` -> ``BNY``), for every row.
+    2. ``moves``, by default ``config.SYMBOL_MOVES``: a symbol that passed to
+       another company, relabelled to its old holder's column on the rows
+       dated before the move (``IR`` before 2020-03-02 is ``TT``). Only the
+       historical table has a ``date`` column, so only it is touched.
+
+    A table then listing one column twice on one date (both symbols of a
+    change, both spellings, or an old holder's relabelled row beside its new
+    symbol) keeps one row per ticker — per snapshot date in the historical
+    table. ``None`` and tables without a ``ticker`` column pass through
+    unchanged.
     """
     if table is None or "ticker" not in getattr(table, "columns", []):
         return table
     renames = {**TICKER_ALIASES, **TICKER_RENAMES} if renames is None else renames
-    key = ["date", "ticker"] if "date" in table.columns else ["ticker"]
+    moves = SYMBOL_MOVES if moves is None else moves
     mapped = table.assign(ticker=table["ticker"].replace(renames))
-    return mapped.drop_duplicates(subset=key, keep="last").reset_index(drop=True)
+    if "date" not in mapped.columns:
+        return mapped.drop_duplicates(subset="ticker", keep="last").reset_index(drop=True)
+    dates = pd.to_datetime(mapped["date"])
+    for move in moves:
+        moved = (mapped["ticker"] == move.symbol) & (dates < pd.Timestamp(move.before))
+        mapped.loc[moved, "ticker"] = move.column
+    return mapped.drop_duplicates(subset=["date", "ticker"], keep="last").reset_index(drop=True)
 
 
 def _missing_fraction_in_span(prices):

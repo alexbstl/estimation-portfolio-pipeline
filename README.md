@@ -540,7 +540,10 @@ tradable` **0.781** / 0.811 (vol 13.13, max DD -27.40, turnover 30.44, 0.40%/yr,
 109.1 bp, Vol Bias 0.967, QLIKE 1.468); `LS minvar GE 1.25` 0.764 / 0.798 (IR vs floor -0.144);
 `LO minvar unconstrained` 0.738 / 0.792 (-0.329); `LS minvar unconstrained` 0.794 / 0.888
 (-0.040, 1.20%/yr, break-even 43.5 bp); `EW` 0.722 / 0.725. The order is unchanged and no solve
-fell back. The sensitivity table below predates this rerun.
+fell back. The sensitivity table below predates this rerun. After the IR/TT relabel (same day,
+*Symbols that moved*): candidate 0.781 / 0.812 (QLIKE 1.492); `LS minvar GE 1.25` 0.766 (IR vs
+floor -0.134); `LO minvar unconstrained` 0.739 (-0.328); `LS minvar unconstrained` 0.790
+(-0.047); `EW` 0.722 (0.250).
 
 **Two measured limitations** (`specs/champions_sensitivity.yaml`, the candidate's row reproduces the
 table above exactly):
@@ -3358,6 +3361,23 @@ daily form.
   name the vendor has stopped serving. `last_price_date` covers the whole loaded panel, so it is
   for that script only and never classifies a past date; the backtest's own test
   (`backtest.max_stale_days`) is taken as of each rebalance date.
+- **Symbols that moved** (2026-09-30; `SYMBOL_MOVES` in
+  [`pipeline/data/config.py`](pipeline/data/config.py)) — the price vendor follows the
+  *security*, the membership history the *symbol*. When a symbol passes to another company while
+  its old holder trades on under a new one, the history's rows for the symbol before the move
+  name a column that now holds the other company. Each entry `(symbol, before, column)` relabels
+  those rows on load, in both membership tables (`universe.rename_tickers`, with the renames), and
+  a snapshot that then lists the column twice keeps one row; the EDGAR windows are built from the
+  same mapped tables, so the identity chains follow. One entry: `IR` before 2020-03-02 is `TT`.
+  That day Ingersoll-Rand plc spun its industrial arm into Gardner Denver, which became Ingersoll
+  Rand Inc and took IR, while Ingersoll-Rand plc became Trane Technologies and moved to TT; the
+  cached `TT` column is Ingersoll-Rand from 2010, the `IR` column Gardner Denver from its 2017
+  IPO. Before the fix the index's Ingersoll-Rand was unpriced for 2014-11..2020-02 (the `IR`
+  column held a company not in the index, too young to be eligible) and Gardner Denver's column
+  was nominally a member from 2017. After it, TT is a member from 2006-10 (the source's own
+  2010-11..2014-10 rows already said TT: it wrote today's symbols until 2014-11-28; it has
+  neither symbol for 2009-07..2010-10) and IR from 2020-03-31. The candidate now holds TT on 29 of 332 rebalances (at most 0.52%); its net
+  Sharpe stays 0.781.
 - **Prices** — daily closes. `price_source: yfinance` (default, free, rate-limited, downloaded in
   small batches with retries) or `price_source: alpaca` (IEX daily bars back to about 2016, needs
   `ALPACA_API_KEY` + `ALPACA_SECRET_KEY`, or the `ALPACA_PAPER_*` / `ALPACA_LIVE_*` variants). When
@@ -3525,10 +3545,13 @@ daily form.
   shares and the price column runs through the merger as one series, so DuPont's share counts
   are multiplied by 1.282 into new-company shares (book equity and the other totals are not
   scaled). Anything else is a **`handover`** (a recycled symbol, a re-listing after a buyout, a
-  spin-off taking an old symbol): each side keeps its own basis. 22 chains: XOM, PSKY, APA,
-  AVGO, BLK, CEG, CI, DD, DELL, DIS, ETN, FOX, FOXA, GOOG, GOOGL, HLT, ICE, IR, MDT, Q, SNDK,
+  spin-off taking an old symbol): each side keeps its own basis. 21 chains: XOM, PSKY, APA,
+  AVGO, BLK, CEG, CI, DD, DELL, DIS, ETN, FOX, FOXA, GOOG, GOOGL, HLT, ICE, MDT, Q, SNDK,
   TT; DOW is a single dated link to Dow Inc from 2019-04-01 — Dow Chemical has no price in the
-  panel (the column starts 2019-03-20), so its filings could never produce an exposure.
+  panel (the column starts 2019-03-20), so its filings could never produce an exposure. IR is
+  likewise Ingersoll Rand Inc alone from 2020-03-02, and TT is Ingersoll-Rand (Bermuda, then
+  the Irish plc that became Trane Technologies) throughout, because the membership history's
+  IR before the 2020 spin-off is relabelled TT (see *Symbols that moved* above).
   At every refresh
   `find_reorganisations` looks at the current members whose filer first filed more than a year
   after the ticker entered the index, finds predecessors by name in SEC's

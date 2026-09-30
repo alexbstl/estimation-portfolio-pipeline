@@ -1022,15 +1022,16 @@ TICKER_CIK_CHAINS = {
              "INTERCONTINENTALEXCHANGE GROUP to 2014-05-29; NYSE Euronext acquisition "
              "closed 2013-11-13: each ICE share one new share"),
     ],
+    # One link, not a chain. The membership history's IR before 2020-03-02 is
+    # Ingersoll-Rand, which is TT's price column and is relabelled TT on load
+    # (``config.SYMBOL_MOVES``), so IR is Ingersoll Rand Inc alone. Its price
+    # column starts at Gardner Denver's 2017 IPO, the same filer; a "first"
+    # link keeps those filings, so the last one filed carries into 2020-03-02,
+    # and ``valid_from`` keeps them off the years before.
     "IR": [
-        Link(1160497, "Ingersoll-Rand Co Ltd",    None,         "2009-06-30", "first",    True,
-             "INGERSOLL RAND CO LTD (Bermuda); 25-NSE and 15-12B 2009-07-01; no XBRL facts"),
-        Link(1466258, "Ingersoll-Rand plc",       "2009-07-01", "2020-03-01", "exchange", True,
-             "INGERSOLL-RAND PLC 2009-07-01..2020-02-24; redomicile to Ireland, "
-             "one-for-one; renamed Trane Technologies (TT)"),
-        Link(1699150, "Ingersoll Rand Inc",       "2020-03-02", None,         "handover", True,
-             "GARDNER DENVER HOLDINGS until 2020-02-26; merged with Ingersoll-Rand's "
-             "industrial arm and took IR 2020-03-02"),
+        Link(1699150, "Ingersoll Rand Inc",       "2020-03-02", None,         "first",    True,
+             "GARDNER DENVER HOLDINGS 2017-02-28..2020-02-26, Ingersoll Rand Inc since; "
+             "merged with Ingersoll-Rand's industrial arm and took IR 2020-03-02"),
     ],
     "MDT": [
         Link(64670,   "Medtronic Inc",            None,         "2015-01-25", "first",    True,
@@ -1052,13 +1053,19 @@ TICKER_CIK_CHAINS = {
              "SANDISK CORP (new); 10-12B 2024-11-25; spun off from Western Digital "
              "2025-02-24"),
     ],
+    # The TT price column is Ingersoll-Rand's security under both its symbols
+    # (IR to 2020-03-01, TT since), and the membership history's IR rows
+    # before 2020-03-02 are relabelled TT (``config.SYMBOL_MOVES``). Trane Inc
+    # (CIK 836102, TT 2007-11..2008-06, acquired by Ingersoll-Rand) is not a
+    # link: its window lies inside Ingersoll-Rand's relabelled one, it has no
+    # price in the panel (which starts 2010) and no XBRL facts.
     "TT": [
-        Link(836102,  "Trane Inc",                None,         "2008-06-05", "first",    True,
-             "TRANE INC from 2007-11-13 (American Standard before); acquired by "
-             "Ingersoll-Rand, 15-12B 2008-06-05; no XBRL facts"),
-        Link(1466258, "Trane Technologies plc",   "2020-03-02", None,         "handover", True,
-             "Ingersoll-Rand plc (ticker IR) until renamed TRANE TECHNOLOGIES 2020-02-24; "
-             "its 2009-2020 filings are IR's history"),
+        Link(1160497, "Ingersoll-Rand Co Ltd",    None,         "2009-06-30", "first",    True,
+             "INGERSOLL RAND CO LTD (Bermuda); 25-NSE and 15-12B 2009-07-01; no XBRL facts"),
+        Link(1466258, "Ingersoll-Rand plc",       "2009-07-01", None,         "exchange", True,
+             "INGERSOLL-RAND PLC 2009-07-01..2020-02-24, Trane Technologies plc since; "
+             "redomicile to Ireland, one-for-one; kept the security through the "
+             "2020-03-02 spin-off, moving from IR to TT"),
     ],
 }
 
@@ -1149,8 +1156,10 @@ def find_reorganisations(members: dict, load_submissions, lookup) -> tuple:
        last report, the new filer's name at its first filing and the new
        filer's name today all have the same stem. The last condition is the
        one that matters for a *rename*: Trane Technologies started in 2009 as
-       Ingersoll-Rand plc, and took the TT symbol only with its 2020 rename, so
-       Ingersoll-Rand's 2009 predecessor is not TT's history.
+       Ingersoll-Rand plc and took the TT symbol only with its 2020 rename, so
+       whether Ingersoll-Rand's 2009 predecessor is TT's history depends on
+       where the symbol and the price column went, which is for a person to
+       settle (it is: ``config.SYMBOL_MOVES`` and TT's chain).
 
     Exactly one predecessor passing is accepted, as a two-link ``"exchange"``
     chain switching on the new filer's first filing date; the download then

@@ -35,6 +35,7 @@ from pipeline.data import fundamentals as fundamentals_module
 from pipeline.data import macro as macro_mod
 from pipeline.data import store as store_mod
 from pipeline.data import universe as universe_mod
+from pipeline.data.config import SYMBOL_MOVES, SymbolMove
 from pipeline.data.constituents import (
     _build_superset_tickers,
     current_snapshot,
@@ -1509,6 +1510,76 @@ class TestTickerAliases:
         hist.to_parquet(tmp_path / "data" / "sp500_historical_constituents.parquet")
         data = load_data(output_dir, DataConfig(use_historical_constituents=True))
         assert sorted(data["hist_constituents"]["ticker"]) == ["BRK-B", "OLD1"]
+
+
+class TestSymbolMoves:
+    """``config.SYMBOL_MOVES``: a symbol that passed to another company, relabelled by date."""
+
+    # The IR/TT shape: OLDCO traded as SYM until MOVE, then as NEWSYM; a second
+    # company took SYM on MOVE. The vendor keeps OLDCO in the NEWSYM column.
+    MOVES = [SymbolMove("SYM", "2020-03-02", "NEWSYM", "synthetic")]
+
+    def _hist(self):
+        dates = pd.to_datetime(["2019-12-31", "2020-01-31", "2020-02-28",
+                                "2020-03-31", "2020-04-30"])
+        snapshots = [["SYM", "A"], ["SYM", "NEWSYM", "A"], ["NEWSYM", "A"],
+                     ["SYM", "NEWSYM", "A"], ["SYM", "NEWSYM", "A"]]
+        return pd.DataFrame([(d, t) for d, names in zip(dates, snapshots) for t in names],
+                            columns=["date", "ticker"])
+
+    def _members(self, table, ticker):
+        return sorted(table.loc[table["ticker"] == ticker, "date"].dt.strftime("%Y-%m-%d"))
+
+    def test_rows_before_the_move_are_relabelled_and_after_it_are_not(self):
+        out = rename_tickers(self._hist(), {}, self.MOVES)
+        assert self._members(out, "NEWSYM") == ["2019-12-31", "2020-01-31", "2020-02-28",
+                                                "2020-03-31", "2020-04-30"]
+        assert self._members(out, "SYM") == ["2020-03-31", "2020-04-30"]
+        assert self._members(out, "A") == self._members(self._hist(), "A")
+
+    def test_a_snapshot_naming_the_column_twice_keeps_one_row(self):
+        out = rename_tickers(self._hist(), {}, self.MOVES)
+        assert not out.duplicated(["date", "ticker"]).any()
+        assert len(out[out["date"] == "2020-01-31"]) == 2          # NEWSYM, A
+
+    def test_the_current_list_has_no_dates_and_is_left_alone(self):
+        current = pd.DataFrame({"ticker": ["SYM", "NEWSYM"]})
+        assert list(rename_tickers(current, {}, self.MOVES)["ticker"]) == ["SYM", "NEWSYM"]
+
+    def test_the_windows_follow_the_relabel(self):
+        """The EDGAR resolver's windows: SYM starts at the move, NEWSYM at the start."""
+        windows = fundamentals_module.membership_windows(
+            rename_tickers(self._hist(), {}, self.MOVES)).set_index("ticker")
+        assert windows.loc["SYM", "first_in"] == pd.Timestamp("2020-03-31")
+        assert windows.loc["NEWSYM", "first_in"] == pd.Timestamp("2019-12-31")
+
+    def test_the_new_holders_column_is_not_a_member_before_the_move(self):
+        """Gardner Denver's IR column 2017-2020: priced, but not in the index."""
+        hist = rename_tickers(self._hist(), {}, self.MOVES)
+        universe = ["SYM", "NEWSYM", "A"]
+        before = get_constituent_mask(pd.Timestamp("2020-02-07"), universe, hist)
+        after = get_constituent_mask(pd.Timestamp("2020-04-03"), universe, hist)
+        assert list(before) == [False, True, True]
+        assert list(after) == [True, True, True]
+
+    def test_every_shipped_move_lands_on_a_price_column(self):
+        """Each entry's column is a panel column and not its own symbol."""
+        panel = pd.DataFrame(columns=sorted({m.column for m in SYMBOL_MOVES}
+                                            | {m.symbol for m in SYMBOL_MOVES}))
+        for move in SYMBOL_MOVES:
+            assert move.column != move.symbol and move.why
+            day_before = pd.Timestamp(move.before) - pd.Timedelta(days=1)
+            hist = pd.DataFrame({"date": [day_before], "ticker": [move.symbol]})
+            (landed,) = rename_tickers(hist)["ticker"]
+            assert landed == move.column and landed in panel.columns
+            on_the_day = hist.assign(date=pd.Timestamp(move.before))
+            assert list(rename_tickers(on_the_day)["ticker"]) == [move.symbol]
+
+    def test_ir_before_the_spin_off_is_tt(self):
+        hist = pd.DataFrame({"date": pd.to_datetime(["2015-01-30", "2020-01-31",
+                                                     "2020-03-31", "2020-03-31"]),
+                             "ticker": ["IR", "IR", "IR", "TT"]})
+        assert list(rename_tickers(hist)["ticker"]) == ["TT", "TT", "IR", "TT"]
 
 
 class TestMembershipTail:

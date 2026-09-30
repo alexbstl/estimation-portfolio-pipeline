@@ -1124,6 +1124,15 @@ class TestIdentityChains:
         assert [(l.cik, l.valid_from, l.valid_to) for l in dow] == \
             [(1751788, "2019-04-01", None)]
 
+    def test_tt_is_ingersoll_rand_throughout_and_ir_is_ingersoll_rand_inc_alone(self):
+        """The chains follow the price columns (``config.SYMBOL_MOVES``)."""
+        tt = fmod.TICKER_CIK_CHAINS["TT"]
+        assert [(l.cik, l.valid_from, l.valid_to, l.via) for l in tt] == \
+            [(1160497, None, "2009-06-30", "first"), (1466258, "2009-07-01", None, "exchange")]
+        ir = fmod.TICKER_CIK_CHAINS["IR"]
+        assert [(l.cik, l.valid_from, l.valid_to, l.via) for l in ir] == \
+            [(1699150, "2020-03-02", None, "first")]
+
     def test_the_join_carries_the_ticker_across_the_switch(self):
         """Two windows for one ticker: the union is kept, not the first one."""
         frame = pd.DataFrame({
