@@ -1,0 +1,51 @@
+# Stage D: results
+
+Pre-registration: [`stage_d_preregistration.md`](stage_d_preregistration.md).
+Spec: `specs/alpha_stageD.yaml`. Source table: `scripts/source_table.py
+output/backtest_compare/alpha_stageD` (selection only; the holdout columns only
+with `--read-holdout`).
+
+## 1. The selection-window verdict (written before the holdout was read)
+
+Asset-level IC (Spearman, `mu` against the compounded return of the next `h`
+weeks), Newey-West t at 4 lags; selection window = rebalances before
+2023-04-01 purged at `h`; halves split at the midpoint by count. TC = mean
+transfer coefficient on the selection window. Rows at `LO minvar tradable`
+constraints, RA 3, biweekly; 237-241 rebalances.
+
+| signal | h | IC | t | IC H1 (t) | IC H2 (t) | TC |
+| --- | --- | --- | --- | --- | --- | --- |
+| residual momentum | 1 | -0.0021 | -0.49 | -0.0013 (-0.20) | -0.0029 (-0.52) | 0.44 |
+| | 2 | -0.0036 | -0.87 | -0.0047 (-0.76) | -0.0026 (-0.46) | 0.44 |
+| | **4** | **-0.0056** | **-1.11** | **-0.0106 (-1.53)** | **-0.0006 (-0.09)** | 0.44 |
+| | 8 | -0.0054 | -0.96 | -0.0074 (-1.01) | -0.0035 (-0.41) | 0.44 |
+| industry momentum | 1 | +0.0027 | 0.62 | +0.0053 (0.87) | +0.0000 (0.00) | 0.52 |
+| | 2 | +0.0059 | 1.32 | +0.0010 (0.16) | +0.0107 (1.68) | 0.52 |
+| | **4** | **+0.0073** | **1.31** | **-0.0006 (-0.09)** | **+0.0152 (1.85)** | 0.52 |
+| | 8 | +0.0121 | 1.78 | +0.0036 (0.39) | +0.0206 (2.15) | 0.52 |
+| earnings drift | 1 | +0.0037 | 1.07 | +0.0040 (0.75) | +0.0034 (0.76) | 0.54 |
+| | 2 | +0.0025 | 0.74 | +0.0027 (0.53) | +0.0024 (0.49) | 0.54 |
+| | **4** | **+0.0025** | **0.58** | **-0.0009 (-0.14)** | **+0.0059 (1.07)** | 0.54 |
+| | 8 | +0.0045 | 0.80 | -0.0015 (-0.16) | +0.0104 (1.56) | 0.54 |
+
+**The bar** (h = 4): (a) selection t >= +2.39 and (b) positive with t >= 1 in
+both halves.
+
+| signal | (a) t >= 2.39 | (b) both halves positive, t >= 1 | verdict |
+| --- | --- | --- | --- |
+| residual momentum | -1.11: no | -1.53 / -0.09: no | **fail** |
+| industry momentum | 1.31: no | -0.09 / 1.85: no | **fail** |
+| earnings drift | 0.58: no | -0.14 / 1.07: no | **fail** |
+
+**No signal passes at the source.** By the pre-registration the portfolio step
+is therefore not run for any of them, and no variant is added.
+
+Checks that the signals were live, not degenerate (no returns involved): all
+three give a distinct `mu` to every one of the ~437 active names at every
+rebalance; the SUE is live for 83-95% of active names on most dates.
+
+One procedural note. `run_experiment.py` prints a `SELECTION vs HOLDOUT`
+portfolio block at the end of every run, and its last lines (Sharpe, IR and
+drawdown in both windows for the three rows) were on screen before this
+verdict was written. No source-level holdout number had been computed or seen,
+and the verdict above is a function of the selection-window IC alone.

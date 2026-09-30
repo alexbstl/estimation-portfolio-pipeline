@@ -1,0 +1,86 @@
+# Stage D — three stock-specific signals, pre-registered.
+#
+# PRE-REGISTRATION: docs/stage_d_preregistration.md (committed 2026-09-30,
+# before any of the three signals was computed; one amendment, also before
+# any signal was scored: the winsorisation clips at median +/- 3 robust SD).
+# Trial ledger: docs/trial_ledger.md, rows 9-11.
+#
+# THE THREE SIGNALS (n_signals = 3; expected sign positive for all three)
+#
+#   residual_momentum   sum of the characteristic model's weekly residuals
+#                       over weeks t-52..t-4 / their SD (Blitz, Huij & Martens 2011)
+#   industry_momentum   the GICS sub-industry's cap-weighted buy-and-hold
+#                       return over weeks t-26..t-1 (Moskowitz & Grinblatt 1999)
+#                       — a factor-timing signal on the industry block
+#   earnings_drift      SUE of the latest 10-Q/10-K, live 60 trading days after
+#                       the filing (Bernard & Thomas 1989; Foster, Olsen &
+#                       Shevlin 1984). Needs output/data/earnings_surprises.parquet:
+#                       `python -m pipeline.data.earnings` (cached facts, no download)
+#
+#   mu = 0.02 * sqrt(D) * z, z the robust-clipped z-score, residualised on the
+#   risk model's exposures (all blocks; all but the sub-industries for
+#   industry_momentum).
+#
+# THE BAR (Bonferroni, multiple_comparison_bar(3) = 2.39)
+#
+#   A signal passes at the source only if, at the PRIMARY HORIZON h = 4 weeks:
+#     (a) its asset-level IC on the selection window (before 2023-04-01,
+#         purged at h) has Newey-West t >= +2.39; and
+#     (b) the IC is positive with t >= 1 in BOTH selection halves.
+#   h = 1, 2, 8 are reported and do not enter the verdict. The holdout
+#   (2023-04-01 on) is read once, after the verdict, and chooses nothing.
+#
+# SECTION 1 (2026-09-30): the three signals at `LO minvar tradable`
+# constraints, RA 3, plus the floor and EW. Not to be changed.
+#
+# SECTION 2 (only if a signal passes): RA 2 and RA 5 for that signal, added
+# below in a dated section; RA 3 is its Section 1 row.
+
+experiment:
+  name: alpha_stageD
+  output_subdir: alpha_stageD
+
+  data:
+    source: sp500
+    start_date: "2010-01-01"
+    use_historical_constituents: true
+
+  evaluation:
+    benchmark: spy
+    extra_benchmarks: ["LO minvar tradable"]
+    holdout_start: "2023-04-01"
+
+  defaults:
+    returns:
+      method: risk_only
+      params:
+        ic_prior: 0.02
+
+    backtest:
+      strategy: meanvar
+      window_weeks: 104
+      rebalance_freq: 2
+      risk_aversion: 3.0
+      constraints:
+        long_only: true
+        max_position: 0.02
+        gross_exposure: null
+        turnover_limit: 0.30
+        factor_exp_limit: null
+
+  strategies:
+    # --- Section 1 (2026-09-30): the three signals -------------------------
+    "RM LO RA3":
+      returns: { method: residual_momentum }
+    "IM LO RA3":
+      returns: { method: industry_momentum }
+    "ED LO RA3":
+      returns: { method: earnings_drift }
+
+    # --- floor and reference -------------------------------------------------
+    "LO minvar tradable":
+      returns: { method: risk_only }
+      backtest: { strategy: minvar }
+    "EW":
+      returns: { method: risk_only }
+      backtest: { strategy: equal }
