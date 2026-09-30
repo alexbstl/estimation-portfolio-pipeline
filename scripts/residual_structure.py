@@ -146,7 +146,7 @@ DEFAULT_SPEC = REPO_ROOT / "specs" / "champions.yaml"
 
 # label -> the strategy in the spec whose saved weights that label refers to.
 # The covariance settings and the rebalance calendar are taken from the first.
-PORTFOLIOS = {"minvar": "LO minvar tradable", "alpha": "GE 1.25 RA3"}
+PORTFOLIOS = {"minvar": "LO minvar tradable", "ls_minvar": "LS minvar GE 1.25"}
 
 ANNUALISE = np.sqrt(52) * 100      # weekly variance -> annualised volatility, in percent
 TOP_EIGENVALUES = 10
