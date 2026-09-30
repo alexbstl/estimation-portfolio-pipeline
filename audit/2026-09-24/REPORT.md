@@ -1,12 +1,12 @@
 # Estimation and portfolio pipeline audit — consolidated report
 
-## Latest independent review — A17 repairs at 1779b5b
+## Latest independent review — A17-R4 verified at d979fdf
 
-**The three A17 review findings R1–R3 are now verified fixed in their tested scopes.** The full project suite passes **938 tests with warnings treated as errors**, the saved regression comparison has **zero differences**, and three adapted independent repair checks pass. A17 as a whole still has the acknowledged price-input gap: optional size/value panels can be stale after a price-only refresh. An independent warm-versus-cold reproduction confirms it. The response says this is in TODO, but the current checklist omits it and still calls historical data retention the only remaining limitation. Detailed results and evidence are at the end of this report.
+**The known A17 code findings R1–R4 are now verified fixed in their tested scopes.** The latest full project suite passes **969 tests with warnings treated as errors**, the saved regression comparison has **zero differences**, and **nine independent R4 checks pass**. The price-dependent panel keys now change when needed and warm/cold calculations agree for all four price-sensitive styles under both exposure timings. TODO correctly records R4's closure. Historical input retention remains open; fingerprints do not restore old data. Detailed verification is at the end of this report.
 
-**The catalog review is closed within its stated scope.** The substantive catalog findings and the two remaining manifest wording qualifications have been addressed. At `58b1faa`, all seven rankings, the rule-2 selection text and CSV, and the final candidate's bucket CSV reproduced from the archive; the CSV checks use a numerical tolerance of `1e-12`. All 30 hashes in TODO's audit section were on the branch. The follow-up at `b91465f` changes only audit documentation and tracks the prior verification evidence; its seven panel fingerprints match the current cache. Exact historical backtest reruns remain unsupported, and A17 stays open.
+**The catalog review is closed within its stated scope.** The substantive catalog findings and the two remaining manifest wording qualifications have been addressed. At `58b1faa`, all seven rankings, the rule-2 selection text and CSV, and the final candidate's bucket CSV reproduced from the archive; the CSV checks used a numerical tolerance of `1e-12`. All 30 hashes in TODO's audit section were on that branch. At `b91465f`, the seven panel fingerprints matched the cache then present. These are dated verification results; A17's historical-input-retention remainder remains open.
 
-The champion spec is risk-only, schema defaults are `corr_shrink: 0.10` / `gamma_calm_named: 3.0`, and the previously checked saved final candidate Sharpe / Vol Bias / QLIKE are **0.801 / 0.970 / 1.501**. The five current champion manifests match the current resolved specs, source and package versions, and their saved output sets pass integrity checks. The affected optional fundamental styles are not in the champion configuration. This review does **not** rerun the historical champions or establish full pipeline/deployment validity. Other open work remains catalogued in TODO and the project responses.
+The champion spec is risk-only, schema defaults are `corr_shrink: 0.10` / `gamma_calm_named: 3.0`, and the previously checked saved final candidate Sharpe / Vol Bias / QLIKE are **0.801 / 0.970 / 1.501**. The five saved champion output sets still pass integrity checks, but their manifests record source revision `6a6eaae` and do not match today's source hash; they are historical runs, not fresh results from this checkout. The affected optional fundamental styles are not in the champion configuration. This review does **not** rerun the historical champions, independently verify the new EDGAR identity/corporate-action work, or establish full pipeline/deployment validity. Other open work remains catalogued in TODO and the project responses.
 
 This report consolidates the original audit, independent verification and project responses. Read dated sections as historical assessments of their stated revisions. Source-line links in those sections refer to the versions reviewed then.
 
@@ -1379,3 +1379,28 @@ current picture.
   from `main` until a new champion replaces it; the account will be reset
   at switchover, and the execution findings (A10, A13, reconciliation) are
   part of that work.
+
+---
+
+# Independent A17-R4 verification and code-finding closure — d979fdf, 2026-09-27
+
+**Verdict: the R4 fix and tracking correction are verified. No remaining finding in this focused review of the known A17 code defects.** Inspected `6d7241a` and the response at `d979fdf`. The new per-date digest covers the derived fundamental values used by each date's cross-section. The lagged key includes the previous date's digest; models without fundamental styles omit the new key part. The source namespace also changes on this implementation update, as the response acknowledges. TODO now records R4 and preserves the historical-input-retention limitation.
+
+## Independent checks
+
+- **969 project tests passed in 105.17 seconds**, with warnings treated as errors.
+- **Nine independent post-fix checks passed in 1.79 seconds.** Tested `size`, `value`, `earnings_yield` and `payout` individually under both contemporaneous and lagged timing. After a price-only change, the keys change, exposures differ from the old calculation, and warm/cold outputs agree to `1e-12`. These checks also re-prepare the same model instance to verify that memoized digests reset. A ninth check warms the lagged cache and changes only the preceding week's price: the current exposure key stays fixed, the lagged key changes, and warm/cold lagged exposures agree.
+- The project's additional tests cover unchanged keys without fundamental styles and no invalidation from a later-date price change.
+- **Saved regression comparison: PASS, worst absolute difference 0.** This compares existing run files with the existing baseline; it is not an independent cold historical backtest rerun.
+
+The response is right about the historical reproduction's assertions: the round-two test first asserted the old key collision and old-exposure reuse to establish the defect. A correct fix necessarily invalidates those assertions. Preserved that file as historical evidence and added a post-fix test with the appropriate expectations; its historical xfail status is not used to decide closure.
+
+## Scope and remaining work
+
+R1–R3 remain closed as previously verified; R4 is now closed too. A17's remaining historical-data limitation is accurately described: the run identity detects changed inputs, but immutable snapshots are needed to recover the old data. This conclusion covers the identified defects and tested behavior, not a proof that every possible reuse edge case is absent.
+
+The five saved champion output sets remain intact, but their recorded source revision is `6a6eaae` and their source hashes differ from this checkout. That is expected after subsequent implementation changes; the report opening now labels them as historical instead of repeating the earlier statement that their source identities match current code. No champion rerun or data refresh was performed here.
+
+The appended EDGAR, corporate-action, stale-cache-deletion and deployment notes are project context, not independently verified conclusions of this A17 check. The full suite includes their repository tests, but this review does not reconcile their filer mappings, exchange ratios, coverage counts or external account state against source records. Those notes do not close other audit findings.
+
+Evidence is under `verification/a17_round3/`: `test_price_identity.py`, `independent_checks.txt`, `full_suite.txt`, `regression_comparison.txt` and `champion_provenance.json`. The new tests operate on temporary synthetic data and caches. No production code, market data, saved research, baseline or deployment setting was changed.
