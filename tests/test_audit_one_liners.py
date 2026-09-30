@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from pipeline.backtest import backtest_returns, equal_weight_benchmark
+from pipeline.backtest import backtest_returns
 from pipeline.data import DataConfig, compute_returns, load_data
 from pipeline.estimation.characteristic_panel import clip_returns, compute_panel
 from pipeline.portfolio import make_parametric_problem, solve_optimization
@@ -91,16 +91,6 @@ class TestHistoricalConstituentsFlag:
     def test_flag_on_loads_the_cached_file(self, store):
         data = load_data(store, DataConfig(use_historical_constituents=True))
         assert list(data["hist_constituents"]["ticker"]) == ["A"]
-
-
-class TestEqualWeightBenchmark:
-    """A14: the benchmark averaged zero-filled names that had no return."""
-
-    def test_names_without_a_return_are_left_out(self):
-        dates = pd.date_range("2020-01-03", periods=3, freq="W-FRI")
-        raw = pd.DataFrame({"A": [.1, .1, .1], "B": [np.nan, .3, np.nan]}, index=dates)
-        ew = equal_weight_benchmark(raw.fillna(0), raw, dates[1:])
-        np.testing.assert_allclose(ew, [.2, .1])
 
 
 class TestFirstReturn:

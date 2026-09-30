@@ -891,3 +891,35 @@ class TestExcludeUnclassified:
         with pytest.raises(ValueError, match="constituents"):
             select_window(weekly.index[-1], bt, prices.columns, weekly, weekly.fillna(0),
                           daily.fillna(0), None, daily_raw=daily, prices=prices)
+
+
+class TestEqualWeightBenchmark:
+    """A14: EW_Bench is 1/N over the active names, traded to and held with drift."""
+
+    def test_it_is_the_equal_strategy_on_the_same_active_set(self, data, cov_estimator,
+                                                          tmp_path):
+        """A non-member with returns is not in it, and it drifts between rebalances:
+        it is exactly the gross return of the ``equal`` strategy on the same dates."""
+        tickers = data["universe"]
+        weeks = data["weekly_ret"].index
+        # T00 is never a member; everyone else always is.
+        hist = pd.DataFrame([(d, t) for d in weeks[::13] for t in tickers[1:]],
+                            columns=["date", "ticker"])
+        members_only = {**data, "hist_constituents": hist}
+        # A big weekly return on the non-member: an average over "has a return"
+        # would pick it up.
+        weekly = data["weekly_ret"].copy()
+        weekly[tickers[0]] = 0.5
+        members_only["weekly_ret"] = weekly
+
+        opt = _run(_backtest_spec(strategy="minvar"), members_only, cov_estimator,
+                   tmp_path / "opt", "risk_only", label="MV")
+        ew = _run(_backtest_spec(strategy="equal"), members_only, cov_estimator,
+                  tmp_path / "ew", "risk_only", label="EQ")
+        bench = opt["oos_returns"]["EW_Bench"]
+        np.testing.assert_allclose(bench, ew["oos_returns"]["EQ_OOS"].loc[bench.index],
+                                   rtol=0, atol=1e-15)
+        assert (ew["oos_weights"][tickers[0]] == 0).all()
+        # And not the old weekly average of every name with a return.
+        average = weekly.loc[bench.index].mean(axis=1)
+        assert not np.allclose(bench, average)

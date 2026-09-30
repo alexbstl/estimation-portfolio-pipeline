@@ -834,20 +834,6 @@ def backtest_returns(weights_df, returns_df, exits: pd.DataFrame = None) -> pd.S
     return book_path(weights_df, returns_df, exits).returns
 
 
-def equal_weight_benchmark(weekly_ret, weekly_ret_raw, dates) -> pd.Series:
-    """Each week's mean return over the names that have a return that week.
-
-    ``weekly_ret`` is the clipped, zero-filled panel the strategy is scored
-    on; ``weekly_ret_raw`` is the same panel before the zero fill, whose NaN
-    marks a name with no price that week (not yet listed, or gone). Averaging
-    the zero-filled panel counted those names as a flat 0% and dragged the
-    benchmark toward zero. Index membership is not applied here: a name
-    with a price but outside the index that week still counts.
-    """
-    has_return = weekly_ret_raw.loc[dates].notna()
-    return weekly_ret.loc[dates].where(has_return).mean(axis=1)
-
-
 # ---------------------------------------------------------------------------
 # The walk-forward loop
 # ---------------------------------------------------------------------------
@@ -885,7 +871,9 @@ def run_walk_forward(bt: BacktestSpec, data: dict, output_dir: Path,
 
     ``oos_returns`` holds the strategy's gross column (``<label>_OOS``), its
     net-of-costs column (``<label>_NET``, ``bt.costs``) and the benchmarks,
-    which are gross.
+    which are gross: ``EW_Bench``, 1/N over each step's active names held with
+    drift between this strategy's rebalances, and ``RP_Bench``, inverse
+    volatility on the same names.
 
     Between rebalances the book holds its shares and its weights drift
     (``backtest_returns``); the solve at each rebalance is handed those drifted
@@ -977,6 +965,14 @@ def run_walk_forward(bt: BacktestSpec, data: dict, output_dir: Path,
     pre_trade_weights = pd.DataFrame(index=rebalance_dates, columns=universe, dtype=float)
     pre_trade_weights.iloc[0] = 0.0
     rp_weights = pd.DataFrame(index=rebalance_dates, columns=universe, dtype=float)
+    # The equal-weight benchmark's targets: 1/N over this step's active names —
+    # the same point-in-time members, eligibility and current prices the
+    # strategy is chosen from — traded to at each rebalance and held with drift
+    # between (``book_path``), exactly like the strategy. So ``EW_Bench`` is a
+    # book someone could have held (audit A14), not a weekly average of
+    # whatever had a return, which counted non-members and re-traded to 1/N
+    # every week for free.
+    ew_weights = pd.DataFrame(index=rebalance_dates, columns=universe, dtype=float)
     mu_diagnostics = []
     risk_diagnostics = []
     # The signal-level record: mu and sigma over the active names at each step,
@@ -1006,6 +1002,7 @@ def run_walk_forward(bt: BacktestSpec, data: dict, output_dir: Path,
                                daily_ret_full, hist_constituents, daily_raw=daily_ret_raw,
                                prices=prices, constituents=data.get("constituents"))
         n_active_history.append(window.n_active)
+        ew_weights.loc[date] = equal_weights(window.active_mask, N_full)
 
         if window.n_active < K + 1:
             # Too few active names for a factor model — equal-weight them.
@@ -1137,7 +1134,7 @@ def run_walk_forward(bt: BacktestSpec, data: dict, output_dir: Path,
     results_dict = {
         f"{name}{GROSS_SUFFIX}": ret_raw,
         f"{name}{NET_SUFFIX}": cost_account["net"],
-        "EW_Bench": equal_weight_benchmark(weekly_ret_full, weekly_ret_raw, ret_raw.index),
+        "EW_Bench": backtest_returns(ew_weights, weekly_ret_held, exits),
     }
     if rp_weights.notna().any().any():
         results_dict["RP_Bench"] = backtest_returns(rp_weights.dropna(how="all"),

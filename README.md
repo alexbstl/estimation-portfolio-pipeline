@@ -275,9 +275,11 @@ turnover limit, the trading penalties and the reported turnover all measure real
 2026-09-24 the targets were forward-filled and re-applied every week, an unrecorded weekly
 rebalance). Every trade the simulation makes is recorded in `trades.parquet`, one row per name
 traded (date, ticker, signed weight, kind: `rebalance`, `exit`, `limit` or `unpriced`), and the
-reported turnover is read from it. The risk-parity benchmark is built the same way; `EW_Bench` is each week's mean return
-over the names that have one. [`pipeline/metrics.py`](pipeline/metrics.py) turns each series into
-the metrics table.
+reported turnover is read from it. The two backtest benchmarks are built the same way, on the
+strategy's own active names and rebalance dates and held with drift between them: `RP_Bench` is
+inverse volatility, and `EW_Bench` is 1/N (since 2026-09-30, audit A14; before, it was each week's
+mean return over every name with a price, members or not, re-traded to 1/N weekly for free). Both
+are gross. [`pipeline/metrics.py`](pipeline/metrics.py) turns each series into the metrics table.
 
 ### Data flow
 
