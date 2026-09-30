@@ -29,6 +29,7 @@ from .etf import download_etf_prices
 from .fundamentals import COLUMNS as FUNDAMENTAL_COLUMNS
 from .fundamentals import (
     download_fundamentals,
+    former_holders,
     fundamentals_health,
     membership_windows,
 )
@@ -381,7 +382,8 @@ def collect_data(cfg: DataConfig, output_dir: Path, verbose=True):
 
     # 6. Universe
     prices, daily_ret, weekly_ret, universe, price_health = apply_universe_config(
-        prices, daily_ret, weekly_ret, cfg, verbose=verbose)
+        prices, daily_ret, weekly_ret, cfg, verbose=verbose,
+        former_holders=former_holders(output_dir / EDGAR_CACHE_SUBDIR))
     if verbose:
         print(f"  Clean universe: {len(universe)} tickers")
 
@@ -808,7 +810,8 @@ def update_data(cfg: DataConfig, output_dir: Path, verbose=True):
         verbose=verbose, what="benchmark")
 
     prices, daily_ret, weekly_ret, universe, price_health = apply_universe_config(
-        prices, daily_ret, weekly_ret, cfg, verbose=verbose)
+        prices, daily_ret, weekly_ret, cfg, verbose=verbose,
+        former_holders=former_holders(output_dir / EDGAR_CACHE_SUBDIR))
     if verbose:
         print(f"  Clean universe: {len(universe)} tickers")
 
@@ -832,7 +835,8 @@ def load_data(output_dir: Path, cfg: DataConfig):
     weekly_ret = pd.read_parquet(data_dir / "returns_weekly.parquet")
     macro = pd.read_parquet(data_dir / "macro.parquet")
     prices, daily_ret, weekly_ret, universe, price_health = apply_universe_config(
-        prices, daily_ret, weekly_ret, cfg)
+        prices, daily_ret, weekly_ret, cfg,
+        former_holders=former_holders(output_dir / EDGAR_CACHE_SUBDIR))
 
     # Historical membership only when the config asks for it: the file on disk
     # says some earlier run downloaded it, not that this run wants it.

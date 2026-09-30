@@ -649,6 +649,27 @@ TICKER_CIK_OVERRIDES = {
 }
 
 
+def former_holders(cache_dir) -> pd.DataFrame:
+    """The recycled symbols, one row per ``"former"`` entry of ``TICKER_CIK_OVERRIDES``.
+
+    Columns ``ticker``, ``holder``, ``window_start``, ``window_end`` (the
+    membership window the former holder held the symbol in) and
+    ``last_filing``, that holder's last EDGAR filing date read from the cached
+    submissions document (NaT when it is not cached). No request is made: the
+    price side (``universe.recycled_price_columns``) uses this on every load.
+    """
+    rows = []
+    for (ticker, start, end), (cik, company, kind, verified) in TICKER_CIK_OVERRIDES.items():
+        if kind != "former" or not verified:
+            continue
+        submissions = _read_cache(Path(cache_dir) / "submissions" / f"CIK{int(cik):010d}.json.gz")
+        rows.append({"ticker": ticker, "holder": company,
+                     "window_start": pd.Timestamp(start), "window_end": pd.Timestamp(end),
+                     "last_filing": filing_span(submissions)[1]})
+    return pd.DataFrame(rows, columns=["ticker", "holder", "window_start", "window_end",
+                                       "last_filing"])
+
+
 def membership_windows(hist_constituents) -> pd.DataFrame:
     """``[ticker, first_in, last_in]`` -- when each ticker was in the index.
 

@@ -131,6 +131,63 @@ def correct_price_panels(prices, daily_ret, weekly_ret, corrections=None):
     return prices, daily_ret, weekly_ret
 
 
+# How long a price column may run past its former holder's last EDGAR filing
+# before it is taken to be somebody else's: a company files for months after it
+# stops trading (a final 10-K, deregistration), rarely for a year.
+RECYCLED_GRACE = pd.Timedelta(days=365)
+
+
+def recycled_price_columns(prices, holders) -> pd.DataFrame:
+    """Which recycled symbols' price columns belong to a different company.
+
+    ``holders`` is ``fundamentals.former_holders``: each symbol the index held
+    for a company that has since gone, with that company's membership window
+    and last filing. The vendor serves a symbol's *current* holder only (no
+    column in this set splices two companies; measured 2026-09-20), so a
+    column is the index member's only if it has prices inside the window and
+    stops when the member did. It is someone else's when
+
+      * it holds no price inside the membership window, or
+      * it keeps trading more than ``RECYCLED_GRACE`` after the former
+        holder's last filing (the company was gone; the column was not).
+
+    One row per symbol with a column: ``in_window`` (price days inside the
+    window), ``prices_to``, ``last_filing``, ``other_company`` (bool).
+    """
+    rows = []
+    for h in holders.itertuples(index=False):
+        if h.ticker not in prices.columns:
+            continue
+        column = prices[h.ticker].dropna()
+        if column.empty:
+            continue
+        in_window = int(column.loc[h.window_start:h.window_end].size)
+        outlived = (pd.notna(h.last_filing)
+                    and column.index.max() > h.last_filing + RECYCLED_GRACE)
+        rows.append({"ticker": h.ticker, "holder": h.holder, "in_window": in_window,
+                     "prices_to": column.index.max(), "last_filing": h.last_filing,
+                     "other_company": in_window == 0 or bool(outlived)})
+    return pd.DataFrame(rows, columns=["ticker", "holder", "in_window", "prices_to",
+                                       "last_filing", "other_company"])
+
+
+def mask_recycled_columns(prices, daily_ret, weekly_ret, holders):
+    """Blank the price and return columns ``recycled_price_columns`` says are
+    another company's. Returns ``(prices, daily_ret, weekly_ret, report)``.
+
+    The ticker then has no data, so the universe filter drops it and the
+    backtest never sees a return from a company it did not mean. Nothing is
+    written to disk.
+    """
+    report = recycled_price_columns(prices, holders)
+    wrong = list(report.loc[report["other_company"], "ticker"])
+    if wrong:
+        prices, daily_ret, weekly_ret = prices.copy(), daily_ret.copy(), weekly_ret.copy()
+        for frame in (prices, daily_ret, weekly_ret):
+            frame[[t for t in wrong if t in frame.columns]] = np.nan
+    return prices, daily_ret, weekly_ret, report
+
+
 def rename_tickers(table, renames=None):
     """A membership table with its ``ticker`` column mapped to the panel's symbols.
 
@@ -290,7 +347,8 @@ def eligible_at(date, prices: pd.DataFrame, weekly_ret: pd.DataFrame, *,
     return eligible
 
 
-def apply_universe_config(prices, daily_ret, weekly_ret, cfg, verbose=False):
+def apply_universe_config(prices, daily_ret, weekly_ret, cfg, verbose=False,
+                          former_holders=None):
     """Apply a ``DataConfig``'s price-health policy in one place.
 
     The three entry points in ``store.py`` (collect, update, load) all need
@@ -301,7 +359,10 @@ def apply_universe_config(prices, daily_ret, weekly_ret, cfg, verbose=False):
     what the universe filter decided on.
 
     Dated vendor-factor corrections come first (``correct_price_panels``,
-    DD's 2019-06-03), then ticker changes are spliced
+    DD's 2019-06-03); then, given ``former_holders``
+    (``fundamentals.former_holders``), a recycled symbol's column that holds
+    another company's prices is blanked (``mask_recycled_columns``); then
+    ticker changes are spliced
     (``splice_renamed_panels``: the prices are joined and the renamed names'
     returns recomputed from them), so the filter and everything after it see
     one correct column per company.
@@ -311,6 +372,12 @@ def apply_universe_config(prices, daily_ret, weekly_ret, cfg, verbose=False):
     from the splice.
     """
     prices, daily_ret, weekly_ret = correct_price_panels(prices, daily_ret, weekly_ret)
+    if former_holders is not None and not former_holders.empty:
+        prices, daily_ret, weekly_ret, recycled = mask_recycled_columns(
+            prices, daily_ret, weekly_ret, former_holders)
+        if verbose and recycled["other_company"].any():
+            print(f"  Recycled symbols masked (another company's prices): "
+                  f"{int(recycled['other_company'].sum())} columns")
     prices, daily_ret, weekly_ret = splice_renamed_panels(prices, daily_ret, weekly_ret)
     if (cfg.max_discontinuities is not None
             and cfg.discontinuity_action == "mask_days"):

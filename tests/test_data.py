@@ -1824,3 +1824,45 @@ class TestPriceCorrections:
         (dd,) = [c for c in PRICE_CORRECTIONS if c.ticker == "DD"]
         right, vendor = 3 * 76.10 / (76.10 + 24.81), 1 / 0.4725
         assert dd.multiplier == pytest.approx(right / vendor, abs=1e-4)
+
+
+class TestRecycledPriceColumns:
+    """A recycled symbol's column holding another company's prices is blanked."""
+
+    @staticmethod
+    def _holders():
+        return pd.DataFrame({
+            "ticker": ["OLD", "GONE", "REAL"],
+            "holder": ["Old Co", "Gone Co", "Real Co"],
+            "window_start": pd.to_datetime(["2006-10-31", "2006-10-31", "2010-01-01"]),
+            "window_end": pd.to_datetime(["2009-06-30", "2010-06-30", "2012-06-30"]),
+            "last_filing": pd.to_datetime(["2009-12-31", "2011-02-14", "2012-12-31"]),
+        })
+
+    @staticmethod
+    def _prices():
+        days = pd.bdate_range("2010-01-04", "2016-12-30")
+        prices = pd.DataFrame(100.0, index=days, columns=["OLD", "GONE", "REAL", "XOM"])
+        prices.loc[:"2017-12-31", "OLD"] = np.nan
+        prices.loc["2015-01-01":, "OLD"] = 50.0        # a new company from 2015
+        prices.loc["2012-09-28":, "REAL"] = np.nan     # stopped when the company did
+        return prices
+
+    def test_the_verdicts(self):
+        from pipeline.data.universe import recycled_price_columns
+        report = recycled_price_columns(self._prices(), self._holders()).set_index("ticker")
+        # No price inside its window; trading years after its holder was gone;
+        # inside the window and stopping with its holder.
+        assert report["other_company"].to_dict() == {"OLD": True, "GONE": True,
+                                                     "REAL": False}
+        assert report.loc["GONE", "in_window"] > 0
+
+    def test_masked_everywhere_prices_and_returns(self):
+        from pipeline.data.universe import compute_returns, mask_recycled_columns
+        prices = self._prices()
+        daily, weekly = compute_returns(prices)
+        p2, d2, w2, _ = mask_recycled_columns(prices, daily, weekly, self._holders())
+        for frame in (p2, d2, w2):
+            assert frame[["OLD", "GONE"]].isna().all().all()
+        pd.testing.assert_series_equal(p2["REAL"], prices["REAL"])
+        pd.testing.assert_series_equal(d2["XOM"], daily["XOM"])
