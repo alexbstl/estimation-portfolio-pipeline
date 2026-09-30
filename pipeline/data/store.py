@@ -48,6 +48,7 @@ from .prices import (
 from .universe import (
     apply_universe_config,
     compute_returns,
+    drop_incomplete_week,
     last_valid_date,
     rename_tickers,
 )
@@ -217,11 +218,23 @@ def _data_bundle(constituents, prices, daily_ret, weekly_ret, macro, universe,
         price_health = pd.DataFrame()
     if price_adjustments is None:
         price_adjustments = empty_adjustment_report()
+    # Finished weeks only (audit A10). ``compute_returns`` already leaves an
+    # unfinished last week out of anything it computes, but a cached weekly
+    # parquet can predate that, so the rule is applied once more here, where
+    # every entry point passes, to every weekly panel — with the stock price
+    # panel's last date deciding. The dropped label stays visible as
+    # ``incomplete_week`` (None when the last week is finished).
+    weekly_ret, incomplete = drop_incomplete_week(weekly_ret, prices.index)
+    if incomplete is not None:
+        etf_weekly_ret, bench_weekly_ret = (
+            frame if frame is None else frame.drop(index=incomplete, errors="ignore")
+            for frame in (etf_weekly_ret, bench_weekly_ret))
     return {
         "constituents": constituents,
         "prices": prices,
         "daily_ret": daily_ret,
         "weekly_ret": weekly_ret,
+        "incomplete_week": incomplete,
         "macro": macro,
         "fundamentals": fundamentals,
         "universe": universe,

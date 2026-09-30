@@ -1661,3 +1661,57 @@ class TestUpdateDataWithoutFredKey:
         (tmp_path / "data").mkdir()
         with pytest.raises(RuntimeError, match="FRED_API_KEY"):
             store_mod._refresh_macro(DataConfig(), tmp_path / "data", verbose=False)
+
+
+# ---------------------------------------------------------------------------
+# The partial-week bar (audit A10)
+# ---------------------------------------------------------------------------
+
+class TestIncompleteWeek:
+    def test_weekly_returns_do_not_include_unfinished_bar(self):
+        """The audit's shape: prices end on a Thursday."""
+        dates = pd.bdate_range("2019-12-30", "2020-01-16")          # Thursday
+        prices = pd.DataFrame(np.arange(len(dates)) + 100., index=dates, columns=["A"])
+        daily, weekly = compute_returns(prices)
+        assert weekly.index.max() <= dates[-1]
+        assert weekly.index.max() == pd.Timestamp("2020-01-10")
+        assert daily.index.max() == dates[-1]                        # the days are kept
+
+    def test_a_friday_close_is_a_finished_week(self):
+        dates = pd.bdate_range("2020-01-06", "2020-01-17")          # Friday
+        prices = pd.DataFrame(np.arange(len(dates)) + 100., index=dates, columns=["A"])
+        _, weekly = compute_returns(prices)
+        assert weekly.index.max() == pd.Timestamp("2020-01-17")
+
+    def test_thursday_before_good_friday_is_a_finished_week(self):
+        from pipeline.data.trading_calendar import incomplete_week
+        dates = pd.bdate_range("2020-04-06", "2020-04-09")          # Good Friday 04-10
+        assert incomplete_week(dates) is None
+        assert incomplete_week(pd.bdate_range("2020-04-13", "2020-04-16")) == \
+            pd.Timestamp("2020-04-17")
+
+    @pytest.mark.parametrize("day, trading", [
+        ("2020-04-10", False),   # Good Friday
+        ("2020-07-03", False),   # Independence Day observed on the Friday
+        ("2021-12-24", False),   # Christmas observed
+        ("2021-12-31", True),    # a Saturday New Year's Day is not observed on Friday
+        ("2023-06-19", False),   # Juneteenth
+        ("2020-11-27", True),    # the day after Thanksgiving trades
+        ("2020-01-11", False),   # a Saturday
+    ])
+    def test_the_calendar(self, day, trading):
+        from pipeline.data.trading_calendar import is_trading_day
+        assert is_trading_day(day) is trading
+
+    def test_a_cached_partial_row_is_dropped_on_load_and_flagged(self):
+        from pipeline.data.store import _data_bundle
+        days = pd.bdate_range("2019-12-30", "2020-01-16")
+        prices = pd.DataFrame(100. + np.arange(len(days)), index=days, columns=["A"])
+        stale_weekly = prices.resample("W-FRI").last().pct_change().dropna()  # old rule
+        assert stale_weekly.index[-1] == pd.Timestamp("2020-01-17")
+        bundle = _data_bundle(pd.DataFrame({"ticker": ["A"]}), prices, prices.pct_change(),
+                              stale_weekly, pd.DataFrame(), pd.Index(["A"]), None,
+                              pd.DataFrame(), pd.DataFrame(), stale_weekly.copy())
+        assert bundle["incomplete_week"] == pd.Timestamp("2020-01-17")
+        assert bundle["weekly_ret"].index[-1] == pd.Timestamp("2020-01-10")
+        assert bundle["etf_weekly_ret"].index[-1] == pd.Timestamp("2020-01-10")

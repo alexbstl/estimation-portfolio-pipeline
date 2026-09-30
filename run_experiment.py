@@ -663,6 +663,9 @@ def run_experiment(spec_path: Path, force_redownload=False, force_backtest=False
     data = ensure_data(spec.data, force_redownload, update, output_dir=output_dir)
     print(f"\nUniverse: {len(data['universe'])} tickers, "
           f"{data['weekly_ret'].index[0].date()} -> {data['weekly_ret'].index[-1].date()}")
+    if data.get("incomplete_week") is not None:
+        print(f"  The week of {data['incomplete_week'].date()} is unfinished (prices end "
+              f"{data['daily_ret'].index[-1].date()}): left out of every weekly panel.")
 
     compare_dir = _compare_dir(spec, output_dir)
     to_run, to_reuse = plan_strategies(spec, strategy_names, data, compare_dir,

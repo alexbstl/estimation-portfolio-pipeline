@@ -3,6 +3,7 @@ import numpy as np
 import pandas as pd
 
 from .config import TICKER_ALIASES, TICKER_RENAMES
+from .trading_calendar import incomplete_week
 from .prices import (
     DISCONTINUITY_RATIO,
     DISCONTINUITY_WINDOW,
@@ -19,10 +20,33 @@ def _empty_report():
 
 
 def compute_returns(prices):
-    """Daily and weekly (W-FRI, last observation) simple returns from prices."""
+    """Daily and weekly (W-FRI, last observation) simple returns from prices.
+
+    Only finished weeks: when the panel ends before its last week's final
+    trading day (a Thursday run, say), that week's row — which would be
+    labelled with the coming Friday and hold four days — is left out
+    (``drop_incomplete_week``; audit A10). Its daily returns are kept.
+    """
     daily = prices.pct_change().dropna(how="all")
     weekly = prices.resample("W-FRI").last().pct_change().dropna(how="all")
+    weekly, _ = drop_incomplete_week(weekly, prices.index)
     return daily, weekly
+
+
+def drop_incomplete_week(weekly: pd.DataFrame, daily_index: pd.DatetimeIndex):
+    """``(weekly without the unfinished last week, that week's label or None)``.
+
+    The one statement of the partial-bar rule: the weekly panel holds finished
+    weeks only, so no return, estimate or backtest week is built from a bar
+    that has not closed. Whether the last week has closed is the exchange
+    calendar's call (``trading_calendar.incomplete_week``): a panel ending on
+    the Thursday before Good Friday is complete. The label is returned so the
+    caller can keep the exclusion visible (``data["incomplete_week"]``).
+    """
+    label = incomplete_week(daily_index)
+    if label is None or label not in weekly.index:
+        return weekly, label
+    return weekly.drop(index=label), label
 
 
 def last_valid_date(frame: pd.DataFrame) -> pd.Series:

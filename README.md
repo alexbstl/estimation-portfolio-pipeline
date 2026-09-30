@@ -4026,8 +4026,14 @@ it is a pure reader of what the backtest already wrote.
   side on every ledger trade and 30 bp a year on the short side (see
   [*Costs in the P&L*](#costs-in-the-pl)); there is no spread model by name, no market impact, no
   hard-to-borrow fee and no capacity model. `Break-even bps` says how wrong the rate can be.
-- **Returns are simple weekly returns on Friday closes.** A rebalance dated Friday uses that week's
-  completed bar; live trading before the close necessarily works off an unfinished one.
+- **Returns are simple weekly returns on Friday closes, finished weeks only.** A rebalance dated
+  Friday uses that week's completed bar. When the price panel ends before its last week's final
+  trading day (a Thursday refresh), that week is left out of every weekly panel and the backtest
+  (`universe.drop_incomplete_week`, with the NYSE full-day holidays in
+  `pipeline/data/trading_calendar.py` deciding, so the Thursday before Good Friday is a finished
+  week); the runner prints the dropped week and `data["incomplete_week"]` carries it (audit A10).
+  Live trading before the close still works off an unfinished bar; the backtest does not simulate
+  that execution delay.
 
 ---
 
