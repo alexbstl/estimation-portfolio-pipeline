@@ -238,6 +238,19 @@ cutting a drifted book back inside ±2% used up the whole budget). Nothing is hi
 exemption: every trade, forced or not, goes into the ledger and into the reported turnover, and the
 forced part is reported on its own as `Forced Turnover`.
 
+**Every solve is checked, and a fallback is a valid book (2026-09-30, audit finding 10).** A
+solver's vector is not a feasibility certificate, so each returned book is checked against every
+constraint the problem states — `sum(w) = net`, the position bounds, the turnover budget (with the
+forced-trade exemption), `gross_exposure` and `factor_exp_limit` — within `SOLUTION_TOL` (1e-6), and
+a book that misses any is a failed attempt, as is any status but `optimal` / `optimal_inaccurate`
+(`portfolio.ConstraintSet`). The solvers are tried in order (CLARABEL warm, CLARABEL cold, SCS); if
+none passes, the book held is `fallback_book`'s: the drifted book trimmed into its bounds, else the
+same scaled toward cash to meet the gross and factor limits, else cash — each checked with cash
+allowed and the turnover budget waived, so an invalid book is never exported as a target. Every
+rebalance gets a row in `solver_log.parquet` (date, status, solver, reason, violated constraint,
+fallback used), which the manifest lists. The `equal` strategy and the too-few-names fallback cap
+each name at `max_position`, holding the rest in cash.
+
 **The first rebalance starts from cash (2026-09-24, audit V03).** Nothing is held before the first
 trade, so the first solve starts from zero weights with the turnover limit off, and the ledger
 records the whole target as that rebalance's trade (it counts in the reported turnover like any
@@ -2688,7 +2701,7 @@ roughly the PCA one's. Two consequences worth knowing:
 **`factor_exp_limit` has to be off**, and is, by default. The optimizer constrains `||B' w||_inf <=
 factor_exp_limit` alongside `sum(w) = 1`. The market column is 1 for every stock, so `B' w` contains
 `sum(w) = 1` and any finite limit makes the constraint *infeasible* — every solve fails and the
-backtest falls back to the previous weights, warning and counting it. `ConstraintsSpec.factor_exp_limit`
+backtest holds a fallback book (the drifted book, or cash), warning, counting and logging it. `ConstraintsSpec.factor_exp_limit`
 defaults to `null` for exactly this reason (it was 0.20 before 2026-09, back when `pca` was the
 covariance default). The limit is still available and useful for a PCA-family model — set it
 explicitly — where it is calibrated for unit-norm eigenvectors and rarely binds (`max |B' w| = 0.023`
@@ -3665,6 +3678,7 @@ output/                                  (gitignored in full)
             ├── trades.parquet           # the ledger: date, ticker, weight, kind of every trade
             ├── oos_returns.parquet      # <label>_OOS (gross), <label>_NET (net of costs), EW_Bench, RP_Bench
             ├── costs.parquet            # per week: gross, traded, short_exposure, trading_cost, borrow_cost, net
+            ├── solver_log.parquet       # per rebalance: status, solver, reason, violated constraint, fallback
             ├── mu_diagnostics.parquet   # one row per step
             ├── risk_diagnostics.parquet # one row per step: predicted vs realized risk
             ├── holding_stats.parquet    # ST turnover / weight fractions

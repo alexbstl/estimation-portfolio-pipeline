@@ -180,12 +180,19 @@ def scatter_to_universe(w_active, active_mask, n_full) -> np.ndarray:
     return w_full
 
 
-def equal_weights(active_mask, n_full) -> np.ndarray:
-    """1/N over the active names, zero elsewhere."""
+def equal_weights(active_mask, n_full, max_position=None) -> np.ndarray:
+    """1/N over the active names, zero elsewhere.
+
+    With ``max_position`` each name is capped there and the rest is cash: with
+    fewer than ``1 / max_position`` names, 1/N would break the position bound
+    a book is held to (audit finding 10). The benchmark (``EW_Bench``) is
+    uncapped.
+    """
     n_active = int(active_mask.sum())
     if n_active == 0:
         return np.zeros(n_full)
-    return scatter_to_universe(1.0 / n_active, active_mask, n_full)
+    weight = 1.0 / n_active if max_position is None else min(1.0 / n_active, max_position)
+    return scatter_to_universe(weight, active_mask, n_full)
 
 
 # ---------------------------------------------------------------------------
@@ -371,7 +378,8 @@ def solve_step(problems: ProblemCache, bt: BacktestSpec, est, mu, window: Window
         ra_t=ra_t,
         constraints_dict=bt.constraints.to_dict(),
         stats=stats,
-        turnover_budget=budget)
+        turnover_budget=budget,
+        date=window.train_dates[-1])
 
 
 def rebalance_trades(date, universe, w_pre, w_target, active_mask, constraints) -> list:
@@ -1006,11 +1014,15 @@ def run_walk_forward(bt: BacktestSpec, data: dict, output_dir: Path,
 
         if window.n_active < K + 1:
             # Too few active names for a factor model — equal-weight them.
-            w_opt_full = equal_weights(window.active_mask, N_full)
+            w_opt_full = equal_weights(window.active_mask, N_full, bt.constraints.max_position)
             rp_weights.loc[date] = w_opt_full
+            solver_stats.record(date, "too_few_names",
+                                reason=f"{window.n_active} active names, K={K}",
+                                fallback="equal_weight")
 
         elif bt.strategy == "equal":
-            w_opt_full = equal_weights(window.active_mask, N_full)
+            w_opt_full = equal_weights(window.active_mask, N_full, bt.constraints.max_position)
+            solver_stats.record(date, "equal_weight")
 
         else:
             est = cov_estimator.fit_window(window.train_weekly, window.train_daily,
@@ -1113,6 +1125,10 @@ def run_walk_forward(bt: BacktestSpec, data: dict, output_dir: Path,
         "ST Weight Frac": st_weight_frac,
     }, index=rebalance_dates[1:])
     holding_stats.to_parquet(bt_dir / "holding_stats.parquet")
+    # solver_log.parquet: one row per rebalance — which solver's book was
+    # taken, or why none was and which fallback book was held instead
+    # (``portfolio.SolverStats``).
+    solver_stats.to_frame().set_index("date").to_parquet(bt_dir / "solver_log.parquet")
 
     # --- OOS returns and metrics -----------------------------------------------
     if verbose and n_active_history:
@@ -1120,7 +1136,7 @@ def run_walk_forward(bt: BacktestSpec, data: dict, output_dir: Path,
               f"(mean {np.mean(n_active_history):.0f})")
     if verbose and solver_stats.n_fallbacks:
         print(f"  Solver fallbacks: {solver_stats.n_fallbacks} of "
-              f"{len(rebalance_dates)} steps kept the previous weights")
+              f"{len(rebalance_dates)} steps held a fallback book (solver_log.parquet)")
 
     # The strategy's gross series, and the same series after it has paid for
     # every trade in the ledger and for borrowing its shorts (``pipeline/

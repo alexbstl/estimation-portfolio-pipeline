@@ -621,7 +621,8 @@ class TestTradability:
                 "prices": price_panel(raw), "hist_constituents": None}
         cov = SimpleNamespace(n_factors=0, prepare_walk_forward=lambda *a, **k: None)
         bt = BacktestSpec(strategy="equal", window_weeks=4, rebalance_freq=2,
-                          eligibility=SHORT_PANEL)
+                          eligibility=SHORT_PANEL,
+                          constraints=ConstraintsSpec(max_position=1.0))
         with patch("pipeline.backtest.performance_metrics",
                    new=lambda r: pd.Series({"stub": 0.})):
             out = run_walk_forward(bt, data, tmp_path, cov, object(), verbose=False)
@@ -774,10 +775,25 @@ class TestSolverFallbacks:
         # The fallback is the book already held; the first solve starts from
         # cash, so a problem that never solves never leaves it.
         assert (result["oos_weights"] == 0).all().all()
+        log = pd.read_parquet(tmp_path / "backtest" / "solver_log.parquet")
+        assert list(log.index) == list(result["oos_weights"].index)
+        assert (log["status"] == "fallback").all()
+        # Cash first (nothing held), then the book held — which is still cash.
+        assert list(log["fallback"].unique()) == ["cash", "drifted_book"]
+        assert log["reason"].str.contains("clarabel_ws").all()
 
     def test_feasible_problem_reports_no_fallbacks(self, data, cov_estimator, tmp_path):
         result = _run(_backtest_spec(), data, cov_estimator, tmp_path, "risk_only")
         assert result["n_solver_fallbacks"] == 0
+        log = pd.read_parquet(tmp_path / "backtest" / "solver_log.parquet")
+        assert len(log) == len(result["oos_weights"])
+        assert (log["status"] == "optimal").all()
+
+    def test_equal_weight_respects_the_position_cap(self):
+        from pipeline.backtest import equal_weights
+        w = equal_weights(np.array([True, True, False, True]), 4, max_position=.2)
+        np.testing.assert_allclose(w, [.2, .2, 0., .2])          # 0.4 left in cash
+        np.testing.assert_allclose(equal_weights(np.array([True] * 4), 4), .25)
 
 
 # ---------------------------------------------------------------------------
