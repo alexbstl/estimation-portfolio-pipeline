@@ -1784,3 +1784,43 @@ class TestIncompleteWeek:
         assert bundle["incomplete_week"] == pd.Timestamp("2020-01-17")
         assert bundle["weekly_ret"].index[-1] == pd.Timestamp("2020-01-10")
         assert bundle["etf_weekly_ret"].index[-1] == pd.Timestamp("2020-01-10")
+
+
+class TestPriceCorrections:
+    """A dated vendor-factor correction, applied on load (DD 2019-06-03)."""
+
+    @staticmethod
+    def _panel():
+        days = pd.bdate_range("2019-05-28", "2019-06-07")
+        dd = [71.09, 71.83, 72.01, 70.51, 83.07, 80.90, 81.72, 79.32, 80.39]
+        return pd.DataFrame({"DD": dd, "XLB": np.linspace(55, 57, len(days))}, index=days)
+
+    def test_every_close_before_the_date_is_rescaled_and_returns_recomputed(self):
+        from pipeline.data.prices import PriceCorrection
+        from pipeline.data.universe import compute_returns, correct_price_panels
+        prices = self._panel()
+        daily, weekly = compute_returns(prices)
+        fix = [PriceCorrection("DD", "2019-06-03", 1.069, 83.07 / 70.51, "test")]
+        p2, d2, w2 = correct_price_panels(prices, daily, weekly, fix)
+        before = prices.index < "2019-06-03"
+        np.testing.assert_allclose(p2.loc[before, "DD"], prices.loc[before, "DD"] * 1.069)
+        np.testing.assert_allclose(p2.loc[~before, "DD"], prices.loc[~before, "DD"])
+        assert d2.loc["2019-06-03", "DD"] == pytest.approx(83.07 / (70.51 * 1.069) - 1)
+        # Only the corrected column's returns change.
+        pd.testing.assert_series_equal(d2["XLB"], daily["XLB"])
+        assert w2.loc["2019-06-07", "DD"] == pytest.approx(80.39 / (70.51 * 1.069) - 1)
+
+    def test_a_panel_the_vendor_has_readjusted_is_left_alone(self):
+        from pipeline.data.prices import PriceCorrection, apply_price_corrections
+        prices = self._panel()
+        prices.loc[:"2019-05-31", "DD"] *= 1.069           # the vendor fixed it
+        fix = [PriceCorrection("DD", "2019-06-03", 1.069, 83.07 / 70.51, "test")]
+        with pytest.warns(UserWarning, match="skipped"):
+            out, corrected = apply_price_corrections(prices, fix)
+        assert corrected == [] and out.equals(prices)
+
+    def test_the_dd_entry_is_the_documented_factor(self):
+        from pipeline.data.prices import PRICE_CORRECTIONS
+        (dd,) = [c for c in PRICE_CORRECTIONS if c.ticker == "DD"]
+        right, vendor = 3 * 76.10 / (76.10 + 24.81), 1 / 0.4725
+        assert dd.multiplier == pytest.approx(right / vendor, abs=1e-4)

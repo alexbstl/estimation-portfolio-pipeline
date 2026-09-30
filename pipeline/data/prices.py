@@ -11,6 +11,7 @@ import os
 import re
 import time
 import warnings
+from typing import NamedTuple
 
 import numpy as np
 import pandas as pd
@@ -701,3 +702,74 @@ def mask_price_discontinuities(prices, report=None, max_fraction=0.05,
         cleaned[repairable] = cleaned[repairable].mask(mask)
         report = None  # recomputed against the repaired frame on the next pass
     return cleaned
+
+
+# ---------------------------------------------------------------------------
+# Dated per-ticker corrections of a vendor's adjustment factor
+# ---------------------------------------------------------------------------
+
+class PriceCorrection(NamedTuple):
+    """Every close of ``ticker`` before ``before`` is multiplied by ``multiplier``.
+
+    For a corporate action the vendor adjusted with the wrong factor. Applied
+    on load (``apply_price_corrections``), never written into
+    ``prices.parquet``. ``vendor_jump`` is the cached close on ``before`` over
+    the close before it, as the panel had it when the correction was measured:
+    if the vendor later re-adjusts the column the jump changes, and the
+    correction is skipped with a warning instead of being applied on top.
+    """
+    ticker: str
+    before: str
+    multiplier: float
+    vendor_jump: float
+    source: str
+
+
+PRICE_CORRECTIONS = [
+    # DowDuPont -> DuPont, 2019-06-03: one Corteva share distributed per three
+    # DWDP shares, then a 1-for-3 reverse split (DowDuPont 8-K, May 2019), so
+    # three old shares became one DD plus one CTVA. The right factor on the
+    # pre-event closes is 3 x DD / (DD + CTVA) at the ex-date close = 3 x
+    # 76.10 / (76.10 + 24.81) = 2.2624. yfinance records the event as a 0.4725
+    # "split", i.e. 2.1164, so its closes before 2019-06-03 are too low by
+    # 2.2624 / 2.1164 = 1.0690. Raw closes: yfinance auto_adjust=False,
+    # 2026-09-30, with its later splits (2.39 on 2025-11-03, 1:3 on
+    # 2026-06-24) undone: DWDP 30.52 on 05-31, DD 76.10 and CTVA 24.81 on
+    # 06-03. The 06-03 return goes from +17.8% to +10.2%, which is a holder's
+    # actual (DD + CTVA) / (3 x DWDP) - 1.
+    PriceCorrection("DD", "2019-06-03", 1.068990, 1.178153,
+                    "DWDP/DD/CTVA closes 2019-05-31/06-03, yfinance unadjusted"),
+]
+
+VENDOR_JUMP_TOL = 1e-3
+
+
+def apply_price_corrections(prices, corrections=None):
+    """``prices`` with each ``PRICE_CORRECTIONS`` entry applied; ``(prices, corrected)``.
+
+    ``corrected`` lists the tickers whose column changed, so the caller can
+    recompute their returns. A correction whose ticker or date is not in the
+    panel does nothing; one whose ``vendor_jump`` no longer matches the panel
+    is skipped with a warning.
+    """
+    corrections = PRICE_CORRECTIONS if corrections is None else corrections
+    prices = prices.copy()
+    corrected = []
+    for c in corrections:
+        if c.ticker not in prices.columns:
+            continue
+        column = prices[c.ticker].dropna()
+        before, on = column.loc[:c.before].iloc[:-1], column.loc[c.before:]
+        if before.empty or on.empty or on.index[0] != pd.Timestamp(c.before):
+            continue
+        jump = on.iloc[0] / before.iloc[-1]
+        if abs(jump / c.vendor_jump - 1.0) > VENDOR_JUMP_TOL:
+            warnings.warn(
+                f"price correction for {c.ticker} before {c.before} skipped: the "
+                f"panel's jump across the date is {jump:.4f}, not the "
+                f"{c.vendor_jump:.4f} it was measured on (re-adjusted by the vendor?)")
+            continue
+        rows = prices.index < pd.Timestamp(c.before)
+        prices.loc[rows, c.ticker] *= c.multiplier
+        corrected.append(c.ticker)
+    return prices, corrected

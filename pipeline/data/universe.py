@@ -7,6 +7,7 @@ from .trading_calendar import incomplete_week
 from .prices import (
     DISCONTINUITY_RATIO,
     DISCONTINUITY_WINDOW,
+    apply_price_corrections,
     flag_price_discontinuities,
     mask_price_discontinuities,
 )
@@ -109,6 +110,25 @@ def splice_renamed_panels(prices, daily_ret, weekly_ret, renames=None):
         frame[spliced] = fresh.reindex(frame.index)
         out.append(frame)
     return prices, out[0], out[1]
+
+
+def correct_price_panels(prices, daily_ret, weekly_ret, corrections=None):
+    """Apply the dated price corrections, then recompute those names' returns.
+
+    ``prices.PRICE_CORRECTIONS`` rescales a column's closes before a date
+    (a vendor adjustment factor that was wrong); the returns across that date
+    change with it, so the corrected columns' daily and weekly returns are
+    recomputed from the corrected prices with ``compute_returns``. Nothing is
+    written to disk. Returns ``(prices, daily_ret, weekly_ret)``.
+    """
+    prices, corrected = apply_price_corrections(prices, corrections)
+    if not corrected:
+        return prices, daily_ret, weekly_ret
+    daily, weekly = compute_returns(prices[corrected])
+    daily_ret, weekly_ret = daily_ret.copy(), weekly_ret.copy()
+    daily_ret[corrected] = daily.reindex(daily_ret.index)
+    weekly_ret[corrected] = weekly.reindex(weekly_ret.index)
+    return prices, daily_ret, weekly_ret
 
 
 def rename_tickers(table, renames=None):
@@ -280,14 +300,17 @@ def apply_universe_config(prices, daily_ret, weekly_ret, cfg, verbose=False):
     the repaired days actually blanked, so what the backtest reads agrees with
     what the universe filter decided on.
 
-    Ticker changes are spliced first (``splice_renamed_panels``: the prices
-    are joined and the renamed names' returns recomputed from them), so the
-    filter and everything after it see one column per company.
+    Dated vendor-factor corrections come first (``correct_price_panels``,
+    DD's 2019-06-03), then ticker changes are spliced
+    (``splice_renamed_panels``: the prices are joined and the renamed names'
+    returns recomputed from them), so the filter and everything after it see
+    one correct column per company.
 
     Returns ``(prices, daily_ret, weekly_ret, universe, price_health)``. Under
     the default ``"drop_ticker"`` the three frames come back unchanged apart
     from the splice.
     """
+    prices, daily_ret, weekly_ret = correct_price_panels(prices, daily_ret, weekly_ret)
     prices, daily_ret, weekly_ret = splice_renamed_panels(prices, daily_ret, weekly_ret)
     if (cfg.max_discontinuities is not None
             and cfg.discontinuity_action == "mask_days"):
