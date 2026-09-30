@@ -3370,19 +3370,27 @@ daily form.
   outside it (the implied-vol series, CPI) are ignored by default, so a series added for the
   risk side cannot silently widen Phi and move every backtest. Older specs pin `macro_cols` to a
   shorter list for reproducibility.
-  **Publication timing (2026-09-24, audit R04).** FRED dates a value by the day it describes, and
-  posts the daily market series the next business day, so a Friday-close decision can only have
-  read Thursday's value from it. `AVAILABILITY_LAG_DAYS` in
-  [`pipeline/data/macro.py`](pipeline/data/macro.py) records a one-business-day lag for the
-  series known to be released that way (H.15 yields and what FRED derives from them, the ICE BofA
-  spreads, the Cboe volatility indices, SOFR), and `available_macro` re-dates them to when they
-  could be read. Both risk-model readers go through it: the `vix` factor covariance (the VIX ratio
-  at every date) and the characteristic model's `rate_beta` (the weekly 10-year change behind every
-  historical exposure). A series with no recorded lag — the weekly and monthly releases (claims,
-  the Fed balance sheet, CPI) and the weekly H.10 FX / EIA energy prints — is refused, since those
-  need a release calendar that is not implemented. `macro_kalman` still reads its columns by
-  observation date and warns once per process that it does. `data.availability_lag: false`
-  restores the observation-date reads, to measure what the lag does.
+  **Publication timing (2026-09-24, audit R04; release calendars 2026-09-30, finding 6).** FRED
+  dates a value by the period it describes, not the day it was published. `RELEASE_RULES` in
+  [`pipeline/data/macro.py`](pipeline/data/macro.py) gives every downloaded series a rule from
+  observation date to the first day it can be read: the daily market series (H.15 and derived
+  spreads, ICE BofA, Cboe, SOFR, reverse repo) the next business day; EIA oil and gas on the
+  Wednesday for the week through Tuesday; H.10 FX and the dollar index on the Monday for the week
+  through Friday; the H.4.1 balance sheet on Thursday for Wednesday; initial claims on the Thursday
+  after the week ending Saturday, continued claims a week later; CPI a conservative 23 business
+  days after its month ends (later than every first print since 2010, the 2013 and 2025 shutdowns
+  included). Release days roll forward over federal holidays, and `RELEASE_OUTAGES` holds back the
+  claims backlog of the 2025 shutdown. Checked against ALFRED's vintages: claims and H.4.1 are
+  never early. `available_macro` applies the rules, refuses a column without one, and **every macro
+  reader goes through it**: the `vix` factor covariance and `rate_beta`, sector stress on `D`, the
+  `macro` factor covariance, `macro_kalman` and `conditional_premia` (the walk-forward hands the
+  return estimators the as-published panel), dynamic risk aversion and the evaluation's risk-free
+  rate. **Revisions are not modelled**: the panel holds today's vintage of every value, so a revised
+  claims or CPI number is read on its first-release day with its revised value; that needs
+  ALFRED's history, which is not downloaded. `data.availability_lag: false` restores the
+  observation-date reads, to measure what the timing does. On `specs/regression_small.yaml` it
+  moved the macro rows: `char macro` Sharpe 0.794 -> 0.756, `pk macro` 0.821 -> 0.831, `fwl macro`
+  0.773 -> 0.755, `char premia` 0.706 -> 0.737, the risk-only floor 0.739 -> 0.741.
   **Without a key.** The key comes from the `FRED_API_KEY` environment variable only. An
   incremental update (`--update-data`, or the 7-day staleness gate) with no key skips the macro
   step with one warning and keeps the cached `macro.parquet`, so prices, membership and
@@ -3568,6 +3576,21 @@ daily form.
   exclude_unclassified: true` removes them from the investable set; `specs/champions_sensitivity.yaml`
   measures what that does to the candidate (see
   [*Champions, net of costs*](#champions-net-of-costs-2026-09-30)).
+- **Recycled symbols, price side** (2026-09-30; `universe.recycled_price_columns`) — the vendor
+  serves a symbol's *current* holder only, so a symbol the index held for a company that has since
+  gone (a `"former"` entry of `TICKER_CIK_OVERRIDES`) carries somebody else's prices. On load such
+  a column is blanked, prices and returns, when it holds no price inside the former holder's
+  membership window or keeps trading more than a year past that holder's last EDGAR filing (from
+  the cached submissions). All 27 recycled columns in the panel qualify (25 with no price in their
+  window; KG and SII run to 2026, their holders stopped filing in 2011): 188.7 column-years, 26
+  names out of the 718-name superset (MI was already out). No backtest number moved: point-in-time
+  eligibility had already kept them out of every cross-section.
+- **Dated price corrections** (2026-09-30; `prices.PRICE_CORRECTIONS`) — a vendor adjustment
+  factor known to be wrong is corrected on load, never in `prices.parquet`, and only while the
+  panel still shows the jump it was measured on. One entry: DD before 2019-06-03 x 1.0690, the
+  DowDuPont Corteva distribution plus 1-for-3 reverse split, adjusted by the vendor at 2.1164
+  instead of 3 x DD / (DD + CTVA) = 2.2624 (raw closes DWDP 30.52, DD 76.10, CTVA 24.81). DD's
+  2019-06-03 return goes from +17.8% to +10.2%, the holder's actual return.
 - **Price health** (`flag_price_discontinuities`, `scripts/price_health.py`) — the download keys on
   the *listing symbol*, and listing symbols get recycled, so a few columns hold two different
   instruments' price levels **interleaved within the same weeks**: TIE trades around \$3 through
@@ -3940,6 +3963,12 @@ returns with the window-end exposures held fixed. So `Factor Bias` is a real for
 are the window's last, not the ones the model would estimate at the following date. And the
 diagnostics measure the corrected `Sigma_t`, after any `F_correction` / `D_correction` the return
 estimator emitted — deliberately, since that is what the optimizer used.
+
+The same realization scores the alpha forecasts over weeks 1-8 (`factor_forecast.parquet`), and
+each of those weeks is realized on its own date (2026-09-30, audit A11): `forward_week_returns`
+is a dated frame and `realize_factor_returns(r, week=...)` carries the date down to the model.
+Only the FWL model reads it — its ETF block is week *h*'s ETF returns, where before every week
+got week 1's; every other model holds its window-end exposures and ignores the date.
 
 ### Alpha-signal diagnostics
 
