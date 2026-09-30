@@ -31,9 +31,13 @@ return over the following weeks.
 * **The universe** is the backtest's active sub-universe at `t` (index member,
   enough data, tradable), exactly as for every other estimator.
 * **From raw signal to `mu`**, identically for the three:
-  1. `z = winsorize_and_standardize(raw, 3)` over the active names
-     (`characteristics.winsorize_and_standardize`: clip at mean +/- 3 SD, then
-     mean 0 / SD 1; a name with no value gets 0, the cross-sectional mean).
+  1. `z` = the raw signal over the active names, clipped at **median +/- 3
+     robust SD** (robust SD = 1.4826 x the median absolute deviation), then
+     rescaled to mean 0 / SD 1; a name with no value gets 0, the
+     cross-sectional mean. *(Amended 2026-09-30, before any signal was scored;
+     see "Amendment 1" at the end. The original text named
+     `characteristics.winsorize_and_standardize`, which clips at the raw mean
+     +/- 3 SD.)*
   2. `mu_i = IC_prior * sigma_i * z_i` (Grinold's "alpha = IC x volatility x
      score"), with `IC_prior = 0.02` and `sigma_i = sqrt(D_ii)`, the risk
      model's weekly specific volatility at `t`. So `mu` is a one-week residual
@@ -173,3 +177,28 @@ of the three signals, whatever the results.
 The three are appended to `docs/trial_ledger.md`, which the project did not
 have: it is created in the commit after this one, listing every alpha family
 tested so far, so that a later bar can count them.
+
+## Amendment 1 (2026-09-30): the winsorisation is median/MAD, not mean/SD
+
+Made after building the quarterly SUE panel (`pipeline/data/earnings.py`) and
+looking at its distribution, and **before any of the three signals had been
+computed at a rebalance date or compared with any return**. Nothing about the
+signals' relation to returns was known when it was made.
+
+The panel carries EDGAR tagging errors that no rule upstream catches: Hartford's
+2014Q4 diluted EPS is tagged as 860,000 dollars (SUE 1.1 million), Halliburton's
+2021Q3 as 260,000, ConocoPhillips' derived 2018Q4 as 5,318; 11 of 35,664 SUEs
+exceed 100 in absolute value. `winsorize_and_standardize` clips at the *raw*
+mean +/- 3 SD, and its own docstring says a single enormous value inflates the SD
+it is measured against and barely moves: with one SUE of 1e6 live in a
+500-name cross-section, every other name's z collapses to the same number, and
+for the 60 trading days that value is live the signal is a constant. That is a
+failure of the guard, not a property of the signal, and it would have decided
+the result on the handful of dates such a value is live.
+
+So step 1 clips at the **median +/- 3 robust SD** (1.4826 x MAD, the normal-
+consistent scale) instead, which one bad value cannot move, and then
+standardizes to mean 0 / SD 1 as before. It applies to all three signals
+identically, so the family is still three signals treated alike; nothing else in
+this file changes. A cross-section whose MAD is zero (more than half the names
+at one value) falls back to the SD for the scale.
