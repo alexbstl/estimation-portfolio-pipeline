@@ -126,9 +126,11 @@ class DataConfig:
         "QQQ",   # Nasdaq 100
     ])
     start_date: str = "2010-01-01"
-    min_weeks: int = 156          # 3 * 52
-    max_missing: float = 0.20
-    min_price: float = 1.0        # exclude tickers with median price below this (penny stock filter)
+    # Minimum history, missingness and the price floor are not here: they are
+    # about the stock, not the vendor series, and are judged per rebalance
+    # date on the data up to it (``BacktestSpec.eligibility``,
+    # ``universe.eligible_at``; audit A09). Only the price-health filter below
+    # is applied over the full sample.
     # Price-health filter. A close more than ``5x`` away from the median of
     # the surrounding 21 trading days is a recycled listing, an unadjusted
     # corporate action or a bad print, never a market move; ``max_discontinuities``

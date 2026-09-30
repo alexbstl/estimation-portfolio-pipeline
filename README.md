@@ -474,7 +474,7 @@ only what differs.
 
 | Section | Keys and defaults |
 | --- | --- |
-| `data` | `source: "sp500"`, `path: null`, `start_date: "2010-01-01"`, `use_historical_constituents: false`, `min_price: 1.0`, `max_weekly_return: 1.0`, `price_source: "yfinance"`, `alpaca_paper: true`, `fred_api_key: null`, `fred_series: null`, `availability_lag: true` — read FRED series by publication date (see *Macro* under the data section) |
+| `data` | `source: "sp500"`, `path: null`, `start_date: "2010-01-01"`, `use_historical_constituents: false`, `max_weekly_return: 1.0`, `price_source: "yfinance"`, `alpaca_paper: true`, `fred_api_key: null`, `fred_series: null`, `availability_lag: true` — read FRED series by publication date (see *Macro* under the data section) |
 | `covariance` | `method: "characteristic"`, `params: {}` |
 | `covariance.factor_model` | `method: "pca"`, `n_factors: 5`, `jse_pc1: false`, `shrink_all_pcs: false`, `half_life: null`, `q_scale: 0.0001`, `a_diag: 1.0`, `styles: null`, `beta_shrink: 0.5`, `industries: true`, `industry_min_members: 5`, `pca_variance: "debiased"`, `exposure_timing: "lagged"`, `params: {}` — `n_factors` is K (the total factor count) for `pca`-family models and k (the residual PCA count) for `characteristic`; specs that want a 10-factor PCA model set it explicitly. `styles: null` is the default **five** (`beta`, `momentum`, `reversal`, `volatility`, `rate_beta`) and `industries: true` adds the GICS sub-industry dummy block, both **since 2026-09-19** — that is `K_char = 1 + 12 + 5 + 38 = 56` on the real universe, against 17 before. A spec that wants the older, narrower model — every historical comparison under `specs/` does — pins `industries: false` and `styles: [beta, momentum, reversal, volatility]`, which is also what a run with no macro panel needs, since `rate_beta` is the one style that reads one. See [the characteristic model](#the-characteristic-small-barra-model) for why both are defaults and what the standing survivorship caveat is. `pca_variance: debiased` replaces the residual PCA block's in-sample eigenvalues by what each direction is worth out of sample and hands the difference back to `D` — **on by default since 2026-09-20**, as one of the four fields of the "simple model" (see [*The two constant errors of the named block*](#the-two-constant-errors-of-the-named-block-corr_shrink-and-gamma_calm-measured-2026-09-20) and [where the residual variance goes](#where-the-residual-variance-goes-d-or-the-residual-pca-block-measured-2026-09-20)). It is read only by the `characteristic` model; `pca_variance: sample` restores the pre-2026-09-20 split, which every historical comparison spec under `specs/` pins. `exposure_timing` (**2026-09-21**) is which week's exposures the weekly cross-sectional regression reads: `lagged` (**the default since 2026-09-21**) is the Barra/Fama-MacBeth convention `r_t` on `X_{t-1}`, exposures and weights both; `contemporaneous` is what the model did before that date, `r_t` on `X_t`, which lets `reversal` — a trailing four-week return *including* week t — sit inside its own regressor. It is a correctness switch rather than a knob and the forecast (`loadings = X_T`) is the same under both; every historical comparison spec under `specs/` pins `contemporaneous` because its rows were scored before the flip. A third value `lagged_styles`, which lagged only the five style columns, was measured and removed with the flip. See [exposure timing](#exposure-timing-exposure_timing-2026-09-21) below and `specs/exposure_timing_compare.yaml`. Further styles exist and are **off** by default — `size` (log market cap) and `value` (book-to-market), both from the SEC EDGAR slice `fundamentals.parquet` joined by *filing* date (priced in `specs/archive/fundamentals_compare.yaml`), and the six annual 10-K styles (`specs/alpha_fundamentals.yaml`); see [the fundamental styles](#the-fundamental-styles-off-by-default) |
 | `covariance.exposure` | `method: "raw"`, `q_scale: 0.0001`, `a_diag: 1.0`, `params: {}` |
@@ -487,6 +487,7 @@ only what differs.
 | `backtest` | `strategy: "meanvar"`, `window_type: "rolling"`, `window_weeks: 260`, `rebalance_freq: 1`, `warmup_weeks: 104`, `risk_aversion: 3.0`, `tc_penalty: 0.0`, `l2_reg: 0.0`, `tax_multiplier: 1.0`, `holding_threshold_weeks: 52`, `max_stale_days: 1` — a name is bought only if it has a daily price on the rebalance date or at most `max_stale_days` trading days before it (see step 1 of [*How one rebalance step works*](#how-one-rebalance-step-works)) |
 | `backtest.constraints` | `long_only: true`, `dollar_neutral: false`, `max_position: 0.05`, `min_position: null`, `gross_exposure: null`, `factor_exp_limit: null`, `turnover_limit: 0.3` — `factor_exp_limit` is off by default (meaningless for a factor model with a market intercept column, see below); set it explicitly for a PCA-family model that wants it |
 | `backtest.dynamic_ra` | `enabled: false`, `gamma: 2.0`, `cap: 20.0`, `floor: 0.0` |
+| `backtest.eligibility` | `min_history_weeks: 156`, `max_missing: 0.2`, `min_price: null` — judged at each rebalance date on the data up to it (audit A09; see *Universe and eligibility* under [Data](#data)). `data.min_price` moved here on 2026-09-30 and is off by default because the price panel is split-adjusted back from today |
 | `backtest.costs` | `bps_per_side: 5.0`, `borrow_bps_per_year: 30.0` — debited from the realised returns (see [*Costs in the P&L*](#costs-in-the-pl)); **5 bp per side is a large-cap assumption** (half-spread plus commission for S&P 500 names at modest size) and is optimistic for anything smaller, larger or stressed; 30 bp a year is general-collateral borrow on the short gross exposure. Both 0 reproduce the gross series. Not the optimizer's `tc_penalty`, which never reaches the P&L |
 | `evaluation` | `benchmark: "spy"`, `extra_benchmarks: []`, `rank_by: "Info Ratio"`, `risk_free: "treasury_3m"`, `holdout_start: null` — `holdout_start` is a date that splits the OOS sample into a selection and a holdout window; `null` is a single full-sample evaluation, unchanged from before the field existed. See [*Selection and holdout windows*](#selection-and-holdout-windows) |
 
@@ -3479,12 +3480,25 @@ daily form.
   own `benchmark_*.parquet` files, for the evaluation layer only. It is deliberately separate from
   `etf_tickers`: `FWLFactorModel.prepare` turns *every* column of the ETF weekly returns into a
   factor, and a benchmark must not become one.
-- **Universe** — `get_clean_universe` keeps tickers with at least `min_weeks` (156) weekly
-  observations, at most `max_missing` (0.20) missing days inside their own listed span, a median
-  price at or above `min_price`, and at most `max_discontinuities` price-level discontinuities
-  (see below). With `use_historical_constituents: true` the download covers the *superset* —
-  everything ever in the index — and the walk-forward loop picks the active subset per step, which
-  is how index additions and removals stay point-in-time.
+- **Universe and eligibility (point in time since 2026-09-30, audit A09)** — the loaded universe is a
+  *superset*: every ticker the vendor served a price for, less those with more than
+  `max_discontinuities` price-level discontinuities (see below). That is the only full-sample
+  filter, because it is about the vendor *series*, not the stock. Whether a stock may be held is
+  decided at each rebalance date on the data up to it — `backtest.select_window` calls
+  `universe.eligible_at` with `backtest.eligibility`: at least `min_history_weeks` (156) weekly
+  returns, at most `max_missing` (0.20) missing days inside the listed span as known then, and a
+  median price at or above `min_price` (**off by default**: the prices are adjusted back from
+  today, so NVDA's 2014 adjusted close is about \$0.40 after its later 40:1 of splits, and a
+  point-in-time floor on adjusted prices would exclude it for splits it had not made yet; index
+  membership keeps penny stocks out). These tests used to run once over the whole sample, so a
+  later collapse or later gaps removed a company from every earlier year. With
+  `use_historical_constituents: true` the download covers everything ever in the index and the
+  walk-forward loop picks the active subset per step, which is how index additions and removals
+  stay point-in-time. On the 2026-09-24 panel the superset is 718 names (674 under the old
+  full-sample filters); per year, about one member-name becomes eligible that the full-sample rule
+  had removed (NFX: gappy only after 2014), and 1–33 recent listings are no longer eligible until
+  they have three years of history (ABBV, ZTS, PSX, KMI in 2014); the window's own coverage test
+  already kept most of those out, so the active set moves by at most 8 names (mean -3.7).
 - **Price health** (`flag_price_discontinuities`, `scripts/price_health.py`) — the download keys on
   the *listing symbol*, and listing symbols get recycled, so a few columns hold two different
   instruments' price levels **interleaved within the same weeks**: TIE trades around \$3 through

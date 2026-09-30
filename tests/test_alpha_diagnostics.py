@@ -49,6 +49,7 @@ from pipeline.alpha_diagnostics import (
     window_masks,
 )
 from pipeline.backtest import ALPHA_HORIZON_WEEKS, run_walk_forward
+from tests.conftest import SHORT_PANEL, price_panel
 from pipeline.estimation import build_covariance_estimator
 from pipeline.returns import build_return_estimator
 from pipeline.specs.schema import (
@@ -579,12 +580,13 @@ def backtest_output(tmp_path_factory):
         {"vix": 15 + 5 * np.abs(np.cumsum(rng.randn(len(daily_idx)) * 0.05))},
         index=daily_idx)
     data = {"universe": pd.Index(tickers), "weekly_ret": weekly, "daily_ret": daily,
-            "macro": macro, "hist_constituents": None}
+            "prices": price_panel(daily), "macro": macro, "hist_constituents": None}
 
     cov = build_covariance_estimator(
         CovarianceSpec(method="pca", idiosyncratic=IdiosyncraticSpec(method="sample")))
     bt = BacktestSpec(window_weeks=52, rebalance_freq=4, risk_aversion=5.0,
-                      constraints=ConstraintsSpec(max_position=0.10))
+                      constraints=ConstraintsSpec(max_position=0.10),
+                      eligibility=SHORT_PANEL)
     out = tmp_path_factory.mktemp("alpha")
     run_walk_forward(bt, data, out, cov,
                      build_return_estimator("macro_kalman", {

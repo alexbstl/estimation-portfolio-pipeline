@@ -1,4 +1,4 @@
-"""Returns computation and the clean-universe filter."""
+"""Returns computation, the vendor-quality universe, and point-in-time eligibility."""
 import numpy as np
 import pandas as pd
 
@@ -125,61 +125,51 @@ def _missing_fraction_in_span(prices):
     return prices.columns, frac
 
 
-def get_clean_universe(prices, weekly_ret, min_weeks, max_missing, min_price=1.0,
-                       max_discontinuities=0, discontinuity_action="drop_ticker",
+def get_clean_universe(prices, max_discontinuities=0,
+                       discontinuity_action="drop_ticker",
                        discontinuity_repair_max_fraction=0.05,
                        discontinuity_window=DISCONTINUITY_WINDOW,
                        discontinuity_ratio=DISCONTINUITY_RATIO,
                        verbose=False, return_report=False):
-    """Tickers with enough weekly history, few gaps, a high enough price, and
-    no price-level discontinuities.
+    """The superset of names the backtest may ever consider: every ticker the
+    vendor served a price for, less those whose *series* is broken.
 
-    Four filters, all of which a ticker must pass:
+    This is the only full-sample filter left, and it is deliberately about the
+    vendor series rather than the stock: a close more than
+    ``discontinuity_ratio`` away from the median of the surrounding month is a
+    recycled listing, an unadjusted split or a bad print, and no date's view of
+    it is trustworthy. Whether a *stock* may be held — enough history, few
+    gaps, a price above the floor — is decided at each rebalance date from the
+    data up to that date (``eligible_at``, called by ``backtest.select_window``).
+    Deciding it here, over the whole sample, let a later collapse or a later
+    gap remove a company from every earlier year (audit A09).
 
-    * ``min_weeks`` — at least this many non-NaN weekly returns (not
-      necessarily contiguous).
-    * ``max_missing`` — at most this fraction of missing daily prices,
-      measured **within the ticker's own first-to-last valid price span**
-      rather than over the full price index. The superset universe holds
-      names that listed after ``start_date`` or delisted before the end; over
-      the full history a 2018 IPO looks ~50% missing and would be dropped for
-      no good reason. Measuring inside the listed span keeps internal gaps
-      (trading halts, stale vendor rows) as missing while ignoring the
-      not-yet-listed and post-delisting stretches.
-    * ``min_price`` — median price (over non-NaN prices only, so late entrants
-      aren't penalised) at or above the threshold.
-    * ``max_discontinuities`` — at most this many closes that sit more than
-      ``discontinuity_ratio`` away from the median of the surrounding month,
-      which is what a recycled listing, an unadjusted split or a bad print
-      leaves behind. ``None`` turns the check off entirely; the default 0
-      admits no flagged close at all. See ``flag_price_discontinuities``.
-
-    ``discontinuity_action`` picks what happens to a flagged ticker:
+    ``max_discontinuities`` is how many flagged closes a ticker may have;
+    ``None`` turns the check off, the default 0 admits none (see
+    ``flag_price_discontinuities``). ``discontinuity_action`` picks what
+    happens to a flagged ticker:
 
     ``"drop_ticker"`` (default, conservative)
         Every ticker over ``max_discontinuities`` is dropped outright.
     ``"mask_days"``
         A ticker whose flags are all isolated *spikes* and cover at most
         ``discontinuity_repair_max_fraction`` of its closes has those days
-        blanked instead, and then faces the ordinary ``max_missing`` rule on
-        what is left; everything else is still dropped.
+        blanked instead; everything else is still dropped.
 
-    The trade-off between them is a survivorship one and it does not point the
-    same way for every use. ``drop_ticker`` removes a name from the whole
-    history because of a handful of bad days in one year of it, which biases
-    the cross-section toward names the vendor happened to serve cleanly.
-    ``mask_days`` keeps the name and deletes only the evidence, which is
-    right when the bad days really are a vendor artefact and wrong when they
-    are the visible edge of a wholesale identity mix-up — and from the level
-    test alone the two look identical. ``drop_ticker`` is the default because
-    a dropped name costs a little breadth while a repaired-but-still-wrong
-    name costs correctness, and because a *shift* is never repairable by
-    masking anyway (deleting the boundary day only moves it).
+    The trade-off between them is a survivorship one. ``drop_ticker`` removes a
+    name from the whole history because of a handful of bad days, which biases
+    the cross-section toward names the vendor happened to serve cleanly;
+    ``mask_days`` keeps the name and deletes only the evidence, which is right
+    when the bad days really are a vendor artefact and wrong when they are the
+    visible edge of a wholesale identity mix-up — and from the level test alone
+    the two look identical. ``drop_ticker`` is the default because a dropped
+    name costs a little breadth while a repaired-but-still-wrong name costs
+    correctness, and because a *shift* is never repairable by masking anyway.
 
     Returns the surviving tickers as a sorted Index, or ``(universe, report)``
-    when ``return_report`` is set — the report being the flagged-ticker frame
-    described above, empty when the check is off, and carrying a
-    ``dropped`` boolean column saying which rows this call actually removed.
+    when ``return_report`` is set — the report being the flagged-ticker frame,
+    empty when the check is off, with a ``dropped`` boolean column saying which
+    rows this call removed.
     """
     if discontinuity_action not in DISCONTINUITY_ACTIONS:
         raise ValueError(
@@ -195,36 +185,12 @@ def get_clean_universe(prices, weekly_ret, min_weeks, max_missing, min_price=1.0
             prices = mask_price_discontinuities(
                 prices, report, max_fraction=discontinuity_repair_max_fraction,
                 window=discontinuity_window, ratio=discontinuity_ratio)
-            # The weekly returns handed in were computed from the unrepaired
-            # prices, so the ones that changed have to be recomputed or the
-            # min_weeks test would score a ticker on days that no longer exist.
-            repaired = [t for t in report.index if t in prices.columns]
-            _, repaired_weekly = compute_returns(prices[repaired])
-            weekly_ret = weekly_ret.copy()
-            weekly_ret[repaired] = repaired_weekly.reindex(weekly_ret.index)
             report = flag_price_discontinuities(
                 prices, window=discontinuity_window, ratio=discontinuity_ratio)
         dropped = sorted(report.index[report["n_flags"] > max_discontinuities])
 
-    # Require at least min_weeks of non-NaN weekly returns (not necessarily contiguous)
-    valid_history = weekly_ret.count()[weekly_ret.count() >= min_weeks].index
-    universe = valid_history
-    # Gap filter: missing prices inside the ticker's listed span
-    if max_missing is not None and max_missing < 1.0:
-        cols, frac = _missing_fraction_in_span(prices)
-        few_gaps = cols[frac <= max_missing]
-        universe = universe.intersection(few_gaps)
-    # Penny stock filter: exclude tickers with median price below threshold
-    # (median over non-NaN prices only, so late entrants aren't penalized)
-    if min_price > 0:
-        median_prices = prices.median()
-        above_min = median_prices[median_prices >= min_price].index
-        universe = universe.intersection(above_min)
-    # Price-health filter: drop what the level test still flags
-    if dropped:
-        universe = universe.difference(dropped)
-
-    universe = universe.sort_values()
+    served = prices.columns[prices.notna().any()]
+    universe = served.difference(dropped).sort_values()
     if report is not None and not report.empty:
         report = report.assign(dropped=[t in set(dropped) for t in report.index])
     if verbose and report is not None and not report.empty:
@@ -243,11 +209,49 @@ def get_clean_universe(prices, weekly_ret, min_weeks, max_missing, min_price=1.0
     return universe
 
 
+def eligible_at(date, prices: pd.DataFrame, weekly_ret: pd.DataFrame, *,
+                min_history_weeks, max_missing, min_price) -> pd.Series:
+    """Which names may be held at ``date``, judged only on data up to ``date``.
+
+    The stock-level eligibility rule, applied per rebalance date by
+    ``backtest.select_window`` (``BacktestSpec.eligibility``). It used to be
+    applied once over the whole sample, so data from *after* a date could
+    remove a name from it — a 2020 collapse below the price floor erased the
+    company from 2014 (audit A09). Each test now reads the panels cut at
+    ``date``:
+
+    * ``min_history_weeks`` — at least this many non-NaN weekly returns up to
+      ``date`` (not necessarily contiguous). ``None`` or 0 is off.
+    * ``max_missing`` — at most this fraction of missing daily prices inside
+      the name's own listed span *as known at* ``date``: from its first price
+      to its last price on or before ``date``. Rows before a listing or after
+      the feed stopped are outside the span; internal gaps (halts, stale vendor
+      rows) count. ``None`` or 1.0 is off.
+    * ``min_price`` — the median of its prices up to ``date`` at or above the
+      floor. ``None`` or 0 is off.
+
+    A name the rule has nothing to judge on (no price yet) is ineligible.
+    Returns a boolean Series over ``prices.columns``.
+    """
+    known = prices.loc[:date]
+    eligible = pd.Series(True, index=prices.columns)
+    if min_history_weeks:
+        history = weekly_ret.loc[:date].count().reindex(prices.columns, fill_value=0)
+        eligible &= history >= min_history_weeks
+    if max_missing is not None and max_missing < 1.0:
+        cols, frac = _missing_fraction_in_span(known)
+        eligible &= pd.Series(frac <= max_missing, index=cols)
+    if min_price:
+        eligible &= known.median() >= min_price     # NaN (never priced) is False
+    return eligible
+
+
 def apply_universe_config(prices, daily_ret, weekly_ret, cfg, verbose=False):
-    """Apply a ``DataConfig``'s universe and price-health policy in one place.
+    """Apply a ``DataConfig``'s price-health policy in one place.
 
     The three entry points in ``store.py`` (collect, update, load) all need
-    the same thing: the clean universe, and — when the configured
+    the same thing: the superset universe (``get_clean_universe``: vendor-series
+    defects only; stock eligibility is per date, ``eligible_at``), and — when the configured
     ``discontinuity_action`` is ``"mask_days"`` — price and return frames with
     the repaired days actually blanked, so what the backtest reads agrees with
     what the universe filter decided on.
@@ -278,7 +282,6 @@ def apply_universe_config(prices, daily_ret, weekly_ret, cfg, verbose=False):
     # has to drop what survived it — asking it to mask again would redo the
     # same converged work for the same answer.
     universe, health = get_clean_universe(
-        prices, weekly_ret, cfg.min_weeks, cfg.max_missing, cfg.min_price,
-        max_discontinuities=cfg.max_discontinuities,
+        prices, max_discontinuities=cfg.max_discontinuities,
         verbose=verbose, return_report=True)
     return prices, daily_ret, weekly_ret, universe, health

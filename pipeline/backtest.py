@@ -4,7 +4,8 @@ Walk-forward backtest: proper OOS evaluation with re-estimation at each rebalanc
 One step of ``run_walk_forward``, in the order the loop reads:
 
 1. ``select_window`` cuts the training window at the rebalance date and works out
-   the *active* sub-universe — index members with enough data in the window
+   the *active* sub-universe — index members that are eligible on the data up
+   to that date (``BacktestSpec.eligibility``), with enough data in the window
    and a current price.
    Everything downstream lives in that sub-universe; weights are scattered back
    to the full universe only for storage.
@@ -49,7 +50,7 @@ import pandas as pd
 from tqdm import tqdm
 
 from .costs import cost_frame
-from .data import get_constituent_mask
+from .data import eligible_at, get_constituent_mask
 from .metrics import performance_metrics
 from .portfolio import (
     SolverStats, factor_model_cov, make_parametric_problem, position_bounds,
@@ -112,15 +113,23 @@ def has_current_price(daily_raw: pd.DataFrame, date, max_stale_days: int) -> pd.
 
 
 def select_window(date, bt: BacktestSpec, universe, weekly_raw, weekly_filled,
-                  daily_filled, hist_constituents, *, daily_raw) -> Window:
+                  daily_filled, hist_constituents, *, daily_raw, prices) -> Window:
     """Cut the training window at ``date`` and pick the active sub-universe.
 
-    A ticker is active when it is an index member at ``date`` (point-in-time
-    membership), has data for at least ``MIN_DATA_COVERAGE`` of the window —
-    coverage is measured on the raw returns, before NaNs were filled with zeros
-    — and is tradable at ``date`` (``has_current_price``). Coverage alone let a
-    name whose feed had died stay active on its history, and its zero-filled
-    returns made it look riskless, so minvar bought it (audit V01).
+    A ticker is active when, reading only data up to ``date``:
+
+    * it is an index member at ``date`` (point-in-time membership);
+    * it is eligible (``bt.eligibility``: enough history, few gaps, a price
+      above the floor — ``data.eligible_at``). These were full-sample filters,
+      which let later data remove a name from earlier years (audit A09);
+    * it has data for at least ``MIN_DATA_COVERAGE`` of the window — coverage
+      is measured on the raw returns, before NaNs were filled with zeros;
+    * and it is tradable at ``date`` (``has_current_price``). Coverage alone
+      let a name whose feed had died stay active on its history, and its
+      zero-filled returns made it look riskless, so minvar bought it (audit V01).
+
+    ``prices`` is the daily price panel (``data["prices"]``) the eligibility
+    rule reads.
     """
     all_dates = weekly_filled.index
     date_loc = all_dates.get_loc(date)
@@ -128,10 +137,15 @@ def select_window(date, bt: BacktestSpec, universe, weekly_raw, weekly_filled,
     train_dates = all_dates[win_start:date_loc + 1]
 
     is_member = get_constituent_mask(date, universe, hist_constituents)
+    rule = bt.eligibility
+    is_eligible = eligible_at(date, prices.reindex(columns=universe), weekly_raw,
+                              min_history_weeks=rule.min_history_weeks,
+                              max_missing=rule.max_missing,
+                              min_price=rule.min_price).values
     has_data = (weekly_raw.loc[train_dates].notna().mean() >= MIN_DATA_COVERAGE).values
     is_tradable = has_current_price(daily_raw.reindex(columns=universe), date,
                                     bt.max_stale_days).values
-    active_mask = is_member & has_data & is_tradable
+    active_mask = is_member & is_eligible & has_data & is_tradable
     active_tickers = universe[active_mask]
 
     # Daily returns run up to the rebalance date, and back to the start of the
@@ -837,6 +851,7 @@ def run_walk_forward(bt: BacktestSpec, data: dict, output_dir: Path,
     weekly_ret_raw = data["weekly_ret"][universe]
     weekly_ret_full = weekly_ret_raw.fillna(0)
     daily_ret_raw = data["daily_ret"][universe]
+    prices = data["prices"].reindex(columns=universe)   # read by the eligibility rule
     daily_ret_full = daily_ret_raw.fillna(0)
     if max_weekly_return > 0:  # clip penny-stock artifacts and data errors
         weekly_ret_full = weekly_ret_full.clip(-max_weekly_return, max_weekly_return)
@@ -930,7 +945,8 @@ def run_walk_forward(bt: BacktestSpec, data: dict, output_dir: Path,
                 index=universe)
             pre_trade_weights.loc[date] = w_prev_series
         window = select_window(date, bt, universe, weekly_ret_raw, weekly_ret_full,
-                               daily_ret_full, hist_constituents, daily_raw=daily_ret_raw)
+                               daily_ret_full, hist_constituents, daily_raw=daily_ret_raw,
+                               prices=prices)
         n_active_history.append(window.n_active)
 
         if window.n_active < K + 1:

@@ -13,6 +13,7 @@ import requests
 from pipeline.data import (
     DataConfig,
     compute_returns,
+    eligible_at,
     get_clean_universe,
     get_constituent_mask,
     load_data,
@@ -94,47 +95,56 @@ def _weekly_with_counts(counts, n_weeks=20):
     return pd.DataFrame(data, index=idx)
 
 
-class TestGetCleanUniverse:
-    def test_min_weeks_filter(self):
+def _eligible(prices, weekly, date=None, min_history_weeks=10, max_missing=0.2,
+              min_price=1.0):
+    """``eligible_at`` at ``date`` (default: the last price date), as a sorted list."""
+    date = prices.index[-1] if date is None else date
+    flags = eligible_at(date, prices, weekly, min_history_weeks=min_history_weeks,
+                        max_missing=max_missing, min_price=min_price)
+    return sorted(flags.index[flags])
+
+
+class TestEligibleAt:
+    """The stock-level eligibility rule, judged on data up to the date (audit A09)."""
+
+    def test_min_history_filter(self):
         weekly = _weekly_with_counts({"KEEP": 20, "SHORT": 5})
         prices = pd.DataFrame({"KEEP": [50.0], "SHORT": [50.0]},
                               index=pd.date_range("2020-01-03", periods=1))
-        universe = get_clean_universe(prices, weekly, min_weeks=10,
-                                      max_missing=0.2, min_price=1.0)
-        assert list(universe) == ["KEEP"]
+        assert _eligible(prices, weekly, date=weekly.index[-1]) == ["KEEP"]
+
+    def test_history_is_counted_up_to_the_date(self):
+        """20 weeks by the end, 8 by week 8: eligible later, not earlier."""
+        weekly = _weekly_with_counts({"A": 20})
+        prices = pd.DataFrame({"A": 50.0}, index=weekly.index)
+        assert _eligible(prices, weekly, date=weekly.index[7]) == []
+        assert _eligible(prices, weekly, date=weekly.index[9]) == ["A"]
 
     def test_min_price_filter(self):
         weekly = _weekly_with_counts({"RICH": 20, "PENNY": 20})
         prices = pd.DataFrame({"RICH": [50.0, 60.0], "PENNY": [0.4, 0.6]},
                               index=pd.date_range("2020-01-03", periods=2))
-        universe = get_clean_universe(prices, weekly, min_weeks=10,
-                                      max_missing=0.2, min_price=1.0)
-        assert list(universe) == ["RICH"]
+        assert _eligible(prices, weekly, date=weekly.index[-1]) == ["RICH"]
 
-    def test_min_price_zero_disables_price_filter(self):
+    def test_min_price_off_keeps_the_penny_stock(self):
         weekly = _weekly_with_counts({"RICH": 20, "PENNY": 20})
         prices = pd.DataFrame({"RICH": [50.0], "PENNY": [0.4]},
                               index=pd.date_range("2020-01-03", periods=1))
-        universe = get_clean_universe(prices, weekly, min_weeks=10,
-                                      max_missing=0.2, min_price=0.0)
-        assert list(universe) == ["PENNY", "RICH"]
+        for off in (None, 0.0):
+            assert _eligible(prices, weekly, date=weekly.index[-1],
+                             min_price=off) == ["PENNY", "RICH"]
 
     def test_median_price_ignores_nans(self):
-        # late entrant: only two observed prices, both above the threshold
         weekly = _weekly_with_counts({"LATE": 20})
         prices = pd.DataFrame({"LATE": [np.nan, np.nan, 5.0, 7.0]},
                               index=pd.date_range("2020-01-03", periods=4))
-        universe = get_clean_universe(prices, weekly, min_weeks=10,
-                                      max_missing=0.2, min_price=1.0)
-        assert list(universe) == ["LATE"]
+        assert _eligible(prices, weekly, date=weekly.index[-1]) == ["LATE"]
 
-    def test_result_is_sorted(self):
-        weekly = _weekly_with_counts({"ZZZ": 20, "AAA": 20, "MMM": 20})
-        prices = pd.DataFrame({"ZZZ": [50.0], "AAA": [50.0], "MMM": [50.0]},
-                              index=pd.date_range("2020-01-03", periods=1))
-        universe = get_clean_universe(prices, weekly, min_weeks=10,
-                                      max_missing=0.2, min_price=1.0)
-        assert list(universe) == ["AAA", "MMM", "ZZZ"]
+    def test_never_priced_is_ineligible(self):
+        weekly = _weekly_with_counts({"A": 20, "B": 20})
+        prices = pd.DataFrame({"A": [50.0] * 4, "B": [np.nan] * 4},
+                              index=pd.date_range("2020-01-03", periods=4))
+        assert _eligible(prices, weekly, date=weekly.index[-1], min_price=None) == ["A"]
 
     def test_max_missing_drops_ticker_with_internal_gaps(self):
         """Gaps inside the listed span count against ``max_missing``."""
@@ -142,45 +152,61 @@ class TestGetCleanUniverse:
         idx = pd.date_range("2020-01-03", periods=10)
         gappy = [50.0, np.nan, np.nan, np.nan, 50.0, 50.0, 50.0, 50.0, 50.0, 50.0]
         prices = pd.DataFrame({"GAPPY": gappy, "CLEAN": [50.0] * 10}, index=idx)
+        date = weekly.index[-1]
         # GAPPY spans all 10 rows with 3 missing -> 0.30 > 0.20
-        universe = get_clean_universe(prices, weekly, min_weeks=10,
-                                      max_missing=0.2, min_price=1.0)
-        assert list(universe) == ["CLEAN"]
-        # a looser threshold keeps it
-        universe = get_clean_universe(prices, weekly, min_weeks=10,
-                                      max_missing=0.4, min_price=1.0)
-        assert list(universe) == ["CLEAN", "GAPPY"]
+        assert _eligible(prices, weekly, date=date) == ["CLEAN"]
+        assert _eligible(prices, weekly, date=date, max_missing=0.4) == ["CLEAN", "GAPPY"]
+        assert _eligible(prices, weekly, date=date, max_missing=1.0) == ["CLEAN", "GAPPY"]
 
     def test_max_missing_keeps_late_listing_ticker(self):
         """NaNs before a ticker's first price are outside its span, so ignored."""
         weekly = _weekly_with_counts({"LATE": 20})
         idx = pd.date_range("2020-01-03", periods=10)
-        # listed halfway through: 5 leading NaNs, no internal gaps
         prices = pd.DataFrame({"LATE": [np.nan] * 5 + [50.0] * 5}, index=idx)
-        universe = get_clean_universe(prices, weekly, min_weeks=10,
-                                      max_missing=0.2, min_price=1.0)
-        assert list(universe) == ["LATE"]
+        assert _eligible(prices, weekly, date=weekly.index[-1]) == ["LATE"]
 
     def test_max_missing_ignores_post_delisting_nans(self):
         """NaNs after a ticker's last price are outside its span too."""
         weekly = _weekly_with_counts({"DELISTED": 20})
         idx = pd.date_range("2020-01-03", periods=10)
         prices = pd.DataFrame({"DELISTED": [50.0] * 4 + [np.nan] * 6}, index=idx)
-        universe = get_clean_universe(prices, weekly, min_weeks=10,
-                                      max_missing=0.2, min_price=1.0)
-        assert list(universe) == ["DELISTED"]
+        assert _eligible(prices, weekly, date=weekly.index[-1]) == ["DELISTED"]
 
-    def test_max_missing_one_keeps_everything(self):
-        """``max_missing=1.0`` disables the gap filter."""
-        weekly = _weekly_with_counts({"GAPPY": 20, "WORSE": 20})
-        idx = pd.date_range("2020-01-03", periods=10)
-        prices = pd.DataFrame(
-            {"GAPPY": [50.0, np.nan, np.nan, np.nan, 50.0, 50.0, 50.0, 50.0, 50.0, 50.0],
-             "WORSE": [50.0] + [np.nan] * 8 + [50.0]},
-            index=idx)
-        universe = get_clean_universe(prices, weekly, min_weeks=10,
-                                      max_missing=1.0, min_price=1.0)
-        assert list(universe) == ["GAPPY", "WORSE"]
+    def test_gaps_after_the_date_do_not_count(self):
+        """A clean first half, a gappy second: eligible in the first half."""
+        idx = pd.bdate_range("2020-01-01", periods=40)
+        prices = pd.DataFrame({"A": [50.0] * 20 + [50.0, np.nan] * 10}, index=idx)
+        _, weekly = compute_returns(prices)
+        assert _eligible(prices, weekly, date=idx[19], min_history_weeks=1) == ["A"]
+        assert _eligible(prices, weekly, date=idx[-1], min_history_weeks=1) == []
+
+    def test_future_only_price_changes_do_not_change_past_universe(self):
+        """The audit's A09 shape: two panels identical for 30 days, then one
+        collapses below the floor. As of day 30 both say the same thing; the
+        full-sample median used to drop A from the collapsed panel's history."""
+        dates = pd.bdate_range("2020-01-01", periods=100)
+        p1 = pd.DataFrame(10.0, index=dates, columns=["A"])
+        p2 = p1.copy()
+        p2.iloc[30:] = 0.5
+        _, w1 = compute_returns(p1)
+        _, w2 = compute_returns(p2)
+        as_of = dates[29]
+        u1 = _eligible(p1, w1, date=as_of, min_history_weeks=1, max_missing=1.0,
+                       min_price=1.0)
+        u2 = _eligible(p2, w2, date=as_of, min_history_weeks=1, max_missing=1.0,
+                       min_price=1.0)
+        assert u1 == u2 == ["A"]
+        # And the superset keeps it: the full-sample step is vendor defects only.
+        assert list(get_clean_universe(p2, max_discontinuities=None)) == ["A"]
+
+
+class TestCleanUniverseSuperset:
+    def test_only_names_the_vendor_never_priced_are_left_out(self):
+        idx = pd.date_range("2020-01-03", periods=3)
+        prices = pd.DataFrame({"ZZZ": [50.0] * 3, "AAA": [0.1] * 3, "NONE": [np.nan] * 3,
+                               "SHORT": [np.nan, np.nan, 5.0]}, index=idx)
+        assert list(get_clean_universe(prices, max_discontinuities=None)) == [
+            "AAA", "SHORT", "ZZZ"]
 
 
 # ---------------------------------------------------------------------------
@@ -354,46 +380,36 @@ class TestCleanUniverseDiscontinuities:
 
     def test_default_drops_every_flagged_ticker(self):
         prices = _panel_with_defects()
-        universe = get_clean_universe(prices, self._weekly(prices), min_weeks=10,
-                                      max_missing=0.2, min_price=1.0)
+        universe = get_clean_universe(prices)
         assert list(universe) == ["CLEAN"]
 
     def test_none_turns_the_check_off(self):
         prices = _panel_with_defects()
-        universe = get_clean_universe(prices, self._weekly(prices), min_weeks=10,
-                                      max_missing=0.2, min_price=1.0,
-                                      max_discontinuities=None)
+        universe = get_clean_universe(prices, max_discontinuities=None)
         assert list(universe) == ["CLEAN", "PRINT", "RECYCLED", "SPLICE"]
 
     def test_threshold_tolerates_a_lone_flag(self):
         prices = _panel_with_defects()
-        universe = get_clean_universe(prices, self._weekly(prices), min_weeks=10,
-                                      max_missing=0.2, min_price=1.0,
-                                      max_discontinuities=1)
+        universe = get_clean_universe(prices, max_discontinuities=1)
         assert "PRINT" in universe          # one flagged close, allowed
         assert "RECYCLED" not in universe   # dozens
 
     def test_mask_days_repairs_the_bad_print_and_still_drops_the_rest(self):
         prices = _panel_with_defects()
-        universe = get_clean_universe(prices, self._weekly(prices), min_weeks=10,
-                                      max_missing=0.2, min_price=1.0,
-                                      discontinuity_action="mask_days")
+        universe = get_clean_universe(prices, discontinuity_action="mask_days")
         assert list(universe) == ["CLEAN", "PRINT"]
 
     def test_mask_days_still_drops_a_splice(self):
         """A shift is not repairable by blanking, whatever the fraction."""
         prices = _panel_with_defects()
-        universe = get_clean_universe(prices, self._weekly(prices), min_weeks=10,
-                                      max_missing=0.2, min_price=1.0,
-                                      discontinuity_action="mask_days",
+        universe = get_clean_universe(prices, discontinuity_action="mask_days",
                                       discontinuity_repair_max_fraction=1.0)
         assert "SPLICE" not in universe
 
     def test_report_says_what_was_dropped(self):
         prices = _panel_with_defects()
         universe, report = get_clean_universe(
-            prices, self._weekly(prices), min_weeks=10, max_missing=0.2,
-            min_price=1.0, return_report=True)
+            prices, return_report=True)
         assert set(report.index) == {"PRINT", "SPLICE", "RECYCLED"}
         assert report["dropped"].all()
         assert set(universe) == {"CLEAN"}
@@ -401,21 +417,17 @@ class TestCleanUniverseDiscontinuities:
     def test_report_is_empty_when_the_check_is_off(self):
         prices = _panel_with_defects()
         _, report = get_clean_universe(
-            prices, self._weekly(prices), min_weeks=10, max_missing=0.2,
-            min_price=1.0, max_discontinuities=None, return_report=True)
+            prices, max_discontinuities=None, return_report=True)
         assert report.empty
 
     def test_unknown_action_is_rejected(self):
         prices = _panel_with_defects()
         with pytest.raises(ValueError, match="discontinuity_action"):
-            get_clean_universe(prices, self._weekly(prices), min_weeks=10,
-                               max_missing=0.2, min_price=1.0,
-                               discontinuity_action="repair_somehow")
+            get_clean_universe(prices, discontinuity_action="repair_somehow")
 
     def test_verbose_prints_the_report(self, capsys):
         prices = _panel_with_defects()
-        get_clean_universe(prices, self._weekly(prices), min_weeks=10,
-                           max_missing=0.2, min_price=1.0, verbose=True)
+        get_clean_universe(prices, verbose=True)
         out = capsys.readouterr().out
         assert "Price discontinuities" in out
         assert "RECYCLED" in out
@@ -847,7 +859,7 @@ class TestUpdateDataNewTickers:
         """Even with no new bars to fetch, a newly-added constituent backfills."""
         output_dir, prices0 = _seed_output_dir(tmp_path, pd.Timestamp.now().normalize())
         calls = _patch_downloads(monkeypatch, tmp_path)
-        cfg = DataConfig(use_historical_constituents=True, min_weeks=1, min_price=0.0)
+        cfg = DataConfig(use_historical_constituents=True)
 
         out = update_data(cfg, output_dir, verbose=False)
 
@@ -869,7 +881,7 @@ class TestUpdateDataNewTickers:
     def test_refreshes_constituents_parquet(self, tmp_path, monkeypatch):
         output_dir, _ = _seed_output_dir(tmp_path, pd.Timestamp.now().normalize())
         calls = _patch_downloads(monkeypatch, tmp_path)
-        cfg = DataConfig(use_historical_constituents=True, min_weeks=1, min_price=0.0)
+        cfg = DataConfig(use_historical_constituents=True)
 
         out = update_data(cfg, output_dir, verbose=False)
 
@@ -884,7 +896,7 @@ class TestUpdateDataNewTickers:
     def test_hist_download_skipped_when_flag_off(self, tmp_path, monkeypatch):
         output_dir, _ = _seed_output_dir(tmp_path, pd.Timestamp.now().normalize())
         calls = _patch_downloads(monkeypatch, tmp_path)
-        cfg = DataConfig(use_historical_constituents=False, min_weeks=1, min_price=0.0)
+        cfg = DataConfig(use_historical_constituents=False)
 
         update_data(cfg, output_dir, verbose=False)
 
@@ -897,7 +909,7 @@ class TestUpdateDataNewTickers:
         new_rows = pd.DataFrame({t: [200.0, 201.0, 202.0] for t in EXISTING},
                                 index=new_idx)
         calls = _patch_downloads(monkeypatch, tmp_path, new_rows=new_rows)
-        cfg = DataConfig(use_historical_constituents=True, min_weeks=1, min_price=0.0)
+        cfg = DataConfig(use_historical_constituents=True)
 
         out = update_data(cfg, output_dir, verbose=False)
 
@@ -930,7 +942,7 @@ class TestUpdateDataNewTickers:
             store_mod, "get_sp500_tickers",
             lambda: pd.DataFrame({"ticker": EXISTING, "name": EXISTING,
                                   "sector": ["S"] * 2, "industry": ["I"] * 2}))
-        cfg = DataConfig(use_historical_constituents=True, min_weeks=1, min_price=0.0)
+        cfg = DataConfig(use_historical_constituents=True)
 
         update_data(cfg, output_dir, verbose=False)
 
@@ -1021,7 +1033,7 @@ def _seed_store_with_partial_days(tmp_path):
 class TestPartialDaysInTheStore:
     def test_load_repairs_the_cached_panel_once(self, tmp_path, capsys):
         output_dir, prices = _seed_store_with_partial_days(tmp_path)
-        cfg = DataConfig(min_weeks=1, min_price=0.0)
+        cfg = DataConfig()
 
         data = load_data(output_dir, cfg)
 
@@ -1041,8 +1053,7 @@ class TestPartialDaysInTheStore:
 
     def test_off_switch_keeps_the_cache(self, tmp_path):
         output_dir, prices = _seed_store_with_partial_days(tmp_path)
-        data = load_data(output_dir, DataConfig(min_weeks=1, min_price=0.0,
-                                                min_day_coverage=None))
+        data = load_data(output_dir, DataConfig(min_day_coverage=None))
         assert len(data["prices"]) == len(prices)
 
     def test_update_drops_a_partial_new_day_and_asks_for_it_again(
@@ -1066,8 +1077,7 @@ class TestPartialDaysInTheStore:
             return pd.concat([cached.loc[pd.Timestamp(start):], served["bars"]])
 
         monkeypatch.setattr(store_mod, "download_configured_prices", fake_download)
-        cfg = DataConfig(use_historical_constituents=False, min_weeks=1,
-                         min_price=0.0, max_discontinuities=None)
+        cfg = DataConfig(use_historical_constituents=False, max_discontinuities=None)
 
         update_data(cfg, output_dir, verbose=False)
         on_disk = pd.read_parquet(output_dir / "data" / "prices.parquet")
@@ -1105,8 +1115,7 @@ def _readjustment_setup(tmp_path, monkeypatch, responder, calls=None):
         return responder(list(tickers), start)
 
     monkeypatch.setattr(store_mod, "download_configured_prices", fake_download)
-    cfg = DataConfig(use_historical_constituents=False, min_weeks=1,
-                     min_price=0.0, max_discontinuities=None)
+    cfg = DataConfig(use_historical_constituents=False, max_discontinuities=None)
     return output_dir, prices0, cfg, calls
 
 
@@ -1223,7 +1232,7 @@ class TestUpdateDataFundamentals:
     def test_update_writes_the_parquet_and_returns_it(self, tmp_path, monkeypatch):
         output_dir, _ = _seed_output_dir(tmp_path, pd.Timestamp.now().normalize())
         calls = _patch_downloads(monkeypatch, tmp_path)
-        cfg = DataConfig(use_historical_constituents=True, min_weeks=1, min_price=0.0)
+        cfg = DataConfig(use_historical_constituents=True)
 
         out = update_data(cfg, output_dir, verbose=False)
 
@@ -1238,7 +1247,7 @@ class TestUpdateDataFundamentals:
         """A name that has left the index keeps the fundamentals it had."""
         output_dir, _ = _seed_output_dir(tmp_path, pd.Timestamp.now().normalize())
         calls = _patch_downloads(monkeypatch, tmp_path)
-        cfg = DataConfig(use_historical_constituents=True, min_weeks=1, min_price=0.0)
+        cfg = DataConfig(use_historical_constituents=True)
 
         update_data(cfg, output_dir, verbose=False)
 
@@ -1278,8 +1287,7 @@ class TestUpdateDataFundamentals:
             self, tmp_path, monkeypatch):
         output_dir, _ = _seed_output_dir(tmp_path, pd.Timestamp.now().normalize())
         calls = _patch_downloads(monkeypatch, tmp_path)
-        cfg = DataConfig(use_historical_constituents=True, min_weeks=1,
-                         min_price=0.0, fundamentals=False)
+        cfg = DataConfig(use_historical_constituents=True, fundamentals=False)
 
         out = update_data(cfg, output_dir, verbose=False)
 
@@ -1291,7 +1299,7 @@ class TestUpdateDataFundamentals:
                                                              monkeypatch):
         """Every installation from before 2026-09-20 looks like this."""
         output_dir, _ = _seed_output_dir(tmp_path, pd.Timestamp.now().normalize())
-        cfg = DataConfig(min_weeks=1, min_price=0.0)
+        cfg = DataConfig()
 
         out = load_data(output_dir, cfg)
 
@@ -1326,7 +1334,7 @@ class TestUpdateDataMacroFallback:
             }, index=idx)
 
         monkeypatch.setattr(store_mod, "download_macro", fake_macro)
-        cfg = DataConfig(use_historical_constituents=True, min_weeks=1, min_price=0.0)
+        cfg = DataConfig(use_historical_constituents=True)
 
         with pytest.warns(UserWarning, match="treasury_3m"):
             out = update_data(cfg, output_dir, verbose=False)
@@ -1476,7 +1484,7 @@ class TestTickerRenames:
     def test_load_data_splices_the_configured_renames(self, tmp_path, monkeypatch):
         monkeypatch.setattr(universe_mod, "TICKER_RENAMES", {"OLD1": "NEWNAME"})
         _seed_output_dir(tmp_path, pd.Timestamp("2024-01-05"))
-        data = load_data(tmp_path, DataConfig(min_weeks=1))
+        data = load_data(tmp_path, DataConfig())
         assert "OLD1" not in data["prices"].columns
         assert "NEWNAME" in data["prices"].columns
         assert "NEWNAME" in set(data["constituents"]["ticker"])
@@ -1499,8 +1507,7 @@ class TestTickerAliases:
         output_dir, prices = _seed_output_dir(tmp_path, pd.Timestamp("2024-01-05"))
         hist = pd.DataFrame({"date": [prices.index[0]] * 2, "ticker": ["OLD1", "BRKB"]})
         hist.to_parquet(tmp_path / "data" / "sp500_historical_constituents.parquet")
-        data = load_data(output_dir, DataConfig(min_weeks=1,
-                                                use_historical_constituents=True))
+        data = load_data(output_dir, DataConfig(use_historical_constituents=True))
         assert sorted(data["hist_constituents"]["ticker"]) == ["BRK-B", "OLD1"]
 
 
@@ -1638,7 +1645,7 @@ class TestUpdateDataWithoutFredKey:
         calls = _patch_downloads(monkeypatch, tmp_path, new_rows=new_rows)
         monkeypatch.delenv("FRED_API_KEY", raising=False)
         cached = pd.read_parquet(output_dir / "data" / "macro.parquet")
-        cfg = DataConfig(use_historical_constituents=True, min_weeks=1, min_price=0.0)
+        cfg = DataConfig(use_historical_constituents=True)
 
         with pytest.warns(UserWarning, match="FRED_API_KEY is not set"):
             out = update_data(cfg, output_dir, verbose=False)

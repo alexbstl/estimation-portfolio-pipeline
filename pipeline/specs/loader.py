@@ -25,6 +25,7 @@ from .schema import (
     CovarianceSpec,
     DataSpec,
     DynamicRASpec,
+    EligibilitySpec,
     EvaluationSpec,
     ExperimentSpec,
     ExposureSpec,
@@ -102,6 +103,10 @@ def _build_data_spec(d: dict) -> DataSpec:
     """Build a DataSpec. The removed ``ibkr_base_url`` is still dropped quietly."""
     d = dict(d or {})
     d.pop("ibkr_base_url", None)
+    if "min_price" in d:
+        raise ValueError("data.min_price moved to backtest.eligibility.min_price on "
+                         "2026-09-30: the price floor is judged per rebalance date "
+                         "on the data up to it, not over the full sample (audit A09)")
     if d.get("price_source") == "ibkr":
         warnings.warn("price_source 'ibkr' is no longer supported — using 'yfinance'.")
         d["price_source"] = "yfinance"
@@ -254,11 +259,12 @@ def _build_backtest_spec(d: dict) -> BacktestSpec:
     constraints = _strict(ConstraintsSpec, d.pop("constraints", {}), "backtest.constraints")
     dynamic_ra = _strict(DynamicRASpec, d.pop("dynamic_ra", {}), "backtest.dynamic_ra")
     costs = _strict(CostsSpec, d.pop("costs", {}), "backtest.costs")
+    eligibility = _strict(EligibilitySpec, d.pop("eligibility", {}), "backtest.eligibility")
     if constraints.dollar_neutral and constraints.long_only:
         raise ValueError("backtest.constraints: dollar_neutral needs long_only: false "
                          "(a long-only book cannot net to zero)")
     return _strict(BacktestSpec, {**d, "constraints": constraints, "dynamic_ra": dynamic_ra,
-                                  "costs": costs},
+                                  "costs": costs, "eligibility": eligibility},
                    "backtest")
 
 

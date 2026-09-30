@@ -363,10 +363,12 @@ class TestWalkForward:
         from pipeline.specs.schema import (BacktestSpec, ConstraintsSpec,
                                            CovarianceSpec, FactorModelSpec,
                                            IdiosyncraticSpec)
+        from tests.conftest import SHORT_PANEL, price_panel
         from tests.test_characteristics import _make_data
 
         data = _make_data(n_tickers=36, t_history=150)
         data["universe"] = pd.Index(data["weekly_ret"].columns)
+        data["prices"] = price_panel(data["daily_ret"])
         data["hist_constituents"] = None
         params = {}
         if method == "earnings_drift":
@@ -384,7 +386,8 @@ class TestWalkForward:
             idiosyncratic=IdiosyncraticSpec(method="sample")))
         bt = BacktestSpec(window_weeks=60, rebalance_freq=8, risk_aversion=3.0,
                           constraints=ConstraintsSpec(max_position=0.10,
-                                                      factor_exp_limit=None))
+                                                      factor_exp_limit=None),
+                          eligibility=SHORT_PANEL)
         result = run_walk_forward(bt, data, tmp_path, cov,
                                   build_return_estimator(method, params),
                                   warmup_weeks=0, suppress_dpp_warning=True,

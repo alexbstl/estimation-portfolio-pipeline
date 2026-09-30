@@ -10,6 +10,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from tests.conftest import SHORT_PANEL, price_panel
+
 from pipeline.backtest import (ProblemCache, Window, backtest_returns, drift_between,
                                drift_weights, forced_book, rebalance_trades,
                                has_current_price, run_walk_forward, scatter_to_universe,
@@ -24,7 +26,8 @@ from pipeline.returns import (RankKCorrection, ReturnEstimate, ReturnEstimator,
                               basis_for, build_return_estimator,
                               register_return_estimator)
 from pipeline.specs.schema import (
-    BacktestSpec, ConstraintsSpec, CovarianceSpec, DynamicRASpec, FactorCovSpec,
+    BacktestSpec, ConstraintsSpec, CovarianceSpec, DynamicRASpec, EligibilitySpec,
+    FactorCovSpec,
     FactorModelSpec, IdiosyncraticSpec,
 )
 
@@ -54,7 +57,7 @@ def data():
         index=daily_idx)
 
     return {"universe": pd.Index(tickers), "weekly_ret": weekly, "daily_ret": daily,
-            "macro": macro, "hist_constituents": None}
+            "prices": price_panel(daily), "macro": macro, "hist_constituents": None}
 
 
 @pytest.fixture
@@ -70,7 +73,8 @@ def cov_estimator():
 
 def _backtest_spec(**overrides):
     spec = BacktestSpec(window_weeks=52, rebalance_freq=4, risk_aversion=5.0,
-                        constraints=ConstraintsSpec(max_position=MAX_POSITION))
+                        constraints=ConstraintsSpec(max_position=MAX_POSITION),
+                        eligibility=SHORT_PANEL)
     for key, value in overrides.items():
         setattr(spec, key, value)
     return spec
@@ -241,6 +245,7 @@ class TestAlphaBasis:
 
         data = _make_data(n_tickers=36, t_history=180)
         data["universe"] = pd.Index(data["weekly_ret"].columns)
+        data["prices"] = price_panel(data["daily_ret"])
         data["hist_constituents"] = None
         data["macro"] = pd.DataFrame(
             {"vix": 15.0, "treasury_10y": 2.0}, index=data["daily_ret"].index)
@@ -299,6 +304,7 @@ class TestAlphaBasis:
 
         data = _make_data(n_tickers=36, t_history=180)
         data["universe"] = pd.Index(data["weekly_ret"].columns)
+        data["prices"] = price_panel(data["daily_ret"])
         data["hist_constituents"] = None
         data["macro"] = pd.DataFrame(
             {"vix": 15.0, "treasury_10y": 2.0}, index=data["daily_ret"].index)
@@ -348,6 +354,7 @@ class TestAlphaBasis:
 
         data = _make_data(n_tickers=36, t_history=180)
         data["universe"] = pd.Index(data["weekly_ret"].columns)
+        data["prices"] = price_panel(data["daily_ret"])
         data["hist_constituents"] = None
         days = data["daily_ret"].index
         t = np.arange(len(days))
@@ -410,7 +417,7 @@ def market_data():
                          + rng.randn(len(daily_idx), N_TICKERS) * 0.0015,
                          index=daily_idx, columns=tickers)
     return {"universe": pd.Index(tickers), "weekly_ret": weekly, "daily_ret": daily,
-            "macro": None, "hist_constituents": None}
+            "prices": price_panel(daily), "macro": None, "hist_constituents": None}
 
 
 class TestHoldingsLedger:
@@ -572,7 +579,8 @@ class TestTradeLedger:
         weekly, daily = data["weekly_ret"].copy(), data["daily_ret"].copy()
         weekly.loc[weekly.index[121]:, dead] = np.nan
         daily.loc[weekly.index[121]:, dead] = np.nan
-        dying = {**data, "weekly_ret": weekly, "daily_ret": daily}
+        dying = {**data, "weekly_ret": weekly, "daily_ret": daily,
+                 "prices": price_panel(daily)}
 
         result = _run(_backtest_spec(strategy="minvar"), dying, cov_estimator, tmp_path,
                       "risk_only")
@@ -610,9 +618,10 @@ class TestTradability:
         """B has a history but its feed stopped two weeks before the rebalance."""
         dates, raw = self._panel()
         data = {"weekly_ret": raw, "daily_ret": raw, "universe": raw.columns,
-                "hist_constituents": None}
+                "prices": price_panel(raw), "hist_constituents": None}
         cov = SimpleNamespace(n_factors=0, prepare_walk_forward=lambda *a, **k: None)
-        bt = BacktestSpec(strategy="equal", window_weeks=4, rebalance_freq=2)
+        bt = BacktestSpec(strategy="equal", window_weeks=4, rebalance_freq=2,
+                          eligibility=SHORT_PANEL)
         with patch("pipeline.backtest.performance_metrics",
                    new=lambda r: pd.Series({"stub": 0.})):
             out = run_walk_forward(bt, data, tmp_path, cov, object(), verbose=False)
@@ -634,9 +643,10 @@ class TestTradability:
         dates, prices = self._stopped_on_tuesday()
         daily, weekly = compute_returns(prices)
         assert weekly["B"].notna().iloc[-1]            # the trap the weekly test fell into
-        bt = BacktestSpec(window_weeks=1, max_stale_days=max_stale_days)
+        bt = BacktestSpec(window_weeks=1, max_stale_days=max_stale_days,
+                          eligibility=SHORT_PANEL)
         window = select_window(dates[-1], bt, prices.columns, weekly, weekly.fillna(0),
-                               daily.fillna(0), None, daily_raw=daily)
+                               daily.fillna(0), None, daily_raw=daily, prices=prices)
         assert list(window.active_mask) == [True, False]
 
     @pytest.mark.parametrize("max_stale_days, b_fresh", [(2, False), (3, True)])
@@ -662,6 +672,44 @@ class TestTradability:
         prices.loc["2020-01-24", "B"] = 111.0
         daily, _ = compute_returns(prices)
         assert list(has_current_price(daily, pd.Timestamp("2020-01-23"), 1)) == [True, False]
+
+
+class TestPointInTimeEligibility:
+    """Eligibility is judged on data up to the rebalance date (audit A09)."""
+
+    @staticmethod
+    def _panel(gap_after):
+        """A and B priced daily for 60 weeks; B's feed turns gappy after ``gap_after``."""
+        days = pd.bdate_range("2020-01-06", periods=300)
+        prices = pd.DataFrame({"A": 100. + np.arange(300.), "B": 50. + np.arange(300.)},
+                              index=days)
+        prices.loc[prices.index[gap_after:][::2], "B"] = np.nan
+        daily, weekly = compute_returns(prices)
+        return prices, daily, weekly
+
+    def test_later_gaps_do_not_remove_a_name_from_earlier_dates(self):
+        prices, daily, weekly = self._panel(gap_after=200)
+        bt = BacktestSpec(window_weeks=8, eligibility=EligibilitySpec(
+            min_history_weeks=8, max_missing=0.2))
+        before = weekly.index[weekly.index < prices.index[200]][-1]
+
+        def active(date):
+            window = select_window(date, bt, prices.columns, weekly, weekly.fillna(0),
+                                   daily.fillna(0), None, daily_raw=daily, prices=prices)
+            return list(window.active_tickers)
+
+        assert active(before) == ["A", "B"]
+        # By the end B is ~1/3 missing within its span, and at that date it is out.
+        assert active(weekly.index[-1]) == ["A"]
+
+    def test_history_counts_only_the_weeks_before_the_date(self):
+        prices, daily, weekly = self._panel(gap_after=300)
+        bt = BacktestSpec(window_weeks=4, eligibility=EligibilitySpec(min_history_weeks=20))
+        early, late = weekly.index[10], weekly.index[30]
+        for date, expected in ((early, []), (late, ["A", "B"])):
+            window = select_window(date, bt, prices.columns, weekly, weekly.fillna(0),
+                                   daily.fillna(0), None, daily_raw=daily, prices=prices)
+            assert list(window.active_tickers) == expected
 
 
 class TestCashStart:

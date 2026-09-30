@@ -656,7 +656,7 @@ def mask_price_discontinuities(prices, report=None, max_fraction=0.05,
 
     Repair rather than rejection, for the case where only a few percent of a
     ticker's closes come from the wrong listing: those days become NaN and the
-    ordinary ``max_missing`` rule in ``get_clean_universe`` then decides
+    ordinary ``max_missing`` rule (``universe.eligible_at``, per date) then decides
     whether what is left is still a usable series.
 
     Only ``kind="spike"`` tickers are repaired, and only while their flagged

@@ -54,7 +54,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 # the paper/live switch are left out: they change who is asked, not what comes
 # back (and a key must never be written to disk).
 DATA_FIELDS = ("source", "path", "start_date", "use_historical_constituents",
-               "min_price", "max_weekly_return", "min_day_coverage",
+               "max_weekly_return", "min_day_coverage",
                "price_source", "fred_series", "availability_lag")
 
 # The loaded data the backtest and its estimators read, each digested on its

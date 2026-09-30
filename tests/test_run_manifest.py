@@ -45,6 +45,8 @@ experiment:
       risk_aversion: 3.0
       warmup_weeks: 0
       constraints: {{ long_only: true, max_position: 0.2 }}
+      # A 180-week panel: shorter than the default three-year history rule.
+      eligibility: {{ min_history_weeks: null }}
 
   evaluation:
     benchmark: equal

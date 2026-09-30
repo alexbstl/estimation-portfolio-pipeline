@@ -85,11 +85,11 @@ class TestHistoricalConstituentsFlag:
         return _cached_store(tmp_path)
 
     def test_flag_off_loads_no_membership(self, store):
-        data = load_data(store, DataConfig(use_historical_constituents=False, min_weeks=1))
+        data = load_data(store, DataConfig(use_historical_constituents=False))
         assert data["hist_constituents"] is None
 
     def test_flag_on_loads_the_cached_file(self, store):
-        data = load_data(store, DataConfig(use_historical_constituents=True, min_weeks=1))
+        data = load_data(store, DataConfig(use_historical_constituents=True))
         assert list(data["hist_constituents"]["ticker"]) == ["A"]
 
 
@@ -136,5 +136,5 @@ class TestFredKey:
 
     def test_cached_macro_loads_without_a_key(self, monkeypatch, tmp_path):
         monkeypatch.delenv("FRED_API_KEY", raising=False)
-        data = load_data(_cached_store(tmp_path), DataConfig(min_weeks=1))
+        data = load_data(_cached_store(tmp_path), DataConfig())
         assert "vix" in data["macro"].columns

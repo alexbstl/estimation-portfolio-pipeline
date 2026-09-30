@@ -49,6 +49,7 @@ from .store import collect_data, load_data, update_data
 from .universe import (
     apply_universe_config,
     compute_returns,
+    eligible_at,
     get_clean_universe,
     last_valid_date,
 )
@@ -63,6 +64,7 @@ __all__ = [
     "load_data",
     "get_constituent_mask",
     "compute_returns",
+    "eligible_at",
     "get_clean_universe",
     "last_valid_date",
     "apply_universe_config",

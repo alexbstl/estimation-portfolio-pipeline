@@ -55,9 +55,32 @@ class TestSchemaDefaults:
         d = DataSpec()
         assert d.source == "sp500"
         assert d.start_date == "2010-01-01"
-        assert d.min_price == 1.0
+        assert not hasattr(d, "min_price")      # per date now: backtest.eligibility
         assert d.price_source == "yfinance"
         assert not hasattr(d, "ibkr_base_url")
+
+    def test_eligibility_and_costs_defaults(self):
+        bt = BacktestSpec()
+        assert bt.eligibility.min_history_weeks == 156
+        assert bt.eligibility.max_missing == 0.20
+        assert bt.eligibility.min_price is None     # adjusted prices: see EligibilitySpec
+        assert bt.costs.bps_per_side == 5.0
+        assert bt.costs.borrow_bps_per_year == 30.0
+
+    def test_data_min_price_names_its_new_home(self):
+        with pytest.raises(ValueError, match="backtest.eligibility.min_price"):
+            load_spec_from_dict({"experiment": {"data": {"min_price": 1.0}}})
+
+    def test_eligibility_and_costs_load_strictly(self):
+        spec = load_spec_from_dict({"experiment": {"defaults": {"backtest": {
+            "eligibility": {"min_history_weeks": 52, "min_price": 5.0},
+            "costs": {"bps_per_side": 10.0}}}}})
+        assert spec.backtest.eligibility.min_history_weeks == 52
+        assert spec.backtest.eligibility.min_price == 5.0
+        assert spec.backtest.costs.bps_per_side == 10.0
+        with pytest.raises(ValueError, match="backtest.costs"):
+            load_spec_from_dict({"experiment": {"defaults": {"backtest": {
+                "costs": {"bps_per_sid": 10.0}}}}})
 
 
     def test_evaluation_spec_defaults(self):
@@ -229,7 +252,6 @@ experiment:
     source: sp500
     start_date: "2010-01-01"
     use_historical_constituents: true
-    min_price: 1.0
 
   defaults:
     covariance:

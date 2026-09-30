@@ -235,7 +235,7 @@ def rebuild_records(spec_path, strategy: str, every: int = 4, horizon: int = 8,
     for step, date in enumerate(rebalances):
         window = select_window(date, bt, universe, weekly_raw, weekly, daily,
                                data.get("hist_constituents"),
-                               daily_raw=data["daily_ret"])
+                               daily_raw=data["daily_ret"], prices=data["prices"])
         est = estimator.fit_window(window.train_weekly, window.train_daily, date, step)
         if step % every:
             continue

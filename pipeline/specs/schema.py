@@ -23,7 +23,6 @@ class DataSpec:
     path: Optional[str] = None
     start_date: str = "2010-01-01"
     use_historical_constituents: bool = False
-    min_price: float = 1.0
     max_weekly_return: float = 1.0
     # A trading day priced for less than this fraction of the usual count is
     # dropped from the panel (``DataConfig.min_day_coverage``); null keeps all.
@@ -598,6 +597,38 @@ class DynamicRASpec:
 
 
 @dataclass
+class EligibilitySpec:
+    """Which names may be held at a rebalance date, judged on the data up to it.
+
+    Applied by ``backtest.select_window`` through ``universe.eligible_at`` on
+    top of point-in-time index membership, a current price and the window's
+    own coverage. These used to be full-sample filters in the data layer, so
+    later data could remove a name from earlier years (audit A09); only the
+    vendor-series defect filter (``DataConfig.max_discontinuities``) is still
+    applied over the whole sample.
+
+    * ``min_history_weeks`` — non-NaN weekly returns up to the date (3 years,
+      the number the full-sample filter used).
+    * ``max_missing`` — missing daily prices inside the name's listed span as
+      known at the date (0.20, likewise).
+    * ``min_price`` — median price up to the date. **Off by default**, and not
+      because a floor is wrong: the price panel is split- and dividend-adjusted
+      back from *today*, so a historical adjusted price is not the price that
+      was quoted then. NVDA's adjusted 2014 close is about $0.40 after its
+      2021 and 2024 splits (40:1 combined), and a point-in-time $1 floor on it
+      would exclude the name for splits it had not yet made — a look-ahead of
+      its own. The full-sample median hid this by averaging in the later
+      prices. Index membership already keeps penny stocks out; set a floor
+      only on an unadjusted price panel.
+
+    ``null`` (or 0 / 1.0 for ``max_missing``) turns a test off.
+    """
+    min_history_weeks: Optional[int] = 156
+    max_missing: Optional[float] = 0.20
+    min_price: Optional[float] = None
+
+
+@dataclass
 class CostsSpec:
     """What the realised P&L pays for trading and for shorting (``pipeline/costs.py``).
 
@@ -646,6 +677,7 @@ class BacktestSpec:
     constraints: ConstraintsSpec = field(default_factory=ConstraintsSpec)
     dynamic_ra: DynamicRASpec = field(default_factory=DynamicRASpec)
     costs: CostsSpec = field(default_factory=CostsSpec)
+    eligibility: EligibilitySpec = field(default_factory=EligibilitySpec)
 
 
 # ---------------------------------------------------------------------------

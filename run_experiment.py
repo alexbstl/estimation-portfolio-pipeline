@@ -73,7 +73,6 @@ def _data_config(data_spec) -> DataConfig:
     return DataConfig(
         start_date=data_spec.start_date,
         use_historical_constituents=data_spec.use_historical_constituents,
-        min_price=data_spec.min_price,
         max_weekly_return=data_spec.max_weekly_return,
         min_day_coverage=data_spec.min_day_coverage,
         price_source=data_spec.price_source,

@@ -189,9 +189,6 @@ def main() -> int:
                         help="trading days around each close, the day excluded")
     parser.add_argument("--ratio", type=float, default=DISCONTINUITY_RATIO,
                         help="flag a close this many times off the surrounding median")
-    parser.add_argument("--min-weeks", type=int, default=156)
-    parser.add_argument("--max-missing", type=float, default=0.20)
-    parser.add_argument("--min-price", type=float, default=1.0)
     parser.add_argument("--members-only", action="store_true",
                         help="only tickers that are current index members")
     parser.add_argument("--dates", nargs="*", default=None,
@@ -210,8 +207,9 @@ def main() -> int:
         weekly = prices.resample("W-FRI").last().pct_change()
 
     report = flag_price_discontinuities(prices, window=args.window, ratio=args.ratio)
-    universe = get_clean_universe(prices, weekly, args.min_weeks, args.max_missing,
-                                  args.min_price, max_discontinuities=None)
+    # The superset with the check off; stock eligibility (history, gaps) is
+    # per rebalance date now (``universe.eligible_at``), not a universe filter.
+    universe = get_clean_universe(prices, max_discontinuities=None)
     current, last_in = _context(data_dir)
     report = _annotate(report, weekly, universe, current, last_in)
     if args.members_only:
@@ -240,9 +238,7 @@ def main() -> int:
     print("\nWhat each action costs the clean universe:")
     for action in ("drop_ticker", "mask_days"):
         for k in (0, 1, 2, 5):
-            kept = get_clean_universe(prices, weekly, args.min_weeks,
-                                      args.max_missing, args.min_price,
-                                      max_discontinuities=k,
+            kept = get_clean_universe(prices, max_discontinuities=k,
                                       discontinuity_action=action,
                                       discontinuity_window=args.window,
                                       discontinuity_ratio=args.ratio)
