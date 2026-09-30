@@ -534,6 +534,14 @@ IR against the candidate turns negative. The candidate pays 0.40% a year and sur
 108 bp per side before its excess return over T-bills is gone. Break-even is per side on every
 ledger trade, borrow held at 30 bp.
 
+**Rerun after the second closing batch (2026-09-30):** macro release calendars, DD's 2019-06-03
+correction, recycled-symbol columns blanked, A11. Net / gross Sharpe: candidate `LO minvar
+tradable` **0.781** / 0.811 (vol 13.13, max DD -27.40, turnover 30.44, 0.40%/yr, break-even
+109.1 bp, Vol Bias 0.967, QLIKE 1.468); `LS minvar GE 1.25` 0.764 / 0.798 (IR vs floor -0.144);
+`LO minvar unconstrained` 0.738 / 0.792 (-0.329); `LS minvar unconstrained` 0.794 / 0.888
+(-0.040, 1.20%/yr, break-even 43.5 bp); `EW` 0.722 / 0.725. The order is unchanged and no solve
+fell back. The sensitivity table below predates this rerun.
+
 **Two measured limitations** (`specs/champions_sensitivity.yaml`, the candidate's row reproduces the
 table above exactly):
 
