@@ -108,7 +108,7 @@ class CovEstimate:
             raise ValueError("CovEstimate has no loadings — cannot compute daily factor returns")
         return project_daily(train_daily, self.universe, self.loadings)
 
-    def realize_factor_returns(self, r_next) -> np.ndarray:
+    def realize_factor_returns(self, r_next, week=None) -> np.ndarray:
         """One week of asset returns -> the factor returns the model assigns it.
 
         The factor model's own ``FactorFit.realize_factor_returns`` when the
@@ -124,9 +124,13 @@ class CovEstimate:
         neither a callable nor loadings has no factor space to realize into and
         returns nothing, which leaves those diagnostics columns NaN rather than
         failing a backtest over a diagnostic.
+
+        ``week`` is the date ``r_next`` belongs to (None: the first week after
+        the window), passed through to the factor model; see
+        ``FactorFit.realize_factor_returns``.
         """
         if self._realized_factor_fn is not None:
-            return np.asarray(self._realized_factor_fn(r_next), dtype=float)
+            return np.asarray(self._realized_factor_fn(r_next, week=week), dtype=float)
         if self.loadings is None:
             return np.zeros(0)
         return np.nan_to_num(np.asarray(r_next, dtype=float)) @ self.loadings

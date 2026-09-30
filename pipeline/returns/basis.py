@@ -130,7 +130,7 @@ class AlphaBasis:
             return self.daily_factor_fn(train_daily)
         return project_daily(train_daily, self.universe, self.loadings)
 
-    def realize_factor_returns(self, r_next) -> np.ndarray:
+    def realize_factor_returns(self, r_next, week=None) -> np.ndarray:
         """One week of asset returns -> the factor returns *this basis* reports.
 
         The inverse of ``mu = loadings @ f``, and the thing a factor forecast
@@ -150,9 +150,14 @@ class AlphaBasis:
         The result may be shorter than ``K_total`` — a composed estimate
         realizes only its primary factors — so callers that want the primary
         block take ``[:K_primary]`` and tolerate a short answer.
+
+        ``week`` is the date ``r_next`` belongs to, None meaning the first week
+        after the window. It is passed through to the model; only a model with
+        observable factors (FWL) reads it, and the fallback projection ignores
+        it.
         """
         if self.realized_factor_fn is not None:
-            return np.asarray(self.realized_factor_fn(r_next), dtype=float)
+            return np.asarray(self.realized_factor_fn(r_next, week=week), dtype=float)
         return np.nan_to_num(np.asarray(r_next, dtype=float)) @ self.loadings
 
     # -- constructors ------------------------------------------------------

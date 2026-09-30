@@ -77,8 +77,9 @@ class FactorFit:
     factor_live_now: Optional[np.ndarray] = None
     # Optional custom daily projection (T_d, K); default is daily @ loadings.
     daily_factor_fn: Optional[Callable] = None
-    # Optional custom realization of one week's factor returns (K,), taking a
-    # Series on ``universe``; default is r @ loadings. See
+    # Optional custom realization of one week's factor returns (K,), called
+    # as ``fn(r, week)`` with a Series on ``universe`` and the week's date
+    # (None: the first week after the window); default is r @ loadings. See
     # ``realize_factor_returns``.
     realized_factor_fn: Optional[Callable] = None
     # Optional (T, N, K) path of loadings, for models that estimate one
@@ -189,7 +190,7 @@ class FactorFit:
             return self.daily_factor_fn(train_daily)
         return project_daily(train_daily, self.universe, self.loadings)
 
-    def realize_factor_returns(self, r_next) -> np.ndarray:
+    def realize_factor_returns(self, r_next, week=None) -> np.ndarray:
         """One week of asset returns -> (K,) factor returns this model would report.
 
         ``r_next`` is a single week's cross-section aligned to ``universe`` (a
@@ -208,10 +209,17 @@ class FactorFit:
         model reads its ETF block off the observable ETF returns, and the
         Kalman-loading model regresses on its filtered exposures. Names with no
         return that week are handled as each model handles them in its own fit.
+
+        ``week`` is the date ``r_next`` belongs to; None means the first week
+        after the window, which is what the risk diagnostics score. The alpha
+        diagnostics realize weeks 1..8 after a rebalance and pass each week's
+        date. Only a model whose factors are *observable* needs it — FWL reads
+        its ETF block off the ETF panel on that date; every other model holds
+        its window-end exposures and is a function of ``r_next`` alone.
         """
         r = self.aligned_returns(r_next)
         if self.realized_factor_fn is not None:
-            return np.asarray(self.realized_factor_fn(r), dtype=float)
+            return np.asarray(self.realized_factor_fn(r, week), dtype=float)
         return np.nan_to_num(r.to_numpy(dtype=float)) @ np.asarray(self.loadings)
 
     def aligned_returns(self, r_next) -> pd.Series:
@@ -454,31 +462,36 @@ class FWLFactorModel(FactorModel):
         etf_weekly_full = self._etf_weekly
         window_end = train_weekly.index[-1]
 
-        def realized_factor_fn(r_next: pd.Series) -> np.ndarray:
-            """Next week's factor returns: observed ETFs, then the residual PCA.
+        def realized_factor_fn(r_next: pd.Series, week=None) -> np.ndarray:
+            """One week's factor returns: observed ETFs, then the residual PCA.
 
             The ETF block is *observable*, so its realized factor returns are
-            not estimated at all: they are the ETF returns of the week after the
-            window, read off the same panel stage 1 regressed on. That half is
-            exact. The residual block is the orthonormal projection of what the
-            ETF block leaves, ``(r - B_etf f_etf) @ L``, which is exact in the
-            same sense the PCA model's is — L's columns are orthonormal — but
+            not estimated at all: they are the ETF returns of week ``week``
+            (the first week after the window when None), read off the same
+            panel stage 1 regressed on. That half is exact. The residual block
+            is the orthonormal projection of what the ETF block leaves,
+            ``(r - B_etf f_etf) @ L``, which is exact in the same sense the PCA
+            model's is — L's columns are orthonormal — but
             only given ``f_etf``, and it holds ``B_etf`` at the window-end
             estimate rather than re-running stage 1 on a window that includes
             the week being scored.
 
-            The fallback, when the next week's ETF returns are missing (the last
-            week of the panel, or a gap in the ETF history), is the
+            The fallback, when that week's ETF returns are missing (past the end
+            of the ETF panel, or a gap in its history), is the
             least-squares projection of ``r_next`` on ``B_etf``. That one is an
             approximation: ``B_etf``'s columns are neither orthonormal nor
             uncorrelated, so the fitted ``f_etf`` is the cross-sectional
             regression's answer rather than the ETFs' own.
             """
             r = np.nan_to_num(r_next.to_numpy(dtype=float))
+            if week is None:
+                after = etf_weekly_full.index[etf_weekly_full.index > window_end]
+                week = after[0] if len(after) else None
             f_etf = None
-            future = etf_weekly_full.loc[etf_weekly_full.index > window_end, etf_names]
-            if len(future) and future.iloc[0].notna().all():
-                f_etf = future.iloc[0].to_numpy(dtype=float)
+            if week is not None and week in etf_weekly_full.index:
+                observed = etf_weekly_full.loc[week, etf_names]
+                if observed.notna().all():
+                    f_etf = observed.to_numpy(dtype=float)
             if f_etf is None:
                 f_etf = np.linalg.solve(B_etf.T @ B_etf + 1e-8 * np.eye(K_etf),
                                         B_etf.T @ r)
@@ -582,13 +595,14 @@ class KalmanPCAFactorModel(FactorModel):
         def daily_factor_fn(train_daily: pd.DataFrame) -> np.ndarray:
             return train_daily[universe].fillna(0).values @ daily_pinv.T
 
-        def realized_factor_fn(r_next: pd.Series) -> np.ndarray:
+        def realized_factor_fn(r_next: pd.Series, week=None) -> np.ndarray:
             """The same cross-sectional regression on B_T, for one week.
 
             The weekly twin of ``daily_factor_fn``, and the same argument: the
             window's own factor returns are ``(B_t' B_t)^{-1} B_t' r_t`` week by
             week, so the week after the window is that solve at ``B_T``. A
-            missing return is the filled 0 the fit gives it.
+            missing return is the filled 0 the fit gives it. The exposures are
+            held at ``B_T`` for any later week too, so ``week`` is not read.
             """
             return daily_pinv @ np.nan_to_num(r_next.to_numpy(dtype=float))
 
@@ -1461,8 +1475,11 @@ class CharacteristicFactorModel(FactorModel):
         max_return = self._max_return
         in_last_panel = np.isin(universe, forecast.tickers)
 
-        def realized_factor_fn(r_next: pd.Series) -> np.ndarray:
+        def realized_factor_fn(r_next: pd.Series, week=None) -> np.ndarray:
             """Next week's factor returns through the window-end panel.
+
+            Exposures are held at X_T whatever the week, so ``week`` is not
+            read; a later week goes through the same solve.
 
             The characteristic block is the panel's own constrained weighted
             cross-sectional regression (``cross_section_factor_returns``) run on

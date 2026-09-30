@@ -466,6 +466,9 @@ def factor_forecast_row(date, step, basis, f_hat, forward_returns) -> dict:
                                 cumulative return the simple sum
                                 ``f_real_w1 + ... + f_real_wh``.
 
+    ``forward_returns`` is ``forward_week_returns``' frame; each week's date
+    is passed along with its returns (``week=``), so a model whose factors are
+    observable reads week ``h``'s own factor returns rather than week 1's.
     Weeks the sample does not reach (the last few rebalance dates) are NaN, so
     a horizon is averaged over the steps that had it.
 
@@ -483,8 +486,9 @@ def factor_forecast_row(date, step, basis, f_hat, forward_returns) -> dict:
 
     for h in range(1, ALPHA_HORIZON_WEEKS + 1):
         if h <= len(forward_returns):
-            realized = np.asarray(basis.realize_factor_returns(forward_returns[h - 1]),
-                                  dtype=float)
+            week = forward_returns.index[h - 1]
+            realized = np.asarray(basis.realize_factor_returns(
+                forward_returns.iloc[h - 1].to_numpy(), week=week), dtype=float)
         else:
             realized = np.full(K, np.nan)
         row.update({f"f_real_w{h}_{name}": (float(realized[j]) if j < len(realized)
@@ -661,22 +665,22 @@ def update_holding_stats(w_prev_series, w_opt_full, holding_age, rebalance_freq,
 def forward_week_returns(weekly_ret_full, date, active_tickers, n_weeks):
     """The active names' returns for each of the ``n_weeks`` weeks after ``date``.
 
-    A list of ``(N_active,)`` arrays, shortest-last: the first entry is the
-    week immediately following ``date`` — the first week the chosen weights
-    are held, and the only week a one-week variance forecast was made for —
-    and the list runs out near the end of the sample, so the last rebalance
-    date gets an empty list.
+    A frame, one row per week (indexed by that week's date) and one column
+    per active name: the first row is the week immediately following
+    ``date`` — the first week the chosen weights are held, and the only week
+    a one-week variance forecast was made for — and the rows run out near the
+    end of the sample, so the last rebalance date gets an empty frame. The
+    dates travel with the returns because a factor model with *observable*
+    factors (FWL's ETFs) reads week h's factor returns off its own panel on
+    week h's date, not off the asset returns.
 
     The risk diagnostics want only the first entry; the alpha diagnostics want
     the whole list, to score one forecast against horizons of one to
     ``ALPHA_HORIZON_WEEKS`` weeks. Both read it from here so the sample is cut
     the same way for each.
     """
-    all_dates = weekly_ret_full.index
-    start = all_dates.get_loc(date) + 1
-    stop = min(start + n_weeks, len(all_dates))
-    return [weekly_ret_full.iloc[i].reindex(active_tickers).values
-            for i in range(start, stop)]
+    start = weekly_ret_full.index.get_loc(date) + 1
+    return weekly_ret_full.iloc[start:start + n_weeks].reindex(columns=active_tickers)
 
 
 def wide_by_date(series_by_date: dict, universe) -> pd.DataFrame:
@@ -1049,7 +1053,7 @@ def run_walk_forward(bt: BacktestSpec, data: dict, output_dir: Path,
                                            window.active_tickers, ALPHA_HORIZON_WEEKS)
             risk_diagnostics.append(risk_diagnostics_row(
                 date, step, window.n_active, est, Sigma_t, w_opt_active,
-                forward[0] if forward else None))
+                forward.iloc[0].to_numpy() if len(forward) else None))
 
             mu_by_date[date] = pd.Series(ret_est.mu, index=window.active_tickers)
             sigma_by_date[date] = pd.Series(np.sqrt(np.maximum(np.diag(Sigma_t), 0.0)),

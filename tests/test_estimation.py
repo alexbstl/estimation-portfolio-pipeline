@@ -1984,6 +1984,46 @@ class TestRealizedFactorReturns:
         resid = r_next[fit.universe].values - B_etf @ realized[:n_etf]
         assert np.allclose(realized[n_etf:], resid @ np.asarray(fit.loadings)[:, n_etf:])
 
+    @staticmethod
+    def _fwl_with_two_forward_weeks():
+        """An FWL fit whose ETF panel returns 1% in week 1 and 7% in week 2.
+
+        The audit's shape (A11): 30 weeks of window, then two forward weeks
+        whose one ETF moves by different amounts, so a realization that always
+        reads the first forward row gives week 2 week 1's 1%.
+        """
+        rng = np.random.default_rng(0)
+        dates = pd.date_range("2020-01-03", periods=32, freq="W-FRI")
+        etf = pd.DataFrame({"SPY": rng.normal(0, 0.02, len(dates))}, index=dates)
+        etf.iloc[-2, 0], etf.iloc[-1, 0] = 0.01, 0.07
+        assets = pd.DataFrame(rng.normal(0, 0.03, (len(dates), 6)), index=dates,
+                              columns=[f"A{i}" for i in range(6)])
+        model = build_factor_model("fwl", FactorModelSpec(n_factors=2))
+        model.prepare({"etf_weekly_ret": etf, "etf_daily_ret": pd.DataFrame()})
+        return model.fit(assets.iloc[:-2]), assets.iloc[-2:]
+
+    def test_fwl_realizes_each_forward_week_on_its_own_date(self):
+        """Week 2's 7% ETF return is week 2's, not week 1's 1% (A11)."""
+        fit, forward = self._fwl_with_two_forward_weeks()
+        week1, week2 = forward.index
+        assert fit.realize_factor_returns(forward.loc[week1])[0] == pytest.approx(0.01)
+        assert fit.realize_factor_returns(forward.loc[week2], week=week2)[0] == \
+            pytest.approx(0.07)
+        # No date means the first week after the window, as before.
+        assert fit.realize_factor_returns(forward.loc[week2])[0] == pytest.approx(0.01)
+
+    def test_factor_forecast_row_passes_each_weeks_date(self):
+        """End to end: ``factor_forecast.parquet``'s week-2 ETF column is week 2's."""
+        from pipeline.backtest import factor_forecast_row
+        from pipeline.returns.basis import AlphaBasis
+        fit, forward = self._fwl_with_two_forward_weeks()
+        basis = AlphaBasis.from_fit(fit, name="fwl")
+        row = factor_forecast_row(fit.factor_returns.index[-1], 0, basis,
+                                  np.zeros(fit.K_primary), forward)
+        assert row["f_real_w1_SPY"] == pytest.approx(0.01)
+        assert row["f_real_w2_SPY"] == pytest.approx(0.07)
+        assert np.isnan(row["f_real_w3_SPY"])
+
     def test_kalman_loadings_are_a_cross_sectional_regression(self, data):
         """``pca_kalman``'s loadings are not orthonormal, so neither is the answer."""
         train_weekly, r_next = self._split(data)
