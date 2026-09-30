@@ -32,6 +32,7 @@ import numpy as np
 import pandas as pd
 
 from .costs import WEEKS_PER_YEAR, break_even_bps
+from .data.macro import available_macro
 from .metrics import performance_metrics
 from .risk_diagnostics import (
     add_rolling_calibration,
@@ -66,13 +67,15 @@ ZERO_TRACKING_ERR = 1e-12
 # Risk-free rate
 # ---------------------------------------------------------------------------
 
-def risk_free_weekly(macro, column) -> pd.Series:
+def risk_free_weekly(macro, column, lag: bool = True) -> pd.Series:
     """Weekly risk-free returns on a W-FRI index.
 
     ``column`` names a macro column holding an *annualised yield in percent*
     (``treasury_3m``), so the weekly return is ``y / 100 / 52``. The yield is
-    observed daily; the last observation of each week is carried forward, which
-    means a week with no observation reuses the previous week's yield.
+    read as it was published (``data.macro.available_macro``; ``lag=False``
+    reads it by observation date, ``data.availability_lag``): the last value
+    readable in each week, carried forward, so a week with nothing new reuses
+    the previous week's yield. For the H.15 bill yield that is Thursday's.
 
     An empty ``column`` means "no risk-free rate" and gives zeros. A column that
     is not in the frame warns once and gives zeros too — ``evaluate`` resolves
@@ -96,7 +99,9 @@ def risk_free_weekly(macro, column) -> pd.Series:
         warnings.warn(f"risk-free column {column!r} holds no numeric values — "
                       f"using a zero risk-free rate.")
         return zeros
-    weekly = yield_pct.resample("W-FRI").last().ffill()
+    published = pd.to_numeric(available_macro(macro, [column], lag=lag)[column],
+                              errors="coerce")
+    weekly = published.resample("W-FRI").last().ffill()
     return (weekly / 100.0 / WEEKLY_FREQ).rename("risk_free")
 
 
@@ -509,7 +514,8 @@ def evaluate_windows(all_returns, eval_spec, data, weights_by_strategy=None,
     pre_trade_by_strategy = pre_trade_by_strategy or {}
     trades_by_strategy = trades_by_strategy or {}
     costs_by_strategy = costs_by_strategy or {}
-    rf = risk_free_weekly((data or {}).get("macro"), eval_spec.risk_free)
+    rf = risk_free_weekly((data or {}).get("macro"), eval_spec.risk_free,
+                          lag=(data or {}).get("availability_lag", True))
 
     windows = {}
     for window, (start, end) in _window_bounds(eval_spec.holdout_start).items():

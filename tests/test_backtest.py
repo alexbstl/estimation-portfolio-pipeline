@@ -939,3 +939,32 @@ class TestEqualWeightBenchmark:
         # And not the old weekly average of every name with a return.
         average = weekly.loc[bench.index].mean(axis=1)
         assert not np.allclose(bench, average)
+
+
+class _MacroSpy(ReturnEstimator):
+    """Records the macro frame each step hands the return estimator."""
+
+    def __init__(self):
+        self.seen = []
+
+    def estimate(self, cov_est, train_weekly, train_daily, date, step, **kwargs):
+        self.seen.append((date, kwargs["macro"]))
+        return ReturnEstimate(mu=np.zeros(len(cov_est.universe)))
+
+
+class TestMacroAsPublished:
+    """The return estimators read the macro panel by release day (finding 6)."""
+
+    @pytest.mark.parametrize("lag", [True, False])
+    def test_the_estimator_sees_only_what_was_published(self, data, cov_estimator,
+                                                        tmp_path, lag):
+        spy = _MacroSpy()
+        run_walk_forward(_backtest_spec(), data, tmp_path, cov_estimator, spy,
+                         warmup_weeks=0, suppress_dpp_warning=True,
+                         availability_lag=lag, verbose=False)
+        date, macro = spy.seen[0]
+        friday_vix = data["macro"].loc[date, "vix"]
+        thursday_vix = data["macro"]["vix"].loc[:date].iloc[-2]
+        read = macro["vix"].loc[:date].dropna().iloc[-1]
+        # Friday's VIX is FRED's on Monday: the Friday reader has Thursday's.
+        assert read == (thursday_vix if lag else friday_vix)

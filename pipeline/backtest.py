@@ -50,7 +50,7 @@ import pandas as pd
 from tqdm import tqdm
 
 from .costs import cost_frame
-from .data import eligible_at, get_constituent_mask
+from .data import available_macro, eligible_at, get_constituent_mask
 from .estimation.characteristics import has_classification
 from .metrics import performance_metrics
 from .portfolio import (
@@ -924,7 +924,14 @@ def run_walk_forward(bt: BacktestSpec, data: dict, output_dir: Path,
     data = {**data, "max_weekly_return": max_weekly_return,
             "availability_lag": availability_lag}
     hist_constituents = data.get("hist_constituents")
+    # The macro panel as it could have been read: every column re-dated to its
+    # release day (``data.macro.RELEASE_RULES``), so the return estimators and
+    # the dynamic risk aversion below see at ``date`` only what was published
+    # by then. The covariance components re-date their own columns from
+    # ``data`` in ``prepare``, with the same switch.
     macro = data.get("macro")
+    if macro is not None and not macro.empty:
+        macro = available_macro(macro, macro.columns, lag=availability_lag)
 
     N_full = len(universe)
     K = cov_estimator.n_factors

@@ -344,7 +344,8 @@ def _evaluate_and_save(spec, strategy_names, all_series, data, compare_dir: Path
         if label not in risk_diag:
             path.unlink(missing_ok=True)
     windows = evaluate_windows(
-        all_series, spec.evaluation, data,
+        all_series, spec.evaluation,
+        {**data, "availability_lag": spec.data.availability_lag},
         weights_by_strategy=weights,
         pre_trade_by_strategy=pre_trade,
         trades_by_strategy=trades,

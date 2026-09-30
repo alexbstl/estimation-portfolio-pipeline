@@ -867,6 +867,17 @@ class TestMacroFactorCov:
         out = est.fit_window(tw, td, date, 0)
         _assert_valid(out, N_TICKERS, K_DEFAULT, K_DEFAULT, T_WEEKLY)
 
+    def test_reads_every_column_as_published(self, data):
+        """Each column by its release day: claims on Thursdays, VIX a day late."""
+        from pipeline.data import available_macro
+        from pipeline.estimation.factor_cov import MacroConditionedFactorCov
+        fc = MacroConditionedFactorCov()
+        fc.prepare(data)
+        pd.testing.assert_frame_equal(
+            fc._macro, available_macro(data["macro"], data["macro"].columns))
+        claims = fc._macro["continued_claims"].dropna()
+        assert set(claims.index.dayofweek) <= {3, 4}      # Thursday, or Friday after a holiday
+
     def test_requires_macro(self, data):
         est = build_covariance_estimator(
             _spec("pca_kalman", factor_cov=_plain_fc(method="macro")))
@@ -905,6 +916,19 @@ class TestSectorStress:
         for sector in SECTORS:
             idx = [i for i, t in enumerate(universe) if sector_of[t] == sector]
             assert np.allclose(ratio[idx], ratio[idx][0])
+
+    def test_the_indicators_are_read_as_published(self, data):
+        """OVX and oil by their release days, and nothing else of the panel."""
+        from pipeline.data import available_macro
+        from pipeline.estimation.idio import DEFAULT_SECTOR_MACRO_MAP, SectorStress
+        stress = SectorStress()
+        stress.prepare(data)
+        assert set(stress._macro.columns) <= set(DEFAULT_SECTOR_MACRO_MAP.values())
+        pd.testing.assert_series_equal(
+            stress._macro["wti_oil"].dropna(),
+            available_macro(data["macro"], ["wti_oil"])["wti_oil"], check_names=False)
+        # EIA's Wednesday release: no oil price is dated by any other weekday.
+        assert set(stress._macro["wti_oil"].dropna().index.dayofweek) <= {2, 3}
 
     def test_noop_without_macro_or_constituents(self, data):
         tw, td, date = _window(data)

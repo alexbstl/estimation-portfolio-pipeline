@@ -583,6 +583,10 @@ class MacroConditionedFactorCov(SampleFactorCov):
         macro = data.get("macro")
         if macro is None or macro.empty:
             raise ValueError("factor_cov.method='macro' requires macro data")
+        # Every column re-dated to when it could be read, so the regression
+        # and the week's prediction use only what was published by ``date``.
+        macro = available_macro(macro, macro.columns,
+                                lag=data.get("availability_lag", True))
         self._macro = macro
         self._macro_diffs = macro_weekly_diffs(macro)
 

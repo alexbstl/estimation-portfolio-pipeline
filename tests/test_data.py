@@ -1584,7 +1584,7 @@ class TestLastPriceDate:
 # ---------------------------------------------------------------------------
 
 class TestMacroAvailability:
-    """FRED posts the daily market series the next business day."""
+    """``available_macro``: the daily market series are read the next business day."""
 
     @staticmethod
     def _macro():
@@ -1599,8 +1599,9 @@ class TestMacroAvailability:
         friday, thursday = pd.Timestamp("2020-01-17"), pd.Timestamp("2020-01-16")
         out = available_macro(macro, ["treasury_10y", "vix"])
         assert out.loc[:friday].iloc[-1].tolist() == macro.loc[thursday, ["treasury_10y", "vix"]].tolist()
-        # Friday's own observation is readable on Monday.
-        assert out.index[-1] == pd.Timestamp("2020-01-20")
+        # Friday's own observation is readable on the next business day:
+        # Tuesday, since Monday 2020-01-20 is Martin Luther King Day.
+        assert out.index[-1] == pd.Timestamp("2020-01-21")
 
     def test_the_weekly_rate_change_is_thursday_to_thursday(self):
         from pipeline.data import available_macro
@@ -1616,21 +1617,89 @@ class TestMacroAvailability:
         macro = self._macro()
         pd.testing.assert_frame_equal(available_macro(macro, ["vix"], lag=False), macro[["vix"]])
 
-    def test_a_series_with_no_known_release_timing_is_refused(self):
+    def test_a_series_with_no_release_rule_is_refused(self):
         from pipeline.data import available_macro
-        with pytest.raises(ValueError, match="jobless_claims"):
-            available_macro(self._macro(), ["vix", "jobless_claims"])
+        macro = self._macro().rename(columns={"jobless_claims": "mystery"})
+        with pytest.raises(ValueError, match="mystery"):
+            available_macro(macro, ["vix", "mystery"])
         # The explicit opt-out reads it as before.
-        assert "jobless_claims" in available_macro(self._macro(), ["jobless_claims"], lag=False)
+        assert "mystery" in available_macro(macro, ["mystery"], lag=False)
 
-    def test_the_lag_table_covers_the_risk_models_inputs(self):
-        from pipeline.data import AVAILABILITY_LAG_DAYS
+    def test_every_downloaded_series_has_a_release_rule(self):
+        from pipeline.data import RELEASE_RULES
+        from pipeline.data.config import DataConfig
         from pipeline.estimation.characteristics import RATE_COLUMN
-        assert AVAILABILITY_LAG_DAYS["vix"] == 1
-        assert AVAILABILITY_LAG_DAYS[RATE_COLUMN] == 1
-        for weekly_or_monthly in ("jobless_claims", "continued_claims",
-                                  "fed_balance_sheet", "cpi"):
-            assert weekly_or_monthly not in AVAILABILITY_LAG_DAYS
+        from pipeline.returns.macro_cols import DEFAULT_MACRO_COLS
+        assert set(DataConfig().fred_series.values()) <= set(RELEASE_RULES)
+        assert set(DEFAULT_MACRO_COLS) <= set(RELEASE_RULES)
+        assert RELEASE_RULES["vix"] == RELEASE_RULES[RATE_COLUMN]
+
+
+class TestReleaseRules:
+    """``RELEASE_RULES``: observation date -> the first day the value is readable.
+
+    One test per rule type, on synthetic dates; each release day is the one
+    FRED's vintage history (ALFRED) shows for real observations of the kind.
+    """
+
+    @staticmethod
+    def _first(col, *dates):
+        from pipeline.data import RELEASE_RULES
+        out = RELEASE_RULES[col].first_available(pd.DatetimeIndex(dates))
+        return [d.strftime("%Y-%m-%d") for d in out]
+
+    def test_daily_series_are_readable_the_next_business_day(self):
+        # Thu -> Fri, Fri -> Mon, a Saturday counts from its Friday.
+        assert self._first("vix", "2024-09-12", "2024-09-13", "2024-09-14") == \
+            ["2024-09-13", "2024-09-16", "2024-09-16"]
+        # Over a federal holiday: Friday before Labor Day -> Tuesday.
+        assert self._first("treasury_10y", "2024-08-30") == ["2024-09-03"]
+
+    def test_initial_claims_are_the_thursday_after_the_week_ending_saturday(self):
+        assert self._first("jobless_claims", "2026-09-05") == ["2026-09-10"]
+        # Thanksgiving week: DOL publishes Wednesday; taking Friday is late, not early.
+        assert self._first("jobless_claims", "2019-11-23") == ["2019-11-29"]
+
+    def test_continued_claims_lag_a_week_more(self):
+        assert self._first("continued_claims", "2026-09-12") == ["2026-09-24"]
+
+    def test_the_fed_balance_sheet_is_wednesdays_released_thursday(self):
+        assert self._first("fed_balance_sheet", "2026-09-16") == ["2026-09-17"]
+
+    def test_h10_rates_are_released_the_monday_after_their_week(self):
+        # Every weekday of one week is published the following Monday...
+        assert set(self._first("usdeur", *pd.bdate_range("2026-09-07", "2026-09-11"))) \
+            == {"2026-09-14"}
+        # ... and on the Tuesday when that Monday is a federal holiday.
+        assert self._first("jpyusd", "2026-09-04") == ["2026-09-08"]
+
+    def test_eia_spot_prices_are_released_wednesday_through_tuesday(self):
+        assert self._first("wti_oil", "2026-09-15", "2026-09-16") == \
+            ["2026-09-16", "2026-09-23"]
+
+    def test_cpi_is_read_a_conservative_23_business_days_after_its_month(self):
+        # August 2026 (released September 11) -> October 2.
+        assert self._first("cpi", "2026-08-01") == ["2026-10-02"]
+        # September 2013, delayed by the shutdown to October 30: still not early.
+        assert self._first("cpi", "2013-09-01") >= ["2013-10-30"]
+
+    def test_the_2025_shutdown_backlog_is_not_read_on_schedule(self):
+        from pipeline.data.macro import first_available
+        out = first_available("jobless_claims",
+                              pd.DatetimeIndex(["2025-09-13", "2025-10-04", "2025-12-06"]))
+        # Before the outage, inside it (held to the catch-up date), after it.
+        assert [d.strftime("%Y-%m-%d") for d in out] == \
+            ["2025-09-18", "2025-12-15", "2025-12-11"]
+
+    def test_a_week_of_daily_values_released_at_once_reads_as_the_last(self):
+        from pipeline.data import available_macro
+        days = pd.bdate_range("2026-09-07", "2026-09-11")
+        macro = pd.DataFrame({"usdeur": np.arange(5.0)}, index=days)
+        out = available_macro(macro, ["usdeur"])
+        assert out.index.tolist() == [pd.Timestamp("2026-09-14")]
+        assert out["usdeur"].iloc[0] == 4.0
+        # A Friday reader of that week sees none of it.
+        assert out.loc[:"2026-09-11"].empty
 
 
 class TestUpdateDataWithoutFredKey:

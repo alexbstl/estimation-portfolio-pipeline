@@ -21,6 +21,7 @@ import numpy as np
 import pandas as pd
 
 from ..cache import FitIdentity, array_digest
+from ..data.macro import available_macro
 from .base import empirical_weekly_scale, make_registry
 from .characteristics import UNKNOWN_SECTOR
 from .factor_models import FactorFit
@@ -608,7 +609,16 @@ class SectorStress:
         self._constituents = None
 
     def prepare(self, data: dict) -> None:
-        self._macro = data.get("macro")
+        # Each indicator as it could be read (``data.macro.available_macro``):
+        # a Friday's multiplier uses Thursday's OVX, the claims released that
+        # Thursday, the oil prices EIA published on Wednesday.
+        macro = data.get("macro")
+        if macro is not None and not macro.empty:
+            sector_map = self.sector_map or DEFAULT_SECTOR_MACRO_MAP
+            columns = sorted({c for c in sector_map.values() if c in macro.columns})
+            macro = available_macro(macro, columns,
+                                    lag=data.get("availability_lag", True))
+        self._macro = macro
         self._constituents = data.get("constituents")
 
     def apply(self, D_diag: np.ndarray, universe: list, date) -> np.ndarray:

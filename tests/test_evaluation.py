@@ -55,6 +55,15 @@ class TestRiskFreeWeekly:
         assert set(rf.index.dayofweek) == {4}          # W-FRI
         np.testing.assert_allclose(rf.values, 5.2 / 100 / 52)
 
+    def test_the_yield_is_read_as_published(self):
+        """H.15 posts a day late: the week ending Friday earns Thursday's yield."""
+        idx = pd.bdate_range("2020-01-06", "2020-01-10")          # Mon .. Fri
+        macro = pd.DataFrame({"treasury_3m": [1.0, 2.0, 3.0, 4.0, 5.0]}, index=idx)
+        rf = risk_free_weekly(macro, "treasury_3m")
+        assert rf.loc["2020-01-10"] == pytest.approx(4.0 / 100 / 52)
+        assert risk_free_weekly(macro, "treasury_3m", lag=False).loc["2020-01-10"] == \
+            pytest.approx(5.0 / 100 / 52)
+
     def test_gaps_are_forward_filled(self):
         idx = pd.DatetimeIndex(["2020-01-03", "2020-01-31"])   # three weeks missing
         macro = pd.DataFrame({"treasury_3m": [2.0, 3.0]}, index=idx)

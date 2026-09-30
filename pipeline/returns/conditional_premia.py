@@ -53,7 +53,9 @@ written (``state_cols: [vix_ratio]``) without a second parameter.
 resampled ``W-FRI`` and forward-filled, exactly as ``MacroKalmanEstimator``
 does it, so the slice itself is the guarantee: nothing dated after the
 rebalance can enter, and the ``ffill`` can only carry a stale value forward,
-never an unpublished one. Standardisation is then over the *expanding* history
+never an unpublished one. That holds because the walk-forward hands every
+return estimator the macro panel dated by *release* day
+(``data.macro.available_macro``), not by the day each value describes. Standardisation is then over the *expanding* history
 — the mean and SD of every week in that slice — and is recomputed at each
 refit, not once over the whole sample. The historical ``z_s`` used in the
 regression are therefore standardised with moments known at ``date``, which is

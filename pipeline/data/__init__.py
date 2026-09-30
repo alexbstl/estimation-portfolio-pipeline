@@ -33,8 +33,7 @@ from .fundamentals import (
     fundamentals_coverage,
     fundamentals_health,
 )
-from .macro import (AVAILABILITY_LAG_DAYS, MacroAvailabilityWarning, available_macro,
-                    download_macro, macro_health)
+from .macro import RELEASE_RULES, available_macro, download_macro, macro_health
 from .prices import (
     apply_price_rescales,
     download_prices,
@@ -56,8 +55,7 @@ from .universe import (
 
 __all__ = [
     "DataConfig",
-    "AVAILABILITY_LAG_DAYS",
-    "MacroAvailabilityWarning",
+    "RELEASE_RULES",
     "available_macro",
     "collect_data",
     "update_data",
