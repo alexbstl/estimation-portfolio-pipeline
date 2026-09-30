@@ -512,6 +512,51 @@ the schema but are not read by `run_experiment.py`: `source`, `path`, `fred_api_
 ([`pipeline/data/config.py`](pipeline/data/config.py)) instead.
 
 
+#### Champions, net of costs (2026-09-30)
+
+`specs/champions.yaml` rerun after the economics-and-eligibility batch: costs in the P&L (5 bp per
+side, 30 bp a year borrow), point-in-time eligibility, the investable `EW_Bench`, checked solves and
+finished weeks only (the partial week of 2026-09-25 is out). **The primary numbers are net**;
+gross in the second column. In brackets, the gross closing run of 2026-09-24 (the next table).
+No solver fallbacks: every book passed its constraint checks on the first solver.
+
+| row | Sharpe (net) | Sharpe (gross) | Ann. Vol | Max DD | Avg Turnover | Forced | Cost %/yr | Break-even bps | IR vs floor | Vol Bias | QLIKE |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| `LO minvar tradable` (candidate, the floor) | **0.777** | 0.808 (0.801) | 13.13 (13.13) | -27.40 (-27.36) | 30.45 (30.29) | 0.60 (0.59) | 0.40 | 108.5 | — | 0.968 (0.970) | 1.470 (1.501) |
+| `LS minvar GE 1.25` | 0.768 | 0.802 (0.794) | 13.08 (13.08) | -27.61 (-27.75) | 31.15 (31.01) | 0.64 (0.63) | 0.44 | 104.1 | -0.089 | 0.982 (0.983) | 1.416 (1.400) |
+| `LO minvar unconstrained` | 0.732 | 0.785 (0.772) | 12.69 (12.71) | -23.67 (-23.91) | 51.80 (51.53) | 0.03 (0.04) | 0.68 | 59.0 | -0.344 | 0.983 (0.984) | 1.531 (1.567) |
+| `LS minvar unconstrained` | 0.799 | 0.893 (0.877) | 12.67 (12.66) | -22.25 (-21.72) | 80.12 (79.08) | 0.11 (0.11) | 1.20 | 43.9 | -0.017 | 1.008 (1.008) | 1.540 (1.576) |
+| `EW` (the bar) | 0.722 | 0.725 (0.723) | 17.65 (17.65) | -37.67 (-37.67) | 4.17 (4.15) | 0.09 (0.09) | 0.05 | 994.7 | 0.254 | — | — |
+
+Costs change the order: gross, `LS minvar unconstrained` led (0.893); net, it pays 1.20% a year
+for 80% turnover per rebalance and its break-even is 44 bp per side, so it falls to 0.799 and its
+IR against the candidate turns negative. The candidate pays 0.40% a year and survives up to
+108 bp per side before its excess return over T-bills is gone. Break-even is per side on every
+ledger trade, borrow held at 30 bp.
+
+**Two measured limitations** (`specs/champions_sensitivity.yaml`, the candidate's row reproduces the
+table above exactly):
+
+| candidate variant | Sharpe (net) | Max DD | Ann. Vol | Vol Bias | QLIKE |
+|---|---|---|---|---|---|
+| as above (`terminal_return: 0.0`, all names) | 0.777 | -27.40 | 13.13 | 0.968 | 1.470 |
+| every stop at -30% (`terminal_return: -0.30`) | 0.771 | -27.40 | 13.14 | 0.968 | 1.462 |
+| unclassified names excluded (`exclude_unclassified: true`) | 0.811 | -27.51 | 13.15 | 0.969 | 1.432 |
+
+*Delisting returns.* Only four held positions ever lost their feed between rebalances — HOLX, EQR
+and AVB (the 2026 vendor-stale names, not delistings) and ESRX (acquired by Cigna in 2018), 3.3% of
+the book in total; a name that leaves the index is sold at a real price at the next rebalance
+(`exit`) before its feed ends. Charging -30% to all four costs 0.006 of Sharpe and nothing in
+drawdown; on `EW` 0.001. That is the upper bound on the terminal-return assumption. It does not
+bound the larger survivorship gap: 279 names in the membership history have no vendor prices at
+all and never enter the universe.
+
+*Historical classifications.* 12% of the active names (19.8% in 2014, 3.6% in 2026) have no sector in
+today's GICS table. Excluding them *raises* the candidate's Sharpe by 0.034 and leaves its vol and
+calibration unchanged (Vol Bias 0.968 -> 0.969, QLIKE 1.470 -> 1.432); the names that later left the
+index were, on this sample, a drag. Excluding them is a survivorship choice of its own, so it stays
+a sensitivity, not a default.
+
 **Champion numbers, closing run of the audit batch (2026-09-24).** The panel repaired (partial
 vendor days dropped, so it ends 2026-09-24; Berkshire and Brown-Forman members historically through
 `TICKER_ALIASES`) and the constants at rule 2's `corr_shrink: 0.10`, `gamma_calm_named: 3.0` (see
@@ -3521,8 +3566,8 @@ daily form.
   sector at the first rebalance of each year: 64 of 324 (19.8%) in 2014, falling to 18 of 497
   (3.6%) in 2026, 12.0% over all years weighted by active names. `backtest.eligibility.
   exclude_unclassified: true` removes them from the investable set; `specs/champions_sensitivity.yaml`
-  measures what that does to the candidate (with the champion numbers under
-  [*Experiment specs*](#experiment-specs)).
+  measures what that does to the candidate (see
+  [*Champions, net of costs*](#champions-net-of-costs-2026-09-30)).
 - **Price health** (`flag_price_discontinuities`, `scripts/price_health.py`) — the download keys on
   the *listing symbol*, and listing symbols get recycled, so a few columns hold two different
   instruments' price levels **interleaved within the same weeks**: TIE trades around \$3 through
@@ -3730,8 +3775,8 @@ returns, so the default is **0.0** — a sale at the last price, right for a cas
 ticker change and optimistic for a failure. The literature's alternative is Shumway (1997): about
 **-30%** for performance-related delistings on NYSE/AMEX. The panel cannot tell a failure from an
 acquisition, so `specs/champions_sensitivity.yaml` charges -30% to *every* stop: an upper bound on
-the damage, not an estimate. The measured bound is recorded with the champion numbers under
-[*Experiment specs*](#experiment-specs).
+the damage, not an estimate. The measured bound is in
+[*Champions, net of costs*](#champions-net-of-costs-2026-09-30).
 
 `performance_metrics` ([`pipeline/metrics.py`](pipeline/metrics.py)) reports, per return series:
 

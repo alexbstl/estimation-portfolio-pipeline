@@ -1176,10 +1176,43 @@ Deliberately left:
       `industry_compare` and `corr_eig_compare` ran under the live timing; rankings and artifacts
       under `audit/2026-09-24/artifacts/after/`. `simple_model_compare` reversed on the minvar
       books, which is what led to the constants re-fit (rules 1 and 2).
-- [ ] Also still open from the report: point-in-time universe selection (A09), the partial-week
-      bar (A10), FWL multi-week realization (A11), macro vintage/revision handling, EW benchmark
-      membership, solver-solution checks and forced exits inside the solve, transaction costs in
-      the P&L.
+- [x] **Economics and eligibility batch (2026-09-30)**, one commit per step, gate after each,
+      baseline re-saved with a note where numbers moved:
+  - [x] **Costs in the P&L** — `backtest.costs` (5 bp per side, a large-cap assumption; 30 bp/yr
+        borrow) debited from every ledger trade and the drifted short side (`pipeline/costs.py`);
+        `<label>_NET` beside the gross column, `costs.parquet`; the evaluation is net, with
+        `Gross Sharpe`, `Cost %/yr`, `Break-even bps`. Gate: gross 0 diff.
+  - [x] **A09 point-in-time universe** — history (156 w) and missingness (0.20) per rebalance date
+        (`universe.eligible_at`, `backtest.eligibility`); the loaded universe is a superset (674 ->
+        718) with only the discontinuity filter over the full sample. `min_price` is off by
+        default: adjusted prices put NVDA at ~$0.40 in 2014. About one name a year becomes
+        eligible (NFX), 1-33 recent listings wait for 3 years of history; active set -3.7 names
+        on average. Candidate (gate) net Sharpe 0.737 -> 0.730.
+  - [x] **A14 EW benchmark** — 1/N over the active names at the strategy's rebalances, held with
+        drift. Gate: only `EW_Bench` moved (0.842 -> 0.716).
+  - [x] **Finding 10, solver validity** — every book checked against every constraint (1e-6);
+        fallbacks are the drifted book trimmed, scaled toward cash, or cash, each checked;
+        `solver_log.parquet` per rebalance. Gate 0 diff; no solve anywhere failed a check.
+  - [x] **A10 partial-week bar** — unfinished last week dropped from every weekly panel (NYSE
+        calendar, `trading_calendar.py`), flagged as `data["incomplete_week"]`. The week of
+        2026-09-25 dropped (candidate's four days were -1.41%).
+  - [x] **Champions rerun, net**: `LO minvar tradable` net 0.777 (gross 0.808), vol 13.13,
+        turnover 30.45, forced 0.60, 0.40%/yr cost, break-even 108.5 bp, Vol Bias 0.968, QLIKE
+        1.470. `LS minvar unconstrained` falls from first gross (0.893) to 0.799 net (1.20%/yr,
+        break-even 44 bp). README *Champions, net of costs*.
+- [x] **Delisting returns — measured limitation, not fixed** (no delisting data). Policy
+      `backtest.terminal_return: 0.0` (sale at the last price); Shumway (1997) -30% applied to
+      every stop is the upper bound: candidate Sharpe 0.777 -> 0.771, max DD -27.40 unchanged
+      (only four held stops: HOLX, EQR, AVB, ESRX, 3.3% of book); EW 0.722 -> 0.721. The larger
+      survivorship gap stays: 279 membership-history names have no vendor prices at all.
+- [x] **Historical classifications — measured limitation, not fixed** (historical GICS needs
+      purchased data). `scripts/classification_coverage.py`: 19.8% of active names unclassified
+      in 2014, 3.6% in 2026, 12.0% overall. Excluding them (`exclude_unclassified: true`):
+      candidate Sharpe 0.777 -> 0.811, vol 13.13 -> 13.15, Vol Bias 0.968 -> 0.969, QLIKE 1.470
+      -> 1.432. Kept as a sensitivity; excluding names that later left is its own survivorship bias.
+- [ ] Still open from the report: FWL multi-week realization (A11), macro vintage/revision
+      handling, POET (A08), execution timing (the backtest does not simulate trading off an
+      unfinished bar), an unadjusted price panel for a point-in-time price floor.
 
 ---
 
