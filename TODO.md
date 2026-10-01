@@ -1285,7 +1285,15 @@ Deliberately left:
       poet macro 0.830 -> 0.849, char macro 0.761 -> 0.849, fwl macro 0.762 -> 0.744,
       char premia 0.741 -> 0.719, LO minvar tradable 0.742 -> 0.731, stress minvar 0.561 ->
       0.553, pk ols minvar 0.562 -> 0.558, EW 0.721 -> 0.714, RP 0.727 -> 0.722; baseline
-      re-saved.
+      re-saved. Champions (`specs/champions.yaml`), candidate `LO minvar tradable`: net Sharpe
+      0.781 -> 0.757, gross 0.812 -> 0.787, vol 13.13 -> 13.17, max DD -27.41 -> -27.63, Vol
+      Bias 0.967 -> 0.967, QLIKE 1.492 -> 1.452, turnover 30.46 unchanged; active names per
+      rebalance 2014 348 -> 375, 2015 363 -> 394, 2016 384 -> 414, 2017 399 -> 429, 2018 417 ->
+      443, 2019 429 -> 451, 2020 444 -> 461, 2021 453 -> 467, 2022 467 -> 477, 2023 480 -> 487,
+      2024 485 -> 489, 2025 491 -> 494, 2026 495 -> 496. It holds the newly priced members at
+      5.4% of the book on average (max 18.5%, 273 of 332 rebalances). Others: LS minvar
+      unconstrained 0.790 -> 0.763, LS minvar GE 1.25 0.766 -> 0.738, LO minvar unconstrained
+      0.739 -> 0.699, EW 0.722 -> 0.716.
 - [ ] **Survivorship: the gone members need purchased prices.** After the relabels, 194
       symbols (11,524 member-snapshots from 2010) are index members the free vendor does not
       serve: acquired, merged, taken private or failed. Per snapshot: 2010 124, 2011 120,

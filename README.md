@@ -543,7 +543,12 @@ tradable` **0.781** / 0.811 (vol 13.13, max DD -27.40, turnover 30.44, 0.40%/yr,
 fell back. The sensitivity table below predates this rerun. After the IR/TT relabel (same day,
 *Symbols that moved*): candidate 0.781 / 0.812 (QLIKE 1.492); `LS minvar GE 1.25` 0.766 (IR vs
 floor -0.134); `LO minvar unconstrained` 0.739 (-0.328); `LS minvar unconstrained` 0.790
-(-0.047); `EW` 0.722 (0.250).
+(-0.047); `EW` 0.722 (0.250). After the renamed-company and iShares-code relabels (same day,
+*Renamed companies and iShares codes*), with 27 more active names in 2014 (348 -> 375), 30 in
+2017 (399 -> 429), 17 in 2020 (444 -> 461): candidate net / gross **0.757** / 0.787 (vol
+13.17, max DD -27.63, turnover 30.46, Vol Bias 0.967, QLIKE 1.452); `LS minvar unconstrained`
+0.763; `LS minvar GE 1.25` 0.738; `LO minvar unconstrained` 0.699; `EW` 0.716. The candidate
+holds the newly priced members (ELV, RTX, META, HON, LIN, ...) at 5.4% of the book on average.
 
 **Two measured limitations** (`specs/champions_sensitivity.yaml`, the candidate's row reproduces the
 table above exactly):
