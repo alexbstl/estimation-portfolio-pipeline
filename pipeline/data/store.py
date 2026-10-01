@@ -115,7 +115,8 @@ def _refresh_fundamentals(cfg: DataConfig, tickers, output_dir: Path, verbose=Tr
     gives the backtest. The fundamentals are joined to the panel's columns, so
     they must be keyed the same way; and a window built from the raw history
     would see ``BRKB`` and ``BRK-B`` as two tickers, leaving Berkshire's window
-    one snapshot long.
+    one snapshot long. A symbol the relabel moves away on every row is left
+    out (see the comment below).
     """
     data_dir = output_dir / "data"
     path = data_dir / FUNDAMENTALS_FILE
@@ -125,9 +126,19 @@ def _refresh_fundamentals(cfg: DataConfig, tickers, output_dir: Path, verbose=Tr
         return cached if cached is not None \
             else pd.DataFrame(columns=FUNDAMENTAL_COLUMNS)
 
-    tickers = sorted(set(rename_tickers(pd.DataFrame({"ticker": list(tickers)}))["ticker"]))
+    tickers = set(rename_tickers(pd.DataFrame({"ticker": list(tickers)}))["ticker"])
+    raw_history = set() if hist_constituents is None else set(hist_constituents["ticker"])
     hist_constituents = rename_tickers(hist_constituents)
     constituents = rename_tickers(constituents)
+    # A history symbol that ``config.SYMBOL_MOVES`` relabels on every one of
+    # its rows (ANTM is ELV throughout) is no member under its own name, so
+    # it gets no filings of its own: they belong to the column it was
+    # relabelled to, and asked for without a window the symbol would claim
+    # them for all time.
+    members = set(hist_constituents["ticker"]) if hist_constituents is not None else set()
+    if constituents is not None and "ticker" in getattr(constituents, "columns", []):
+        members |= set(constituents["ticker"])
+    tickers = sorted(t for t in tickers if t in members or t not in raw_history)
 
     windows = {row.ticker: (row.first_in, row.last_in)
                for row in membership_windows(hist_constituents).itertuples()}

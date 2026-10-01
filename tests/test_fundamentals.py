@@ -1133,6 +1133,12 @@ class TestIdentityChains:
         assert [(l.cik, l.valid_from, l.valid_to, l.via) for l in ir] == \
             [(1699150, "2020-03-02", None, "first")]
 
+    def test_lin_is_praxair_before_the_combination(self):
+        """PX is relabelled LIN (``config.SYMBOL_MOVES``), so LIN's chain starts with Praxair."""
+        lin = fmod.TICKER_CIK_CHAINS["LIN"]
+        assert [(l.cik, l.valid_from, l.valid_to, l.via) for l in lin] == \
+            [(884905, None, "2018-10-30", "first"), (1707925, "2018-10-31", None, "exchange")]
+
     def test_the_join_carries_the_ticker_across_the_switch(self):
         """Two windows for one ticker: the union is kept, not the first one."""
         frame = pd.DataFrame({

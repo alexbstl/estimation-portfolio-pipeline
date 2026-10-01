@@ -559,8 +559,10 @@ and AVB (the 2026 vendor-stale names, not delistings) and ESRX (acquired by Cign
 the book in total; a name that leaves the index is sold at a real price at the next rebalance
 (`exit`) before its feed ends. Charging -30% to all four costs 0.006 of Sharpe and nothing in
 drawdown; on `EW` 0.001. That is the upper bound on the terminal-return assumption. It does not
-bound the larger survivorship gap: 279 names in the membership history have no vendor prices at
-all and never enter the universe.
+bound the larger survivorship gap: 279 names in the membership history had no vendor prices at
+all; after the 2026-09-30 relabels (*Renamed companies and iShares codes*, Data section) 194
+symbols remain that are gone (acquired, merged, failed) and never enter the universe, about 101
+per snapshot in 2014 and 35 in 2020.
 
 *Historical classifications.* 12% of the active names (19.8% in 2014, 3.6% in 2026) have no sector in
 today's GICS table. Excluding them *raises* the candidate's Sharpe by 0.034 and leaves its vol and
@@ -3378,6 +3380,26 @@ daily form.
   2010-11..2014-10 rows already said TT: it wrote today's symbols until 2014-11-28; it has
   neither symbol for 2009-07..2010-10) and IR from 2020-03-31. The candidate now holds TT on 29 of 332 rebalances (at most 0.52%); its net
   Sharpe stays 0.781.
+- **Renamed companies and iShares codes** (2026-09-30; more `SYMBOL_MOVES` rows). Of the
+  membership history's index members, a mean of 147 per snapshot had no price in 2012, 135 in
+  2014, 95 in 2017, 58 in 2020 (no price within two weeks of the snapshot; 279 of the 1,018
+  price columns are empty). Two causes were mixed. (1) **A renamed company**: the history writes
+  the symbol of the day, the vendor files the company's whole history under today's symbol
+  (Anthem was a member as `ANTM` 2006-10..2022-05, the `ANTM` column is empty, `ELV` holds it).
+  (2) **iShares holdings codes**: until the 2014-02-28 snapshot the holdings files the history is
+  built from list some US companies under a foreign listing's code (`GEC` General Electric,
+  `VISA` Visa, `MWZ` MetLife); five of the codes are another US company's symbol, so the member
+  was priced as that company (`MTZ` M&T Bank priced as MasTec, `LOM` Lockheed as another `LOM`,
+  `SWG`, `MPN`, `KTF`). 66 relabels, each with the CIK and the event, map both kinds to the
+  column that holds the company. Each was verified against the member's own price in the
+  holdings files (they carry name, ISIN and price for every row): monthly returns of the column
+  and of the member correlate 0.97..1.00 over the old symbol's rows, and the filer carries both
+  names in EDGAR. A relabel creates no duplicate snapshot rows on the cached history. After it,
+  the unpriced members are 114 per snapshot in 2012, 107 in 2014, 63 in 2017, 41 in 2020.
+  What remains is mostly **gone**: acquired, merged or failed companies the free vendor does
+  not serve (TODO.md, *Survivorship*). `LIN`'s identity chain now starts with Praxair, whose
+  rows are relabelled to it; and a history symbol relabelled on every row gets no filings of its
+  own (`store._refresh_fundamentals`).
 - **Prices** — daily closes. `price_source: yfinance` (default, free, rate-limited, downloaded in
   small batches with retries) or `price_source: alpaca` (IEX daily bars back to about 2016, needs
   `ALPACA_API_KEY` + `ALPACA_SECRET_KEY`, or the `ALPACA_PAPER_*` / `ALPACA_LIVE_*` variants). When

@@ -1244,6 +1244,88 @@ Deliberately left:
       in 2014, 3.6% in 2026, 12.0% overall. Excluding them (`exclude_unclassified: true`):
       candidate Sharpe 0.777 -> 0.811, vol 13.13 -> 13.15, Vol Bias 0.968 -> 0.969, QLIKE 1.470
       -> 1.432. Kept as a sensitivity; excluding names that later left is its own survivorship bias.
+- [x] **Unpriced index members: renamed companies and iShares codes recovered (2026-09-30).**
+      Index members with no price within two weeks of the snapshot were a mean of 147 per
+      snapshot in 2012, 135 in 2014, 95 in 2017, 58 in 2020, 22 in 2023 (of ~500; 279 of 1,018
+      price columns empty). Each unpriced (symbol, window) from 2010 was classified against the
+      iShares holdings files the history is built from (riazarbi/sp500-scraper; every row carries
+      name, ISIN and price), the EDGAR identity cache, and the price panel. 66 relabels added to
+      `config.SYMBOL_MOVES`, each with its CIK, verified by the member's own monthly returns
+      against the target column over the old symbol's rows (correlation; `n<3` = too few rows):
+      renamed companies MMC->MRSH 0.990, ABC->COR 0.995, PKI->RVTY 0.995, ANTM->ELV 1.000,
+      WLP->ELV (n<3), BLL->BALL 1.000, DISCA->WBD 1.000, COG->CTRA 1.000, MYL->VTRS 1.000,
+      UTX->RTX 0.999, SYMC->GEN 0.967, NLOK->GEN 1.000, PEAK->DOC 0.988, HCP->DOC 0.974,
+      TMK->GL 1.000, HRS->LHX 0.999, PX->LIN 0.998, DPS->KDP 0.998, LB->BBWI 0.999,
+      LTD->BBWI 0.973, LUK->JEF 0.999, FB->META 1.000, HCN->WELL 0.994, PCLN->BKNG 1.000,
+      COH->TPR 0.999, BHI->BKR 1.000, BHGE->BKR 1.000, MHFI->SPGI 0.997, RE->EG 0.993,
+      FLT->CPAY 0.992, WLTW->WTW 1.000, CTL->LUMN 0.993, KORS->CPRI 1.000, CBG->CBRE 1.000,
+      JEC->J 1.000, DLPH->APTV 1.000, FI->FISV 0.995, CDAY->DAY 0.979, UA->UAA 1.000 (class A,
+      before 2016-04-08), MOT->MSI 1.000, GCI->TGNA 0.999, ZMH->ZBH 1.000, PCS->TMUS 1.000,
+      NU->ES (n<3), KFT->MDLZ 0.992, CBS->PSKY 1.000, VIAC->PSKY 1.000, PARA->PSKY 0.967,
+      DWDP->DD 0.999, ARNC->HWM 1.000, Q->IQV (n<3, before 2017-11-30); iShares codes before
+      2014-03-31 GEC->GE 0.999, ALD->HON 0.999, MWZ->MET 0.999, MX4A->CME 0.994, SLBA->SLB 1.000,
+      UUM->UNM 1.000, VISA->V 1.000, LTR->L 1.000, NTH->NOC 0.971, QCI->QCOM 0.999,
+      INCO->INTC 0.998 (before 2014-05-30), and the five codes that are another US company's
+      symbol, so the member was *priced as that company*: LOM->LMT 0.994, MTZ->MTB 0.997,
+      SWG->SCHW 1.000, MPN->MPC 1.000, KTF->MDLZ 0.999 (each old column correlates 0.00..0.40
+      with the target). The relabels create no duplicate snapshot rows. Unpriced members per
+      snapshot after: 2010 129, 2012 114, 2014 107, 2017 63, 2020 41, 2023 15, 2026 2 (before:
+      165, 147, 135, 95, 58, 22, 2). Of the 16,497 unpriced member-snapshots from 2010, 4,105 were
+      recovered (62 symbols); 11,524 are gone (194 symbols), 410 need a download (6), 173 are a
+      collision (3), 238 are not companies (12), 47 unresolved (2): items below. Fundamentals:
+      `LIN`'s chain starts with Praxair (884905 -> Linde plc 1707925, 2018-10-31, exchange), so
+      Praxair's filings follow its rows (LIN 34 -> 71 filings); a history symbol relabelled on
+      every row gets no filings of its own (`store._refresh_fundamentals`). Refreshed from the
+      EDGAR cache, 43,898 -> 42,975 rows: 17 such symbols leave the frame. For ABC, FLT, LB, MMC,
+      MOT, NLOK, NU, PARA, PEAK, PKI, RE the same filings are already under the new symbol; ARNC,
+      GCI, HCP and MTZ were keyed to today's holder of the old symbol (another company); CDAY's
+      Ceridian filings are lost for now, since DAY is in neither SEC ticker file (open: a
+      `TICKER_CIK_OVERRIDES` successor row for DAY, CIK 1725057). Every other ticker identical.
+      Regression gate (`regression_small`), Sharpe old -> new: pk macro 0.833 -> 0.853,
+      poet macro 0.830 -> 0.849, char macro 0.761 -> 0.849, fwl macro 0.762 -> 0.744,
+      char premia 0.741 -> 0.719, LO minvar tradable 0.742 -> 0.731, stress minvar 0.561 ->
+      0.553, pk ols minvar 0.562 -> 0.558, EW 0.721 -> 0.714, RP 0.727 -> 0.722; baseline
+      re-saved.
+- [ ] **Survivorship: the gone members need purchased prices.** After the relabels, 194
+      symbols (11,524 member-snapshots from 2010) are index members the free vendor does not
+      serve: acquired, merged, taken private or failed. Per snapshot: 2010 124, 2011 120,
+      2012 109, 2013 103, 2014 101, 2015 92, 2016 74, 2017 58, 2018 53, 2019 45, 2020 35,
+      2021 29, 2022 21, 2023 13, 2024 10, 2025 4. The largest: IPG (Omnicom, 2025-11), K
+      (Mars, 2025-12), JNPR (HPE, 2025-07), HES (Chevron, 2025-07), MRO (ConocoPhillips,
+      2024-11), PXD (Exxon, 2024-05), CTXS (taken private, 2022-09), PBCT (M&T, 2022-04), CERN
+      (Oracle, 2022-06), XLNX (AMD, 2022-02). Needs a delisted-securities price source (CRSP,
+      Norgate, Sharadar/Nasdaq Data Link, EOD Historical Data).
+- [ ] **Unpriced, recoverable with a download.** Renamed and still listed, but today's symbol
+      is not a column of the panel (EDGAR maps the CIK found by name to a live ticker): GPS ->
+      GAP (CIK 39911), ADS -> BFH (1101215), FBHS -> FBIN (1519751), WYND/WYN -> TNL (1361658),
+      DV -> ATGE (730464); 3.0 member-snapshots per snapshot in 2014, 410 in all. Needs the new
+      columns fetched (an update with these as extra tickers), then a `SYMBOL_MOVES` row each.
+      Unresolved: HFC (HollyFrontier; probably HF Sinclair, DINO, not checked) and ODP (Office
+      Depot; vendor column empty, status not checked).
+- [ ] **Columns that hold a different company (wrong prices, not missing ones).** Comparing
+      every priced member's monthly returns with its own iShares price finds members priced
+      from another security's column. Collisions — the member's own company is verified in
+      another column, but that column's symbol also names a different index member on the same
+      dates, so a relabel would only swap which company is lost: TYC -> JCI (the `JCI` column is
+      Tyco's security, CIK 833444; the history's JCI before 2016-09 is Johnson Controls Inc),
+      ACE -> CB (`CB` is ACE/Chubb Ltd; CB before 2016-01 is Chubb Corp), DOW -> DD (the `DD`
+      column before 2017-09 is Dow Chemical, correlation 0.999 with Dow's own prices and 0.81
+      with DuPont's; this is likely the "missing factor" of the DD 2019-06-03 item above, and
+      DD's chain, which starts with DuPont, would follow). Recycled columns not caught by
+      `TICKER_CIK_OVERRIDES` (used snapshots, in the loaded universe and priced): BBBY 84
+      (2010-2016, the column is Beyond Inc), COL 69, HAR 48, WPI 36, GR 30, EP 28, FO 21, GENZ
+      15, plus JCI 80 and DD 86 from the collisions; suspect, correlation 0.6..0.8: BBT 55, QLG
+      12. Per snapshot: 2010 9.0, 2011 7.0, 2012 5.3, 2013 5.0, 2014 5.2, 2015 6.0, 2016 5.7,
+      2017 1.2, 2018 1.8, 2019 0.9. Fix: blank or relabel each with a dated entry once checked.
+- [ ] **The membership history drops some members outright** (`constituents.
+      _download_riazarbi_constituents`). The parser skips symbols carrying `*` and
+      letter-plus-digit codes, which is how the iShares files wrote about 18 large members until
+      2014-02/04: AAPL*, WFC*, AIG*, PRU*, FCX*, ADM*, MOS*, TWX*, AG4 (Allergan), DC7 (Discover),
+      RTN1 (Raytheon), USX1 (US Steel), AEC1 (American Express), RN7 (Regions), PA9 (Travelers),
+      8686 (Aflac), 4XS (Express Scripts), THC1 (Tenet), 0R01 (Citigroup, 2010-04..2011-04),
+      6COP (Covidien). Missing members per snapshot: 2010 17.5, 2011 16.8, 2012 18.8, 2013 19.6,
+      2014 8.5, then about 1. Fixing it needs a parser change (map by name or ISIN) and a
+      re-download of the history.
 - [ ] Still open from the report: macro vintage/revision handling, execution timing (the backtest does not simulate trading off an
       unfinished bar), an unadjusted price panel for a point-in-time price floor.
 

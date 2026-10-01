@@ -1,10 +1,13 @@
 """Tests for the data layer: returns, universe filter, constituent masks,
 price-source merging, and the incremental update path.
 
-Everything here runs on synthetic frames — no network access. The
+Everything here runs on synthetic frames — no network access (one check reads
+the cached panel when it is there, and skips otherwise). The
 ``update_data`` tests monkeypatch every download function in
 ``pipeline.data.store``.
 """
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -1284,6 +1287,29 @@ class TestUpdateDataFundamentals:
         assert pd.isna(last_in)                  # still in the index: open
         assert seen["names"] == {"BRK-B": "Berkshire Hathaway"}
 
+    def test_a_symbol_relabelled_on_every_row_gets_no_filings_of_its_own(
+            self, tmp_path, monkeypatch):
+        """ANTM is ELV on every row (``config.SYMBOL_MOVES``): only ELV is asked for,
+        with ANTM's window. IR keeps rows after its move, so it is still asked for."""
+        seen = {}
+
+        def fake_fundamentals(tickers, cache_dir, verbose=True, windows=None,
+                              names=None, **kwargs):
+            seen.update(tickers=sorted(tickers), windows=windows)
+            return pd.DataFrame(columns=fundamentals_module.COLUMNS)
+
+        monkeypatch.setattr(store_mod, "download_fundamentals", fake_fundamentals)
+        dates = pd.to_datetime(["2012-06-29", "2019-06-28", "2022-06-30", "2026-09-24"])
+        hist = pd.DataFrame({"date": dates, "ticker": ["ANTM", "IR", "ELV", "IR"]})
+        (tmp_path / "data").mkdir()
+
+        store_mod._refresh_fundamentals(
+            DataConfig(), ["ANTM", "ELV", "IR"], tmp_path, verbose=False,
+            hist_constituents=hist, constituents=None)
+
+        assert seen["tickers"] == ["ELV", "IR"]
+        assert seen["windows"]["ELV"][0] == dates[0]
+
     def test_the_flag_turns_it_off_without_touching_the_cache(
             self, tmp_path, monkeypatch):
         output_dir, _ = _seed_output_dir(tmp_path, pd.Timestamp.now().normalize())
@@ -1580,6 +1606,47 @@ class TestSymbolMoves:
                                                      "2020-03-31", "2020-03-31"]),
                              "ticker": ["IR", "IR", "IR", "TT"]})
         assert list(rename_tickers(hist)["ticker"]) == ["TT", "TT", "IR", "TT"]
+
+    def test_anthem_is_priced_from_elv_under_every_old_symbol(self):
+        """WellPoint (WLP), Anthem (ANTM) and Elevance (ELV): one company, the ELV column."""
+        hist = pd.DataFrame({"date": pd.to_datetime(["2012-06-29", "2014-11-28",
+                                                     "2018-06-29", "2022-06-30"]),
+                             "ticker": ["ANTM", "WLP", "ANTM", "ELV"]})
+        assert list(rename_tickers(hist)["ticker"]) == ["ELV"] * 4
+
+    def test_a_relabel_that_names_the_column_twice_keeps_one_row(self):
+        """A snapshot listing the old and the new symbol of one company keeps one row."""
+        hist = pd.DataFrame({"date": pd.to_datetime(["2022-05-31"] * 3),
+                             "ticker": ["ANTM", "ELV", "A"]})
+        out = rename_tickers(hist)
+        assert sorted(out["ticker"]) == ["A", "ELV"]
+
+    def test_an_ishares_code_that_is_another_companys_symbol_is_relabelled(self):
+        """MTZ in the 2010-2014 files is M&T Bank, not MasTec; from 2014-03-31 it would be MasTec."""
+        hist = pd.DataFrame({"date": pd.to_datetime(["2012-06-29", "2014-03-31"]),
+                             "ticker": ["MTZ", "MTZ"]})
+        assert list(rename_tickers(hist)["ticker"]) == ["MTB", "MTZ"]
+
+    def test_every_moves_column_is_priced_across_its_window_in_the_cached_panel(self):
+        """The data check behind each entry: wherever the history names the old symbol
+        (from 2010, where the panel starts), the target column has a price within two
+        weeks. Skipped on a checkout without the cached data."""
+        root = Path(__file__).resolve().parents[1] / "output" / "data"
+        prices_path = root / "prices.parquet"
+        hist_path = root / "sp500_historical_constituents.parquet"
+        if not (prices_path.exists() and hist_path.exists()):
+            pytest.skip("no cached price panel / membership history")
+        prices = pd.read_parquet(prices_path)
+        hist = pd.read_parquet(hist_path)
+        hist = hist[hist["date"] >= "2010-01-15"]
+        for move in SYMBOL_MOVES:
+            rows = hist.loc[(hist["ticker"] == move.symbol)
+                            & (hist["date"] < pd.Timestamp(move.before)), "date"]
+            assert len(rows), move.symbol
+            column = prices[move.column].dropna()
+            for date in rows:
+                window = column.loc[date - pd.Timedelta(days=14): date]
+                assert len(window), (move.symbol, move.column, date)
 
 
 class TestMembershipTail:

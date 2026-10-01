@@ -1033,6 +1033,19 @@ TICKER_CIK_CHAINS = {
              "GARDNER DENVER HOLDINGS 2017-02-28..2020-02-26, Ingersoll Rand Inc since; "
              "merged with Ingersoll-Rand's industrial arm and took IR 2020-03-02"),
     ],
+    # The membership history's PX (Praxair) is relabelled LIN on load
+    # (``config.SYMBOL_MOVES``): the vendor's LIN column is Praxair's security
+    # before the 2018 combination. So LIN's filings are Praxair's up to it.
+    # (The PX entry of ``TICKER_CIK_OVERRIDES`` stays: it is what masks the
+    # PX price column, which now holds another company.)
+    "LIN": [
+        Link(884905,  "Praxair Inc",              None,         "2018-10-30", "first",    True,
+             "PRAXAIR INC 1995-02-14..2022-02-03 (Linde Inc since, a subsidiary); last "
+             "10-Q 2018-11-09"),
+        Link(1707925, "Linde plc",                "2018-10-31", None,         "exchange", True,
+             "ZAMALIGHT PLC until 2017-07-12, LINDE PLC since; Praxair-Linde AG combination "
+             "closed 2018-10-31: each Praxair share one Linde plc share"),
+    ],
     "MDT": [
         Link(64670,   "Medtronic Inc",            None,         "2015-01-25", "first",    True,
              "MEDTRONIC INC; 25-NSE 2015-01-30; last 10-Q 2015-02-27"),

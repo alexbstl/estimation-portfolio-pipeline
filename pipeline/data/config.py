@@ -75,6 +75,94 @@ SYMBOL_MOVES = [
     # ZMH, and switched back to the symbols of the day on 2014-11-28.)
     SymbolMove("IR", "2020-03-02", "TT",
                "IR spin-off 2020-03-02: Ingersoll-Rand plc -> TT, Gardner Denver -> IR"),
+
+    # Renamed companies (2026-09-30). The membership history writes the symbol
+    # of the day; the vendor files the company's whole history under today's
+    # symbol, so the old symbol's column is empty and the company was unpriced
+    # for its whole membership (Anthem as ANTM 2006-10..2022-05; ELV holds it).
+    # Each old symbol's rows are relabelled to today's column. Its rows all end
+    # before ``before``, the first snapshot that lists the new symbol after
+    # them. Verified two ways: the filer (CIK) carries both names in EDGAR, and
+    # the column moves with the member's own price in the iShares holdings
+    # files the history is built from (monthly returns, correlation 0.97 to
+    # 1.00 over the old symbol's rows; TODO.md lists each). Where the CIK
+    # changed (a merger into a new registrant whose shares replaced the old
+    # one-for-one) both are named; the column is still the old security's.
+    SymbolMove("MMC",   "2026-01-30", "MRSH", "Marsh & McLennan, ticker MMC -> MRSH 2026-01 (CIK 62709)"),
+    SymbolMove("ABC",   "2023-09-29", "COR",  "AmerisourceBergen renamed Cencora 2023-08 (CIK 1140859)"),
+    SymbolMove("PKI",   "2023-05-31", "RVTY", "PerkinElmer renamed Revvity 2023-04 (CIK 31791)"),
+    SymbolMove("WLP",   "2022-06-30", "ELV",  "WellPoint, renamed Anthem 2014-12 (CIK 1156039)"),
+    SymbolMove("ANTM",  "2022-06-30", "ELV",  "Anthem renamed Elevance Health 2022-06 (CIK 1156039)"),
+    SymbolMove("BLL",   "2022-05-31", "BALL", "Ball Corp, ticker BLL -> BALL 2022-05 (CIK 9389)"),
+    SymbolMove("DISCA", "2022-04-29", "WBD",  "Discovery series A, renamed Warner Bros. Discovery 2022-04 (CIK 1437107)"),
+    SymbolMove("COG",   "2021-10-29", "CTRA", "Cabot Oil & Gas renamed Coterra Energy 2021-09 (CIK 858470)"),
+    SymbolMove("MYL",   "2020-11-30", "VTRS", "Mylan, combined into Viatris 2020-11-16 one-for-one (CIK 1792044)"),
+    SymbolMove("UTX",   "2020-04-30", "RTX",  "United Technologies renamed Raytheon Technologies 2020-04 (CIK 101829)"),
+    SymbolMove("SYMC",  "2022-11-30", "GEN",  "Symantec, renamed NortonLifeLock 2019-11 (CIK 849399)"),
+    SymbolMove("NLOK",  "2022-11-30", "GEN",  "NortonLifeLock renamed Gen Digital 2022-10 (CIK 849399)"),
+    SymbolMove("HCP",   "2024-03-29", "DOC",  "HCP, renamed Healthpeak 2019-10 (CIK 765880)"),
+    SymbolMove("PEAK",  "2024-03-29", "DOC",  "Healthpeak, ticker PEAK -> DOC 2024-03 (CIK 765880)"),
+    SymbolMove("TMK",   "2019-08-30", "GL",   "Torchmark renamed Globe Life 2019-08 (CIK 320335)"),
+    SymbolMove("HRS",   "2019-07-31", "LHX",  "Harris, renamed L3Harris on the L3 merger 2019-06 (CIK 202058)"),
+    SymbolMove("PX",    "2018-10-31", "LIN",  "Praxair (CIK 884905), merged into Linde plc 2018-10-31 one-for-one (CIK 1707925)"),
+    SymbolMove("DPS",   "2022-06-30", "KDP",  "Dr Pepper Snapple renamed Keurig Dr Pepper 2018-07 (CIK 1418135)"),
+    SymbolMove("LTD",   "2021-08-31", "BBWI", "Limited Brands, renamed L Brands 2013-03 (CIK 701985)"),
+    SymbolMove("LB",    "2021-08-31", "BBWI", "L Brands renamed Bath & Body Works 2021-07 (CIK 701985)"),
+    SymbolMove("LUK",   "2018-05-31", "JEF",  "Leucadia renamed Jefferies Financial Group 2018-05 (CIK 96223)"),
+    SymbolMove("FB",    "2022-06-30", "META", "Facebook renamed Meta Platforms 2021-10, ticker 2022-06 (CIK 1326801)"),
+    SymbolMove("HCN",   "2018-02-28", "WELL", "Health Care REIT renamed Welltower 2015-09, ticker 2018-02 (CIK 766704)"),
+    SymbolMove("PCLN",  "2018-02-28", "BKNG", "Priceline renamed Booking Holdings 2018-02 (CIK 1075531)"),
+    SymbolMove("COH",   "2017-10-31", "TPR",  "Coach renamed Tapestry 2017-10 (CIK 1116132)"),
+    SymbolMove("BHI",   "2019-10-31", "BKR",  "Baker Hughes Inc (CIK 808362), into Baker Hughes a GE Co 2017-07 one share each (CIK 1701605)"),
+    SymbolMove("BHGE",  "2019-10-31", "BKR",  "Baker Hughes a GE Co renamed Baker Hughes Co 2019-10 (CIK 1701605)"),
+    SymbolMove("MHFI",  "2016-04-29", "SPGI", "McGraw Hill Financial renamed S&P Global 2016-04 (CIK 64040)"),
+    SymbolMove("RE",    "2023-07-31", "EG",   "Everest Re Group renamed Everest Group 2023-07 (CIK 1095073)"),
+    SymbolMove("FLT",   "2024-03-29", "CPAY", "FleetCor renamed Corpay 2024-03 (CIK 1175454)"),
+    SymbolMove("WLTW",  "2022-01-31", "WTW",  "Willis Towers Watson, ticker WLTW -> WTW 2022-01 (CIK 1140536)"),
+    SymbolMove("CTL",   "2020-09-30", "LUMN", "CenturyLink renamed Lumen Technologies 2020-09 (CIK 18926)"),
+    SymbolMove("KORS",  "2019-01-31", "CPRI", "Michael Kors renamed Capri Holdings 2018-12 (CIK 1530721)"),
+    SymbolMove("CBG",   "2018-03-29", "CBRE", "CB Richard Ellis / CBRE Group, ticker CBG -> CBRE 2018-03 (CIK 1138118)"),
+    SymbolMove("JEC",   "2019-12-31", "J",    "Jacobs Engineering, ticker JEC -> J 2019-12 (CIK 52988)"),
+    SymbolMove("DLPH",  "2017-12-29", "APTV", "Delphi Automotive renamed Aptiv 2017-12 (CIK 1521332)"),
+    SymbolMove("FI",    "2025-11-28", "FISV", "Fiserv traded as FI 2023-06..2025-11, then FISV again (CIK 798354)"),
+    SymbolMove("CDAY",  "2024-02-29", "DAY",  "Ceridian HCM renamed Dayforce 2024-02; DAY column starts at the 2018 IPO"),
+    SymbolMove("MOT",   "2011-01-31", "MSI",  "Motorola Inc, renamed Motorola Solutions at the 2011-01 split (CIK 68505)"),
+    SymbolMove("GCI",   "2015-06-30", "TGNA", "Gannett renamed TEGNA at the 2015-06 publishing spin-off (CIK 39899)"),
+    SymbolMove("ZMH",   "2015-06-30", "ZBH",  "Zimmer Holdings renamed Zimmer Biomet 2015-06 (CIK 1136869)"),
+    SymbolMove("PCS",   "2019-07-31", "TMUS", "MetroPCS, renamed T-Mobile US on the 2013-04 combination (CIK 1283699)"),
+    SymbolMove("NU",    "2015-02-27", "ES",   "Northeast Utilities renamed Eversource Energy 2015 (CIK 72741)"),
+    SymbolMove("KFT",   "2014-03-31", "MDLZ", "Kraft Foods Inc renamed Mondelez International 2012-10 (CIK 1103982)"),
+    SymbolMove("CBS",   "2025-08-29", "PSKY", "CBS, renamed ViacomCBS 2019-12 (CIK 813828); PSKY holds the class B line"),
+    SymbolMove("VIAC",  "2025-08-29", "PSKY", "ViacomCBS renamed Paramount Global 2022-02 (CIK 813828)"),
+    SymbolMove("PARA",  "2025-08-29", "PSKY", "Paramount Global into Paramount Skydance 2025-08-07 (CIK 813828 -> 2041610)"),
+    SymbolMove("DWDP",  "2019-06-28", "DD",   "DowDuPont renamed DuPont de Nemours 2019-06 (CIK 1666700)"),
+    SymbolMove("ARNC",  "2020-04-30", "HWM",  "Arconic Inc renamed Howmet Aerospace at the 2020-04 split (CIK 4281)"),
+    SymbolMove("Q",     "2017-11-30", "IQV",  "Quintiles IMS renamed IQVIA 2017-11 (CIK 1478242); Q is Qnity from 2025"),
+    SymbolMove("UA",    "2016-04-08", "UAA",  "Under Armour class A traded as UA until the 2016-04 class C issue (CIK 1336917)"),
+
+    # iShares holdings codes (2026-09-30). Until the 2014-02-28 snapshot the
+    # holdings files the history is built from list some US companies under a
+    # foreign listing's code (General Electric as GEC, Visa as VISA). Some codes
+    # are empty columns; others are a different US company's symbol, so the
+    # member was priced as that company (M&T Bank as MTZ, which is MasTec).
+    # Identified by the name and ISIN in the same files, and checked against
+    # the iShares prices as above. From 2014-03-31 the files use the US symbols.
+    SymbolMove("GEC",   "2014-03-31", "GE",   "General Electric under iShares code GEC (CIK 40545)"),
+    SymbolMove("ALD",   "2014-03-31", "HON",  "Honeywell under iShares code ALD (CIK 773840)"),
+    SymbolMove("MWZ",   "2014-03-31", "MET",  "MetLife under iShares code MWZ (CIK 1099219)"),
+    SymbolMove("MX4A",  "2014-03-31", "CME",  "CME Group under iShares code MX4A (CIK 1156375)"),
+    SymbolMove("SLBA",  "2014-03-31", "SLB",  "Schlumberger under iShares code SLBA (CIK 87347)"),
+    SymbolMove("UUM",   "2014-03-31", "UNM",  "Unum under iShares code UUM (CIK 5513)"),
+    SymbolMove("VISA",  "2014-03-31", "V",    "Visa under iShares code VISA (CIK 1403161)"),
+    SymbolMove("LTR",   "2014-03-31", "L",    "Loews under iShares code LTR (CIK 60086)"),
+    SymbolMove("NTH",   "2014-03-31", "NOC",  "Northrop Grumman under iShares code NTH (CIK 1133421)"),
+    SymbolMove("QCI",   "2014-03-31", "QCOM", "Qualcomm under iShares code QCI (CIK 804328)"),
+    SymbolMove("LOM",   "2014-03-31", "LMT",  "Lockheed Martin under iShares code LOM (CIK 936468)"),
+    SymbolMove("MTZ",   "2014-03-31", "MTB",  "M&T Bank under iShares code MTZ, MasTec's symbol (CIK 36270)"),
+    SymbolMove("SWG",   "2014-03-31", "SCHW", "Charles Schwab under iShares code SWG (CIK 316709)"),
+    SymbolMove("MPN",   "2014-03-31", "MPC",  "Marathon Petroleum under iShares code MPN (CIK 1510295)"),
+    SymbolMove("KTF",   "2014-03-31", "MDLZ", "Mondelez under iShares code KTF (CIK 1103982)"),
+    SymbolMove("INCO",  "2014-05-30", "INTC", "Intel under iShares code INCO, to 2014-04-30 (CIK 50863)"),
 ]
 
 
