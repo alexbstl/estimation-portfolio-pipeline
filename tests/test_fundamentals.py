@@ -1116,10 +1116,11 @@ class TestIdentityChains:
         np.testing.assert_allclose(out["shares"], [6e8, 6e8, 8e8, 8e8])
         np.testing.assert_allclose(out["book_equity"], [5e8, 5e8, 9e8, 9e8])
 
-    def test_dd_is_a_ratio_link_and_dow_is_dow_inc_alone(self):
+    def test_dd_is_dow_chemical_before_the_merger_and_dow_is_dow_inc_alone(self):
+        """The DD column is Dow Chemical's security before 2017-09 (``config.SYMBOL_MOVES``)."""
         dd = fmod.TICKER_CIK_CHAINS["DD"]
-        assert [(l.cik, l.via, l.ratio) for l in dd] == [(30554, "first", 1.0),
-                                                        (1666700, "ratio", 1.282)]
+        assert [(l.cik, l.via, l.ratio) for l in dd] == [(29915, "first", 1.0),
+                                                        (1666700, "exchange", 1.0)]
         dow = fmod.TICKER_CIK_CHAINS["DOW"]
         assert [(l.cik, l.valid_from, l.valid_to) for l in dow] == \
             [(1751788, "2019-04-01", None)]

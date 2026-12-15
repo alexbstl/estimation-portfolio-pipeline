@@ -131,9 +131,9 @@ def correct_price_panels(prices, daily_ret, weekly_ret, corrections=None):
     return prices, daily_ret, weekly_ret
 
 
-# How long a price column may run past its former holder's last EDGAR filing
-# before it is taken to be somebody else's: a company files for months after it
-# stops trading (a final 10-K, deregistration), rarely for a year.
+# How long a price column may run past its former holder's last 10-K or 10-Q
+# before it is taken to be somebody else's: a company reports for months after
+# it stops trading (a final 10-K), rarely for a year.
 RECYCLED_GRACE = pd.Timedelta(days=365)
 
 
@@ -142,17 +142,17 @@ def recycled_price_columns(prices, holders) -> pd.DataFrame:
 
     ``holders`` is ``fundamentals.former_holders``: each symbol the index held
     for a company that has since gone, with that company's membership window
-    and last filing. The vendor serves a symbol's *current* holder only (no
+    and last periodic report. The vendor serves a symbol's *current* holder only (no
     column in this set splices two companies; measured 2026-09-20), so a
     column is the index member's only if it has prices inside the window and
     stops when the member did. It is someone else's when
 
       * it holds no price inside the membership window, or
       * it keeps trading more than ``RECYCLED_GRACE`` after the former
-        holder's last filing (the company was gone; the column was not).
+        holder's last 10-K or 10-Q (the company was gone; the column was not).
 
     One row per symbol with a column: ``in_window`` (price days inside the
-    window), ``prices_to``, ``last_filing``, ``other_company`` (bool).
+    window), ``prices_to``, ``last_report``, ``other_company`` (bool).
     """
     rows = []
     for h in holders.itertuples(index=False):
@@ -162,13 +162,13 @@ def recycled_price_columns(prices, holders) -> pd.DataFrame:
         if column.empty:
             continue
         in_window = int(column.loc[h.window_start:h.window_end].size)
-        outlived = (pd.notna(h.last_filing)
-                    and column.index.max() > h.last_filing + RECYCLED_GRACE)
+        outlived = (pd.notna(h.last_report)
+                    and column.index.max() > h.last_report + RECYCLED_GRACE)
         rows.append({"ticker": h.ticker, "holder": h.holder, "in_window": in_window,
-                     "prices_to": column.index.max(), "last_filing": h.last_filing,
+                     "prices_to": column.index.max(), "last_report": h.last_report,
                      "other_company": in_window == 0 or bool(outlived)})
     return pd.DataFrame(rows, columns=["ticker", "holder", "in_window", "prices_to",
-                                       "last_filing", "other_company"])
+                                       "last_report", "other_company"])
 
 
 def mask_recycled_columns(prices, daily_ret, weekly_ret, holders):
@@ -198,8 +198,12 @@ def rename_tickers(table, renames=None, moves=None):
        (ticker changes, ``BK`` -> ``BNY``), for every row.
     2. ``moves``, by default ``config.SYMBOL_MOVES``: a symbol that passed to
        another company, relabelled to its old holder's column on the rows
-       dated before the move (``IR`` before 2020-03-02 is ``TT``). Only the
-       historical table has a ``date`` column, so only it is touched.
+       dated before the move (``IR`` before 2020-03-02 is ``TT``), or dropped
+       where no column holds the member (``JCI`` before 2016-09-30 is Johnson
+       Controls Inc; the ``JCI`` column is then Tyco's). Each move matches the
+       ticker as step 1 left it, so a row relabelled by one move is not seen
+       by another. Only the historical table has a ``date`` column, so only it
+       is touched.
 
     A table then listing one column twice on one date (both symbols of a
     change, both spellings, or an old holder's relabelled row beside its new
@@ -215,9 +219,11 @@ def rename_tickers(table, renames=None, moves=None):
     if "date" not in mapped.columns:
         return mapped.drop_duplicates(subset="ticker", keep="last").reset_index(drop=True)
     dates = pd.to_datetime(mapped["date"])
+    written = mapped["ticker"].copy()
     for move in moves:
-        moved = (mapped["ticker"] == move.symbol) & (dates < pd.Timestamp(move.before))
+        moved = (written == move.symbol) & (dates < pd.Timestamp(move.before))
         mapped.loc[moved, "ticker"] = move.column
+    mapped = mapped[mapped["ticker"].notna()]
     return mapped.drop_duplicates(subset=["date", "ticker"], keep="last").reset_index(drop=True)
 
 

@@ -646,6 +646,33 @@ TICKER_CIK_OVERRIDES = {
     #   redomiciled 2010 and 2016 under the same CIK (XL Group); acquired by AXA 2018-09-12
     ("PARA", "2022-02-28", "2025-07-31"): (813828,  "Paramount Global", "former", True),
     #   merged with Skydance 2025-08-07 (PSKY, whose chain starts with this CIK)
+
+    # Recycled symbols found on the price side (2026-12-14): the member's own
+    # price in the iShares holdings files does not move with the column
+    # (monthly returns, correlation -0.23..0.38 over the member's rows from
+    # 2010), and the column trades on years after the holder's last 10-K/10-Q.
+    # Confirmed with one submissions fetch each, as above; the comment gives
+    # the end and the column's span. BBBY already resolved to its own filer;
+    # EP had Empire Petroleum's filings before this entry, the others none.
+    ("BBBY", "2006-10-31", "2016-12-30"): (886158,  "Bed Bath & Beyond", "former", True),
+    #   bankrupt 2023 (25-NSE 2023-07-10); the BBBY column is Beyond Inc (Overstock)
+    ("COL",  "2006-10-31", "2018-10-31"): (1137411, "Rockwell Collins", "former", True),
+    #   acquired by United Technologies 2018-11-26; the column runs 2012-08..2020-11
+    ("HAR",  "2006-10-31", "2016-12-30"): (800459,  "Harman International Industries",
+                                           "former", True),
+    #   acquired by Samsung 2017-03 (last 10-Q 2017-01-26); the column runs 2013-01..2022-03
+    ("WPI",  "2006-10-31", "2012-12-31"): (884629,  "Watson Pharmaceuticals", "former", True),
+    #   renamed Actavis 2013-01 (the ACT entry above), into Actavis plc 2013-10;
+    #   the CIK files debt reports to 2020, its last 10-Q is 2013-10-31
+    ("GR",   "2006-10-31", "2012-06-29"): (42542,   "Goodrich", "former", True),
+    #   acquired by United Technologies 2012-07-26 (25-NSE 2012-07-27)
+    ("EP",   "2006-10-31", "2012-04-30"): (1066107, "El Paso Corp/DE", "former", True),
+    #   acquired by Kinder Morgan 2012-05-25 (25-NSE); the CIK (El Paso LLC)
+    #   files debt reports to 2026, its last 10-Q is 2012-05-04
+    ("FO",   "2006-10-31", "2011-09-30"): (789073,  "Fortune Brands", "former", True),
+    #   spun off FBHS and renamed Beam 2011-10 (the BEAM entry above)
+    ("GENZ", "2006-10-31", "2011-03-31"): (732485,  "Genzyme", "former", True),
+    #   acquired by Sanofi 2011-04 (25-NSE 2011-04-08)
 }
 
 
@@ -654,20 +681,27 @@ def former_holders(cache_dir) -> pd.DataFrame:
 
     Columns ``ticker``, ``holder``, ``window_start``, ``window_end`` (the
     membership window the former holder held the symbol in) and
-    ``last_filing``, that holder's last EDGAR filing date read from the cached
-    submissions document (NaT when it is not cached). No request is made: the
-    price side (``universe.recycled_price_columns``) uses this on every load.
+    ``last_report``, that holder's last 10-K or 10-Q read from the cached
+    submissions document (its last filing of any kind when the recent block
+    holds no periodic report; NaT when it is not cached). A periodic report,
+    not any filing: a company acquired into another can file debt notices for
+    years as a subsidiary (El Paso to 2026, Watson's CIK to 2020), long after
+    its shares stopped trading. No request is made: the price side
+    (``universe.recycled_price_columns``) uses this on every load.
     """
     rows = []
     for (ticker, start, end), (cik, company, kind, verified) in TICKER_CIK_OVERRIDES.items():
         if kind != "former" or not verified:
             continue
         submissions = _read_cache(Path(cache_dir) / "submissions" / f"CIK{int(cik):010d}.json.gz")
+        last_report = last_periodic_report(submissions)
+        if pd.isna(last_report):
+            last_report = filing_span(submissions)[1]
         rows.append({"ticker": ticker, "holder": company,
                      "window_start": pd.Timestamp(start), "window_end": pd.Timestamp(end),
-                     "last_filing": filing_span(submissions)[1]})
+                     "last_report": last_report})
     return pd.DataFrame(rows, columns=["ticker", "holder", "window_start", "window_end",
-                                       "last_filing"])
+                                       "last_report"])
 
 
 def membership_windows(hist_constituents) -> pd.DataFrame:
@@ -878,8 +912,8 @@ class Link(NamedTuple):
 # Mergers that went through a new holding company are ``"exchange"`` when each
 # share of the ticker's company became one share of the new one (the other
 # party's holders were paid in new shares, so the count jumps across the link
-# and that jump is kept); DD, where each DuPont share became 1.282 DowDuPont
-# shares, is the one ``"ratio"`` link.
+# and that jump is kept). No chain uses ``"ratio"`` now: DD did (DuPont, 1.282
+# DowDuPont shares) until its column was found to be Dow's (2026-12-14).
 TICKER_CIK_CHAINS = {
     # ticker: [Link(cik, filer, valid_from, valid_to, via, verified, evidence), ...]
     "XOM": [
@@ -938,19 +972,20 @@ TICKER_CIK_CHAINS = {
              "HALFMOON PARENT until 2018-12-20; 8-K12B 2018-12-20; Express Scripts "
              "merger: each Cigna share one new share"),
     ],
+    # The DD price column is Dow Chemical's security before the merger, not
+    # DuPont's (its prices move with Dow's own, correlation 0.999; with
+    # DuPont's 0.82): the membership history's DOW rows are relabelled DD and
+    # its DuPont rows dropped on load (``config.SYMBOL_MOVES``, 2026-12-14).
+    # So DD's filings are Dow's up to the merger, and each Dow share became
+    # one DowDuPont share. (Until then this chain started with DuPont, CIK
+    # 30554, restated at 1.282 DowDuPont shares per share.)
     "DD": [
-        Link(30554,   "DuPont E I de Nemours & Co", None,       "2017-08-31", "first",    True,
-             "DUPONT E I DE NEMOURS & CO (EIDP now); 25-NSE 2017-09-01; 10-Qs to 2019 "
-             "as a DowDuPont subsidiary (cut)"),
-        # The ratio is the merger agreement's (2015-12-11): 1.282 DowDuPont
-        # shares per DuPont share, 1.00 per Dow share. The cached counts agree:
-        # DowDuPont's 2,339.4M shares issued at 2017-09-30, less Dow's last
-        # 1,223.4M, is 1.286 per DuPont share on DuPont's last 867.8M. The DD
-        # price column is one adjusted series with no step at the merger, so
-        # DuPont's counts are restated into DowDuPont shares to match it.
-        Link(1666700, "DowDuPont",                "2017-09-01", None,         "ratio",    True,
+        Link(29915,   "Dow Chemical Co",          None,         "2017-08-31", "first",    True,
+             "DOW CHEMICAL CO /DE/ (a Dow Inc subsidiary now); 25-NSE 2017-09-01; "
+             "10-Qs after as a DowDuPont subsidiary (cut)"),
+        Link(1666700, "DowDuPont",                "2017-09-01", None,         "exchange", True,
              "DOWDUPONT 2016-03-01..2019-05-31, DuPont de Nemours since; Dow-DuPont merger "
-             "of equals, 1.282 new shares per DuPont share", ratio=1.282),
+             "of equals 2017-08-31: one new share per Dow share, 1.282 per DuPont share"),
     ],
     "DELL": [
         Link(826083,  "Dell Inc",                 None,         "2013-10-29", "first",    True,

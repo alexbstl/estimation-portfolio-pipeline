@@ -1322,21 +1322,46 @@ Deliberately left:
       (Office Depot, 11 snapshots from 2010) is not recoverable: the filer (CIK 800240, ODP Corp
       since 2020-07) has no listed ticker and the vendor serves nothing, so it joins the
       survivorship list.
-- [ ] **Columns that hold a different company (wrong prices, not missing ones).** Comparing
-      every priced member's monthly returns with its own iShares price finds members priced
-      from another security's column. Collisions — the member's own company is verified in
-      another column, but that column's symbol also names a different index member on the same
-      dates, so a relabel would only swap which company is lost: TYC -> JCI (the `JCI` column is
-      Tyco's security, CIK 833444; the history's JCI before 2016-09 is Johnson Controls Inc),
-      ACE -> CB (`CB` is ACE/Chubb Ltd; CB before 2016-01 is Chubb Corp), DOW -> DD (the `DD`
-      column before 2017-09 is Dow Chemical, correlation 0.999 with Dow's own prices and 0.81
-      with DuPont's; this is likely the "missing factor" of the DD 2019-06-03 item above, and
-      DD's chain, which starts with DuPont, would follow). Recycled columns not caught by
-      `TICKER_CIK_OVERRIDES` (used snapshots, in the loaded universe and priced): BBBY 84
-      (2010-2016, the column is Beyond Inc), COL 69, HAR 48, WPI 36, GR 30, EP 28, FO 21, GENZ
-      15, plus JCI 80 and DD 86 from the collisions; suspect, correlation 0.6..0.8: BBT 55, QLG
-      12. Per snapshot: 2010 9.0, 2011 7.0, 2012 5.3, 2013 5.0, 2014 5.2, 2015 6.0, 2016 5.7,
-      2017 1.2, 2018 1.8, 2019 0.9. Fix: blank or relabel each with a dated entry once checked.
+- [x] **Columns that hold a different company (wrong prices, not missing ones) — fixed
+      2026-12-14.** Comparing every priced member's monthly returns with its own iShares price
+      (by ISIN) found members priced from another security's column: 584 member-snapshots from
+      2010, per snapshot 2010 9.5, 2011 7.0, 2012 5.2, 2013 5.0, 2014 5.3, 2015 7.0, 2016 5.7,
+      2017 2.3, 2018 1.8, 2019 0.9 (BBBY 84, COL 69, HAR 48, WPI 36, GR 30, EP 28, FO 21, GENZ
+      15, JCI 80, DD 86, CB 20, BBT 55, QLG 12). After: none.
+      * **Collisions, relabelled** (`SYMBOL_MOVES`): TYC -> JCI before 2016-09-30 (the `JCI`
+        column is Tyco's security, CIK 833444: 0.999 with Tyco's own price on either side of the
+        2012-09 ADT/Pentair spin-offs, 0.55 with Johnson Controls Inc's), ACE -> CB before
+        2016-01-29 (0.998 with ACE, 0.71 with Chubb Corp), DOW -> DD before 2017-09-01 (0.999
+        with Dow Chemical, 0.82 with DuPont). Each time the relabel wins: the company the history
+        wrote (Johnson Controls Inc 53669, Chubb Corp 20171, E. I. du Pont 30554) is gone and
+        served by no column, so it was priced with the other company's returns and is lost
+        either way; the relabel at least prices the company the column holds. Its rows are
+        dropped by an entry with no column (`SymbolMove(..., None, ...)`): JCI and DD before the
+        merger, CB before 2010-07-30 (the source wrote ACE as CB for 2010-07..2014-10, so those
+        CB rows are ACE already, and Chubb Corp's are folded into them). Moves now match the
+        symbol as the history wrote it (`universe.rename_tickers`), so their order does not
+        matter; the existing moves give the identical table. DD's identity chain now starts with
+        Dow Chemical (29915, exchange) instead of DuPont at 1.282 (`ratio`, now unused). The
+        2019-06-03 DD correction is not the missing factor: it is about the Corteva distribution
+        after the column became DowDuPont, measured on raw closes, and stays.
+      * **BBT -> TFC** before 2019-12-31: BB&T (CIK 92230) renamed Truist; 0.998 with the `TFC`
+        column, 0.64 with `BBT` (Beacon Financial, ex-Berkshire Hills). **QLG** dropped: an
+        iShares code for QLogic (QLGC, CIK 918386; the `QLG` column is some other security, its
+        price ratio to QLogic's wanders 1.20..1.39 in 2010) and the vendor does not serve QLGC.
+      * **Recycled, blanked**: BBBY (Bed Bath & Beyond 886158; the column is Beyond Inc), COL
+        (Rockwell Collins 1137411), HAR (Harman 800459), WPI (Watson 884629), GR (Goodrich
+        42542), EP (El Paso 1066107; the column is Empire Petroleum), FO (Fortune Brands 789073),
+        GENZ (Genzyme 732485): correlation -0.23..0.38; verified `"former"` entries in
+        `TICKER_CIK_OVERRIDES`, so `universe.recycled_price_columns` blanks them on load (35 of
+        35 such columns now). El Paso's and Watson's CIKs file debt reports as subsidiaries to
+        2026 and 2020, so the rule now reads the holder's last 10-K/10-Q
+        (`former_holders.last_report`), not its last filing; the 27 earlier columns are flagged
+        either way.
+      Unpriced member-snapshots 11,963 -> 12,121 (+331 blanked, -173 folded). Fundamentals
+      refreshed from the cache (new filers fetched), 43,176 -> 43,189 rows: DD 69 -> 70 (Dow's
+      filings to 2017-08), EP 60 -> 12 (Empire Petroleum's -> El Paso's), BBT 62 -> 0 (Berkshire
+      Hills'; relabelled on every row), COL 38, FO 19, GENZ 9, GR 12, HAR 29, WPI 15 gained;
+      every other ticker identical.
 - [ ] **The membership history drops some members outright** (`constituents.
       _download_riazarbi_constituents`). The parser skips symbols carrying `*` and
       letter-plus-digit codes, which is how the iShares files wrote about 18 large members until

@@ -3416,6 +3416,26 @@ daily form.
   unpriced members per snapshot 2010 130.8 -> 127.8, 2014 107.2 -> 104.2, 2018 57.7 -> 53.8,
   2020 40.5 -> 37.1. `DINO`'s identity chain starts with HollyFrontier. Office Depot (`ODP`,
   11 snapshots from 2010) is gone: the ODP Corp filer has no listed ticker.
+- **Columns that held a different company** (2026-12-14). Comparing each priced member's
+  monthly returns with its own iShares price (by ISIN) found 584 member-snapshots from 2010
+  priced from another company's column (per snapshot 2010 9.5, 2012 5.2, 2014 5.3, 2016 5.7,
+  2018 1.8, 2019 0.9; none after). Three **collisions**, where a merger left the surviving
+  security with the other party's symbol: the `JCI` column is Tyco's security before 2016-09,
+  `CB` is ACE's before 2016-01, `DD` is Dow Chemical's before 2017-09 (0.998..0.999 with those
+  companies, 0.55..0.82 with the ones the history names). `SYMBOL_MOVES` relabels TYC, ACE and
+  DOW to the column and drops the rows of Johnson Controls Inc, Chubb Corp and E. I. du Pont
+  (an entry with no column): those companies are gone and served by no column, so they were
+  priced with the wrong company's returns and are lost either way. Moves now match the symbol
+  as the history wrote it, so their order does not matter. `BBT` is relabelled to `TFC` (BB&T
+  became Truist; the `BBT` column is Beacon Financial), and `QLG`, an iShares code for QLogic
+  (`QLGC`, not served), is dropped. Eight **recycled** columns not caught before (BBBY, COL,
+  HAR, WPI, GR, EP, FO, GENZ; correlation -0.23..0.38) get verified `"former"` entries in
+  `TICKER_CIK_OVERRIDES` and are blanked on load (*Recycled symbols, price side* below; El Paso
+  and Watson needed the last-10-K/10-Q rule). After: no such member-snapshot is priced; unpriced
+  members 11,963 -> 12,121 (the eight blanked names, less the folded collision rows). DD's
+  identity chain now starts with Dow Chemical; EP has El Paso's filings instead of Empire
+  Petroleum's; COL, FO, GENZ, GR, HAR and WPI gain their own. The 2019-06-03 DD price correction is about the Corteva
+  distribution and stays.
 - **Prices** — daily closes. `price_source: yfinance` (default, free, rate-limited, downloaded in
   small batches with retries) or `price_source: alpaca` (IEX daily bars back to about 2016, needs
   `ALPACA_API_KEY` + `ALPACA_SECRET_KEY`, or the `ALPACA_PAPER_*` / `ALPACA_LIVE_*` variants). When
@@ -3579,14 +3599,16 @@ daily form.
   mergers done through a new parent where the ticker's holders were exchanged one-for-one): one
   split basis, so a later split restates the earlier counts, but the link itself is never read
   as a split and the count jump of a merger is kept. A **`ratio`** link is an exchange at
-  another ratio, carried in `Link.ratio`: DD, where each DuPont share became 1.282 DowDuPont
-  shares and the price column runs through the merger as one series, so DuPont's share counts
-  are multiplied by 1.282 into new-company shares (book equity and the other totals are not
-  scaled). Anything else is a **`handover`** (a recycled symbol, a re-listing after a buyout, a
-  spin-off taking an old symbol): each side keeps its own basis. 21 chains: XOM, PSKY, APA,
-  AVGO, BLK, CEG, CI, DD, DELL, DIS, ETN, FOX, FOXA, GOOG, GOOGL, HLT, ICE, MDT, Q, SNDK,
-  TT; DOW is a single dated link to Dow Inc from 2019-04-01 — Dow Chemical has no price in the
-  panel (the column starts 2019-03-20), so its filings could never produce an exposure. IR is
+  another ratio, carried in `Link.ratio`, which puts the old filer's share counts into
+  new-company shares (book equity and the other totals are not scaled); no chain uses it since
+  2026-12-14 (DD did, from DuPont at 1.282, until its column was found to be Dow Chemical's).
+  Anything else is a **`handover`** (a recycled symbol, a re-listing after a buyout, a
+  spin-off taking an old symbol): each side keeps its own basis. 23 chains: XOM, PSKY, APA,
+  AVGO, BLK, CEG, CI, DD, DELL, DINO, DIS, ETN, FOX, FOXA, GOOG, GOOGL, HLT, ICE, LIN, MDT, Q,
+  SNDK, TT; DD is Dow Chemical (exchange) then DowDuPont/DuPont de Nemours, because the DD
+  column is Dow's security before 2017-09 and the history's DOW rows are relabelled to it (see
+  *Columns that held a different company* above). DOW is a single dated link to Dow Inc from
+  2019-04-01. IR is
   likewise Ingersoll Rand Inc alone from 2020-03-02, and TT is Ingersoll-Rand (Bermuda, then
   the Irish plc that became Trane Technologies) throughout, because the membership history's
   IR before the 2020 spin-off is relabelled TT (see *Symbols that moved* above).
@@ -3649,11 +3671,14 @@ daily form.
   serves a symbol's *current* holder only, so a symbol the index held for a company that has since
   gone (a `"former"` entry of `TICKER_CIK_OVERRIDES`) carries somebody else's prices. On load such
   a column is blanked, prices and returns, when it holds no price inside the former holder's
-  membership window or keeps trading more than a year past that holder's last EDGAR filing (from
-  the cached submissions). All 27 recycled columns in the panel qualify (25 with no price in their
-  window; KG and SII run to 2026, their holders stopped filing in 2011): 188.7 column-years, 26
-  names out of the 718-name superset (MI was already out). No backtest number moved: point-in-time
-  eligibility had already kept them out of every cross-section.
+  membership window or keeps trading more than a year past that holder's last 10-K or 10-Q (from
+  the cached submissions; until 2026-12-14 its last filing of any kind, which an acquired company
+  filing debt reports as a subsidiary keeps alive for years). All 27 recycled columns in the panel
+  qualified (25 with no price in their window; KG and SII run to 2026, their holders stopped
+  filing in 2011): 188.7 column-years, 26 names out of the 718-name superset (MI was already out).
+  No backtest number moved: point-in-time eligibility had already kept them out of every
+  cross-section. Eight more found on 2026-12-14 (BBBY, COL, HAR, WPI, GR, EP, FO, GENZ; see
+  *Columns that held a different company*) make 35, all blanked.
 - **Dated price corrections** (2026-09-30; `prices.PRICE_CORRECTIONS`) — a vendor adjustment
   factor known to be wrong is corrected on load, never in `prices.parquet`, and only while the
   panel still shows the jump it was measured on. One entry: DD before 2019-06-03 x 1.0690, the

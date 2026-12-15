@@ -1589,15 +1589,14 @@ class TestSymbolMoves:
         assert list(after) == [True, True, True]
 
     def test_every_shipped_move_lands_on_a_price_column(self):
-        """Each entry's column is a panel column and not its own symbol."""
-        panel = pd.DataFrame(columns=sorted({m.column for m in SYMBOL_MOVES}
-                                            | {m.symbol for m in SYMBOL_MOVES}))
+        """Each entry's column is a panel column and not its own symbol; an entry
+        with no column drops the row."""
         for move in SYMBOL_MOVES:
             assert move.column != move.symbol and move.why
             day_before = pd.Timestamp(move.before) - pd.Timedelta(days=1)
             hist = pd.DataFrame({"date": [day_before], "ticker": [move.symbol]})
-            (landed,) = rename_tickers(hist)["ticker"]
-            assert landed == move.column and landed in panel.columns
+            landed = list(rename_tickers(hist)["ticker"])
+            assert landed == ([] if move.column is None else [move.column])
             on_the_day = hist.assign(date=pd.Timestamp(move.before))
             assert list(rename_tickers(on_the_day)["ticker"]) == [move.symbol]
 
@@ -1635,6 +1634,34 @@ class TestSymbolMoves:
                              "ticker": ["DV", "GPS", "HFC"]})
         assert list(rename_tickers(hist)["ticker"]) == ["CVSA", "GAP", "DINO"]
 
+    def test_a_collision_prices_the_company_the_column_holds(self):
+        """Before the 2016-09 merger the JCI column is Tyco's security. The history's
+        TYC is priced from it; its JCI (Johnson Controls Inc, served by no column) is
+        dropped, not priced as Tyco, also where no TYC row folds into it (2010-07)."""
+        hist = pd.DataFrame({"date": pd.to_datetime(["2010-07-30", "2012-06-29", "2012-06-29",
+                                                     "2016-09-30"]),
+                             "ticker": ["JCI", "JCI", "TYC", "JCI"]})
+        out = rename_tickers(hist)
+        assert list(zip(out["date"].dt.strftime("%Y-%m"), out["ticker"])) == \
+            [("2012-06", "JCI"), ("2016-09", "JCI")]
+
+    def test_dow_chemical_is_the_dd_column_before_dowdupont(self):
+        """DD before 2017-09 is DuPont, whose column is gone; the DD column is Dow's."""
+        hist = pd.DataFrame({"date": pd.to_datetime(["2015-06-30"] * 2 + ["2019-06-28"] * 2),
+                             "ticker": ["DD", "DOW", "DD", "DOW"]})
+        assert sorted(zip(rename_tickers(hist)["date"].dt.year, rename_tickers(hist)["ticker"])) \
+            == [(2015, "DD"), (2019, "DD"), (2019, "DOW")]
+
+    def test_the_moves_read_the_symbol_the_history_wrote(self):
+        """TYC -> JCI and JCI -> dropped in one table: the order of the entries does
+        not matter, a relabelled row is not moved again."""
+        moves = [SymbolMove("TYC", "2016-09-30", "JCI", "t"),
+                 SymbolMove("JCI", "2016-09-30", None, "j")]
+        hist = pd.DataFrame({"date": pd.to_datetime(["2012-06-29"] * 2),
+                             "ticker": ["JCI", "TYC"]})
+        for order in (moves, moves[::-1]):
+            assert list(rename_tickers(hist, moves=order)["ticker"]) == ["JCI"]
+
     def test_every_moves_column_is_priced_across_its_window_in_the_cached_panel(self):
         """The data check behind each entry: wherever the history names the old symbol
         (from 2010, where the panel starts), the target column has a price within two
@@ -1651,6 +1678,8 @@ class TestSymbolMoves:
             rows = hist.loc[(hist["ticker"] == move.symbol)
                             & (hist["date"] < pd.Timestamp(move.before)), "date"]
             assert len(rows), move.symbol
+            if move.column is None:            # dropped: no column holds the member
+                continue
             column = prices[move.column].dropna()
             for date in rows:
                 window = column.loc[date - pd.Timedelta(days=14): date]
@@ -1982,7 +2011,7 @@ class TestRecycledPriceColumns:
             "holder": ["Old Co", "Gone Co", "Real Co"],
             "window_start": pd.to_datetime(["2006-10-31", "2006-10-31", "2010-01-01"]),
             "window_end": pd.to_datetime(["2009-06-30", "2010-06-30", "2012-06-30"]),
-            "last_filing": pd.to_datetime(["2009-12-31", "2011-02-14", "2012-12-31"]),
+            "last_report": pd.to_datetime(["2009-12-31", "2011-02-14", "2012-12-31"]),
         })
 
     @staticmethod
@@ -2002,6 +2031,22 @@ class TestRecycledPriceColumns:
         assert report["other_company"].to_dict() == {"OLD": True, "GONE": True,
                                                      "REAL": False}
         assert report.loc["GONE", "in_window"] > 0
+
+    def test_the_holders_last_report_is_its_last_10k_or_10q(self, tmp_path):
+        """El Paso was acquired in 2012-05 but its CIK files debt reports to 2026:
+        the last 10-Q, not the last filing, says when the company stopped, so
+        the EP column (Empire Petroleum, trading to 2026) is someone else's."""
+        from pipeline.data.fundamentals import _write_cache, former_holders
+        _write_cache(tmp_path / "submissions" / "CIK0001066107.json.gz", {"filings": {"recent": {
+            "form": ["8-K", "15-12B", "10-Q", "10-K"],
+            "filingDate": ["2026-07-29", "2012-06-06", "2012-05-04", "2012-02-27"]}}})
+        holders = former_holders(tmp_path).set_index("ticker")
+        assert holders.loc["EP", "last_report"] == pd.Timestamp("2012-05-04")
+        days = pd.bdate_range("2010-01-04", "2026-09-24")
+        prices = pd.DataFrame(10.0, index=days, columns=["EP"])
+        from pipeline.data.universe import recycled_price_columns
+        report = recycled_price_columns(prices, holders.reset_index())
+        assert report.set_index("ticker").loc["EP", "other_company"]
 
     def test_masked_everywhere_prices_and_returns(self):
         from pipeline.data.universe import compute_returns, mask_recycled_columns

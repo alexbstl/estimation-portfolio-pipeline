@@ -44,10 +44,12 @@ TICKER_ALIASES = {
 
 class SymbolMove(NamedTuple):
     """One row of ``SYMBOL_MOVES``: before ``before``, index member ``symbol`` is ``column``."""
-    symbol: str   # the symbol as the membership history writes it
-    before: str   # membership rows dated strictly before this day are relabelled...
-    column: str   # ...to the price column that holds that security
-    why: str      # the event, its date and the source
+    symbol: str             # the symbol as the membership history writes it
+    before: str             # membership rows dated strictly before this day are relabelled...
+    column: Optional[str]   # ...to the price column that holds that security; None: no
+                            # column does (a gone company whose symbol's column holds
+                            # another), so the rows are dropped rather than priced wrong
+    why: str                # the event, its date and the source
 
 
 # Symbols that moved from one security to another, ``SymbolMove`` rows.
@@ -60,8 +62,9 @@ class SymbolMove(NamedTuple):
 # Each entry relabels those rows, so the index member is priced from the
 # column that holds it. Applied to both membership tables on load with the
 # other maps (``universe.rename_tickers``); tables with no ``date`` column (the
-# current list) are left alone. A snapshot that then names the column twice
-# keeps one row.
+# current list) are left alone. Each entry matches the symbol as the history
+# writes it, so the order of the entries does not matter. A snapshot that then
+# names the column twice keeps one row.
 SYMBOL_MOVES = [
     # Ingersoll-Rand plc (CIK 1466258) spun its industrial segment into
     # Gardner Denver Holdings (CIK 1699150) on 2020-03-02; Gardner Denver
@@ -178,6 +181,40 @@ SYMBOL_MOVES = [
     SymbolMove("WYN",   "2018-05-31", "TNL",  "Wyndham Worldwide, renamed Wyndham Destinations 2018-05, Travel + Leisure 2021-02 (CIK 1361658)"),
     SymbolMove("DV",    "2012-10-31", "CVSA", "DeVry, renamed Adtalem (ATGE) 2017-05, Covista (CVSA) 2026-01-28 (CIK 730464)"),
     SymbolMove("HFC",   "2021-06-30", "DINO", "HollyFrontier (CIK 48039), into HF Sinclair 2022-03-14 one-for-one (CIK 1915657)"),
+
+    # Columns that held a different company (2026-12-14). Found by comparing
+    # each priced member with its own iShares price (by ISIN; monthly returns
+    # from 2010). Three collisions: a merger left the surviving security with
+    # the *other* party's symbol, so before the merger the column was priced
+    # as one member while the history names another with that symbol. Each
+    # time the relabel is taken: the column moves with the relabelled company
+    # (0.998..0.999) and not with the one the history wrote (0.55..0.82),
+    # which is gone and served by no column, so it was priced with the wrong
+    # company's returns and is lost either way. Its rows are dropped (column
+    # None) wherever the relabel does not already fold them into one row.
+    SymbolMove("JCI",   "2016-09-30", None,   "Johnson Controls Inc (CIK 53669), merged into Tyco 2016-09-02; "
+                                              "the JCI column is Tyco's security before it (0.55)"),
+    SymbolMove("TYC",   "2016-09-30", "JCI",  "Tyco International (CIK 833444), renamed Johnson Controls International "
+                                              "plc on the merger and took JCI (0.999 either side of the 2012-09 spin-offs)"),
+    # The source wrote ACE as CB (today's symbol) for 2010-07..2014-10, so those
+    # CB rows are ACE already; before ACE joined (2010-07-30) CB is Chubb Corp alone.
+    SymbolMove("CB",    "2010-07-30", None,   "Chubb Corp (CIK 20171), acquired by ACE 2016-01-14; the CB column "
+                                              "is ACE's security (0.71)"),
+    SymbolMove("ACE",   "2016-01-29", "CB",   "ACE Ltd (CIK 896159), renamed Chubb Ltd on the 2016-01-14 merger "
+                                              "and took CB (0.998)"),
+    # Dow Chemical holders got one DowDuPont share each, DuPont holders 1.282,
+    # so the DD column (DowDuPont, then DuPont de Nemours) is Dow's security
+    # before 2017-09. The 2019-06-03 price correction (prices.PRICE_CORRECTIONS)
+    # is about the Corteva distribution and stays as measured.
+    SymbolMove("DD",    "2017-09-01", None,   "E. I. du Pont (CIK 30554), into DowDuPont 2017-08-31; the DD "
+                                              "column is Dow Chemical's security before it (0.82)"),
+    SymbolMove("DOW",   "2017-09-01", "DD",   "Dow Chemical (CIK 29915), into DowDuPont 2017-08-31 one-for-one (0.999)"),
+
+    # And two more like the renamed companies and iShares codes above.
+    SymbolMove("BBT",   "2019-12-31", "TFC",  "BB&T renamed Truist Financial 2019-12 (CIK 92230; 0.998); the BBT "
+                                              "column is Beacon Financial (Berkshire Hills, 0.64)"),
+    SymbolMove("QLG",   "2011-01-31", None,   "QLogic (QLGC, CIK 918386) under iShares code QLG; the QLG column is "
+                                              "another security, QLGC is not served (acquired by Cavium 2016-08)"),
 ]
 
 
