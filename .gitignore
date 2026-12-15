@@ -40,3 +40,7 @@ experiments/
 
 # Secrets (in case someone overrides the default FRED key)
 .secrets
+
+# Local, untracked by design
+check_sync.py
+.mcp.json

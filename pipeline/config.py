@@ -4,13 +4,14 @@ Pipeline configuration dataclasses.
 All parameters for every stage are defined here.
 Defaults match the original pipeline scripts.
 """
+import os
 from dataclasses import dataclass, field
 from typing import Optional, Literal
 
 
 @dataclass
 class DataConfig:
-    fred_api_key: str = "REDACTED"
+    fred_api_key: str = field(default_factory=lambda: os.environ.get("FRED_API_KEY", ""))
     fred_series: dict = field(default_factory=lambda: {
         # Rates (daily)
         "DGS10":      "treasury_10y",
