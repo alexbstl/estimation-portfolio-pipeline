@@ -1,5 +1,5 @@
 {
-  "head": "b91465fa4a3e5fc41dc74dd696c7b97533af7525",
+  "head": "64d508fad6bbc061f9ec1c1b8c152bb80b72fb12",
   "panel_fingerprints": [
     {
       "file": "output/data/prices.parquet",
@@ -48,9 +48,9 @@
     "audit/2026-09-24/REPORT.md",
     "audit/2026-09-24/artifacts/after/champions_final/MANIFEST.md",
     "audit/2026-09-24/artifacts/after/constants_refit/MANIFEST.md",
-    "audit/2026-09-24/verification/catalog/archive_inventory_58b1faa.json",
-    "audit/2026-09-24/verification/catalog/evidence_independent_58b1faa.json",
-    "audit/2026-09-24/verification/catalog/reproduction_58b1faa.json",
+    "audit/2026-09-24/verification/catalog/archive_inventory_5ca8b9b.json",
+    "audit/2026-09-24/verification/catalog/evidence_independent_5ca8b9b.json",
+    "audit/2026-09-24/verification/catalog/reproduction_5ca8b9b.json",
     "audit/2026-09-24/verification/catalog/verify_repair.py"
   ],
   "scope": "Manifest wording, fingerprint checks, and tracking of prior verification; no model or archived numerical inputs changed."

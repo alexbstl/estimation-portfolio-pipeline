@@ -1,5 +1,5 @@
-Baseline: commit 200cf0c  saved 2026-09-24T15:02:04  spec specs/regression_small.yaml
-          note: 2026-09-24 audit A01 (drift-aware holdings): the book holds shares between rebalances, the solve sees the drifted weights as w_prev, turnover is target minus pre-trade. Every strategy's weights and returns moved (RP_Bench returns too); mu diagnostics and EW_Bench are 0 diff against the 8d03ed7 baseline.
+Baseline: commit cde027a  saved 2026-09-24T15:02:04  spec specs/regression_small.yaml
+          note: 2026-09-24 audit A01 (drift-aware holdings): the book holds shares between rebalances, the solve sees the drifted weights as w_prev, turnover is target minus pre-trade. Every strategy's weights and returns moved (RP_Bench returns too); mu diagnostics and EW_Bench are 0 diff against the 94235e1 baseline.
 Comparing output/backtest_compare/regression_small
       vs output/regression_baseline/regression_small
       tol 1e-06

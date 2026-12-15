@@ -1,5 +1,5 @@
-Baseline: commit daeb64b  saved 2026-09-24T12:53:55  spec specs/regression_small.yaml
-          note: 2026-09-25 rejected-options removal: rows running removed estimators dropped (fwl fk, pk ols bl, pk raw robust, poet robust, l1 adaptive); pk ols minvar, poet macro, fwl macro, LO minvar tradable, char premia added; char macro moved once when the k-frame was removed (716d3d0); every other surviving row 0 diff through all five groups
+Baseline: commit bb4b652  saved 2026-09-24T12:53:55  spec specs/regression_small.yaml
+          note: 2026-09-25 rejected-options removal: rows running removed estimators dropped (fwl fk, pk ols bl, pk raw robust, poet robust, l1 adaptive); pk ols minvar, poet macro, fwl macro, LO minvar tradable, char premia added; char macro moved once when the k-frame was removed (24e64c8); every other surviving row 0 diff through all five groups
 Comparing output/backtest_compare/regression_small
       vs output/regression_baseline/regression_small
       tol 1e-06

@@ -1,37 +1,37 @@
 {
-  "head": "fb2263d63e24136f59d373c72e9e88c5334bd309",
+  "head": "04b06d9240b3cd62e742e035123b73e075260dfc",
   "todo_distinct_hashes": 21,
   "hashes": {
-    "03a695f": {
-      "commit": "03a695f1aeef00077b48bd22e9fed7b7bfc079b8 Record every trade, and exempt forced ones from the turnover limit (V02)",
+    "5532f1d": {
+      "commit": "5532f1d1630465d6e6dba095c26279ad02cf683a Record every trade, and exempt forced ones from the turnover limit (V02)",
       "ancestor_of_head": true
     },
-    "200cf0c": {
-      "commit": "200cf0c1051663c995d474e106d8770ceed3914e Hold shares between rebalances and measure turnover from the drifted book",
+    "cde027a": {
+      "commit": "cde027a6bb89570dcf87796e1d8a7ceffbeb267b Hold shares between rebalances and measure turnover from the drifted book",
       "ancestor_of_head": true
     },
-    "2a6bdbc": {
-      "commit": "2a6bdbc5750df929fadefd7fd2e4f31d609b9321 Splice ticker changes and keep the membership history moving",
+    "60c94ab": {
+      "commit": "60c94ab9dccb981ccbedff03b98df0cb7f9ec05c Splice ticker changes and keep the membership history moving",
       "ancestor_of_head": true
     },
-    "2d14da8": {
-      "commit": "2d14da84f82bd063e8ea106bf6df3763aba197ea Buy a name only when it has a current price (audit V01)",
+    "aef8f3d": {
+      "commit": "aef8f3d843dc9565489441f71d466e5080f25d45 Buy a name only when it has a current price (audit V01)",
       "ancestor_of_head": true
     },
-    "318bfec": {
-      "commit": "318bfec20c26210f002d775cc5542c1ac6623f78 Read the FRED key from the environment only; pin pandas and numpy",
+    "34df33b": {
+      "commit": "34df33b607adfa73a78ea07ed0c7937c3ba21504 Read the FRED key from the environment only; pin pandas and numpy",
       "ancestor_of_head": true
     },
-    "42bcf2a": {
-      "commit": "42bcf2ae02a28fa158d88e4c504c14538209d82a Splice ticker changes in the prices and recompute their returns (audit R03)",
+    "f6fc229": {
+      "commit": "f6fc229cb09012514c2ab09c4dc902942865195a Splice ticker changes in the prices and recompute their returns (audit R03)",
       "ancestor_of_head": true
     },
-    "441d684": {
-      "commit": "441d684bacf4c3ad649ca1b66ab9c2c76bf3bfdf Purge selection-window alpha labels that reach the holdout",
+    "9ec3246": {
+      "commit": "9ec32469f1f64aa21e9dc7eb6122a510d7794070 Purge selection-window alpha labels that reach the holdout",
       "ancestor_of_head": true
     },
-    "5bdad54": {
-      "commit": "5bdad54142b301702bd9c27afe90d35708b86795 Start the first rebalance from cash, outside the turnover limit (V03)",
+    "4844548": {
+      "commit": "484454838f79a93cd8da069fa5c2401f3ea1aa44 Start the first rebalance from cash, outside the turnover limit (V03)",
       "ancestor_of_head": true
     },
     "84d1a74": {
@@ -42,62 +42,62 @@
       "commit": "8a4e23c4019ad5e359aff58b6176bdd3155344a8 Drop partial vendor days from the price panel",
       "ancestor_of_head": false
     },
-    "8d03ed7": {
-      "commit": "8d03ed775c85f9a222fdd87dd9e63fd643060f9a Fix four latent one-liners and the fabricated first return",
+    "94235e1": {
+      "commit": "94235e1b904dca017be9f6dbf9fc4d8c399c7259 Fix four latent one-liners and the fabricated first return",
       "ancestor_of_head": true
     },
-    "99dcf17": {
-      "commit": "99dcf17bbbfb6312055fb9656b3646ba47a423cb README: describe the drifting book, pre-trade weights and dollar-neutral",
+    "229b5f4": {
+      "commit": "229b5f46a30eafc34855a633a1217ed3ce645166 README: describe the drifting book, pre-trade weights and dollar-neutral",
       "ancestor_of_head": true
     },
-    "b2cf598": {
-      "commit": "b2cf598599c10708e581d5f21579f4b4557b1087 Preserve pre-availability-fix comparison artifacts",
+    "944f138": {
+      "commit": "944f1384748dd5e16d0a12144541f7e0e6391640 Preserve pre-availability-fix comparison artifacts",
       "ancestor_of_head": true
     },
-    "bce7750": {
-      "commit": "bce775023496ceca1d06835b4acaa4a1315fb4fc Read FRED series as of their publication, one business day late (audit R04)",
+    "858d51e": {
+      "commit": "858d51edad20fe9898529582c213a99eebf79122 Read FRED series as of their publication, one business day late (audit R04)",
       "ancestor_of_head": true
     },
-    "caebf7c": {
-      "commit": "caebf7cf770a0e17c1d4e914b394c77617496f59 Count trades after the last rebalance in a terminal turnover period (audit R02)",
+    "5402cb4": {
+      "commit": "5402cb4a68cae5be4d23854c4061f4d0336dd074 Count trades after the last rebalance in a terminal turnover period (audit R02)",
       "ancestor_of_head": true
     },
-    "ce4a95f": {
-      "commit": "ce4a95f0d99e95f5e6ed0de5ac76d5b288d24181 Test tradability on the daily panel as of each rebalance (audit R01)",
+    "010f0c0": {
+      "commit": "010f0c0cf6e0c54cdfded23d4d5f22131be8e11c Test tradability on the daily panel as of each rebalance (audit R01)",
       "ancestor_of_head": true
     },
-    "cef344d": {
-      "commit": "cef344df089a6381a6218bc2311ea0a0a0ec6c04 Reproduce the seven comparison specs' rankings after the availability batch (audit R05)",
+    "87b0070": {
+      "commit": "87b0070b3373e6f4f1325ccd790d8e96d544505a Reproduce the seven comparison specs' rankings after the availability batch (audit R05)",
       "ancestor_of_head": true
     },
-    "db8c1f5": {
-      "commit": "db8c1f54c8d9aff7141dc2f50b4b3a812de8e92b Key the GARCH fit cache on the residuals actually fitted",
+    "791321e": {
+      "commit": "791321efb5ae1b6db6fb3eaf6354c331de17827b Key the GARCH fit cache on the residuals actually fitted",
       "ancestor_of_head": true
     },
     "dc06d82": {
       "commit": "dc06d82aacf7a0b6103733f3c1a3ed296b0f5226 Constants re-fit rule 2: corr_shrink 0.10, gamma_calm_named 3.0",
       "ancestor_of_head": false
     },
-    "e2393ce": {
-      "commit": "e2393ce1557ec865f159d1a202923a93b1605dfd Fail the regression gate on any index or column change",
+    "e09cc28": {
+      "commit": "e09cc28f04ae93903589f7d955f575fd96e67449 Fail the regression gate on any index or column change",
       "ancestor_of_head": true
     },
-    "f1d522e": {
-      "commit": "f1d522ebd85593ccbf19189ad86b7b7d7bce8ab9 Refuse unknown keys in spec sections instead of dropping them",
+    "0b1bbe1": {
+      "commit": "0b1bbe1d8e9447c6a9e1483e046030e0bfc0af78 Refuse unknown keys in spec sections instead of dropping them",
       "ancestor_of_head": true
     }
   },
   "replacement_trees": {
     "8a4e23c": {
-      "replacement": "9f60d74",
+      "replacement": "b16046f",
       "identical_tree": true
     },
     "84d1a74": {
-      "replacement": "8c7d71d",
+      "replacement": "7be84ad",
       "identical_tree": true
     },
     "dc06d82": {
-      "replacement": "e25c815",
+      "replacement": "e3e8d5d",
       "identical_tree": true
     }
   },

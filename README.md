@@ -578,7 +578,7 @@ a sensitivity, not a default.
 **Champion numbers, closing run of the audit batch (2026-09-24).** The panel repaired (partial
 vendor days dropped, so it ends 2026-09-24; Berkshire and Brown-Forman members historically through
 `TICKER_ALIASES`) and the constants at rule 2's `corr_shrink: 0.10`, `gamma_calm_named: 3.0` (see
-[the re-fit](#re-fitted-on-the-live-model-2026-09-24)). Commit `e25c815`; artifacts and manifest
+[the re-fit](#re-fitted-on-the-live-model-2026-09-24)). Commit `e3e8d5d`; artifacts and manifest
 under `audit/2026-09-24/artifacts/after/champions_final/`. Calm and top-decile bias are
 sqrt(mean(r^2/s2)) on the first held week, buckets of the VIX ratio (`scripts/bucket_bias.py`). In
 brackets, the data-refresh run (the next table), where it had the column:
@@ -650,7 +650,7 @@ what removing rows that share nothing with them should do. `EW` has no risk fore
 
 **Champion numbers after the 2026-09-24 audit fixes and the availability batch** (the last run with
 the macro rows; `GE 1.25 RA3` is what the trading node still runs). A fresh
-`specs/champions.yaml` run (commit `bce7750`) with everything in TODO.md's *Audit 2026-09-24*:
+`specs/champions.yaml` run (commit `858d51e`) with everything in TODO.md's *Audit 2026-09-24*:
 tradability tested on the daily panel as of each rebalance, the trade ledger with forced trades
 outside the turnover budget, the cash start, a terminal turnover period, and FRED's VIX and 10-year
 yield read one business day late. Turnover is every trade in the ledger, the first build included,
@@ -1117,7 +1117,7 @@ worse than the old default's by more than 0.03; within 0.01 of the best, fewer c
 `scripts/refit_select.py` applies it; the saved tables are under
 `audit/2026-09-24/artifacts/after/constants_refit/`.
 
-**Rule 1's result: `corr_shrink 0.0`, `gamma_calm_named 2.0`** (the default from 8a10885 until the
+**Rule 1's result: `corr_shrink 0.0`, `gamma_calm_named 2.0`** (the default from 0a33771 until the
 amendment, the same day). The candidate book, closest to 1 first
 (`fails`: which of a / b / c the setting breaks):
 

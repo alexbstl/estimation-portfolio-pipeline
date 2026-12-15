@@ -27,7 +27,7 @@ def main():
             "ancestor_of_head": run("git", "merge-base", "--is-ancestor", h, "HEAD")["exit_code"] == 0,
         }
     result["replacement_trees"] = {}
-    for old, new in [("8a4e23c", "9f60d74"), ("84d1a74", "8c7d71d"), ("dc06d82", "e25c815")]:
+    for old, new in [("8a4e23c", "b16046f"), ("84d1a74", "7be84ad"), ("dc06d82", "e3e8d5d")]:
         result["replacement_trees"][old] = {"replacement": new,
             "identical_tree": run("git", "diff", "--quiet", old, new)["exit_code"] == 0}
     metrics = {"simple_model_compare": "Vol Bias", "exposure_timing_compare": "Vol Bias",

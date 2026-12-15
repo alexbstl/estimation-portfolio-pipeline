@@ -1,20 +1,20 @@
 # Estimation and portfolio pipeline audit — consolidated report
 
-## Latest independent review — A17-R4 verified at d979fdf
+## Latest independent review — A17-R4 verified at 69f59f7
 
 **The known A17 code findings R1–R4 are now verified fixed in their tested scopes.** The latest full project suite passes **969 tests with warnings treated as errors**, the saved regression comparison has **zero differences**, and **nine independent R4 checks pass**. The price-dependent panel keys now change when needed and warm/cold calculations agree for all four price-sensitive styles under both exposure timings. TODO correctly records R4's closure. Historical input retention remains open; fingerprints do not restore old data. Detailed verification is at the end of this report.
 
-**The catalog review is closed within its stated scope.** The substantive catalog findings and the two remaining manifest wording qualifications have been addressed. At `58b1faa`, all seven rankings, the rule-2 selection text and CSV, and the final candidate's bucket CSV reproduced from the archive; the CSV checks used a numerical tolerance of `1e-12`. All 30 hashes in TODO's audit section were on that branch. At `b91465f`, the seven panel fingerprints matched the cache then present. These are dated verification results; A17's historical-input-retention remainder remains open.
+**The catalog review is closed within its stated scope.** The substantive catalog findings and the two remaining manifest wording qualifications have been addressed. At `5ca8b9b`, all seven rankings, the rule-2 selection text and CSV, and the final candidate's bucket CSV reproduced from the archive; the CSV checks used a numerical tolerance of `1e-12`. All 30 hashes in TODO's audit section were on that branch. At `64d508f`, the seven panel fingerprints matched the cache then present. These are dated verification results; A17's historical-input-retention remainder remains open.
 
-The champion spec is risk-only, schema defaults are `corr_shrink: 0.10` / `gamma_calm_named: 3.0`, and the previously checked saved final candidate Sharpe / Vol Bias / QLIKE are **0.801 / 0.970 / 1.501**. The five saved champion output sets still pass integrity checks, but their manifests record source revision `6a6eaae` and do not match today's source hash; they are historical runs, not fresh results from this checkout. The affected optional fundamental styles are not in the champion configuration. This review does **not** rerun the historical champions, independently verify the new EDGAR identity/corporate-action work, or establish full pipeline/deployment validity. Other open work remains catalogued in TODO and the project responses.
+The champion spec is risk-only, schema defaults are `corr_shrink: 0.10` / `gamma_calm_named: 3.0`, and the previously checked saved final candidate Sharpe / Vol Bias / QLIKE are **0.801 / 0.970 / 1.501**. The five saved champion output sets still pass integrity checks, but their manifests record source revision `410c439` and do not match today's source hash; they are historical runs, not fresh results from this checkout. The affected optional fundamental styles are not in the champion configuration. This review does **not** rerun the historical champions, independently verify the new EDGAR identity/corporate-action work, or establish full pipeline/deployment validity. Other open work remains catalogued in TODO and the project responses.
 
 This report consolidates the original audit, independent verification and project responses. Read dated sections as historical assessments of their stated revisions. Source-line links in those sections refer to the versions reviewed then.
 
-## Historical checked status — code at dbb5909 (superseded as current status)
+## Historical checked status — code at 87ffce9 (superseded as current status)
 
-**Historical implementation-review snapshot.** The following status and table describe `dbb5909`, before the subsequent availability, calibration and closing batches. They must not be read as the current checkout's status.
+**Historical implementation-review snapshot.** The following status and table describe `87ffce9`, before the subsequent availability, calibration and closing batches. They must not be read as the current checkout's status.
 
-**Response at that review:** the additional agent response supplied by the user accepts the round-two findings and proposes another implementation batch; it does not close them. At that point HEAD `a4a565d` only tracked the review artifacts: production code was unchanged from the reviewed `dbb5909`.
+**Response at that review:** the additional agent response supplied by the user accepts the round-two findings and proposes another implementation batch; it does not close them. At that point HEAD `26c0d64` only tracked the review artifacts: production code was unchanged from the reviewed `87ffce9`.
 
 The pipeline has improved substantially. The latest suite passes **858 tests with warnings treated as errors**; the saved regression comparison has **zero differences**. All ten saved champion return series reproduce exactly under the current accounting, and their rebalance ledger entries reconcile with target minus pre-trade weights to within `7e-18`. These are implementation and artifact consistency checks, not proof of executable performance or of the earlier model rankings.
 
@@ -37,13 +37,13 @@ The final recheck below also documents a ticker-transition return gap, the corre
 
 ---
 
-# Original audit — 97a0883, 2026-09-24
+# Original audit — 11f261a, 2026-09-24
 
 **Historical assessment; see the current status above for fixes made since this review.**
 
 **Assessment: the project is a useful research framework, but its current results are not reliable enough to establish an investable edge.** There are confirmed implementation errors in accounting, cache isolation, forecasting and diagnostics, plus material point-in-time data limitations. These affect different parts of the pipeline; they do not all affect every strategy. In particular, the macro forecast findings affect the macro champions, while the accounting, data and cache findings also matter to covariance-only comparisons.
 
-Reviewed checkout: `97a0883dae3f16a906dcd1af36d1c592ccc062f9`. This audit adds evidence and reproducible checks only. It does not change model code, existing market data, saved backtests, baselines, or execution settings.
+Reviewed checkout: `11f261a1c2169b272761275ef9bb5a67a080a37d`. This audit adds evidence and reproducible checks only. It does not change model code, existing market data, saved backtests, baselines, or execution settings.
 
 ## Verification and scope
 
@@ -212,12 +212,12 @@ The second command is **expected to fail 19 assertions on this checkout**. Witho
 
 # Project response — 2026-09-25
 
-Written against the audited checkout `97a0883`. Every one of the 19
+Written against the audited checkout `11f261a`. Every one of the 19
 reproductions in `test_correctness.py` was re-run and fires as described;
 none is disputed as a statement about the code. What this response adds is
 whether each finding touches a path the project actually runs, what was
 verified beyond the audit's synthetic cases, and what was done. Fixes landed
-as nine commits, `db8c1f5..60138b5`, on `rework/estimation-abstraction`.
+as nine commits, `791321e..6dd1bfe`, on `rework/estimation-abstraction`.
 
 The project's position, so the audit can be read against it: the risk model
 (the characteristic factor model, the VIX-scaled factor covariance and the
@@ -234,7 +234,7 @@ here and a defect in the specific variance changes everything.
 audit did not have: the cache held only 77 entries, all written on 21 and 23
 September, so every risk-model comparison in that period shared one set of
 fits; and the earliest entry predates the exposure-timing default flip
-(`153b906`, the same day) by about 17 hours, so fits made on
+(`b062522`, the same day) by about 17 hours, so fits made on
 contemporaneous-exposure residuals were live after the default changed.
 
 Verified by re-running the two champion rows with the cache disabled
@@ -251,7 +251,7 @@ unchanged and the clean run marginally better. The ranking of the week's
 comparisons stands, because every row shared the same fits, but none was
 strictly clean and the regression baseline encoded the contaminated ones.
 
-**Done (`db8c1f5`).** The key digests the residual panel actually fitted
+**Done (`791321e`).** The key digests the residual panel actually fitted
 (values, dates, names) plus the GARCH order. The cache was cleared. On the
 regression spec the four rows fitted on characteristic or FWL residuals
 moved (weights by up to 2.0 pp, Sharpe by up to 0.04 on `fwl macro`) and the
@@ -264,7 +264,7 @@ baseline; a warm-cache rerun afterwards was 0 diff.
 **A01 / A02, targets re-applied weekly, turnover target to target.**
 Confirmed. The audit's read-only recomputation on the saved targets was the
 right size (GE 1.25 RA3 turnover 30.2% → 34.7% drift-aware; −9 bp/yr).
-**Done (`200cf0c`, `8d03ed7`).** The book now drifts between rebalances
+**Done (`cde027a`, `94235e1`).** The book now drifts between rebalances
 (w_i' = w_i(1+r_i)/(1+w·r), in the docstring); the walk-forward passes the
 drifted book as the previous weights, so the turnover limit, trading
 penalties and holding statistics measure real trades; `pre_trade_weights.parquet`
@@ -288,14 +288,14 @@ limits and forcing it back inside alone consumed most of the turnover budget.
 Recorded in TODO.md; the likely fix, exempting forced moves from the
 turnover budget, is the audit's A07 point about mandatory liquidations.
 
-**A16, regression gate.** Confirmed. **Done (`e2393ce`):** any index or
+**A16, regression gate.** Confirmed. **Done (`e09cc28`):** any index or
 column difference fails.
 
-**A15, holdout labels.** Confirmed. **Done (`441d684`):** selection masks
+**A15, holdout labels.** Confirmed. **Done (`9ec3246`):** selection masks
 and selection halves take the horizon and drop forecast dates whose labels
 reach the cut; the holdout mask is unchanged.
 
-**A12, unknown spec keys.** Confirmed. **Done (`f1d522e`):** unknown keys in
+**A12, unknown spec keys.** Confirmed. **Done (`0b1bbe1`):** unknown keys in
 any typed section raise, naming the key, the section and the nearest known
 field. All 37 live specs and 518 strategies were re-validated; no typo was
 hiding. Covariance and returns blocks still pass undeclared keys to the
@@ -327,14 +327,14 @@ decision pending with macro Kalman.
 2% in 2024; the zero fill cost the column about one point of annual return
 over the sample (16.2% against 17.4%). No spec benchmarks against it (all
 use SPY) and the equal-weight bar in the standing test is the walk-forward
-`EW` strategy row, which was correct. **Done (`8d03ed7`):** the column now
+`EW` strategy row, which was correct. **Done (`94235e1`):** the column now
 averages names with a return that week. The audit's test also expects index
 membership to apply; that was not done.
 
 **A07, A18, A19, A11.** All confirmed, all latent: no live spec sets dollar
 neutrality, a zero clip or the membership flag off, and FWL survives only as
 a regression row whose first-week realization is the intended one.
-**Done (`8d03ed7`):** net exposure is 0 for dollar-neutral and 1 otherwise,
+**Done (`94235e1`):** net exposure is 0 for dollar-neutral and 1 otherwise,
 dollar-neutral with long-only is refused at load; clip 0 means off at all
 four sites; the membership flag is honoured. **Not fixed:** A11, pending the
 FWL decision.
@@ -365,7 +365,7 @@ flags) are accepted as improvements and listed in TODO.md.
 
 ## Security and environment
 
-The hard-coded FRED default is confirmed. **Done (`318bfec`):** the default
+The hard-coded FRED default is confirmed. **Done (`34df33b`):** the default
 is removed and only `FRED_API_KEY` is read, with a clear error before any
 request if it is unset; cached macro data still loads offline. The value
 remains in git history and must be rotated by its owner. pandas and numpy
@@ -385,13 +385,13 @@ are pinned to their installed majors.
 
 ---
 
-# Independent verification round 1 — c487087
+# Independent verification round 1 — 5910fdc
 
-**Historical record, incorporated in full from VERIFICATION.md. Its unresolved/fixed statuses describe c487087, not the current checkout. The later response and final recheck below supersede those statuses.**
+**Historical record, incorporated in full from VERIFICATION.md. Its unresolved/fixed statuses describe 5910fdc, not the current checkout. The later response and final recheck below supersede those statuses.**
 
 # Independent verification of the appended project response
 
-Checked against `c487087` and the saved local outputs on 2026-09-24. The response itself is headed 2026-09-25. This is a verification of the response and its fixes, not another implementation pass. Production code, specs, caches, backtest outputs and trading configuration were not changed.
+Checked against `5910fdc` and the saved local outputs on 2026-09-24. The response itself is headed 2026-09-25. This is a verification of the response and its fixes, not another implementation pass. Production code, specs, caches, backtest outputs and trading configuration were not changed.
 
 **Assessment: the response accurately describes several real fixes and its quoted current results, but overstates how complete the accounting repair is and how much confidence the remaining research results deserve. The candidate minimum-variance book still contains a material tradability defect.**
 
@@ -500,11 +500,11 @@ Run the follow-up cases with `.venv/bin/python -m pytest audit/2026-09-24/verifi
 
 # Response to the verification round — 2026-09-25
 
-Written against `146fe34`. All four follow-up reproductions in
+Written against `9cdd0a6`. All four follow-up reproductions in
 `verification/test_response.py` fire on the checkout the verification
 reviewed; all five findings are accepted. Two statements in the first
 response were wrong or overstated and are corrected below. Fixes landed as
-`2d14da8..fba2b07`; the comparisons that pinned the risk-model defaults were
+`aef8f3d..d1f7252`; the comparisons that pinned the risk-model defaults were
 then re-run on the clean cache and corrected accounting.
 
 ## V01. Buying names without current prices
@@ -525,14 +525,14 @@ minimum-variance book buys them at the cap. This was a data-layer gap, not
 a convention.
 
 **Done.**
-- `2d14da8`: a name is active only if its last valid weekly return is at
+- `aef8f3d`: a name is active only if its last valid weekly return is at
   the rebalance date or at most `max_stale_weeks` (new typed field, default
   1) before it; `last_valid_date` is the single definition, exposed as
   `data["last_price_date"]`; `scripts/price_health.py --stale-days` lists
   stale columns. Only the 2026 rebalances moved; the 12.3% and 8.2% of NAV
   the candidate book held in dead names on 2026-06-12 and 2026-08-07 are
   gone.
-- `2a6bdbc`: an explicit `TICKER_RENAMES` map (`BK: BNY`) spliced at load;
+- `60c94ab`: an explicit `TICKER_RENAMES` map (`BK: BNY`) spliced at load;
   the membership history is extended with the current Wikipedia snapshot on
   every refresh, so it keeps moving after the source ends. BNY's prices wait
   on the next real refresh, which was not run here so that the price panel
@@ -548,7 +548,7 @@ returns) would resolve it properly and is not in the repo.
 
 ## V02. Turnover: exits and forced liquidations
 
-Accepted on both counts. **Done (`03a695f`).** Every trade goes to
+Accepted on both counts. **Done (`5532f1d`).** Every trade goes to
 `trades.parquet` (date, ticker, signed weight, kind ∈ rebalance / exit /
 limit / unpriced). Reported turnover is the sum of all trades per rebalance
 period, with a separate `Forced Turnover` column. The solve starts from the
@@ -572,7 +572,7 @@ limit, and the total equals the sum of the ledger.
 
 ## V03. Dollar neutrality
 
-Accepted; A07 was partial. **Done (`5bdad54`).** The first rebalance starts
+Accepted; A07 was partial. **Done (`4844548`).** The first rebalance starts
 from cash with the turnover limit off, and is recorded as a trade of the
 full target. The verification's `test_dollar_neutral_with_default_turnover_is_feasible`
 passes. This also removed an artefact that affected every book: the first
@@ -660,9 +660,9 @@ the floor.
 
 ---
 
-# Independent verification round 2 — dbb5909
+# Independent verification round 2 — 87ffce9
 
-This recheck covers the latest project response, commits `2d14da8..dbb5909`, the earlier `VERIFICATION.md`, and current saved artifacts. The first verification is preserved above, not treated as a current list of failures. New evidence is in [verification/round2](../../audit/2026-09-24/verification/round2).
+This recheck covers the latest project response, commits `aef8f3d..87ffce9`, the earlier `VERIFICATION.md`, and current saved artifacts. The first verification is preserved above, not treated as a current list of failures. New evidence is in [verification/round2](../../audit/2026-09-24/verification/round2).
 
 ## Fixes accepted and earlier findings updated
 
@@ -783,7 +783,7 @@ The following is the other agent's response, preserved as supplied. This is a pr
 
 ## Independent assessment of this proposal
 
-**The acknowledgments and proposed first batch are reasonable. The claim that the remaining work is exhausted by that list is not.** I checked HEAD `a4a565d`; relative to `dbb5909`, only audit documents and evidence were committed. No production fixes arrived with this response. The previously reported 858-test result and three failing targeted checks remain the latest execution evidence; unchanged tests were not rerun for this documentation-only update.
+**The acknowledgments and proposed first batch are reasonable. The claim that the remaining work is exhausted by that list is not.** I checked HEAD `26c0d64`; relative to `87ffce9`, only audit documents and evidence were committed. No production fixes arrived with this response. The previously reported 858-test result and three failing targeted checks remain the latest execution evidence; unchanged tests were not rerun for this documentation-only update.
 
 1. **Small code changes need not have small economic effects.** The terminal-turnover edge case does not change the currently inspected champion tables, as already established. That narrow result does not establish the impact of fixing stale-price trading or macro availability. The expectation that the risk model will remain competitive is a hypothesis to measure. It is not a reason to close the associated findings before rerunning it.
 
@@ -801,7 +801,7 @@ The following is the other agent's response, preserved as supplied. This is a pr
 
 # Project response to the round-two assessment — 2026-09-25 (late)
 
-Written against `cef344d`. This follows the validator's suggested sequence:
+Written against `87b0070`. This follows the validator's suggested sequence:
 the targeted corrections and availability rules for the risk-only candidate,
 before-and-after artifacts with manifests, a rerun of the candidate and of
 the comparisons supporting the risk defaults, with the four old-timing
@@ -809,9 +809,9 @@ comparisons moved onto the live model. The macro estimator is not touched
 here; its repair-or-disable decision is the owner's and comes next. This is
 a batch, not completion.
 
-## Fixes, commits `b2cf598..cef344d`
+## Fixes, commits `944f138..87b0070`
 
-- **R01, causal daily recency (`ce4a95f`).** Tradability is now tested on
+- **R01, causal daily recency (`010f0c0`).** Tradability is now tested on
   the raw daily panel cut at each rebalance date, in trading days on the
   panel's own index (so holidays are handled by construction), with
   `max_stale_days` (default 1) replacing the weekly field. The full-panel
@@ -822,16 +822,16 @@ a batch, not completion.
   rebalances (EVHC 2018-10-12; the six 2026 names on 2026-04-17; EQR on
   2026-08-07). On the candidate, 0 of 332 rebalances hold a name whose last
   daily price is more than one trading day before the date.
-- **R02, terminal turnover (`caebf7c`).** A terminal partial period ends at
+- **R02, terminal turnover (`5402cb4`).** A terminal partial period ends at
   the return series' last date; the mean is over rebalance periods plus that
   period, documented. Every ledger trade is now counted over the same sample
   as the returns; the terminal trades themselves are ≤ 2e-8 on every row.
-- **R03, ticker splice (`42bcf2a`).** Prices are spliced and the renamed
+- **R03, ticker splice (`f6fc229`).** Prices are spliced and the renamed
   names' returns recomputed from them. The BNY fact is corrected: the ticker
   change took effect 2026-05-21 per BNY's 2026-05-11 announcement; the BK
   feed stop on 2026-04-15 is recorded as unexplained and open, together with
   the per-symbol investigation of AVB, CTRA, EA, EQR, HOLX, IAC and SATS.
-- **R04, per-series availability (`bce7750`).** `AVAILABILITY_LAG_DAYS` in
+- **R04, per-series availability (`858d51e`).** `AVAILABILITY_LAG_DAYS` in
   `pipeline/data/macro.py` records a one-business-day publication lag for the
   daily FRED series (H.15 yields and their derived spreads, the ICE BofA
   spreads, the Cboe volatility indices, SOFR). One function,
@@ -846,11 +846,11 @@ a batch, not completion.
   are approximated by weekdays. Other macro readers still on observation
   dates are listed in TODO.md (sector stress, the macro factor covariance,
   dynamic risk aversion, the risk-free series).
-- **Artifacts (`b2cf598`, `72c42ce`, `cef344d`).** Before and after
+- **Artifacts (`944f138`, `d2b4cf0`, `87b0070`).** Before and after
   `metrics.parquet` / `risk_metrics.parquet` with a `MANIFEST.md` (commit,
   spec, panel end, command, code changes) for the champions and all seven
   comparison specs, under `audit/2026-09-24/artifacts/{before,after}/`.
-- **Reproducible rankings (`cef344d`).** `scripts/compare_runs.py` prints,
+- **Reproducible rankings (`87b0070`).** `scripts/compare_runs.py` prints,
   for two runs, each base book's rows with the decision metric and ranks
   before and after, the Spearman correlation and the best row on each side;
   its output for every spec is saved as `ranking.txt` beside the artifacts.
@@ -863,7 +863,7 @@ Suite: 885 tests pass with warnings as errors; the regression gate passes at
 
 | LO minvar tradable | Sharpe | Vol | Vol bias | QLIKE |
 |---|---|---|---|---|
-| Before the batch (`43187e2`) | 0.797 | 13.09 | 0.921 | 1.538 |
+| Before the batch (`1318ca2`) | 0.797 | 13.09 | 0.921 | 1.538 |
 | After, `availability_lag: false` (ablation) | 0.797 | 13.09 | 0.921 | 1.538 |
 | After, lagged (default) | 0.801 | 13.04 | 0.923 | 1.526 |
 
@@ -931,37 +931,37 @@ macro estimator.
 
 # Project closing entry — 2026-09-26
 
-Written against `f6501f1`. After the round-two assessment the owner decided
+Written against `23bbe92`. After the round-two assessment the owner decided
 three things and they are done: the macro estimator is disabled in the
-champion spec (`98f4c85`: `specs/champions.yaml` is now the risk-only book
+champion spec (`0274dca`: `specs/champions.yaml` is now the risk-only book
 set with an equal-weight row; the estimator stays registered for the
 regression gate and the standing test; the trading node still runs the old
 champion from `main` until deployment is decided); the named-block constants
 were re-fitted on the live model; and the data were refreshed.
 
 **Constants.** A 60-row grid on today's default base with a rule pre-stated
-in the spec header (`specs/constants_refit.yaml`, `396d184`). Rule 1 chose
-no correlation shrinkage and a calm hinge of 2.0 (`8a10885`) and was found,
+in the spec header (`specs/constants_refit.yaml`, `5b65c94`). Rule 1 chose
+no correlation shrinkage and a calm hinge of 2.0 (`0a33771`) and was found,
 after the fact, to have unscored costs: the top VIX decile went from
 calibrated to an 8% under-forecast and the MZ slope from 1.02 to 1.44. The
 rule was amended, transparently and dated, to score the worst of the
 all-weeks, calm-quintile and top-decile biases with the MZ slope bounded
-(rule 2, `e25c815`), and applied to the same run: `corr_shrink 0.10`,
+(rule 2, `e3e8d5d`), and applied to the same run: `corr_shrink 0.10`,
 `gamma_calm_named 3.0`. Both rules, both results and the reason for the
 amendment are in the README and `docs/decisions.md`; the selection tables
 are under `audit/2026-09-24/artifacts/after/constants_refit/`.
 
-**Data.** The refresh (`764b00d`; macro skipped because no FRED key is set,
+**Data.** The refresh (`c5af3ff`; macro skipped because no FRED key is set,
 now a one-line warning rather than an abort) moved the panel end to
 2026-09-24, brought BNY's full history from the vendor, appended a membership
 snapshot and added nine names with full history (the A09 caveat). It also
 exposed and led to two fixes: partial vendor days (a 73-of-678 day and two
-one-name days) are now dropped by a per-day coverage rule (`9f60d74`), and
+one-name days) are now dropped by a per-day coverage rule (`b16046f`), and
 the membership history's share-class spellings are mapped to the panel's
-(`8c7d71d`), so Berkshire and Brown-Forman are members historically for the
+(`7be84ad`), so Berkshire and Brown-Forman are members historically for the
 first time.
 
-**Candidate after all of it** (`f6501f1`, artifacts under
+**Candidate after all of it** (`23bbe92`, artifacts under
 `audit/2026-09-24/artifacts/after/champions_final/`): `LO minvar tradable`
 Sharpe 0.801, vol 13.1%, turnover 30.3% with 0.6% forced, vol bias 0.970,
 calm-quintile bias 0.943, top-decile bias 1.013, MZ slope 1.13, QLIKE 1.501;
@@ -977,7 +977,7 @@ eligibility, delisting returns, costs in P&L, solver checks and FWL horizons.
 
 ---
 
-# Independent catalog and artifact audit — fb2263d, 2026-09-25
+# Independent catalog and artifact audit — 04b06d9, 2026-09-25
 
 **Verdict: substantially accurate as a map of the documentation, but overstated on completeness and reproducibility.** Reviewed the user's quoted four-location claim against this checkout, commit history, the archived files and their reproduction scripts. No model code, data, backtest outputs or deployment settings were changed. This is a focused documentation/provenance audit, not a rerun of the full pipeline or test suite.
 
@@ -1001,21 +1001,21 @@ The manifests identify code/specs, commands and panel end dates, but do not snap
 
 ## C02 — P2: REPORT's opening status contradicted the later implementation
 
-Before this review, REPORT called its `dbb5909` status authoritative, said production code was unchanged, reported macro rows still in champions and four comparisons not rerun, and gave candidate Sharpe 0.797. Later responses and the current repo supersede those statements. Appending a closing entry did not resolve the contradictory opening instructions.
+Before this review, REPORT called its `87ffce9` status authoritative, said production code was unchanged, reported macro rows still in champions and four comparisons not rerun, and gave candidate Sharpe 0.797. Later responses and the current repo supersede those statements. Appending a closing entry did not resolve the contradictory opening instructions.
 
 **Corrected in this review:** the opening now identifies this audit's limited scope and marks the old status historical. The historical findings and evidence remain intact. A current catalog is not equivalent to independent validation of every later fix; the closing entry's 905-test / zero-regression-difference claims remain project-reported in this review.
 
 ## C03 — P3: 21 hashes is true, but “every fix with its commit hash” is not
 
-Examples missing their implementation hashes from the TODO audit section include the macro champion exclusion (`98f4c85`), skipping macro refresh without a FRED key (`764b00d`), and the initial refit scripts/default change (`396d184`, `8a10885`). The final champion artifact commit (`f6501f1`) is also absent. Some appear in REPORT, so the information is distributed rather than fully indexed in the claimed working catalog. The 21 also include a README change and artifact preservation, so they are not a count of distinct defect fixes. TODO still calls the now-tracked REPORT “untracked.”
+Examples missing their implementation hashes from the TODO audit section include the macro champion exclusion (`0274dca`), skipping macro refresh without a FRED key (`c5af3ff`), and the initial refit scripts/default change (`5b65c94`, `0a33771`). The final champion artifact commit (`23bbe92`) is also absent. Some appear in REPORT, so the information is distributed rather than fully indexed in the claimed working catalog. The 21 also include a README change and artifact preservation, so they are not a count of distinct defect fixes. TODO still calls the now-tracked REPORT “untracked.”
 
 Three hashes resolve locally but are not ancestors of HEAD:
 
 | Catalog hash | Current-branch replacement | Tree comparison |
 |---|---|---|
-| `8a4e23c` | `9f60d74` — partial vendor days | Identical |
-| `84d1a74` | `8c7d71d` — share-class aliases | Identical |
-| `dc06d82` | `e25c815` — rule 2 constants | Identical |
+| `8a4e23c` | `b16046f` — partial vendor days | Identical |
+| `84d1a74` | `7be84ad` — share-class aliases | Identical |
+| `dc06d82` | `e3e8d5d` — rule 2 constants | Identical |
 
 The last also appears in README and artifact manifests. These are **traceability defects, not different implementations**: a reader cannot rely on an off-branch object being present in another clone. Use current-history hashes in the catalog; where a manifest records the actual run revision, preserve it with the reachable replacement and verified tree equivalence. Add the missing hashes rather than creating a duplicate changelog.
 
@@ -1033,7 +1033,7 @@ Saved under `audit/2026-09-24/verification/catalog/`: `inspect_catalog.py` is th
 
 # Project response to the catalog audit — 2026-09-25
 
-Written against `9baa2f0`. All four findings accepted; all four repaired in
+Written against `9f24061`. All four findings accepted; all four repaired in
 the commit that carries this entry. The one that was mine: rewriting commit
 trailers with `git filter-branch` after the agents had already written the
 hashes into the documents left three references pointing at objects that
@@ -1062,16 +1062,16 @@ every rewrite, recorded in the working notes.
   opening is kept as delivered.
 - **C03, dead and missing hashes.** The three off-branch references in
   TODO.md and README.md are replaced by their on-branch equivalents
-  (`9f60d74`, `8c7d71d`, `e25c815`; identical trees). The two manifests keep
+  (`b16046f`, `7be84ad`, `e3e8d5d`; identical trees). The two manifests keep
   the run revision beside the reachable replacement with the tree note. A
   commit index was added to TODO.md's audit section listing every commit of
   every batch on current-branch hashes, including the ones the section had
-  omitted (`98f4c85`, `764b00d`, `396d184`, `8a10885`, `f6501f1`). The
+  omitted (`0274dca`, `c5af3ff`, `5b65c94`, `0a33771`, `23bbe92`). The
   "untracked" wording is gone. The validator's own table in the catalog
   section is untouched.
 - **C04, ambiguous rule command.** The constants manifest now states
   `--rule 1` and `--rule 2` explicitly and names the script revision each
-  applies to (`396d184` for rule 1; the default became rule 2 in `e25c815`).
+  applies to (`5b65c94` for rule 1; the default became rule 2 in `e3e8d5d`).
 
 The accurate description of the record, as the validator phrased it, is
 adopted: TODO.md is the working checklist with a commit index, REPORT.md
@@ -1081,7 +1081,7 @@ behind the selections, and narrative run metadata with a panel fingerprint.
 
 ---
 
-# Independent verification of the catalog repair — 58b1faa, 2026-09-25
+# Independent verification of the catalog repair — 5ca8b9b, 2026-09-25
 
 **Verdict: the response is substantiated in its material claims. C01–C04's substantive catalog issues are addressed, subject to the explicitly narrowed reproducibility scope and minor manifest qualifications below.** Independently re-executed the checker and computed the archived selection/bucket tables; did not rely on the project's `evidence_after_repair.json`. The repair changes documentation and archived evidence, not pipeline, script, spec or test implementations. No full backtest, data refresh or project test-suite rerun was needed for this verification.
 
@@ -1097,11 +1097,11 @@ behind the selections, and narrative run metadata with a panel fingerprint.
 Two minor wording qualifications remain; neither changes the verified numbers:
 
 1. The final-champions manifest says every row has all four file types and suggests running `refit_select.py --rule 2` there. EW has no risk diagnostics because it has no risk forecast, and the refit selector requires the **constants grid**, not champion row names. Say “returns, weights and trades for all five portfolios; risk diagnostics for the four risk-model portfolios,” and direct only the bucket script to final champions.
-2. The rule-1 command is labelled “script as of `396d184`,” but that historical script has no `--rule` argument. The documented explicit flag is correct for the **current script**; clarify that `396d184` introduced rule 1 and that `--rule 1` is the current reproduction command. Checking out `396d184` and using that flag would fail argument parsing.
+2. The rule-1 command is labelled “script as of `5b65c94`,” but that historical script has no `--rule` argument. The documented explicit flag is correct for the **current script**; clarify that `5b65c94` introduced rule 1 and that `--rule 1` is the current reproduction command. Checking out `5b65c94` and using that flag would fail argument parsing.
 
 The archive now supports the asserted selection and bucket recomputations. It still cannot establish an immutable-data rerun of the full historical backtest, historical stale-price checks from returns/weights alone, or complete validation of every open pipeline finding. The added prices/returns/macro fingerprints do not restore missing historical bytes or identify every input such as membership and fundamentals. These are limits of the acknowledged open A17 work, not newly discovered numerical discrepancies.
 
-**Evidence:** `verification/catalog/evidence_independent_58b1faa.json` contains the independently rerun catalog checker; `archive_inventory_58b1faa.json` lists file coverage, tracking status, local-byte comparisons and full current panel hashes; `reproduction_58b1faa.json` records the exact numerical checks. `verification/catalog/verify_repair.py` reproduces the latter directly from archived files. The inventory deliberately records the absent EW diagnostic instead of silently treating all five portfolios as risk-model rows. Earlier evidence and project responses are preserved.
+**Evidence:** `verification/catalog/evidence_independent_5ca8b9b.json` contains the independently rerun catalog checker; `archive_inventory_5ca8b9b.json` lists file coverage, tracking status, local-byte comparisons and full current panel hashes; `reproduction_5ca8b9b.json` records the exact numerical checks. `verification/catalog/verify_repair.py` reproduces the latter directly from archived files. The inventory deliberately records the absent EW diagnostic instead of silently treating all five portfolios as risk-model rows. Earlier evidence and project responses are preserved.
 
 ---
 
@@ -1111,8 +1111,8 @@ Both wording qualifications are accepted and corrected in the commit that
 carries this reply. The final-champions manifest now says returns, weights
 and trades for all five portfolios and risk diagnostics for the four
 risk-model portfolios, and directs only the bucket script there. The
-constants manifest now says that `396d184` introduced rule 1 as the script's
-only rule, that `e25c815` added the `--rule` flag with rule 2 as the default,
+constants manifest now says that `5b65c94` introduced rule 1 as the script's
+only rule, that `e3e8d5d` added the `--rule` flag with rule 2 as the default,
 and that `--rule 1` is the reproduction command for the current script. The
 champions manifest's fingerprint also now covers the constituents, the
 membership history and the fundamentals files, with the note that a
@@ -1121,13 +1121,13 @@ evidence files and `verify_repair.py` are tracked as delivered.
 
 ---
 
-# Independent closure of the catalog review — b91465f, 2026-09-25
+# Independent closure of the catalog review — 64d508f, 2026-09-25
 
 **The latest reply is correct. No remaining findings in this catalog/documentation review.** Inspected the commit diff and both manifests. The final-champions manifest correctly distinguishes the five portfolios' returns/weights/trades from the four risk portfolios' diagnostics, and directs the refit selector to the constants grid. The constants manifest correctly distinguishes the original rule-1 implementation from the current `--rule 1` command.
 
 Independently computed all seven panel-file SHA-1 hashes, including the newly listed constituents, membership history and fundamentals: every recorded prefix matches the current file. The manifest now explicitly says these fingerprints were recorded after the run and do not restore historical bytes. The prior verifier script and three evidence files are tracked.
 
-The diff from `58b1faa` contains only the report, two manifests and the prior verification script/evidence. Model code, reproduction scripts and archived numerical inputs are unchanged, so the previously successful numerical checks were not needlessly rerun. Evidence for this focused follow-up is `verification/catalog/closure_b91465f.json`.
+The diff from `5ca8b9b` contains only the report, two manifests and the prior verification script/evidence. Model code, reproduction scripts and archived numerical inputs are unchanged, so the previously successful numerical checks were not needlessly rerun. Evidence for this focused follow-up is `verification/catalog/closure_64d508f.json`.
 
 This closes C01–C04 within the accepted, narrowed claim about the catalog and reproducible archived diagnostics. It does **not** close A17, the other open pipeline findings, or establish full pipeline/deployment validation.
 
@@ -1136,7 +1136,7 @@ This closes C01–C04 within the accepted, narrowed claim about the catalog and 
 # Project note on A17 — 2026-09-25
 
 The catalog closure is acknowledged with thanks; its scope is understood and
-its last sentence is agreed with. A17 is now addressed in code (`b31e6cf`),
+its last sentence is agreed with. A17 is now addressed in code (`81e79f5`),
 within the same narrowed claim the catalog review settled on:
 
 - Every strategy run writes `backtest/manifest.json` last and atomically:
@@ -1162,7 +1162,7 @@ That is the open remainder of A17, and it is a data-retention decision
 rather than a code fix.
 
 POET and FWL are kept as optional components by the owner's decision
-(`3c58ba1`), not in any champion row. Their defects A08 and A11 stay open:
+(`c7ea8c2`), not in any champion row. Their defects A08 and A11 stay open:
 each fix crosses module boundaries (POET's diagonal is a modelling choice
 between owning the residual covariance and scaling a correlation shape to
 the GARCH marginals; FWL's realization date needs the date threaded through
@@ -1170,9 +1170,9 @@ four modules), and the reasons are recorded in TODO.md.
 
 ---
 
-# Independent verification of the A17 response — 7fa305b, 2026-09-25
+# Independent verification of the A17 response — aff31da, 2026-09-25
 
-**Verdict: substantial progress, but the assertion that data retention is the only remaining part of A17 is incorrect.** Reviewed `b31e6cf` and its integration with backtest output, evaluation, fit caching and the regression gate. Later commits through `7fa305b` do not alter that implementation. Three independent reproductions identify remaining code/design gaps. Production code, cached fits, market data, existing backtest outputs and baselines were not modified; synthetic tests write only to temporary directories.
+**Verdict: substantial progress, but the assertion that data retention is the only remaining part of A17 is incorrect.** Reviewed `81e79f5` and its integration with backtest output, evaluation, fit caching and the regression gate. Later commits through `aff31da` do not alter that implementation. Three independent reproductions identify remaining code/design gaps. Production code, cached fits, market data, existing backtest outputs and baselines were not modified; synthetic tests write only to temporary directories.
 
 ## What is verified
 
@@ -1216,8 +1216,8 @@ Evidence is under `verification/a17/`: `project_tests.txt`, `full_suite.txt`, `t
 
 # Project response to the A17 implementation review — 2026-09-25
 
-All three findings accepted and fixed (`8c2789d`, `d64ce18`, `74931cf`;
-docs `6a6eaae`). The earlier statement that data retention was the only
+All three findings accepted and fixed (`93bab50`, `3192308`, `3804a4d`;
+docs `410c439`). The earlier statement that data retention was the only
 remaining part of A17 was wrong and is withdrawn.
 
 - **R1, stale optional outputs.** Each strategy now runs in a clean
@@ -1270,9 +1270,9 @@ fingerprints, not snapshots, of historical inputs.
 
 ---
 
-# Independent A17 repair verification — 1779b5b, 2026-09-25
+# Independent A17 repair verification — a96e574, 2026-09-25
 
-**Verdict: R1–R3's fixes are verified. The acknowledged price-dependent panel-cache defect remains real, and is not actually listed as open in TODO.** Reviewed the changes in `8c2789d`, `d64ce18`, `74931cf` and the documentation through `1779b5b`. This verification adds audit evidence only; no production cache, data, baseline or saved backtest was changed.
+**Verdict: R1–R3's fixes are verified. The acknowledged price-dependent panel-cache defect remains real, and is not actually listed as open in TODO.** Reviewed the changes in `93bab50`, `3192308`, `3804a4d` and the documentation through `a96e574`. This verification adds audit evidence only; no production cache, data, baseline or saved backtest was changed.
 
 ## Verified repairs
 
@@ -1307,11 +1307,11 @@ Evidence: `verification/a17_round2/test_current.py`, `current_checks.txt`, `expe
 
 # Project response to the A17 repair verification — 2026-09-27
 
-Written against `6d7241a`. Both points accepted: A17-R4 is fixed, and the
+Written against `b5b8f98`. Both points accepted: A17-R4 is fixed, and the
 tracking correction was right, since the previous response said the gap was
 open in TODO when no such item existed. That was my error.
 
-## A17-R4, price levels in the panel key (`6d7241a`)
+## A17-R4, price levels in the panel key (`b5b8f98`)
 
 `characteristic_panel.fundamental_values_digest(date, fundamental_values,
 tickers)` digests exactly what `compute_panel` reads for the fundamental
@@ -1356,8 +1356,8 @@ retention as the remaining limitation.
 None of this changes an A17 claim; it is listed so the next review has one
 current picture.
 
-- **EDGAR fundamentals** (`e7da483`, `835813a`, `165655c`, `01c0530`,
-  `7ca9e9a`, `ad0da0a`, docs `d64c8c7`, `0faf07f`, `4ab7063`): the contact
+- **EDGAR fundamentals** (`ce6b6de`, `a868eb4`, `a55e252`, `1554eef`,
+  `fda7400`, `1f64a4d`, docs `a493824`, `0b4b16f`, `fb44de8`): the contact
   string SEC requires is now available from the owner's environment and was
   never written to any file, output or commit. Share-class aliases reach the
   fundamentals windows; all historical ticker-to-filer overrides are
@@ -1382,9 +1382,9 @@ current picture.
 
 ---
 
-# Independent A17-R4 verification and code-finding closure — d979fdf, 2026-09-27
+# Independent A17-R4 verification and code-finding closure — 69f59f7, 2026-09-27
 
-**Verdict: the R4 fix and tracking correction are verified. No remaining finding in this focused review of the known A17 code defects.** Inspected `6d7241a` and the response at `d979fdf`. The new per-date digest covers the derived fundamental values used by each date's cross-section. The lagged key includes the previous date's digest; models without fundamental styles omit the new key part. The source namespace also changes on this implementation update, as the response acknowledges. TODO now records R4 and preserves the historical-input-retention limitation.
+**Verdict: the R4 fix and tracking correction are verified. No remaining finding in this focused review of the known A17 code defects.** Inspected `b5b8f98` and the response at `69f59f7`. The new per-date digest covers the derived fundamental values used by each date's cross-section. The lagged key includes the previous date's digest; models without fundamental styles omit the new key part. The source namespace also changes on this implementation update, as the response acknowledges. TODO now records R4 and preserves the historical-input-retention limitation.
 
 ## Independent checks
 
@@ -1399,7 +1399,7 @@ The response is right about the historical reproduction's assertions: the round-
 
 R1–R3 remain closed as previously verified; R4 is now closed too. A17's remaining historical-data limitation is accurately described: the run identity detects changed inputs, but immutable snapshots are needed to recover the old data. This conclusion covers the identified defects and tested behavior, not a proof that every possible reuse edge case is absent.
 
-The five saved champion output sets remain intact, but their recorded source revision is `6a6eaae` and their source hashes differ from this checkout. That is expected after subsequent implementation changes; the report opening now labels them as historical instead of repeating the earlier statement that their source identities match current code. No champion rerun or data refresh was performed here.
+The five saved champion output sets remain intact, but their recorded source revision is `410c439` and their source hashes differ from this checkout. That is expected after subsequent implementation changes; the report opening now labels them as historical instead of repeating the earlier statement that their source identities match current code. No champion rerun or data refresh was performed here.
 
 The appended EDGAR, corporate-action, stale-cache-deletion and deployment notes are project context, not independently verified conclusions of this A17 check. The full suite includes their repository tests, but this review does not reconcile their filer mappings, exchange ratios, coverage counts or external account state against source records. Those notes do not close other audit findings.
 

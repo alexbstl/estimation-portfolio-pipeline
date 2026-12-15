@@ -5,7 +5,7 @@ the repaired panel and the rule-2 constants.
 
 | Field | Value |
 |---|---|
-| Commit | `e25c815` (the run was made under `dc06d82`, rewritten to `e25c815` when the commit trailer was corrected; identical tree) (the code that produced these files) |
+| Commit | `e3e8d5d` (the run was made under `dc06d82`, rewritten to `e3e8d5d` when the commit trailer was corrected; identical tree) (the code that produced these files) |
 | Spec | `specs/champions.yaml` |
 | Data panel end | 2026-09-24 (last index of `output/data/prices.parquet` after the partial-day repair: 2026-03-28, 2026-09-22 and 2026-09-25 dropped; no download) |
 | Membership | `BRKB` / `BFB` mapped to `BRK-B` / `BF-B` (`config.TICKER_ALIASES`) |

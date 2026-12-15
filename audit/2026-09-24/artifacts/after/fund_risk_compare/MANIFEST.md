@@ -1,12 +1,12 @@
 # After: `fund_risk_compare`
 
-Re-run for audit R05, on the code as of commit `34207bd` — after causal tradability (R01), terminal
+Re-run for audit R05, on the code as of commit `1129bea` — after causal tradability (R01), terminal
 turnover (R02), ticker splice (R03) and FRED publication lags (R04). Compare against
 `audit/2026-09-24/artifacts/before/fund_risk_compare/`.
 
 | Field | Value |
 |---|---|
-| Commit | `34207bd` |
+| Commit | `1129bea` |
 | Spec | `specs/fund_risk_compare.yaml` |
 | Files | `metrics.parquet`, `risk_metrics.parquet`, copied from `output/backtest_compare/fund_risk_compare/` |
 | Data panel end | 2026-09-18 (last index of `output/data/prices.parquet`, cached, no download) |

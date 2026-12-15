@@ -1,8 +1,8 @@
 # RA x gross-exposure sweep on the corrected idiosyncratic variance.
 #
 # The champion's risk aversion (RA=3, then RA=2) was tuned against a mis-scaled
-# idiosyncratic variance; commits ee4d277 ("Fix idiosyncratic variance: GARCH on
-# daily residuals, weekly-scaled, refiltered every step") and 56c3d62 ("GARCH:
+# idiosyncratic variance; commits 6d53118 ("Fix idiosyncratic variance: GARCH on
+# daily residuals, weekly-scaled, refiltered every step") and 56d9425 ("GARCH:
 # refit newcomers every step; empirical daily-to-weekly variance scale") fixed
 # that scale, so the old RA=3 was effectively behaving like a lower RA against
 # the corrected Sigma_t. This sweep re-tunes RA (2, 3, 5, 8) at gross exposure

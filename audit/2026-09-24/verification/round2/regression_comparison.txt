@@ -1,4 +1,4 @@
-Baseline: commit 5bdad54  saved 2026-09-24T18:00:31  spec specs/regression_small.yaml
+Baseline: commit 4844548  saved 2026-09-24T18:00:31  spec specs/regression_small.yaml
           note: V03 cash start: the first solve starts from zero weights with no turnover limit, and the ledger counts the first build. Every row's first rebalance (2014-01-10) moved; meanvar rows stay moved on all 83 dates (path dependence), minvar rows reconverge (moved on 40-63 of 83). Avg Turnover +0.8 to +1.4 (the build, over 83 periods): LO minvar 32.17 -> 33.00. Sharpe: fwl macro 0.747 -> 0.710, poet 0.880 -> 0.873, LO minvar 0.753 -> 0.758, others within 0.003. mu diagnostics 0 diff. No solver fallbacks.
 Comparing output/backtest_compare/regression_small
       vs output/regression_baseline/regression_small

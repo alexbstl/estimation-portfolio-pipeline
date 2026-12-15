@@ -2,7 +2,7 @@
 #
 # WHY THIS EXISTS
 #
-# The alpha-signal diagnostics (commit e6b515e, `scripts/alpha_signal.py` over
+# The alpha-signal diagnostics (commit dc1da61, `scripts/alpha_signal.py` over
 # `specs/archive/reselection.yaml`) found no measurable forecast power anywhere in the
 # existing alpha family — macro_kalman, l1_adaptive, factor_kalman,
 # adaptive_filter, bl. Pooled factor-forecast correlation within one standard

@@ -1,4 +1,4 @@
-Baseline: commit 6a6eaae  saved 2026-09-25T20:10:07  spec specs/regression_small.yaml
+Baseline: commit 410c439  saved 2026-09-25T20:10:07  spec specs/regression_small.yaml
           note: 2026-09-25: A17 R1-R3 (complete output sets, namespaced fit caches, environment identity); numbers unchanged, gate PASS 0 diff before this save
 Comparing output/backtest_compare/regression_small
       vs output/regression_baseline/regression_small

@@ -6,7 +6,7 @@ R04), kept so the after-run can be compared against them.
 
 | Field | Value |
 |---|---|
-| Commit | `43187e2` (pipeline code identical to `5bdad54`; later commits touch only `audit/`, `README.md`, `TODO.md`) |
+| Commit | `1318ca2` (pipeline code identical to `4844548`; later commits touch only `audit/`, `README.md`, `TODO.md`) |
 | Spec | `specs/simple_model_compare.yaml` |
 | Files | `metrics.parquet`, `risk_metrics.parquet`, copied from `output/backtest_compare/simple_model_compare/` |
 | Output written | 2026-09-24 18:24 local |

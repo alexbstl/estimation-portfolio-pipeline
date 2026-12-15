@@ -1,4 +1,4 @@
-"""Round-two checks against dbb5909. Synthetic, offline, no production writes."""
+"""Round-two checks against 87ffce9. Synthetic, offline, no production writes."""
 from pathlib import Path
 import sys
 

@@ -1,29 +1,29 @@
 {
-  "head": "d979fdf7b6b221f59e9067d3ca587c9d139cffb5",
+  "head": "69f59f74195b5b5843433d5f99400a2e00f1d71d",
   "scope": "Read-only saved champion source identity and output integrity; no current-input reconstruction or champion rerun",
   "rows": {
     "EW": {
-      "recorded_revision": "6a6eaaeaf71710d0fa37c9b2fab419e0380edfc7",
+      "recorded_revision": "410c4393182a4febeb099f5f233c65ea550a2f4f",
       "current_source_matches": false,
       "saved_output_integrity": true
     },
     "LO_minvar_tradable": {
-      "recorded_revision": "6a6eaaeaf71710d0fa37c9b2fab419e0380edfc7",
+      "recorded_revision": "410c4393182a4febeb099f5f233c65ea550a2f4f",
       "current_source_matches": false,
       "saved_output_integrity": true
     },
     "LO_minvar_unconstrained": {
-      "recorded_revision": "6a6eaaeaf71710d0fa37c9b2fab419e0380edfc7",
+      "recorded_revision": "410c4393182a4febeb099f5f233c65ea550a2f4f",
       "current_source_matches": false,
       "saved_output_integrity": true
     },
     "LS_minvar_GE_1.25": {
-      "recorded_revision": "6a6eaaeaf71710d0fa37c9b2fab419e0380edfc7",
+      "recorded_revision": "410c4393182a4febeb099f5f233c65ea550a2f4f",
       "current_source_matches": false,
       "saved_output_integrity": true
     },
     "LS_minvar_unconstrained": {
-      "recorded_revision": "6a6eaaeaf71710d0fa37c9b2fab419e0380edfc7",
+      "recorded_revision": "410c4393182a4febeb099f5f233c65ea550a2f4f",
       "current_source_matches": false,
       "saved_output_integrity": true
     }

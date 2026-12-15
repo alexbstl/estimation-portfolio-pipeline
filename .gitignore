@@ -46,3 +46,7 @@ experiments/
 *_files/
 _site/
 .quarto/
+
+# Local, untracked by design
+check_sync.py
+.mcp.json

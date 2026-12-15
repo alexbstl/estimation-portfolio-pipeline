@@ -38,7 +38,7 @@
 # RULE 2, added 2026-09-24 (amended after rule 1's result, because rule 1
 # did not score the stress end or the conditional slope). Rule 1 chose
 # corr_shrink 0.0 / gamma_calm_named 2.0 and the defaults were changed to it
-# (8a10885). Its unscored costs on the candidate: the top-VIX-decile bias
+# (0a33771). Its unscored costs on the candidate: the top-VIX-decile bias
 # went 0.988 -> 1.080 and the MZ slope 1.02 -> 1.44. The owner amended the
 # rule, openly and after seeing those numbers; rule 1 and its result stay in
 # the record (README, "Re-fitted on the live model"). Rule 2: on the

@@ -915,26 +915,26 @@ defect and the regression gate run after every step:
 
 - [x] **A03 GARCH cache key** — keyed on the raw returns, so different factor models on one window
       shared GARCH fits. Now keyed on the residual panel actually fitted; `output/cache/garch`
-      cleared and the baseline re-saved from a clean cache. db8c1f5
+      cleared and the baseline re-saved from a clean cache. 791321e
 - [x] **A12 spec strictness** — unknown keys in a spec section raise, naming the nearest field.
-      Every live spec loads; no typo found. f1d522e
-- [x] **A16 regression gate** — an index or column change is now a FAIL. e2393ce
+      Every live spec loads; no typo found. 0b1bbe1
+- [x] **A16 regression gate** — an index or column change is now a FAIL. e09cc28
 - [x] **A15 holdout purge** — selection-window alpha labels that reach the holdout are purged at
-      the horizon scored. 441d684
+      the horizon scored. 9ec3246
 - [x] **A07 / A18 / A19 / A14 / A02** — dollar-neutral feasible (and refused with long-only);
       `max_return: 0` means no clip in the characteristic panel; `use_historical_constituents:
       false` honoured; `EW_Bench` averages names with a return; no fabricated first-week 0%.
-      8d03ed7
+      94235e1
 - [x] **A01 holdings ledger** — the book drifts between rebalances, the solve sees the drifted
-      book as `w_prev`, turnover is target minus `pre_trade_weights.parquet`. 200cf0c (README
-      99dcf17)
+      book as `w_prev`, turnover is target minus `pre_trade_weights.parquet`. cde027a (README
+      229b5f4)
 - [x] **Champions re-run** on the clean cache with all of the above: `GE 1.25 RA3` Sharpe 0.798 ->
       0.841, vol 22.34 -> 21.58, turnover 30.19 -> 30.20, Vol Bias 0.940 -> 0.932, QLIKE 1.284 ->
       1.258; `LO minvar tradable` 0.790 -> 0.793, 13.15 -> 13.10, 29.27 -> 29.34, 0.918 -> 0.920,
       1.571 -> 1.561. Table in the README.
 - [x] **FRED key and pins** — the hard-coded default key is removed (it is in git history and must
       be rotated by its owner); `FRED_API_KEY` only. pandas and numpy pinned to their majors.
-      318bfec
+      34df33b
 
 Deliberately left:
 
@@ -944,12 +944,12 @@ Deliberately left:
       `regression_small.yaml` and the standing test's context row. `docs/decisions.md` has the line.
 - [x] **Commit index for this section** (current-branch hashes; three earlier references pointed at
       pre-rewrite objects and were repaired 2026-09-25 after the validator's catalog audit, C03):
-      audit batch db8c1f5 f1d522e e2393ce 441d684 8d03ed7 200cf0c 318bfec 99dcf17 60138b5;
-      verification batch 2d14da8 2a6bdbc 03a695f 5bdad54 fba2b07; availability batch b2cf598
-      ce4a95f caebf7c 42bcf2a bce7750 72c42ce 34207bd cef344d; champion spec 98f4c85 (macro
-      rows removed); constants re-fit 396d184 (spec, scripts, artifacts) 8a10885 (rule-1
-      defaults) e25c815 (rule-2 defaults); data refresh 764b00d (macro skipped without a FRED
-      key); closing batch 9f60d74 8c7d71d f6501f1 (final champions artifacts); catalog repairs 58b1faa b91465f; run identity b31e6cf; POET/FWL kept as optional 3c58ba1; A17 R1-R3 8c2789d d64ce18 74931cf 6a6eaae.
+      audit batch 791321e 0b1bbe1 e09cc28 9ec3246 94235e1 cde027a 34df33b 229b5f4 6dd1bfe;
+      verification batch aef8f3d 60c94ab 5532f1d 4844548 d1f7252; availability batch 944f138
+      010f0c0 5402cb4 f6fc229 858d51e d2b4cf0 1129bea 87b0070; champion spec 0274dca (macro
+      rows removed); constants re-fit 5b65c94 (spec, scripts, artifacts) 0a33771 (rule-1
+      defaults) e3e8d5d (rule-2 defaults); data refresh c5af3ff (macro skipped without a FRED
+      key); closing batch b16046f 7be84ad 23bbe92 (final champions artifacts); catalog repairs 5ca8b9b 64d508f; run identity 81e79f5; POET/FWL kept as optional c7ea8c2; A17 R1-R3 93bab50 3192308 3804a4d 410c439.
 - [ ] **Deployment decision.** The trading node still runs `GE 1.25 RA3` (`macro_kalman`) from
       `main`; the candidate is `LO minvar tradable`. Pending the owner, with the execution layer.
 - [x] **POET (A08 double-counted diagonal) — closed 2026-09-30 as measured, not worth fixing.** Owner's decision: leave it out; the windows are too short to estimate a residual correlation matrix. measured 2026-09-30 (`scripts/residual_structure.py`, 83 windows, current defaults): all specific risk is about 3% of the long-only minimum-variance book's variance (4% long-short); its off-diagonal part is about half again in-sample (realised/diagonal 1.52) but the book's residual is over-forecast out of sample (0.82); mean |residual correlation| 0.091 against a noise level of 0.079. With T = 104 weeks and N about 440, a thresholded p^2 matrix is mostly noise, and even a perfect one could move the book's forecast vol by about 1%. The defect stays in the optional code path, documented in the class docstring; POET is in no champion row. Earlier notes follow.
@@ -975,7 +975,7 @@ Deliberately left:
       own dates (83/83 steps at w1 and w2, 82/82 at w8).
 - [ ] **Execution layer (A13 fractional liquidation, order reconciliation, `trading/`)** — pending
       the deployment decision.
-- [x] **Run manifest (A17 stale output reuse)** — done 2026-09-25 (b31e6cf). Each strategy writes
+- [x] **Run manifest (A17 stale output reuse)** — done 2026-09-25 (81e79f5). Each strategy writes
       `backtest/manifest.json` last and atomically: resolved spec (sha1), input digests (returns,
       macro, prices, universe, membership, fundamentals, ETF/benchmark returns), code sha1 over
       `pipeline/` and `run_experiment.py`, dependency versions, run record and output hashes. The
@@ -1006,13 +1006,13 @@ Deliberately left:
 - [x] **Verification batch (`audit/2026-09-24/VERIFICATION.md`)**, one commit each, tests and the
       regression gate between steps, baseline re-saved with a note each time:
       V01 tradability at selection, `backtest.max_stale_weeks` (default 1), stale columns in
-      `scripts/price_health.py` 2d14da8; `TICKER_RENAMES` (BK -> BNY), membership history extended
-      from the Wikipedia list at each refresh, `last_price_date` in the data dict 2a6bdbc;
+      `scripts/price_health.py` aef8f3d; `TICKER_RENAMES` (BK -> BNY), membership history extended
+      from the Wikipedia list at each refresh, `last_price_date` in the data dict 60c94ab;
       V02 trade ledger `trades.parquet` (rebalance / exit / limit / unpriced), forced trades outside
-      the turnover budget, `Forced Turnover` reported 03a695f; V03 first rebalance from cash, no
-      turnover limit on it 5bdad54. Champions re-run (table in the README): `GE 1.25 RA3` 0.841 ->
+      the turnover budget, `Forced Turnover` reported 5532f1d; V03 first rebalance from cash, no
+      turnover limit on it 4844548. Champions re-run (table in the README): `GE 1.25 RA3` 0.841 ->
       0.792, `LO minvar tradable` 0.793 -> 0.797, no solver fallbacks anywhere (the item above is
-      closed by 03a695f).
+      closed by 5532f1d).
 - [x] **Stale-price tolerance.** Superseded by R01 below: the test is now daily, as of each
       rebalance, `backtest.max_stale_days: 1`; the floor holds no stale name on any rebalance.
 - [x] **BNY prices.** Refreshed 2026-09-24: the vendor serves `BNY` from 2010-01-04, so the spliced
@@ -1155,14 +1155,14 @@ Deliberately left:
 - [x] **Availability batch (validator round 2, `REPORT.md` "Independent verification round 2")**,
       one commit each, tests and the regression gate between steps, baseline re-saved with a note:
       before-artifacts of champions and the seven comparison specs preserved under
-      `audit/2026-09-24/artifacts/before/` b2cf598;
+      `audit/2026-09-24/artifacts/before/` 944f138;
       R01 tradability on the raw daily panel as of each rebalance (`has_current_price`,
       `backtest.max_stale_days`, default 1 trading day, replaces `max_stale_weeks`), the
-      held-but-unpriced policy written once in `drift_between` ce4a95f;
-      R02 terminal turnover period caebf7c;
-      R03 splice prices only and recompute the renamed names' returns, BNY date corrected 42bcf2a;
+      held-but-unpriced policy written once in `drift_between` 010f0c0;
+      R02 terminal turnover period 5402cb4;
+      R03 splice prices only and recompute the renamed names' returns, BNY date corrected f6fc229;
       R04 FRED publication lags (`AVAILABILITY_LAG_DAYS`, `available_macro`,
-      `data.availability_lag`) for the VIX scaling and `rate_beta` bce7750.
+      `data.availability_lag`) for the VIX scaling and `rate_beta` 858d51e.
       Champions re-run (table in the README, artifacts under `artifacts/after/champions/`):
       `GE 1.25 RA3` 0.792 -> 0.796, `LO minvar tradable` 0.797 -> 0.801; no solver fallbacks; the
       floor holds no stale name. Lag ablation on the floor: without the lag 0.797 / Vol Bias 0.921 /
@@ -1202,11 +1202,11 @@ Deliberately left:
       middle of the VIX range, Q3 0.81 / Q4 1.09 on the candidate.
 - [x] **Closing batch (2026-09-24)**, one commit each, tests and the regression gate between
       steps, baseline re-saved with a note each time: partial vendor days dropped
-      (`data.min_day_coverage`) 9f60d74; share-class aliases (`TICKER_ALIASES`) 8c7d71d; constants
-      re-fit rule 2, defaults 0.10 / 3.0, e25c815. Champions re-run on all of it (README table,
+      (`data.min_day_coverage`) b16046f; share-class aliases (`TICKER_ALIASES`) 7be84ad; constants
+      re-fit rule 2, defaults 0.10 / 3.0, e3e8d5d. Champions re-run on all of it (README table,
       artifacts under `artifacts/after/champions_final/`): `LO minvar tradable` Sharpe 0.801, Vol
       Bias 0.970, calm 0.943, top decile 1.013, MZ 1.13, QLIKE 1.501; no fallbacks; no dead name held.
-- [x] **Four old-timing comparisons re-run** (cef344d): `simple_model_compare`, `vix_gamma_compare`,
+- [x] **Four old-timing comparisons re-run** (87b0070): `simple_model_compare`, `vix_gamma_compare`,
       `industry_compare` and `corr_eig_compare` ran under the live timing; rankings and artifacts
       under `audit/2026-09-24/artifacts/after/`. `simple_model_compare` reversed on the minvar
       books, which is what led to the constants re-fit (rules 1 and 2).

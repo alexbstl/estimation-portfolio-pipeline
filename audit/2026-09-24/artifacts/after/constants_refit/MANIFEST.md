@@ -7,7 +7,7 @@ before the run.
 
 | Field | Value |
 |---|---|
-| Commit | `98f4c85`, with `specs/constants_refit.yaml`, `scripts/refit_select.py` and `scripts/bucket_bias.py` as committed next (not yet committed when run; no pipeline code differs) |
+| Commit | `0274dca`, with `specs/constants_refit.yaml`, `scripts/refit_select.py` and `scripts/bucket_bias.py` as committed next (not yet committed when run; no pipeline code differs) |
 | Spec | `specs/constants_refit.yaml`: 5 `corr_shrink` x 4 `gamma_calm_named` x 3 risk-only books = 60 rows |
 | Data panel end | 2026-09-18 (the cache the champions runs used; no download) |
 | Command | `caffeinate -t 7200 .venv/bin/python run_experiment.py specs/constants_refit.yaml --force-backtest --jobs 4` |
@@ -18,8 +18,8 @@ before the run.
 
 - `metrics.parquet`, `risk_metrics.parquet`: copied from `output/backtest_compare/constants_refit/`.
 - `selection.txt` / `selection.csv`: `python scripts/refit_select.py --rule 1 output/backtest_compare/constants_refit`
-  (`396d184` introduced rule 1 as the script's only rule; `e25c815` added `--rule` with rule 2 as the default,
-  so `--rule 1` is the reproduction command for the CURRENT script; the `396d184` script has no such flag),
+  (`5b65c94` introduced rule 1 as the script's only rule; `e3e8d5d` added `--rule` with rule 2 as the default,
+  so `--rule 1` is the reproduction command for the CURRENT script; the `5b65c94` script has no such flag),
   the rule applied to the candidate book (`fails` names the constraints a setting breaks: a QLIKE,
   b `% Out`, c an LS book's Vol Bias).
 - `bucket_bias_candidate.csv`: `python scripts/bucket_bias.py output/backtest_compare/constants_refit
@@ -45,7 +45,7 @@ the amendment is dated in the spec's header. Applied to this same run (no rows r
 predates the 2026-09-24 panel repairs, acceptable for choosing a constant).
 
 - `selection_rule2.txt` / `selection_rule2.csv`: `python scripts/refit_select.py --rule 2
-  output/backtest_compare/constants_refit --save .../selection_rule2.csv` (script as of `e25c815` (the run was made under `dc06d82`, rewritten to `e25c815` when the commit trailer was corrected; identical tree)).
+  output/backtest_compare/constants_refit --save .../selection_rule2.csv` (script as of `e3e8d5d` (the run was made under `dc06d82`, rewritten to `e3e8d5d` when the commit trailer was corrected; identical tree)).
   All 60 rows with the three bucket biases (all weeks, Q1 calm, top VIX decile), MZ slope, QLIKE and
   `% Out`, then the rule on the candidate (`fails`: a MZ slope outside [0.85, 1.15], b QLIKE,
   c an LS book's all-weeks bias).
