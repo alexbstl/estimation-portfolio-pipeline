@@ -959,6 +959,18 @@ TICKER_CIK_CHAINS = {
              "DELL TECHNOLOGIES (Denali Holding 2013-07..2016-07, the buyout vehicle); "
              "listed as DELL again 2018-12-28"),
     ],
+    # The membership history's HFC (HollyFrontier) is relabelled DINO on load
+    # (``config.SYMBOL_MOVES``): the vendor's DINO column is HollyFrontier's
+    # security before the 2022 reorganization. So DINO's filings are
+    # HollyFrontier's up to it. Checked 2026-12-14, one submissions fetch each.
+    "DINO": [
+        Link(48039,   "HollyFrontier Corp",       None,         "2022-03-13", "first",    True,
+             "HOLLY CORP until 2011-06-29, HollyFrontier Corp since; last 10-K 2022-02-23; "
+             "25-NSE 2022-03-15"),
+        Link(1915657, "HF Sinclair Corp",         "2022-03-14", None,         "exchange", True,
+             "HF SINCLAIR CORP; 8-K12B 2022-03-14: the Sinclair acquisition through a new "
+             "holding company, each HollyFrontier share one HF Sinclair share"),
+    ],
     "DIS": [
         Link(1001039, "Walt Disney Co",           None,         "2019-03-19", "first",    True,
              "WALT DISNEY CO to 2019-03-18 (TWDC Enterprises 18 now); last 10-Q "

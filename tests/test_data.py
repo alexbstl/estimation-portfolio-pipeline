@@ -1627,6 +1627,14 @@ class TestSymbolMoves:
                              "ticker": ["MTZ", "MTZ"]})
         assert list(rename_tickers(hist)["ticker"]) == ["MTB", "MTZ"]
 
+    def test_a_renamed_company_whose_new_column_was_fetched_is_relabelled(self):
+        """Gap as GPS and DeVry as DV were unpriced members: GAP had no column, and
+        the DV column is DoubleVerify's (2021 IPO). Both now name the column fetched
+        for today's symbol; Adtalem, DeVry's next name, is Covista (CVSA) since 2026-01."""
+        hist = pd.DataFrame({"date": pd.to_datetime(["2011-06-30", "2015-06-30", "2019-06-28"]),
+                             "ticker": ["DV", "GPS", "HFC"]})
+        assert list(rename_tickers(hist)["ticker"]) == ["CVSA", "GAP", "DINO"]
+
     def test_every_moves_column_is_priced_across_its_window_in_the_cached_panel(self):
         """The data check behind each entry: wherever the history names the old symbol
         (from 2010, where the panel starts), the target column has a price within two

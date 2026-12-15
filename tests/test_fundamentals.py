@@ -1139,6 +1139,12 @@ class TestIdentityChains:
         assert [(l.cik, l.valid_from, l.valid_to, l.via) for l in lin] == \
             [(884905, None, "2018-10-30", "first"), (1707925, "2018-10-31", None, "exchange")]
 
+    def test_dino_is_hollyfrontier_before_the_reorganization(self):
+        """HFC is relabelled DINO (``config.SYMBOL_MOVES``), so DINO's chain starts with HollyFrontier."""
+        dino = fmod.TICKER_CIK_CHAINS["DINO"]
+        assert [(l.cik, l.valid_from, l.valid_to, l.via) for l in dino] == \
+            [(48039, None, "2022-03-13", "first"), (1915657, "2022-03-14", None, "exchange")]
+
     def test_the_join_carries_the_ticker_across_the_switch(self):
         """Two windows for one ticker: the union is kept, not the first one."""
         frame = pd.DataFrame({

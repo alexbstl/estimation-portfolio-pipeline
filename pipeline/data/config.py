@@ -163,6 +163,21 @@ SYMBOL_MOVES = [
     SymbolMove("MPN",   "2014-03-31", "MPC",  "Marathon Petroleum under iShares code MPN (CIK 1510295)"),
     SymbolMove("KTF",   "2014-03-31", "MDLZ", "Mondelez under iShares code KTF (CIK 1103982)"),
     SymbolMove("INCO",  "2014-05-30", "INTC", "Intel under iShares code INCO, to 2014-04-30 (CIK 50863)"),
+
+    # Renamed companies whose new symbol had no column yet (2026-12-14). As
+    # above, but today's symbol was neither a member nor in the panel, so the
+    # column was fetched first (an update with these as extra tickers:
+    # store._add_new_tickers). Verified the same two ways: EDGAR's name
+    # history for the CIK, and monthly returns of the member's own iShares
+    # price against the new column, correlation 0.999..1.000 over its rows.
+    # Adtalem, the TODO's target for DV, renamed itself again in 2026-01.
+    SymbolMove("GPS",   "2022-02-28", "GAP",  "Gap Inc, ticker GPS -> GAP 2024-08 (CIK 39911)"),
+    SymbolMove("ADS",   "2020-06-30", "BFH",  "Alliance Data Systems renamed Bread Financial 2022-03-23 (CIK 1101215)"),
+    SymbolMove("FBHS",  "2022-12-30", "FBIN", "Fortune Brands Home & Security renamed Fortune Brands Innovations 2022-12-14 (CIK 1519751)"),
+    SymbolMove("WYND",  "2014-11-28", "TNL",  "Wyndham Worldwide, written with its 2018 symbol until 2014-11 (CIK 1361658)"),
+    SymbolMove("WYN",   "2018-05-31", "TNL",  "Wyndham Worldwide, renamed Wyndham Destinations 2018-05, Travel + Leisure 2021-02 (CIK 1361658)"),
+    SymbolMove("DV",    "2012-10-31", "CVSA", "DeVry, renamed Adtalem (ATGE) 2017-05, Covista (CVSA) 2026-01-28 (CIK 730464)"),
+    SymbolMove("HFC",   "2021-06-30", "DINO", "HollyFrontier (CIK 48039), into HF Sinclair 2022-03-14 one-for-one (CIK 1915657)"),
 ]
 
 

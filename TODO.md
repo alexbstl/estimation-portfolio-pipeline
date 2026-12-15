@@ -1303,13 +1303,25 @@ Deliberately left:
       2024-11), PXD (Exxon, 2024-05), CTXS (taken private, 2022-09), PBCT (M&T, 2022-04), CERN
       (Oracle, 2022-06), XLNX (AMD, 2022-02). Needs a delisted-securities price source (CRSP,
       Norgate, Sharadar/Nasdaq Data Link, EOD Historical Data).
-- [ ] **Unpriced, recoverable with a download.** Renamed and still listed, but today's symbol
-      is not a column of the panel (EDGAR maps the CIK found by name to a live ticker): GPS ->
-      GAP (CIK 39911), ADS -> BFH (1101215), FBHS -> FBIN (1519751), WYND/WYN -> TNL (1361658),
-      DV -> ATGE (730464); 3.0 member-snapshots per snapshot in 2014, 410 in all. Needs the new
-      columns fetched (an update with these as extra tickers), then a `SYMBOL_MOVES` row each.
-      Unresolved: HFC (HollyFrontier; probably HF Sinclair, DINO, not checked) and ODP (Office
-      Depot; vendor column empty, status not checked).
+- [x] **Unpriced, recoverable with a download (2026-12-14).** Renamed and still listed, but
+      today's symbol was not a column of the panel. The six columns were fetched into the cached
+      panel the way an update backfills a new constituent (`store._add_new_tickers`; every
+      existing price and return unchanged), then seven `SYMBOL_MOVES` rows relabel the members:
+      GPS -> GAP (CIK 39911), ADS -> BFH (1101215), FBHS -> FBIN (1519751), WYND and WYN -> TNL
+      (1361658), DV -> CVSA (730464: Adtalem, the TODO's ATGE, renamed itself Covista on
+      2026-01-28; `ATGE` returns nothing) and HFC -> DINO (HollyFrontier 48039 into HF Sinclair
+      1915657 on 2022-03-14, one share each: 8-K12B that day, 25-NSE 03-15). Monthly returns of
+      each member's own iShares price against the new column correlate 1.000 (GPS, ADS, FBHS,
+      WYND, DV, HFC) and 0.999 (WYN). 446 member-snapshots from 2010 gain a price (410 + HFC's
+      36); unpriced members per snapshot (mean) 2010 130.8 -> 127.8, 2012 114.2 -> 111.4, 2014
+      107.2 -> 104.2, 2016 80.2 -> 76.7, 2018 57.7 -> 53.8, 2020 40.5 -> 37.1, 2022 24.0 ->
+      23.0; total 12,409 -> 11,963. `DINO`'s identity chain starts with HollyFrontier
+      (`TICKER_CIK_CHAINS`). Fundamentals refreshed from the EDGAR cache (the new filers
+      fetched), 42,975 -> 43,176 rows: GAP 70, BFH 67, FBIN 60, TNL 67, CVSA 64 (DeVry's, which
+      DV held before), DINO 67; GPS, FBHS and DV leave; every other ticker identical. ODP
+      (Office Depot, 11 snapshots from 2010) is not recoverable: the filer (CIK 800240, ODP Corp
+      since 2020-07) has no listed ticker and the vendor serves nothing, so it joins the
+      survivorship list.
 - [ ] **Columns that hold a different company (wrong prices, not missing ones).** Comparing
       every priced member's monthly returns with its own iShares price finds members priced
       from another security's column. Collisions — the member's own company is verified in

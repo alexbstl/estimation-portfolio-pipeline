@@ -3405,6 +3405,17 @@ daily form.
   not serve (TODO.md, *Survivorship*). `LIN`'s identity chain now starts with Praxair, whose
   rows are relabelled to it; and a history symbol relabelled on every row gets no filings of its
   own (`store._refresh_fundamentals`).
+- **Renamed companies with no column yet** (2026-12-14; seven more `SYMBOL_MOVES` rows). Some
+  renamed members trade on under a symbol that was neither a member nor in the panel, so there
+  was no column to relabel to: Gap (`GPS` -> `GAP`), Alliance Data (`ADS` -> `BFH`), Fortune
+  Brands Home & Security (`FBHS` -> `FBIN`), Wyndham Worldwide (`WYND`, `WYN` -> `TNL`), DeVry
+  (`DV` -> Covista, `CVSA`; the `DV` column is DoubleVerify) and HollyFrontier (`HFC` -> HF
+  Sinclair, `DINO`). The six columns were fetched into the cached panel the way an update
+  backfills a new constituent (`store._add_new_tickers`), then relabelled and verified as above
+  (correlation 0.999..1.000; EDGAR name history). 446 member-snapshots from 2010 gain a price;
+  unpriced members per snapshot 2010 130.8 -> 127.8, 2014 107.2 -> 104.2, 2018 57.7 -> 53.8,
+  2020 40.5 -> 37.1. `DINO`'s identity chain starts with HollyFrontier. Office Depot (`ODP`,
+  11 snapshots from 2010) is gone: the ODP Corp filer has no listed ticker.
 - **Prices** — daily closes. `price_source: yfinance` (default, free, rate-limited, downloaded in
   small batches with retries) or `price_source: alpaca` (IEX daily bars back to about 2016, needs
   `ALPACA_API_KEY` + `ALPACA_SECRET_KEY`, or the `ALPACA_PAPER_*` / `ALPACA_LIVE_*` variants). When
