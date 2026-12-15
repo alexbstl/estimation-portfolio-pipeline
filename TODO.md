@@ -1362,15 +1362,41 @@ Deliberately left:
       filings to 2017-08), EP 60 -> 12 (Empire Petroleum's -> El Paso's), BBT 62 -> 0 (Berkshire
       Hills'; relabelled on every row), COL 38, FO 19, GENZ 9, GR 12, HAR 29, WPI 15 gained;
       every other ticker identical.
-- [ ] **The membership history drops some members outright** (`constituents.
-      _download_riazarbi_constituents`). The parser skips symbols carrying `*` and
-      letter-plus-digit codes, which is how the iShares files wrote about 18 large members until
-      2014-02/04: AAPL*, WFC*, AIG*, PRU*, FCX*, ADM*, MOS*, TWX*, AG4 (Allergan), DC7 (Discover),
-      RTN1 (Raytheon), USX1 (US Steel), AEC1 (American Express), RN7 (Regions), PA9 (Travelers),
-      8686 (Aflac), 4XS (Express Scripts), THC1 (Tenet), 0R01 (Citigroup, 2010-04..2011-04),
-      6COP (Covidien). Missing members per snapshot: 2010 17.5, 2011 16.8, 2012 18.8, 2013 19.6,
-      2014 8.5, then about 1. Fixing it needs a parser change (map by name or ISIN) and a
-      re-download of the history.
+- [x] **The membership history drops some members outright — fixed 2026-12-14**
+      (`constituents.ishares_membership`). The parser skipped symbols carrying `*` and
+      letter-plus-digit codes, how the iShares files wrote about 18 large members until
+      2014-02/04. Each file also carries the row's ISIN, so a coded equity row is now mapped to
+      the US symbol the same files write for that ISIN, from the file nearest in time: AAPL*,
+      WFC*, AIG*, PRU*, FCX*, ADM*, MOS*, TWX*, FB* (-> FB, then META on load), AG4 -> AGN, DC7
+      -> DFS, RTN1 -> RTN, USX1 -> X, AEC1 -> AXP, RN7 -> RF, PA9 -> TRV, 8686 -> AFL, 4XS ->
+      ESRX, THC1 -> THC, 0R01 -> C (2006-10..2011-04), 6COP -> COV, 3EC -> ETN (2012-12), VX1 ->
+      VRTX, GGQ7 -> GOOG (2014-04), BF/B -> BFB/BF-B (2014-11..2015-03). The history was rebuilt
+      from the same 229 files the cache came from (the appended 2026-09-24 snapshot kept):
+      113,737 -> 115,195 rows, none lost, no snapshot listing a ticker twice; added per snapshot
+      2010 16.0, 2011 15.8, 2012 17.8, 2013 18.7, 2014 4.2 (the 12-snapshot mean; the TODO's
+      17.5/16.8/18.8/19.6 counted UNS1 and MIL- too, and its 2014 8.5 was per snapshot with a
+      drop). Loaded, from 2010: 872 member-snapshots more, 606 priced (Apple, Wells Fargo,
+      ...), 266 not (AGN, COV, DFS, RTN, TWX, X: the vendor serves none of them, checked);
+      members per snapshot 2010 478.8 -> 494.8, 2013 477.5 -> 496.2, 2014 494.6 -> 498.8;
+      priced 2010 346.3 -> 357.3, 2013 371.8 -> 385.2. Fundamentals unchanged.
+- [ ] **Membership history, what the ISIN mapping leaves.** (1) Codes whose ISIN the files
+      never write under a US symbol stay out: JDS Uniphase as `UNS1` (2006-10..2013-11, 47
+      snapshots from 2010; renamed Viavi, so a `VIAV` column would likely hold it — needs an
+      explicit row, a fetch and a check) and Millipore as `MIL-` (to 2010-06, gone); before
+      2010 EDS-, AT-, APCC-, AHEB GR. (2) Codes that pass as plain symbols and no
+      `SYMBOL_MOVES` row covers: `T3W1` (Time Warner Cable, 2009-03..2014-02, 60 snapshots;
+      gone), `A60` (2013-10..2014-02), `GAS-2`, `NSM-2`. (3) Under Armour 2016-04..2016-11: the
+      files list class A as `UA` and class C as `UAC/C`; both are `UA` after parsing (class C's
+      ISIN carries UA from 2016-12), so one row covers both and it is priced from the `UA`
+      column, class C. The `SYMBOL_MOVES` UA row (before 2016-04-08 -> UAA) is right only up to
+      the class C issue: by ISIN the history's UA is class A (UAA's price exactly) until
+      2016-11; a fix needs the parser to keep class C apart (`UA-C`). (4) **A plain re-download
+      would change the source.** hanshof/sp500_constituents answers again (ends 2025-08-23), and
+      `download_historical_constituents` takes it as the base when it does, which would replace
+      these iShares snapshots, and every check made on them, with hanshof's weekly lists. The
+      rebuild above parsed the cached files directly. riazarbi also has new files (2026-03-31
+      .. 2026-12-10); from 2026-09-30 it writes class shares with a space (`BRK B`, `BF B`),
+      which the ISIN mapping now handles.
 - [ ] Still open from the report: macro vintage/revision handling, execution timing (the backtest does not simulate trading off an
       unfinished bar), an unadjusted price panel for a point-in-time price floor.
 

@@ -137,7 +137,7 @@ def _download_riazarbi_constituents(verbose=True):
     if verbose:
         print(f"  Found {len(all_files)} snapshots, using {len(files)} (monthly)")
 
-    records = []
+    snapshots = {}
     base_url = "https://raw.githubusercontent.com/riazarbi/sp500-scraper/main/ishares/sp500/parquet"
     for fname in tqdm(files, desc="Fetching snapshots", disable=not verbose):
         date_str = fname.replace(".parquet", "")
@@ -151,34 +151,15 @@ def _download_riazarbi_constituents(verbose=True):
             resp = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=15)
             if resp.status_code != 200:
                 continue
-            df = pd.read_parquet(io.BytesIO(resp.content))
-            ticker_col = None
-            for candidate in ["symbol", "Symbol", "Ticker", "ticker"]:
-                if candidate in df.columns:
-                    ticker_col = candidate
-                    break
-            if ticker_col is None:
-                continue
-            tickers = df[ticker_col].dropna().astype(str).apply(_normalize_ticker).tolist()
-            for t in tickers:
-                if not (t and 1 <= len(t) <= 5 and t[0].isalpha()):
-                    continue
-                if "*" in t or " " in t or "/" in t or t.endswith("-"):
-                    continue
-                if len(t) in (3, 4) and t[:-1].isalpha() and t[-1].isdigit():
-                    continue
-                records.append({"date": snap_date, "ticker": t})
+            snapshots[snap_date] = pd.read_parquet(io.BytesIO(resp.content))
         except Exception:
             continue
         time.sleep(0.05)  # be nice to GitHub
 
-    if not records:
+    hist_df = ishares_membership(snapshots)
+    if hist_df.empty:
         warnings.warn("No constituent data parsed from riazarbi.")
         return None
-
-    hist_df = pd.DataFrame(records)
-    hist_df["date"] = pd.to_datetime(hist_df["date"])
-    hist_df = hist_df.drop_duplicates().sort_values(["date", "ticker"]).reset_index(drop=True)
     if verbose:
         n_dates = hist_df["date"].nunique()
         n_tickers = hist_df["ticker"].nunique()
@@ -186,6 +167,68 @@ def _download_riazarbi_constituents(verbose=True):
               f"{n_tickers} unique tickers, "
               f"{hist_df['date'].min().date()} -> {hist_df['date'].max().date()})")
     return hist_df
+
+
+def _is_plain_symbol(t):
+    """A US listing symbol as the holdings files write most of them (``AAPL``, ``BRK-B``).
+
+    Not plain: a code with a marker or a digit (``AAPL*``, ``AG4``, ``8686``,
+    ``BF/B``, ``KMI WS``), see ``ishares_membership``.
+    """
+    if not (t and 1 <= len(t) <= 5 and t[0].isalpha()):
+        return False
+    if "*" in t or " " in t or "/" in t or t.endswith("-"):
+        return False
+    return not (len(t) in (3, 4) and t[:-1].isalpha() and t[-1].isdigit())
+
+
+def ishares_membership(snapshots: dict) -> pd.DataFrame:
+    """``[date, ticker]`` membership from iShares IVV holdings files, ``{date: frame}``.
+
+    Most rows carry the member's US symbol. Until 2014-02/04 about 18 large
+    members per file carry another listing's code instead: ``AAPL*`` and
+    ``WFC*`` (the Mexican listing), ``AG4`` (Allergan), ``DC7`` (Discover),
+    ``8686`` (Aflac), ``0R01`` (Citigroup), and so on. Such a row is mapped
+    by its ISIN to the US symbol the same files write for that ISIN, taking
+    the file nearest in time (Allergan's ``AG4`` is ``AGN``, which the files
+    use from 2014-03). A code whose ISIN the files never write with a US
+    symbol is left out, as before: warrants (``KMI WS``), when-issued lines
+    (``CC WI``), cash and futures, and a few members that left the index
+    before the files switched (JDS Uniphase as ``UNS1``, Millipore as
+    ``MIL-``). Some codes pass as plain symbols (``GEC``, ``MX4A``,
+    ``T3W1``); ``config.SYMBOL_MOVES`` relabels the ones checked.
+    """
+    rows = []
+    for date, frame in snapshots.items():
+        column = next((c for c in ["symbol", "Symbol", "Ticker", "ticker"] if c in frame.columns),
+                      None)
+        if column is None:
+            continue
+        frame = frame[frame[column].notna()]
+        tickers = frame[column].astype(str).map(_normalize_ticker)
+        isin = frame["ISIN"].astype(str) if "ISIN" in frame.columns else pd.Series("", frame.index)
+        equity = (frame["asset_class"].astype(str) == "Equity" if "asset_class" in frame.columns
+                  else pd.Series(True, frame.index))
+        rows.append(pd.DataFrame({"date": pd.Timestamp(date), "symbol": tickers.to_numpy(),
+                                  "isin": isin.to_numpy(), "equity": equity.to_numpy()}))
+    if not rows:
+        return pd.DataFrame(columns=["date", "ticker"])
+    rows = pd.concat(rows, ignore_index=True)
+    rows["plain"] = rows["symbol"].map(_is_plain_symbol)
+
+    # Where each ISIN appears under a US symbol, and the code rows to map.
+    known = rows.loc[rows["plain"] & (rows["isin"].str.len() == 12), ["isin", "date", "symbol"]]
+    codes = rows[~rows["plain"] & rows["equity"] & (rows["isin"].str.len() == 12)
+                 & rows["symbol"].str.contains("[A-Z0-9]", regex=True)]
+    mapped = codes.merge(known, on="isin", suffixes=("", "_us"))
+    mapped["gap"] = (mapped["date"] - mapped["date_us"]).abs()
+    mapped = mapped.sort_values("gap").drop_duplicates(["date", "symbol"])
+
+    hist_df = pd.concat([rows.loc[rows["plain"], ["date", "symbol"]],
+                         mapped[["date", "symbol_us"]].rename(columns={"symbol_us": "symbol"})])
+    hist_df = hist_df.rename(columns={"symbol": "ticker"})
+    hist_df["date"] = pd.to_datetime(hist_df["date"])
+    return hist_df.drop_duplicates().sort_values(["date", "ticker"]).reset_index(drop=True)
 
 
 def extend_membership(hist: pd.DataFrame, snapshots: pd.DataFrame) -> pd.DataFrame:

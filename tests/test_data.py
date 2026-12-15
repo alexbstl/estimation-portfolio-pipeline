@@ -1686,6 +1686,66 @@ class TestSymbolMoves:
                 assert len(window), (move.symbol, move.column, date)
 
 
+class TestIsharesMembership:
+    """The holdings files list some members under another listing's code until 2014."""
+
+    @staticmethod
+    def _file(rows):
+        return pd.DataFrame(rows, columns=["symbol", "ISIN", "asset_class"])
+
+    def test_a_coded_member_is_kept_under_the_us_symbol_its_isin_carries(self):
+        """AAPL* (Mexican listing), AG4 (German code) and 8686 (Tokyo code) were
+        dropped; each is the symbol the files write for its ISIN, nearest in time."""
+        from pipeline.data.constituents import ishares_membership
+        early = self._file([("AAPL*", "US0378331005", "Equity"),
+                            ("AG4", "US0184901025", "Equity"),
+                            ("8686", "US0010551028", "Equity"),
+                            ("MMM", "US88579Y1010", "Equity")])
+        later = self._file([("AAPL", "US0378331005", "Equity"),
+                            ("AGN", "US0184901025", "Equity"),
+                            ("AFL", "US0010551028", "Equity"),
+                            ("MMM", "US88579Y1010", "Equity")])
+        out = ishares_membership({pd.Timestamp("2012-06-29"): early,
+                                  pd.Timestamp("2014-03-31"): later})
+        first = out[out["date"] == "2012-06-29"]
+        assert sorted(first["ticker"]) == ["AAPL", "AFL", "AGN", "MMM"]
+        assert not out.duplicated(["date", "ticker"]).any()
+
+    def test_what_no_us_symbol_carries_is_left_out(self):
+        """A warrant, a code never seen under a US symbol, cash and a placeholder row."""
+        from pipeline.data.constituents import ishares_membership
+        snap = self._file([("KMI WS", "US49456B1199", "Equity"),
+                           ("UNS1", "US46612J5074", "Equity"),
+                           ("USD", "-", "Cash"),
+                           ("-", "-", "Equity"),
+                           ("KMI", "US49456B1017", "Equity")])
+        out = ishares_membership({pd.Timestamp("2012-05-31"): snap})
+        assert list(out["ticker"]) == ["KMI", "USD"]     # plain symbols kept as before
+
+    def test_the_nearest_file_decides_for_an_isin_that_changed_symbol(self):
+        """FB* in 2013 is FB (2014-2022), not META (2022 on)."""
+        from pipeline.data.constituents import ishares_membership
+        isin = "US30303M1027"
+        out = ishares_membership({
+            pd.Timestamp("2013-12-31"): self._file([("FB*", isin, "Equity")]),
+            pd.Timestamp("2014-03-31"): self._file([("FB", isin, "Equity")]),
+            pd.Timestamp("2022-06-30"): self._file([("META", isin, "Equity")])})
+        assert list(out.loc[out["date"] == "2013-12-31", "ticker"]) == ["FB"]
+
+    def test_the_cached_history_holds_apple_before_2014(self):
+        """The rebuilt history (2026-12-14) has Apple, Wells Fargo and Aflac in 2012 and
+        Citigroup (0R01) in 2010, and no snapshot lists a ticker twice. Skipped on a
+        checkout without the cached data."""
+        path = Path(__file__).resolve().parents[1] / "output" / "data" / \
+            "sp500_historical_constituents.parquet"
+        if not path.exists():
+            pytest.skip("no cached membership history")
+        hist = pd.read_parquet(path)
+        assert {"AAPL", "WFC", "AFL"} <= set(hist.loc[hist["date"] == "2012-06-29", "ticker"])
+        assert "C" in set(hist.loc[hist["date"] == "2010-06-30", "ticker"])
+        assert not hist.duplicated(["date", "ticker"]).any()
+
+
 class TestMembershipTail:
     """The history keeps moving after the GitHub source stops."""
 

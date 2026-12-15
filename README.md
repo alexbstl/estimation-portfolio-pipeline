@@ -3352,7 +3352,18 @@ daily form.
   than 90 days warns. The mirrors stop when their maintainers stop (the history ended 2026-03-17),
   so since 2026-09-24 each incremental update appends that day's Wikipedia list to the history as
   a snapshot whenever the history ends before it (`constituents.extend_membership`), and a
-  re-download from the mirrors keeps those appended snapshots.
+  re-download from the mirrors keeps those appended snapshots. The cached history is riazarbi's
+  iShares files alone (229 monthly snapshots, 2006-10..2026-03, plus the appended 2026-09-24).
+  Until 2014-02/04 those files list about 18 large members under another listing's code
+  (`AAPL*`, `WFC*` for the Mexican listing; `AG4` Allergan, `DC7` Discover, `8686` Aflac,
+  `0R01` Citigroup), which the parser used to skip. Since 2026-12-14 it maps each such row by
+  its ISIN to the US symbol the same files write for it (`constituents.ishares_membership`): the
+  rebuilt history gains 1,458 member-snapshots, 872 of them from 2010 (Apple, Wells Fargo, AIG,
+  Prudential, Freeport, ADM, Mosaic, American Express, Travelers, Regions, Aflac, Citigroup to
+  2011-04, Express Scripts, Tenet, Vertex; Allergan, Covidien, Discover, Raytheon, Time Warner and
+  US Steel too, which the vendor no longer serves). Members per snapshot 2010 478.8 -> 494.8,
+  2013 477.5 -> 496.2; priced members 2010 346.3 -> 357.3, 2013 371.8 -> 385.2. No snapshot lists
+  a ticker twice.
 - **Ticker changes** — the vendor serves a company under its current symbol only, so on a ticker
   change the old column stops and a new one starts. `TICKER_RENAMES` in
   [`pipeline/data/config.py`](pipeline/data/config.py) (`{old: new}`; `BK: BNY`, effective 2026-05-21)
