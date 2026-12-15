@@ -549,6 +549,14 @@ floor -0.134); `LO minvar unconstrained` 0.739 (-0.328); `LS minvar unconstraine
 13.17, max DD -27.63, turnover 30.46, Vol Bias 0.967, QLIKE 1.452); `LS minvar unconstrained`
 0.763; `LS minvar GE 1.25` 0.738; `LO minvar unconstrained` 0.699; `EW` 0.716. The candidate
 holds the newly priced members (ELV, RTX, META, HON, LIN, ...) at 5.4% of the book on average.
+After the 2026-12-14 data fixes (*Renamed companies with no column yet*, *Columns that held a
+different company*, the ISIN-mapped iShares codes under *Constituents*), with 5 more active
+names in 2014 (375 -> 380), 2 in 2017, 4 in 2020: candidate net / gross **0.762** / 0.792 (vol
+13.17, max DD -27.66, turnover 30.31, Vol Bias 0.964, QLIKE 1.450); `LS minvar unconstrained`
+0.764 (IR vs floor -0.064); `LS minvar GE 1.25` 0.748 (-0.095); `LO minvar unconstrained` 0.700
+(-0.420); `EW` 0.710 (0.253). Through 2014-04 the candidate holds the members the parser used to
+drop or that were priced as another company (Express Scripts, Apple, Mosaic, Vertex, BB&T, ...)
+at 2.0% of the book.
 
 **Two measured limitations** (`specs/champions_sensitivity.yaml`, the candidate's row reproduces the
 table above exactly):

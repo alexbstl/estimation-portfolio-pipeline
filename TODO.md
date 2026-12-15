@@ -1294,6 +1294,21 @@ Deliberately left:
       5.4% of the book on average (max 18.5%, 273 of 332 rebalances). Others: LS minvar
       unconstrained 0.790 -> 0.763, LS minvar GE 1.25 0.766 -> 0.738, LO minvar unconstrained
       0.739 -> 0.699, EW 0.722 -> 0.716.
+- [x] **Rerun after the 2026-12-14 data fixes** (renamed companies fetched, wrong-company
+      columns, ISIN-mapped iShares codes; same price panel through 2026-09-24). Champions
+      (`specs/champions.yaml`), candidate `LO minvar tradable`: net Sharpe 0.757 -> 0.762, gross
+      0.787 -> 0.792, vol 13.17 unchanged, max DD -27.63 -> -27.66, turnover 30.46 -> 30.31, Vol
+      Bias 0.967 -> 0.964, QLIKE 1.452 -> 1.450; active names per rebalance 2014 375 -> 380,
+      2015 394 -> 395, 2017 429 -> 431, 2018 443 -> 446, 2019 451 -> 455, 2020 461 -> 465, 2021
+      467 -> 470, 2022 477 -> 479, 2023 on unchanged. Others: LS minvar unconstrained 0.763 ->
+      0.764, LS minvar GE 1.25 0.738 -> 0.748, LO minvar unconstrained 0.699 -> 0.700, EW 0.716
+      -> 0.710. Regression gate (`regression_small`) fails as expected (inputs changed), Sharpe
+      old -> new: pk macro 0.853 -> 0.840, poet macro 0.849 -> 0.836, char macro 0.849 -> 0.812,
+      fwl macro 0.744 -> 0.733, char premia 0.719 -> 0.774, LO minvar tradable 0.731 -> 0.723,
+      pk ols minvar 0.558 -> 0.544, stress minvar 0.553 -> 0.536, EW 0.714 -> 0.709, RP 0.722
+      -> 0.716; baseline re-saved. (The cache was 75 days old, so a plain `run_experiment.py`
+      run takes the staleness gate into an incremental update to today; the rerun restored the
+      2026-09-24 panel and refreshed the files' dates so the gate skipped.)
 - [ ] **Survivorship: the gone members need purchased prices.** After the relabels, 194
       symbols (11,524 member-snapshots from 2010) are index members the free vendor does not
       serve: acquired, merged, taken private or failed. Per snapshot: 2010 124, 2011 120,
